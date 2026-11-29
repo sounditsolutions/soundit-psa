@@ -162,8 +162,9 @@ class TagMergeCarryTest extends TestCase
     }
 
     /**
-     * A refused merge leaves every tag where it was and logs nothing. Each test
-     * below is refused inside the merge transaction, before the tag carry-over.
+     * A refused merge leaves every tag where it was and logs nothing. Each
+     * refused-merge test below is refused inside the merge transaction, before
+     * the tag carry-over.
      */
     private function assertTagsUntouched(string $pivot, string $fk, Model $loser, Model $survivor, int $logRows): void
     {
