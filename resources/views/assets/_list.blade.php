@@ -29,6 +29,7 @@
     @if(!empty($filters['direction']) && $filters['direction'] !== 'asc')<input type="hidden" name="direction" value="{{ $filters['direction'] }}">@endif
     @if($filters['show_inactive'] ?? false)<input type="hidden" name="show_inactive" value="1">@endif
     @if($filters['show_deleted'] ?? false)<input type="hidden" name="show_deleted" value="1">@endif
+    @include('tags._filter', ['part' => 'hidden', 'selectedTagIds' => $filters['tags'] ?? []])
     <div class="input-group">
         <input type="text" name="search" class="form-control"
                placeholder="Search hostname, name, serial, IP..."
@@ -96,6 +97,7 @@
         if (!empty($filters['user_assignment'])) $activeFilters[] = $filters['user_assignment'] === 'assigned' ? 'Has users' : 'No users';
         if ($filters['show_inactive'] ?? false) $activeFilters[] = 'Including inactive';
         if ($filters['show_deleted'] ?? false) $activeFilters[] = 'Including deleted';
+        if (!empty($filters['tags'])) $activeFilters[] = count($filters['tags']).' '.(count($filters['tags']) === 1 ? 'tag' : 'tags');
     @endphp
 
     <button class="btn btn-sm btn-outline-secondary" type="button" data-bs-toggle="collapse" data-bs-target="#filterCard">
@@ -113,7 +115,8 @@
         || (!empty($filters['rmm']) && !$isUnlinked)
         || (!empty($filters['user_assignment']))
         || ($filters['show_inactive'] ?? false)
-        || ($filters['show_deleted'] ?? false);
+        || ($filters['show_deleted'] ?? false)
+        || (!empty($filters['tags']));
 @endphp
 <div class="collapse {{ $hasAdvancedFilters ? 'show' : '' }} mb-3" id="filterCard">
     <div class="card shadow-sm card-static">
@@ -180,6 +183,9 @@
                             <label class="form-check-label small" for="showDeleted">Show deleted</label>
                         </div>
                     </div>
+                    <div class="col-auto">
+                        @include('tags._filter', ['part' => 'control', 'selectedTagIds' => $filters['tags'] ?? [], 'tagCountType' => 'asset'])
+                    </div>
                     <div class="col-auto d-flex gap-1">
                         <button class="btn btn-primary btn-sm" type="submit"><i class="bi bi-search me-1"></i>Search</button>
                         <a href="{{ route($listRoute, $prefilter) }}" class="btn btn-outline-secondary btn-sm">Clear</a>
@@ -189,6 +195,7 @@
         </div>
     </div>
 </div>
+@include('tags._filter', ['part' => 'chips', 'selectedTagIds' => $filters['tags'] ?? []])
 @endif
 
 @if($assets->isEmpty())
@@ -289,6 +296,7 @@
                                 @elseif(!$asset->is_active)
                                     <span class="badge bg-secondary ms-1" style="font-size: 0.6rem;">Inactive</span>
                                 @endif
+                                @include('tags._pills', ['tags' => $asset->tags])
                             </td>
                             @endif
                             @if(!$columns || in_array('type', $columns))
@@ -388,6 +396,7 @@
                 @if($asset->hostname && $asset->hostname !== $asset->name)
                     <small class="text-muted d-block mb-1 text-break">{{ $asset->name }}</small>
                 @endif
+                @include('tags._pills', ['tags' => $asset->tags])
 
                 @if($asset->trashed())
                     <span class="badge bg-danger mb-1" style="font-size: 0.6rem;">Deleted</span>

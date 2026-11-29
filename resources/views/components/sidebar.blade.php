@@ -46,6 +46,15 @@
                 <i class="bi bi-pc-display sidebar-icon"></i>
                 <span class="sidebar-label">Assets</span>
             </a>
+            @can('viewAny', \App\Models\Tag::class)
+            <a href="{{ route('tags.index') }}"
+               class="sidebar-link {{ request()->routeIs('tags.*') ? 'active' : '' }}"
+               @if(request()->routeIs('tags.*')) aria-current="page" @endif
+               data-bs-toggle="tooltip" data-bs-placement="right" data-bs-title="Tags">
+                <i class="bi bi-hash sidebar-icon"></i>
+                <span class="sidebar-label">Tags</span>
+            </a>
+            @endcan
         </div>
 
         {{-- Service --}}

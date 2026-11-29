@@ -28,6 +28,7 @@
                 @unless($person->is_active)
                     <span class="badge bg-secondary">Inactive</span>
                 @endunless
+                @include('tags._entity', ['entity' => $person, 'syncRoute' => 'people.tags.sync', 'noun' => 'person'])
             </div>
         </div>
         <div class="d-flex gap-2">

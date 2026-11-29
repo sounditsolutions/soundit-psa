@@ -18,6 +18,7 @@ use App\Http\Controllers\Web\ContractDocumentController;
 use App\Http\Controllers\Web\ContractorTimePoolController;
 use App\Http\Controllers\Web\DashboardController;
 use App\Http\Controllers\Web\EmailController;
+use App\Http\Controllers\Web\EntityTagController;
 use App\Http\Controllers\Web\GeneralSettingsController;
 use App\Http\Controllers\Web\IntegrationsController;
 use App\Http\Controllers\Web\InvoiceController;
@@ -41,6 +42,7 @@ use App\Http\Controllers\Web\ResellerReportController;
 use App\Http\Controllers\Web\SkuController;
 use App\Http\Controllers\Web\StaffController;
 use App\Http\Controllers\Web\TacticalSiteController;
+use App\Http\Controllers\Web\TagController;
 use App\Http\Controllers\Web\TicketCategoryController;
 use App\Http\Controllers\Web\TicketController;
 use App\Http\Controllers\Web\TicketNoteController;
@@ -172,6 +174,7 @@ Route::middleware('auth')->group(function () {
     Route::post('/settings/integrations/carbon/hardware', [\App\Http\Controllers\Web\ClientHardwareController::class, 'settings'])->middleware('admin')->name('settings.integrations.carbon.hardware');
     Route::get('/clients/{client}/edit', [ClientController::class, 'edit'])->name('clients.edit');
     Route::patch('/clients/{client}', [ClientController::class, 'update'])->name('clients.update');
+    Route::post('/clients/{client}/tags', [EntityTagController::class, 'client'])->name('clients.tags.sync');
     Route::delete('/clients/{client}', [ClientController::class, 'destroy'])->name('clients.destroy');
     Route::post('/clients/{client}/merge', [ClientController::class, 'merge'])->name('clients.merge');
     Route::patch('/clients/{client}/site-notes', [ClientController::class, 'updateSiteNotes'])->name('clients.site-notes.update');
@@ -232,10 +235,23 @@ Route::middleware('auth')->group(function () {
     Route::get('/people/{person}', [PersonController::class, 'show'])->name('people.show');
     Route::get('/people/{person}/edit', [PersonController::class, 'edit'])->name('people.edit');
     Route::patch('/people/{person}', [PersonController::class, 'update'])->name('people.update');
+    Route::post('/people/{person}/tags', [EntityTagController::class, 'person'])->name('people.tags.sync');
     Route::post('/people/{person}/merge', [PersonController::class, 'merge'])->name('people.merge');
     Route::get('/people/{person}/tickets', [PersonController::class, 'tickets'])->name('people.tickets');
     Route::get('/people/{person}/activity', [PersonController::class, 'activity'])->name('people.activity');
     Route::delete('/people/{person}', [PersonController::class, 'destroy'])->name('people.destroy');
+
+    // Tags vocabulary. Deliberately outside the admin group: Tech reads and
+    // creates here too. TagPolicy decides each action (Admin-only for rename,
+    // recolour, retire, reactivate and delete).
+    Route::get('/tags', [TagController::class, 'index'])->name('tags.index');
+    Route::post('/tags', [TagController::class, 'store'])->name('tags.store');
+    Route::get('/tags/{tag}', [TagController::class, 'show'])->name('tags.show');
+    Route::patch('/tags/{tag}/name', [TagController::class, 'rename'])->name('tags.rename');
+    Route::patch('/tags/{tag}/color', [TagController::class, 'recolour'])->name('tags.recolour');
+    Route::post('/tags/{tag}/retire', [TagController::class, 'retire'])->name('tags.retire');
+    Route::post('/tags/{tag}/reactivate', [TagController::class, 'reactivate'])->name('tags.reactivate');
+    Route::delete('/tags/{tag}', [TagController::class, 'destroy'])->name('tags.destroy');
 
     // Tickets
     Route::get('/tickets', [TicketController::class, 'index'])->name('tickets.index');
@@ -678,6 +694,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/assets/{asset}', [AssetController::class, 'show'])->name('assets.show');
     Route::get('/assets/{asset}/edit', [AssetController::class, 'edit'])->name('assets.edit');
     Route::patch('/assets/{asset}', [AssetController::class, 'update'])->name('assets.update');
+    Route::post('/assets/{asset}/tags', [EntityTagController::class, 'asset'])->name('assets.tags.sync');
     Route::delete('/assets/{asset}', [AssetController::class, 'destroy'])->name('assets.destroy');
     Route::post('/assets/{asset}/restore', [AssetController::class, 'restore'])->name('assets.restore');
     Route::post('/assets/{asset}/merge', [AssetController::class, 'merge'])->name('assets.merge');

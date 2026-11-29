@@ -4,10 +4,12 @@
                $columns (array, default null = all columns), $showFilters (bool, default true),
                $showBulkActions (bool, default true)
                $status ('active'|'inactive'|'all', default 'active')
+               $tagIds (list<int>, default []): the ?tag[]= filter (AND), see tags/_filter
      Column keys: checkbox, name, email, phone, mobile, client
 --}}
 @php
     $status = $status ?? 'active';
+    $tagIds = $tagIds ?? [];
     $listRoute = $listRoute ?? 'people.index';
     $prefilter = $prefilter ?? [];
     $showFilters = $showFilters ?? true;
@@ -33,7 +35,7 @@
                 <input type="text" name="search" class="form-control" placeholder="Search by name, email, or phone..."
                        value="{{ $search }}" autofocus>
                 <button class="btn btn-primary" type="submit"><i class="bi bi-search"></i></button>
-                @if($search || $clientId || $personType || $status !== 'active')
+                @if($search || $clientId || $personType || $status !== 'active' || $tagIds)
                     <a href="{{ route($listRoute, $prefilter) }}" class="btn btn-outline-secondary" title="Clear"><i class="bi bi-x-lg"></i></a>
                 @endif
             </div>
@@ -57,6 +59,9 @@
             </select>
         </div>
         <div class="col-auto">
+            @include('tags._filter', ['part' => 'control', 'selectedTagIds' => $tagIds, 'tagCountType' => 'person'])
+        </div>
+        <div class="col-auto">
             <select name="status" class="form-select" aria-label="Status" onchange="this.form.submit()">
                 <option value="active" {{ $status === 'active' ? 'selected' : '' }}>Active</option>
                 <option value="inactive" {{ $status === 'inactive' ? 'selected' : '' }}>Inactive</option>
@@ -65,11 +70,12 @@
         </div>
     </div>
 </form>
+@include('tags._filter', ['part' => 'chips', 'selectedTagIds' => $tagIds])
 @endif
 
 @if($people->isEmpty())
     <div class="alert alert-info">
-        @if($search || $clientId || $personType || $status !== 'active')
+        @if($search || $clientId || $personType || $status !== 'active' || $tagIds)
             No contacts match your filters.
         @else
             No contacts found.
@@ -132,6 +138,7 @@
                                             <i class="{{ $person->person_type->icon() }} me-1"></i>{{ $person->person_type->label() }}
                                         </span>
                                     @endif
+                                    @include('tags._pills', ['tags' => $person->tags])
                                 </td>
                                 @endif
                                 @if(!$columns || in_array('email', $columns))
@@ -191,6 +198,7 @@
                                     <i class="{{ $person->person_type->icon() }} me-1"></i>{{ $person->person_type->label() }}
                                 </span>
                             @endif
+                            @include('tags._pills', ['tags' => $person->tags])
                         </div>
                         <div class="d-flex justify-content-between gap-3 small py-1">
                             <span class="data-label">{{ $emailLabel }}</span>

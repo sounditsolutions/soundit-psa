@@ -53,7 +53,7 @@ class AssetService
 
     public function getAssetList(array $filters): LengthAwarePaginator
     {
-        $query = Asset::query()->with(['client', 'users' => fn ($q) => $q->wherePivot('is_primary', true)]);
+        $query = Asset::query()->with(['client', 'tags', 'users' => fn ($q) => $q->wherePivot('is_primary', true)]);
 
         // Include soft-deleted assets if requested
         if (! empty($filters['show_deleted'])) {
@@ -135,6 +135,11 @@ class AssetService
         if (($filters['health'] ?? '') === 'unhealthy') {
             $query->whereNotNull('assets.health_score')
                 ->where('assets.health_score', '<', \App\Enums\AssetHealthGrade::FAIR_THRESHOLD);
+        }
+
+        // Tags (?tag[]=): AND across the selected tags.
+        if (! empty($filters['tags'])) {
+            \App\Support\TagFilter::apply($query, $filters['tags']);
         }
 
         // User assignment

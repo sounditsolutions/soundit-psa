@@ -73,6 +73,7 @@
             @if($asset->hostname && $asset->hostname !== $asset->name)
                 <small class="text-muted">{{ $asset->name }}</small>
             @endif
+            @include('tags._entity', ['entity' => $asset, 'syncRoute' => 'assets.tags.sync', 'noun' => 'asset'])
         </div>
         <div class="d-flex align-items-center flex-wrap gap-2">
             @unless($asset->trashed())
