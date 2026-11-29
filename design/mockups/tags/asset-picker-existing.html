@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tags: picker on an asset, case-insensitive match</title>
+<link rel="stylesheet" href="../_tokens.css">
+<link rel="stylesheet" href="_tags.css">
+</head>
+<body>
+<div class="shell">
+<nav class="sidebar" aria-label="Main"><div class="brand">Sound PSA</div>
+<a class="side-link" href="#">Dashboard</a>
+<div class="group-label">Manage</div>
+<a class="side-link" href="#">Clients</a>
+<a class="side-link" href="#">People</a>
+<a class="side-link active" href="#" aria-current="page">Assets</a>
+<div class="group-label">Service</div>
+<a class="side-link" href="#">Tickets</a>
+<a class="side-link" href="#">Ticket Categories</a>
+<a class="side-link" href="#">Cockpit</a>
+<a class="side-link" href="#">Calls</a>
+<div class="group-label">Billing</div>
+<a class="side-link" href="#">Invoices</a>
+<a class="side-link" href="#">Contracts</a>
+<div class="group-label">Settings</div>
+<a class="side-link" href="#">General</a>
+<a class="side-link" href="#">Staff</a>
+<a class="side-link" href="#">Integrations</a>
+<a class="side-link" href="#">Tags</a>
+<a class="side-link" href="#">MCP Tokens</a>
+</nav>
+<div class="main">
+<header class="topbar"><span class="muted small">Search (Ctrl K)</span><span class="who small">Signed in as Alex Tech (Tech)</span></header>
+<main class="content">
+<a class="back" href="#">&larr; Back to Example Dental Co.</a>
+<div class="head"><div><h4 class="section-title">PC-EXAMPLE-07</h4><span class="small muted">Front desk workstation</span>
+<div class="tag-row rel"><span class="label">Tags</span><span class="tag retired" title="Retired tag">Spare <span class="flag">retired</span></span><span class="tag t-danger">Security review</span>
+<button class="btn btn-link small" type="button" aria-haspopup="dialog">+ Edit tags</button><div class="popover" role="dialog" aria-label="Edit tags" style="left:52px; top:30px;">
+<div style="padding:10px 12px 4px;"><input class="field focus" style="width:100%" value="KIOSK" aria-label="Search or create a tag"></div>
+<div class="pop-sec">Matching tags</div><div class="pop-item hl"><span class="check"></span><span class="tag t-info">Kiosk</span><span class="hint">exists, matches ignore case</span></div><div class="pop-item small muted">&ldquo;KIOSK&rdquo; matches the existing tag Kiosk, so no new tag is created.</div>
+<div class="pop-foot"><span class="small muted">Retired tags are not offered.</span><span><button class="btn btn-grey" type="button">Cancel</button> <button class="btn btn-primary" type="button">Apply</button></span></div>
+</div></div></div>
+<div><span class="badge b-success">Healthy</span> <span class="badge b-success">Online</span> <button class="btn">Edit</button> <button class="btn btn-grey">Merge</button> <button class="btn btn-danger">Offboard</button></div></div>
+<div class="tabs"><span class="on">Overview</span><span>Hardware</span><span>Software</span><span>Tickets</span><span>Activity</span></div>
+<div class="grid2">
+<div class="card"><div class="card-h"><span><span class="ic">&#9679;</span>Device</span></div><div class="card-b"><table class="kv">
+<tr><th>Client</th><td><a href="#">Example Dental Co.</a></td></tr><tr><th>Type</th><td>Workstation</td></tr><tr><th>Serial</th><td>SN-EXAMPLE-0007</td></tr><tr><th>Assigned to</th><td><a href="#">Jordan Example</a></td></tr></table></div></div>
+<div class="card"><div class="card-h"><span><span class="ic">&#9679;</span>RMM</span></div><div class="card-b muted">Last seen 4 minutes ago.</div></div>
+</div>
+<div class="mock-note"><b>State:</b> a Tech types &ldquo;KIOSK&rdquo;. It matches the existing tag Kiosk, so the picker offers that tag and no Create row. The asset also carries a retired tag (Spare), which stays visible.</div>
+</main>
+</div>
+</div>
+</body>
+</html>
