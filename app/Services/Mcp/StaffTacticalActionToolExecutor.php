@@ -408,7 +408,7 @@ class StaffTacticalActionToolExecutor
             }
 
             // Card 6b0dadb1: no_output means the command was sent and the agent answered with
-            // no output and no retcode, so it may have run. Like the #3971 arm above, the run
+            // no output and no numeric retcode, so it may have run. Like the #3971 arm above, the run
             // is landed Done, never released for re-approval; the no_output audit row above
             // records what happened.
             if ($result->status === 'no_output') {

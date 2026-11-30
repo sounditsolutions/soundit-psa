@@ -251,7 +251,7 @@ class TacticalCmdOutcomeUnknownRetryTest extends TestCase
     }
 
     /**
-     * Card 6b0dadb1: an approved command whose agent answers with no output and no retcode was
+     * Card 6b0dadb1: an approved command whose agent answers with no output and no numeric retcode was
      * sent and may have run, so the run lands Done and is not reopened for re-approval.
      */
     public function test_an_approved_command_answered_with_no_output_is_closed_not_reopened(): void
@@ -273,7 +273,7 @@ class TacticalCmdOutcomeUnknownRetryTest extends TestCase
         $this->assertSame('The approved command was sent and the agent answered, but no output was captured (retcode unknown); the command may have run. The run is closed, not reopened for re-approval. Check the device to see what it did.', $approval->message);
         $this->assertSame(TechnicianRunState::Done, $run->fresh()->state, 'answered: landed terminal, not released for re-approval');
         $this->assertSame('no_output', TechnicianActionLog::where('run_id', $run->id)->latest('id')->value('result_status'));
-        $this->assertSame(1, TechnicianActionLog::where('run_id', $run->id)->where('result_status', 'no_output')->count(), 'one no_output row, no second row');
+        $this->assertSame(['awaiting_approval', 'no_output'], TechnicianActionLog::where('run_id', $run->id)->orderBy('id')->pluck('result_status')->all(), 'every audit row for the run: the staging row and exactly one approval row (no_output), no row of any other status');
         $this->assertSame(0, TechnicianActionLog::where('run_id', $run->id)->where('result_status', 'executed')->count());
     }
 
@@ -289,7 +289,7 @@ class TacticalCmdOutcomeUnknownRetryTest extends TestCase
         $this->assertSame('The approved command was sent and the agent answered, but no output was captured (retcode unknown); the command may have run. The run was not closed: this request no longer holds it, and this request did not reopen it. Check the device to see what it did, and check the run before acting on it again.', $approval->message);
         $this->assertStringNotContainsString('The run is closed', (string) $approval->message);
         $this->assertSame(TechnicianRunState::Executing, $run->fresh()->state, 'the other claim is untouched');
-        $this->assertSame('no_output', TechnicianActionLog::where('run_id', $run->id)->latest('id')->value('result_status'), 'positive control: the no_output arm ran');
+        $this->assertSame('no_output', TechnicianActionLog::where('run_id', $run->id)->latest('id')->value('result_status'), 'the result status was no_output (the exact-message assert above proves the arm ran)');
     }
 
     /** #6197: an executed command whose close loses the fence is reported executed_with_fault, not executed. */

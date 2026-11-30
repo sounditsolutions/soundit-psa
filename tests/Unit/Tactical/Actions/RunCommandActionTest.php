@@ -301,7 +301,7 @@ class RunCommandActionTest extends TestCase
         // code, not measured on a live agent: the posix agent replies stdout +
         // stderr only and drops the exit code and any start error, so an empty bare
         // string cannot tell "printed nothing" from "never started". With no
-        // retcode it is the explicit non-ok no_output state.
+        // numeric retcode it is the explicit non-ok no_output state.
         $client = $this->client(new Response(200, [], json_encode('')));
 
         $params = $this->action->validateParams(['cmd' => 'cls', 'shell' => 'cmd', 'timeout' => 30]);
@@ -315,7 +315,7 @@ class RunCommandActionTest extends TestCase
         $this->assertFalse($result->isOutcomeUnknown());
     }
 
-    // ---- execute: fail closed on an empty, retcode-less reply (card 6b0dadb1) --
+    // ---- execute: fail closed on an empty reply with no numeric retcode (card 6b0dadb1) --
 
     public function test_execute_mac_shape_json_empty_string_body_is_no_output(): void
     {

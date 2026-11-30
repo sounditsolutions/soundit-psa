@@ -28,7 +28,7 @@ use Tests\TestCase;
 /**
  * Card 6b0dadb1: tactical_run_command through the MCP staff endpoint, the
  * executor and the real bus, when Tactical answers with no output and no
- * retcode. The tool reply must say "no output captured (retcode unknown)" and
+ * numeric retcode. The tool reply must say "no output captured (retcode unknown)" and
  * must not be reported as success or counted as executed.
  *
  * TacticalClient builds its own Guzzle client, so the Http facade cannot see its

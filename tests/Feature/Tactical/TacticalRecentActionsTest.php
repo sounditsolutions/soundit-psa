@@ -121,7 +121,7 @@ class TacticalRecentActionsTest extends TestCase
 
     public function test_no_output_outcome_reads_as_no_output_captured_not_succeeded(): void
     {
-        // Card 6b0dadb1: an answered command with no output and no retcode is
+        // Card 6b0dadb1: an answered command with no output and no numeric retcode is
         // labelled as such, never as a success.
         $asset = $this->linkedAsset();
         $this->logAction($asset, ['action_key' => 'tactical.run_command', 'result_status' => 'no_output']);
