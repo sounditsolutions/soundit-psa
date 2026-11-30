@@ -21,8 +21,8 @@ use InvalidArgumentException;
  * 'web' and the signed-in user as actor, so every change is logged.
  *
  * "Create" adds a new tag named after the search text first. That needs the
- * TagPolicy create ability (Admin, Tech); setting tags on the record needs only
- * the record's own update permission (EntityTagSyncRequest).
+ * TagPolicy create ability (Admin, Tech). Setting tags on the record needs the
+ * Admin or Tech role and the record's own update permission (EntityTagSyncRequest).
  */
 class EntityTagController extends Controller
 {

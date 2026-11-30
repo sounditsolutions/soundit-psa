@@ -13,8 +13,8 @@ use App\Models\User;
  *  - Admin and Tech may create a tag, and choose its colour when they do.
  *  - Only Admin may rename, recolour, retire, reactivate or delete one.
  *
- * Linking a tag to a person, client or asset is NOT decided here: it follows that
- * record's own update permission (see EntityTagSyncRequest).
+ * Linking a tag to a person, client or asset is NOT decided here: it needs the
+ * Admin or Tech role and that record's own update permission (see EntityTagSyncRequest).
  */
 class TagPolicy
 {

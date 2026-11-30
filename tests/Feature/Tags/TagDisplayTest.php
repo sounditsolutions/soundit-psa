@@ -6,6 +6,7 @@ use App\Enums\UserRole;
 use App\Models\Tag;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
@@ -83,6 +84,32 @@ class TagDisplayTest extends TestCase
         $this->assertStringContainsString('<span class="tag-more" title="Aaa Retired (retired)"', $assetRow);
     }
 
+    /**
+     * A tag name is user text: in the pill and in the +N title it renders escaped,
+     * so a name holding markup or quotes cannot inject script or break out of the
+     * title attribute.
+     */
+    public function test_a_tag_name_with_markup_and_quotes_renders_escaped_in_the_pill_and_the_plus_n_title(): void
+    {
+        $person = $this->makePerson($this->makeClient(), 'Escapecheck', 'Sample');
+        // Name order: the '<' name sorts first (shown as a pill), the 'Zzz' one last (hidden behind +1).
+        $shown = $this->makeTag('<script>alert(1)</script>"q\'s');
+        $hidden = $this->makeTag('Zzz <script>alert(2)</script>" onmouseover="x\'');
+        $this->link($person, $shown, $this->makeTag('Bbb Plain'), $this->makeTag('Ccc Plain'), $hidden);
+
+        $html = $this->actingAs($this->user(UserRole::Tech))->get(route('people.index'))->assertOk()->getContent();
+        $row = $this->rowHtml($html, 'Escapecheck');
+
+        $this->assertMatchesRegularExpression(
+            '/data-tag-id="'.$shown->id.'"\s*>'.preg_quote('&lt;script&gt;alert(1)&lt;/script&gt;&quot;q&#039;s</span>', '/').'/', $row,
+            'the pill name is not escaped');
+        $this->assertStringContainsString(
+            '<span class="tag-more" title="Zzz &lt;script&gt;alert(2)&lt;/script&gt;&quot; onmouseover=&quot;x&#039;"', $row,
+            'the +N title is not escaped');
+        $this->assertStringNotContainsString('<script>alert(', $html);
+        $this->assertStringNotContainsString('" onmouseover="', $html);
+    }
+
     public function test_three_or_fewer_tags_show_no_plus_n(): void
     {
         $person = $this->makePerson($this->makeClient(), 'Fewtags', 'Sample');
@@ -137,8 +164,53 @@ class TagDisplayTest extends TestCase
         $this->assertStringContainsString('<form method="POST" action="'.route('people.tags.sync', $person).'" id="tagPicker-person-'.$person->id.'" data-tag-picker', $html);
 
         $billingHtml = $this->actingAs($this->user(UserRole::Billing))->get(route('people.show', $person))->getContent();
-        $this->assertStringContainsString('data-tag-picker', $billingHtml);
+        $this->assertStringNotContainsString('data-tag-picker', $billingHtml);
         $this->assertStringNotContainsString('name="create" value="1"', $billingHtml);
+    }
+
+    /** @return array<string, array{0: UserRole, 1: bool}> */
+    public static function editTagsMatrix(): array
+    {
+        return [
+            'admin' => [UserRole::Admin, true],
+            'tech' => [UserRole::Tech, true],
+            'billing' => [UserRole::Billing, false],
+            'contractor' => [UserRole::Contractor, false],
+        ];
+    }
+
+    /**
+     * The Edit tags button and its picker render only for the roles that may sync
+     * (Admin, Tech). Billing and Contractor see the pills and nothing to edit them with.
+     */
+    #[DataProvider('editTagsMatrix')]
+    public function test_the_edit_tags_button_and_picker_render_only_for_admin_and_tech(UserRole $role, bool $shown): void
+    {
+        $client = $this->makeClient();
+        $person = $this->makePerson($client);
+        $asset = $this->makeAsset($client);
+        $tag = $this->makeTag('Synthetic Visible');
+        foreach ([$person, $client, $asset] as $entity) {
+            $this->link($entity, $tag);
+        }
+        $user = $this->user($role);
+
+        foreach ([
+            'person' => [route('people.show', $person), route('people.tags.sync', $person)],
+            'client' => [route('clients.show', $client), route('clients.tags.sync', $client)],
+            'asset' => [route('assets.show', $asset), route('assets.tags.sync', $asset)],
+        ] as $noun => [$url, $syncUrl]) {
+            $html = $this->actingAs($user)->get($url)->assertOk()->getContent();
+            // The pill shows for every role.
+            $this->assertStringContainsString('data-tag-id="'.$tag->id.'"', $html, "{$noun} page has no pill for {$role->value}");
+            foreach (['Edit tags', 'data-tag-picker', 'action="'.$syncUrl.'"', 'tagPicker-'.$noun.'-'] as $needle) {
+                if ($shown) {
+                    $this->assertStringContainsString($needle, $html, "{$noun} page lacks {$needle} for {$role->value}");
+                } else {
+                    $this->assertStringNotContainsString($needle, $html, "{$noun} page renders {$needle} for {$role->value}");
+                }
+            }
+        }
     }
 
     public function test_the_tags_index_renders_admin_controls_for_admin_only_and_create_for_admin_and_tech(): void

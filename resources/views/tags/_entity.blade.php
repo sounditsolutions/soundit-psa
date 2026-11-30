@@ -1,4 +1,6 @@
 {{-- Tags row on a person, client or asset page: the record's pills and the "Edit tags" picker.
+     The picker (button and form) renders only for the roles that may set tags (Admin and Tech,
+     EntityTagSyncRequest::SYNC_ROLES); every other role sees the pills only.
      Expects: $entity (Person|Client|Asset), $syncRoute (route name, e.g. 'people.tags.sync'), $noun ('person'|'client'|'asset').
      The picker is a checklist; Apply posts the whole set (TagService::sync, source 'web').
      It offers only active tags. A retired tag already on the record stays checked, so Apply keeps it
@@ -13,6 +15,7 @@
     $retiredLinked = $entityTags->where('is_active', false)->values();
     $allNameKeys = \App\Models\Tag::pluck('name_key')->all();
     $canCreateTag = auth()->user()?->can('create', \App\Models\Tag::class) ?? false;
+    $canSyncTags = auth()->user()?->hasRole(...\App\Http\Requests\EntityTagSyncRequest::SYNC_ROLES) ?? false;
     $pickerId = 'tagPicker-'.$noun.'-'.$entity->getKey();
 @endphp
 <div class="tag-row mt-2" data-entity-tags>
@@ -22,6 +25,7 @@
     @empty
         <span class="small text-muted">None</span>
     @endforelse
+    @if($canSyncTags)
     <div class="dropdown d-inline-block">
         <button class="btn btn-link btn-sm p-0 ms-1" type="button" id="{{ $pickerId }}-toggle"
                 data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false" aria-haspopup="true">
@@ -74,7 +78,9 @@
             </form>
         </div>
     </div>
+    @endif
 </div>
+@if($canSyncTags)
 @once
 @push('scripts')
 <script>
@@ -112,3 +118,4 @@ document.addEventListener('DOMContentLoaded', function () {
 </script>
 @endpush
 @endonce
+@endif

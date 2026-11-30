@@ -140,7 +140,7 @@ class TagController extends Controller
     /**
      * Hard delete, only at zero links. A tag still on any person, client or asset
      * answers 409 and nothing is deleted; retiring is the way to stop its use.
-     * At zero links the typed name must match the tag's name (ignoring case).
+     * At zero links the typed name must match the tag's name (ignoring case and spacing).
      */
     public function destroy(Request $request, Tag $tag)
     {

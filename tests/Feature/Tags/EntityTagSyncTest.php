@@ -16,14 +16,13 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
- * Setting tags on a person, client or asset follows that record's EXISTING update
- * permission exactly. Measured at the base: people.update, clients.update and
- * assets.update sit in the bare 'auth' group, and their form requests'
- * authorize() returns true, so every signed-in staff role (Admin, Tech, Billing,
- * Contractor) may update, and a guest is sent to login. The tag routes answer
- * the same, by the same mechanism (EntityTagSyncRequest asks the update request).
- * Each case also runs the record's real update route, so the two are compared,
- * not assumed.
+ * Setting tags on a person, client or asset is for Admin and Tech only (Jeeves's
+ * r1 ruling on PR #8586). Billing and Contractor users keep the record's update
+ * route (people.update, clients.update and assets.update sit in the bare 'auth'
+ * group and their form requests' authorize() returns true), but every tag sync
+ * route answers them 403, with no link changed and no log row written. A guest
+ * is sent to login. Each case also runs the record's real update route, so the
+ * test shows the update permission is unchanged while the tag one is narrower.
  */
 class EntityTagSyncTest extends TestCase
 {
@@ -80,24 +79,66 @@ class EntityTagSyncTest extends TestCase
     }
 
     #[DataProvider('entityRoleMatrix')]
-    public function test_sync_follows_the_entity_update_permission_per_role(string $type, UserRole $role): void
+    public function test_sync_is_admin_and_tech_only_while_the_entity_update_stays_open(string $type, UserRole $role): void
     {
         $entity = $this->entity($type);
         $keep = $this->makeTag('Synthetic Keep');
         $add = $this->makeTag('Synthetic Add');
         $drop = $this->makeTag('Synthetic Drop');
         $this->link($entity, $keep, $drop);
+        $logRowsBefore = TagAssignmentLog::count();
         $user = $this->user($role);
 
         $updateStatus = $this->actingAs($user)->updateStatus($type, $entity);
         $response = $this->actingAs($user)->post($this->syncUrl($type, $entity), ['tags' => [$keep->id, $add->id]]);
 
-        // Measured: the update route lets this role through (a redirect back to the record).
+        // The update route is untouched by this PR: every staff role still gets through.
         $this->assertSame(302, $updateStatus, "{$type}.update answered {$updateStatus} for {$role->value}");
-        $response->assertRedirect();
-        $response->assertSessionHas('success');
         $ids = $entity->fresh()->tags()->pluck('tags.id')->sort()->values()->all();
-        $this->assertSame([$keep->id, $add->id], $ids);
+        if (in_array($role, [UserRole::Admin, UserRole::Tech], true)) {
+            $response->assertRedirect();
+            $response->assertSessionHas('success');
+            $this->assertSame([$keep->id, $add->id], $ids);
+            $this->assertSame($logRowsBefore + 2, TagAssignmentLog::count());
+        } else {
+            $response->assertForbidden();
+            $this->assertSame([$keep->id, $drop->id], $ids, "{$role->value} changed the tags on a {$type}");
+            $this->assertSame($logRowsBefore, TagAssignmentLog::count(), "{$role->value} sync wrote a log row");
+        }
+    }
+
+    /** @return array<string, array{0: string, 1: UserRole}> */
+    public static function entityRefusedRoleMatrix(): array
+    {
+        $out = [];
+        foreach (['person', 'client', 'asset'] as $entity) {
+            foreach (['billing' => UserRole::Billing, 'contractor' => UserRole::Contractor] as $label => $role) {
+                $out["{$entity} {$label}"] = [$entity, $role];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * The case the restriction exists for: a Billing or Contractor user cannot strip
+     * a retired tag (which only an Admin reactivate could bring back), nor empty the set.
+     */
+    #[DataProvider('entityRefusedRoleMatrix')]
+    public function test_billing_and_contractor_cannot_strip_tags_including_a_retired_one(string $type, UserRole $role): void
+    {
+        $entity = $this->entity($type);
+        $active = $this->makeTag('Synthetic Active');
+        $retired = $this->makeTag('Synthetic Retired');
+        $this->link($entity, $active, $retired);
+        $retired->update(['is_active' => false]);
+        $logRowsBefore = TagAssignmentLog::count();
+
+        $this->actingAs($this->user($role))->post($this->syncUrl($type, $entity), [])->assertForbidden();
+        $this->actingAs($this->user($role))->post($this->syncUrl($type, $entity), ['tags' => [$active->id]])->assertForbidden();
+
+        $this->assertEqualsCanonicalizing([$active->id, $retired->id], $entity->fresh()->tags()->pluck('tags.id')->all());
+        $this->assertSame($logRowsBefore, TagAssignmentLog::count());
     }
 
     /** @return array<string, array{0: string}> */
@@ -217,9 +258,9 @@ class EntityTagSyncTest extends TestCase
     }
 
     /**
-     * The sync request decides by asking the entity's own update request, so a
-     * future rule on that request (say, a Contractor refusal) reaches tags too.
-     * Proven by swapping the update request for one that refuses.
+     * After the role check, the sync request also asks the entity's own update
+     * request, so a future rule on that request reaches tags too. Proven by
+     * swapping the update request for one that refuses, for an Admin.
      */
     public function test_the_sync_request_asks_each_entity_update_request(): void
     {

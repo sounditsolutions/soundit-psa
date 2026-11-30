@@ -81,6 +81,19 @@ class TagVocabularyPermissionTest extends TestCase
         }
     }
 
+    /** A new tag is always active: is_active in the request body is ignored, whatever its value. */
+    public function test_store_ignores_is_active_a_new_tag_is_always_active(): void
+    {
+        $admin = $this->user(UserRole::Admin);
+
+        foreach (['0', 'false', ''] as $i => $value) {
+            $this->actingAs($admin)->post(route('tags.store'), ['name' => "Synthetic Fresh {$i}", 'is_active' => $value])
+                ->assertRedirect()->assertSessionHas('success');
+            $tag = Tag::where('name_key', "synthetic fresh {$i}")->sole();
+            $this->assertTrue($tag->fresh()->is_active, "store honoured is_active='{$value}'");
+        }
+    }
+
     public function test_create_refuses_a_colour_outside_the_list_and_a_duplicate_name(): void
     {
         $tech = $this->user(UserRole::Tech);

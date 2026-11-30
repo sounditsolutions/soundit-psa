@@ -49,6 +49,32 @@ class TagDeleteTest extends TestCase
     }
 
     /** @return array<string, array{0: string}> */
+    public static function nearMissNames(): array
+    {
+        return [
+            'a prefix of the name' => ['Synthetic Unuse'],
+            'a shorter prefix' => ['synthetic'],
+            'a superset of the name' => ['Synthetic Unused Extra'],
+            'the name with a suffix and no space' => ['Synthetic Unusedx'],
+            'empty' => [''],
+        ];
+    }
+
+    /** confirm_name must equal the name (ignoring case and spacing), not merely start or end it. */
+    #[DataProvider('nearMissNames')]
+    public function test_delete_refuses_a_prefix_or_a_superset_of_the_name(string $typed): void
+    {
+        $tag = $this->makeTag('Synthetic Unused');
+
+        $this->actingAs($this->user(UserRole::Admin))->from(route('tags.index'))
+            ->delete(route('tags.destroy', $tag), ['confirm_name' => $typed])
+            ->assertRedirect(route('tags.index'))
+            ->assertSessionHas('error', 'Tag not deleted: the name you typed does not match.');
+
+        $this->assertTrue(Tag::whereKey($tag->id)->exists(), "a delete confirmed with '{$typed}' went through");
+    }
+
+    /** @return array<string, array{0: string}> */
     public static function linkedTypes(): array
     {
         return ['person' => ['person'], 'client' => ['client'], 'asset' => ['asset']];
