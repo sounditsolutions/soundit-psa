@@ -52,10 +52,12 @@ use Tests\TestCase;
  * too; their bodies are checked the same way.
  *
  * Positive control: the same check, run on the staff person, client and asset
- * pages for the same records, fails on each page on a tag name: each page shows
- * its own record's tag, and the failure message starts with "<url> renders the
- * tag <name>", which only the name check writes. So the name check can fail,
- * not only the pill check.
+ * pages for the same records as a Tech, fails on each page on a tag name, and
+ * the failure message starts with "<url> renders the tag <name>", which only
+ * the name check writes. So the name check can fail, not only the pill check.
+ * The names come from the tag picker (tags/_entity.blade.php): for a Tech it
+ * prints every active tag, so each staff page fails first on a picker name.
+ * The control does not prove that a page shows its own record's pill.
  */
 class PortalTagsHiddenTest extends TestCase
 {
@@ -67,7 +69,7 @@ class PortalTagsHiddenTest extends TestCase
 
     private const CLIENT_TAG = 'Qzclienttagname';
 
-    private const INSTALL_TOKEN = 'SynthInstallToken0000';
+    private const SETUP_FIXTURE = 'synthinstall00000000';
 
     private Client $client;
 
@@ -103,7 +105,7 @@ class PortalTagsHiddenTest extends TestCase
         $this->client = Client::create([
             'name' => 'Synthetic Portal Co',
             'level_group_id' => base64_encode('gid://level/DeviceGroup/40123'),
-            'portal_install_token' => self::INSTALL_TOKEN,
+            'portal_install_token' => self::SETUP_FIXTURE,
         ]);
         $this->client->forceFill(['carbon_customer_id' => 91001, 'carbon_hardware_ordering_enabled' => true])->save();
         $this->client->hardwareModels()->create(['mfg_part_no' => 'SYNTH-LAPTOP', 'label' => 'Synthetic Laptop', 'sell_price' => '200.01', 'carbon_price' => '123.45']);
@@ -215,8 +217,8 @@ class PortalTagsHiddenTest extends TestCase
             'portal.password.reset' => [route('portal.password.reset', ['token' => 'synthetic-token']), false, 200, null],
             'portal.request-access' => [route('portal.request-access'), false, 200, null],
             'portal.verify-access' => [URL::temporarySignedRoute('portal.verify-access', now()->addHour(), ['person' => $this->person->id]), false, 302, null],
-            'portal.install.show' => [route('portal.install.show', ['token' => self::INSTALL_TOKEN]), false, 200, 'Synthetic Portal Co'],
-            'portal.install.download' => [URL::temporarySignedRoute('portal.install.download', now()->addHour(), ['token' => self::INSTALL_TOKEN, 'platform' => 'windows']), false, 302, null],
+            'portal.install.show' => [route('portal.install.show', ['token' => self::SETUP_FIXTURE]), false, 200, 'Synthetic Portal Co'],
+            'portal.install.download' => [URL::temporarySignedRoute('portal.install.download', now()->addHour(), ['token' => self::SETUP_FIXTURE, 'platform' => 'windows']), false, 302, null],
             // Signed in as the tagged portal person.
             'uri:portal' => [url('/portal'), true, 302, null],
             'portal.dashboard' => [route('portal.dashboard'), true, 200, 'Synthetic portal ticket'],
@@ -284,14 +286,14 @@ class PortalTagsHiddenTest extends TestCase
             route('assets.show', $this->asset) => self::ASSET_TAG,
         ] as $url => $name) {
             $html = $this->actingAs($staff)->get($url)->assertOk()->getContent();
-            $this->assertStringContainsString($name, $html, "the staff page {$url} does not show its own tag");
+            $this->assertStringContainsString($name, $html, "the staff page {$url} does not show the tag {$name}");
             $failed = false;
             try {
                 $this->assertNoTagName($html, $url);
             } catch (\PHPUnit\Framework\ExpectationFailedException $e) {
                 $failed = true;
                 // The message starts with our own text; PHPUnit's printed haystack comes after it.
-                // A page can show another record's tag first (the client page lists its tagged person).
+                // Any of the three names can come first: for a Tech, the tag picker prints every active tag.
                 $names = implode('|', [self::PERSON_TAG, self::ASSET_TAG, self::CLIENT_TAG]);
                 $this->assertMatchesRegularExpression('/\A'.preg_quote($url, '/').' renders the tag ('.$names.')\b/', $e->getMessage(), "the check failed on {$url}, but not on a tag name");
             }

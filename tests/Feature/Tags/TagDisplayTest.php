@@ -269,6 +269,19 @@ class TagDisplayTest extends TestCase
     }
 
     /**
+     * The raw text of attribute $attr on the one <input> whose id is $id, read
+     * up to its closing quote (not up to the first '>', which an unescaped
+     * name would contain). The id comes before $attr in the tag page markup.
+     */
+    private function inputAttribute(string $html, string $id, string $attr): string
+    {
+        $count = preg_match_all('/<input\b[^>]*\bid="'.preg_quote($id, '/').'"[^>]*?\s'.preg_quote($attr, '/').'="([^"]*)"/', $html, $m);
+        $this->assertSame(1, $count, "expected one {$attr} attribute on the input with id {$id}");
+
+        return $m[1][0];
+    }
+
+    /**
      * A tag name is typed by a Tech, and an Admin opens the rename and delete
      * modals on the tag page. The name in the rename input's value and in the
      * delete confirmation's placeholder is escaped. Each attribute is checked on
@@ -287,12 +300,16 @@ class TagDisplayTest extends TestCase
         $rename = $this->inputWithId($html, "tag-{$tag->id}-name");
         $this->assertStringContainsString('name="name"', $rename);
         $this->assertStringContainsString(' value="'.$escaped.'"', $rename, 'the rename input value is not the escaped name');
-        $this->assertStringNotContainsString($raw, $rename);
+        $value = $this->inputAttribute($html, "tag-{$tag->id}-name", 'value');
+        $this->assertSame($raw, html_entity_decode($value, ENT_QUOTES | ENT_HTML5), 'the rename value attribute does not hold the whole name');
+        $this->assertStringNotContainsString('<', $value, 'the rename value attribute is not escaped');
 
         $confirm = $this->inputWithId($html, "tag-{$tag->id}-confirm");
         $this->assertStringContainsString('name="confirm_name"', $confirm);
         $this->assertStringContainsString(' placeholder="'.$escaped.'"', $confirm, 'the delete confirmation placeholder is not the escaped name');
-        $this->assertStringNotContainsString($raw, $confirm);
+        $placeholder = $this->inputAttribute($html, "tag-{$tag->id}-confirm", 'placeholder');
+        $this->assertSame($raw, html_entity_decode($placeholder, ENT_QUOTES | ENT_HTML5), 'the delete placeholder attribute does not hold the whole name');
+        $this->assertStringNotContainsString('<', $placeholder, 'the delete placeholder attribute is not escaped');
     }
 
     public function test_the_sidebar_lists_tags_under_manage_for_admin_and_tech(): void
