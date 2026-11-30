@@ -20,6 +20,11 @@ namespace App\Services\Tactical\Actions;
  *              valid confirm token, or a #3971 hold (NOT executed)
  *   outcome_unknown — (#3971) the request was sent and no answer came back
  *              before the timeout; the action may have run
+ *   no_output — run_command only: Tactical answered, but the reply carried
+ *              no stdout, no stderr and no retcode, so nothing shows whether
+ *              the command ran or what it returned. Not ok, and not an empty
+ *              result. Distinct from outcome_unknown: the agent did answer,
+ *              so it does not trigger the #3971 re-run hold.
  *
  * It is immutable and side-effect-free.
  */
@@ -61,6 +66,12 @@ final class TacticalActionResult
     public static function outcomeUnknown(string $message): self
     {
         return new self('outcome_unknown', null, null, $message);
+    }
+
+    /** An answered run_command whose reply had no output and no retcode — not ok, not an empty result. */
+    public static function noOutput(): self
+    {
+        return new self('no_output', null, null, 'no output captured (retcode unknown)');
     }
 
     public static function error(string $message): self

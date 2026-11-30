@@ -13,6 +13,7 @@ use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
+use Illuminate\Support\Facades\Http;
 use Psr\Http\Message\RequestInterface;
 use Tests\TestCase;
 
@@ -294,18 +295,108 @@ class RunCommandActionTest extends TestCase
         $this->assertNull($result->retcode);
     }
 
-    public function test_execute_treats_an_empty_string_output_as_ok_not_error(): void
+    public function test_execute_reports_an_empty_string_output_as_no_output_not_ok(): void
     {
-        // D1 (binding): empty-string output is a SUCCESSFUL command that printed
-        // nothing — it must be `ok`, never a falsy-triggered error/offline.
+        // Card 6b0dadb1 reverses the old D1 rule (empty string = ok). The posix
+        // agent replies stdout + stderr only and drops the exit code and any start
+        // error, so an empty bare string cannot tell "printed nothing" from "never
+        // started". With no retcode it is the explicit non-ok no_output state.
         $client = $this->client(new Response(200, [], json_encode('')));
 
         $params = $this->action->validateParams(['cmd' => 'cls', 'shell' => 'cmd', 'timeout' => 30]);
         $result = $this->action->execute($client, 'AGENT-1', $params);
 
+        $this->assertFalse($result->isOk());
+        $this->assertSame('no_output', $result->status);
+        $this->assertSame('no output captured (retcode unknown)', $result->message);
+        $this->assertNull($result->stdout);
+        $this->assertNull($result->retcode);
+        $this->assertFalse($result->isOutcomeUnknown());
+    }
+
+    // ---- execute: fail closed on an empty, retcode-less reply (card 6b0dadb1) --
+
+    public function test_execute_mac_shape_json_empty_string_body_is_no_output(): void
+    {
+        Http::preventStrayRequests();
+        $history = [];
+        $client = $this->client(new Response(200, ['Content-Type' => 'application/json'], '""'), $history);
+
+        $params = $this->action->validateParams(['cmd' => 'exit 3', 'shell' => 'shell', 'timeout' => 30]);
+        $result = $this->action->execute($client, 'AGENT-MAC', $params);
+
+        $this->assertCount(1, $history);
+        $this->assertFalse($result->isOk());
+        $this->assertSame('no_output', $result->status);
+        $this->assertSame('no output captured (retcode unknown)', $result->message);
+        $this->assertSame('no_output', $result->audit()['result_status']);
+        $this->assertNull($result->audit()['output']);
+    }
+
+    public function test_execute_object_shape_with_empty_stdout_null_stderr_and_no_retcode_is_no_output(): void
+    {
+        Http::preventStrayRequests();
+        $client = $this->client(new Response(200, [], json_encode(['stdout' => '', 'stderr' => null])));
+
+        $params = $this->action->validateParams(['cmd' => 'true', 'shell' => 'shell', 'timeout' => 30]);
+        $result = $this->action->execute($client, 'AGENT-MAC', $params);
+
+        $this->assertFalse($result->isOk());
+        $this->assertSame('no_output', $result->status);
+        $this->assertSame('no output captured (retcode unknown)', $result->message);
+    }
+
+    public function test_execute_null_body_is_no_output(): void
+    {
+        Http::preventStrayRequests();
+        $client = $this->client(new Response(200, [], 'null'));
+
+        $params = $this->action->validateParams(['cmd' => 'true', 'shell' => 'shell', 'timeout' => 30]);
+        $result = $this->action->execute($client, 'AGENT-MAC', $params);
+
+        $this->assertSame('no_output', $result->status);
+        $this->assertFalse($result->isOk());
+    }
+
+    public function test_execute_windows_control_real_stdout_string_stays_ok(): void
+    {
+        Http::preventStrayRequests();
+        $client = $this->client(new Response(200, [], json_encode("WIN-HOST\r\n")));
+
+        $params = $this->action->validateParams(['cmd' => 'hostname', 'shell' => 'cmd', 'timeout' => 30]);
+        $result = $this->action->execute($client, 'AGENT-WIN', $params);
+
+        $this->assertTrue($result->isOk());
+        $this->assertSame('ok', $result->status);
+        $this->assertSame("WIN-HOST\r\n", $result->stdout);
+        $this->assertNull($result->message);
+    }
+
+    public function test_execute_object_with_empty_stdout_and_retcode_zero_stays_ok(): void
+    {
+        // A numeric retcode proves the command ran, so empty output is a real empty result.
+        Http::preventStrayRequests();
+        $client = $this->client(new Response(200, [], json_encode(['stdout' => '', 'stderr' => null, 'retcode' => 0])));
+
+        $params = $this->action->validateParams(['cmd' => 'true', 'shell' => 'shell', 'timeout' => 30]);
+        $result = $this->action->execute($client, 'AGENT-MAC', $params);
+
         $this->assertTrue($result->isOk());
         $this->assertSame('', $result->stdout);
-        $this->assertNull($result->retcode);
+        $this->assertSame(0, $result->retcode);
+    }
+
+    public function test_execute_object_with_only_stderr_and_no_retcode_stays_ok(): void
+    {
+        // stderr is output: something ran and spoke, so this is not "no output".
+        Http::preventStrayRequests();
+        $client = $this->client(new Response(200, [], json_encode(['stdout' => '', 'stderr' => 'boom'])));
+
+        $params = $this->action->validateParams(['cmd' => 'false', 'shell' => 'shell', 'timeout' => 30]);
+        $result = $this->action->execute($client, 'AGENT-MAC', $params);
+
+        $this->assertTrue($result->isOk());
+        $this->assertSame('boom', $result->stderr);
     }
 
     public function test_execute_handles_an_object_response_as_the_secondary_shape(): void

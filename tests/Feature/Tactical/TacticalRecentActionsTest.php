@@ -119,6 +119,21 @@ class TacticalRecentActionsTest extends TestCase
         $resp->assertSeeText('no-op');
     }
 
+    public function test_no_output_outcome_reads_as_no_output_captured_not_succeeded(): void
+    {
+        // Card 6b0dadb1: an answered command with no output and no retcode is
+        // labelled as such, never as a success.
+        $asset = $this->linkedAsset();
+        $this->logAction($asset, ['action_key' => 'tactical.run_command', 'result_status' => 'no_output']);
+
+        $resp = $this->show($asset);
+
+        $resp->assertOk();
+        $resp->assertSeeText('no output captured (retcode unknown)');
+        $resp->assertDontSeeText('succeeded');
+        $resp->assertSee('bg-warning', false);
+    }
+
     public function test_panel_caps_at_ten_newest_first_with_view_all_when_more_exist(): void
     {
         $asset = $this->linkedAsset();
