@@ -273,7 +273,7 @@ class TacticalCmdOutcomeUnknownRetryTest extends TestCase
         $this->assertSame('The approved command was sent and the agent answered, but no output was captured (retcode unknown); the command may have run. The run is closed, not reopened for re-approval. Check the device to see what it did.', $approval->message);
         $this->assertSame(TechnicianRunState::Done, $run->fresh()->state, 'answered: landed terminal, not released for re-approval');
         $this->assertSame('no_output', TechnicianActionLog::where('run_id', $run->id)->latest('id')->value('result_status'));
-        $this->assertSame(['awaiting_approval', 'no_output'], TechnicianActionLog::where('run_id', $run->id)->orderBy('id')->pluck('result_status')->all(), 'every audit row for the run: the staging row and exactly one approval row (no_output), no row of any other status');
+        $this->assertSame(['awaiting_approval', 'no_output'], TechnicianActionLog::where('run_id', $run->id)->orderBy('id')->pluck('result_status')->all(), 'every TechnicianActionLog row for the run: the staging row and exactly one approval row (no_output), no row of any other status');
         $this->assertSame(0, TechnicianActionLog::where('run_id', $run->id)->where('result_status', 'executed')->count());
     }
 

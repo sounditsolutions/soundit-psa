@@ -160,7 +160,7 @@ class RunCommandAction implements TacticalAction
         // started would answer exactly like one that printed nothing. With no
         // output and no numeric retcode, nothing shows the command ran, so the result is
         // `no_output`, never `ok`. A numeric retcode does show it ran, so an empty
-        // reply WITH a retcode stays `ok`. TacticalClient::post() maps a
+        // reply WITH a numeric retcode stays `ok`. TacticalClient::post() maps a
         // null or empty body to [], so that shape lands in the array branch.
         if (is_array($raw)) {
             $stdout = $raw['stdout'] ?? $raw['output'] ?? $raw['results'] ?? '';
