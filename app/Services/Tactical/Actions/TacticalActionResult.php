@@ -71,7 +71,7 @@ final class TacticalActionResult
     /** An answered run_command whose reply had no output and no retcode — not ok, not an empty result. */
     public static function noOutput(): self
     {
-        return new self('no_output', null, null, 'no output captured (retcode unknown)');
+        return new self('no_output', null, null, 'no output captured (retcode unknown); the command may have run');
     }
 
     public static function error(string $message): self

@@ -20,6 +20,7 @@ use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\StrayRequestException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
@@ -30,9 +31,10 @@ use Tests\TestCase;
  * retcode. The tool reply must say "no output captured (retcode unknown)" and
  * must not be reported as success or counted as executed.
  *
- * TacticalClient builds its own Guzzle client, so Http::fake() cannot see its
+ * TacticalClient builds its own Guzzle client, so the Http facade cannot see its
  * traffic: the upstream is an explicit Guzzle MockHandler queue bound into the
- * container, and Http::fake() + preventStrayRequests() refuse anything else.
+ * container. No Http::fake() stub is registered, so preventStrayRequests()
+ * refuses every Http-facade request (a control below proves it does).
  * Synthetic ids and hostnames only.
  */
 class TacticalRunCommandNoOutputTest extends TestCase
@@ -45,7 +47,6 @@ class TacticalRunCommandNoOutputTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        Http::fake();
         Http::preventStrayRequests();
         Setting::setValue('tactical_api_url', 'https://tactical.example.test');
         Setting::setEncrypted('tactical_api_key', 'synthetic-test-key');
@@ -119,7 +120,7 @@ class TacticalRunCommandNoOutputTest extends TestCase
         $response->assertOk();
         $text = (string) $response->json('result.content.0.text');
         $this->assertTrue((bool) $response->json('result.isError'), $text);
-        $this->assertStringContainsString('no output captured (retcode unknown)', $text);
+        $this->assertStringContainsString('no output captured (retcode unknown); the command may have run', $text);
         $decoded = json_decode($text, true) ?? [];
         $this->assertArrayNotHasKey('success', $decoded);
         $this->assertSame('no_output', $decoded['tactical_status'] ?? null);
@@ -167,5 +168,14 @@ class TacticalRunCommandNoOutputTest extends TestCase
         $this->assertTrue($decoded['success'] ?? false);
         $this->assertSame("MAC-01\n", $decoded['stdout'] ?? null);
         $this->assertSame(['executed'], TechnicianActionLog::where('action_type', 'tactical_run_command')->pluck('result_status')->all());
+    }
+
+    public function test_control_a_stray_http_facade_request_is_refused(): void
+    {
+        // The docblock's claim: with no Http::fake() stub, preventStrayRequests()
+        // refuses Http-facade traffic rather than answering it with a 200.
+        $this->expectException(StrayRequestException::class);
+
+        Http::get('https://stray.example.test/anything');
     }
 }

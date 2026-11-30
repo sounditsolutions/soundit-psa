@@ -297,10 +297,11 @@ class RunCommandActionTest extends TestCase
 
     public function test_execute_reports_an_empty_string_output_as_no_output_not_ok(): void
     {
-        // Card 6b0dadb1 reverses the old D1 rule (empty string = ok). The posix
-        // agent replies stdout + stderr only and drops the exit code and any start
-        // error, so an empty bare string cannot tell "printed nothing" from "never
-        // started". With no retcode it is the explicit non-ok no_output state.
+        // Card 6b0dadb1 reverses the old D1 rule (empty string = ok). Inferred from
+        // code, not measured on a live agent: the posix agent replies stdout +
+        // stderr only and drops the exit code and any start error, so an empty bare
+        // string cannot tell "printed nothing" from "never started". With no
+        // retcode it is the explicit non-ok no_output state.
         $client = $this->client(new Response(200, [], json_encode('')));
 
         $params = $this->action->validateParams(['cmd' => 'cls', 'shell' => 'cmd', 'timeout' => 30]);
@@ -308,7 +309,7 @@ class RunCommandActionTest extends TestCase
 
         $this->assertFalse($result->isOk());
         $this->assertSame('no_output', $result->status);
-        $this->assertSame('no output captured (retcode unknown)', $result->message);
+        $this->assertSame('no output captured (retcode unknown); the command may have run', $result->message);
         $this->assertNull($result->stdout);
         $this->assertNull($result->retcode);
         $this->assertFalse($result->isOutcomeUnknown());
@@ -328,7 +329,7 @@ class RunCommandActionTest extends TestCase
         $this->assertCount(1, $history);
         $this->assertFalse($result->isOk());
         $this->assertSame('no_output', $result->status);
-        $this->assertSame('no output captured (retcode unknown)', $result->message);
+        $this->assertSame('no output captured (retcode unknown); the command may have run', $result->message);
         $this->assertSame('no_output', $result->audit()['result_status']);
         $this->assertNull($result->audit()['output']);
     }
@@ -343,7 +344,46 @@ class RunCommandActionTest extends TestCase
 
         $this->assertFalse($result->isOk());
         $this->assertSame('no_output', $result->status);
-        $this->assertSame('no output captured (retcode unknown)', $result->message);
+        $this->assertSame('no output captured (retcode unknown); the command may have run', $result->message);
+    }
+
+    public function test_execute_null_retcode_with_empty_stdout_and_stderr_is_no_output_not_ok_retcode_zero(): void
+    {
+        // A retcode key holding null is not a retcode: it must never become ok
+        // with retcode 0 (an (int) cast of null).
+        $client = $this->client(new Response(200, [], json_encode(['stdout' => '', 'stderr' => '', 'retcode' => null])));
+
+        $params = $this->action->validateParams(['cmd' => 'true', 'shell' => 'shell', 'timeout' => 30]);
+        $result = $this->action->execute($client, 'AGENT-MAC', $params);
+
+        $this->assertFalse($result->isOk());
+        $this->assertSame('no_output', $result->status);
+        $this->assertNull($result->retcode);
+    }
+
+    public function test_execute_non_numeric_retcode_with_empty_stdout_and_stderr_is_no_output(): void
+    {
+        $client = $this->client(new Response(200, [], json_encode(['stdout' => '', 'stderr' => '', 'retcode' => 'abc'])));
+
+        $params = $this->action->validateParams(['cmd' => 'true', 'shell' => 'shell', 'timeout' => 30]);
+        $result = $this->action->execute($client, 'AGENT-MAC', $params);
+
+        $this->assertFalse($result->isOk());
+        $this->assertSame('no_output', $result->status);
+        $this->assertNull($result->retcode);
+    }
+
+    public function test_execute_empty_stdout_and_empty_stderr_with_no_retcode_is_no_output(): void
+    {
+        // An empty-string stderr is no stderr: it must not count as output.
+        $client = $this->client(new Response(200, [], json_encode(['stdout' => '', 'stderr' => ''])));
+
+        $params = $this->action->validateParams(['cmd' => 'true', 'shell' => 'shell', 'timeout' => 30]);
+        $result = $this->action->execute($client, 'AGENT-MAC', $params);
+
+        $this->assertFalse($result->isOk());
+        $this->assertSame('no_output', $result->status);
+        $this->assertSame('no output captured (retcode unknown); the command may have run', $result->message);
     }
 
     public function test_execute_null_body_is_no_output(): void

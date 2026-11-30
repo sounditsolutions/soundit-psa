@@ -250,6 +250,48 @@ class TacticalCmdOutcomeUnknownRetryTest extends TestCase
         $this->assertSame('outcome_unknown', TechnicianActionLog::where('run_id', $run->id)->latest('id')->value('result_status'), 'positive control: the outcome-unknown arm ran');
     }
 
+    /**
+     * Card 6b0dadb1: an approved command whose agent answers with no output and no retcode was
+     * sent and may have run, so the run lands Done and is not reopened for re-approval.
+     */
+    public function test_an_approved_command_answered_with_no_output_is_closed_not_reopened(): void
+    {
+        $f = $this->fixture();
+        $token = McpConfig::rotateStaffToken(allowedTools: ['tactical_stage_command'], label: 'opsbot');
+
+        $staged = $this->callTool($token, 'tactical_stage_command', $this->stageArgs($f));
+        $this->assertFalse((bool) $staged->json('result.isError'), $this->text($staged));
+        $run = TechnicianRun::findOrFail(json_decode($this->text($staged), true)['run_id']);
+
+        $tactical = Mockery::mock(TacticalClient::class);
+        $tactical->shouldReceive('cmd')->once()->andReturn('');
+        $this->app->instance(TacticalClient::class, $tactical);
+
+        $approval = app(TechnicianApprovalService::class)->approveStagedTacticalAction($run, $f['actor']->id);
+
+        $this->assertSame('gate_declined', $approval->status);
+        $this->assertSame('The approved command was sent and the agent answered, but no output was captured (retcode unknown); the command may have run. The run is closed, not reopened for re-approval. Check the device to see what it did.', $approval->message);
+        $this->assertSame(TechnicianRunState::Done, $run->fresh()->state, 'answered: landed terminal, not released for re-approval');
+        $this->assertSame('no_output', TechnicianActionLog::where('run_id', $run->id)->latest('id')->value('result_status'));
+        $this->assertSame(1, TechnicianActionLog::where('run_id', $run->id)->where('result_status', 'no_output')->count(), 'one no_output row, no second row');
+        $this->assertSame(0, TechnicianActionLog::where('run_id', $run->id)->where('result_status', 'executed')->count());
+    }
+
+    /** Card 6b0dadb1 + #6197: a no_output whose close loses the fence does not say the run is closed. */
+    public function test_a_no_output_whose_close_loses_the_claim_does_not_say_closed(): void
+    {
+        $f = $this->fixture();
+        $token = McpConfig::rotateStaffToken(allowedTools: ['tactical_stage_command'], label: 'opsbot');
+
+        [$run, $approval] = $this->stageAndApproveLosingTheClaim($f, $token, fn () => '');
+
+        $this->assertSame('gate_declined', $approval->status);
+        $this->assertSame('The approved command was sent and the agent answered, but no output was captured (retcode unknown); the command may have run. The run was not closed: this request no longer holds it, and this request did not reopen it. Check the device to see what it did, and check the run before acting on it again.', $approval->message);
+        $this->assertStringNotContainsString('The run is closed', (string) $approval->message);
+        $this->assertSame(TechnicianRunState::Executing, $run->fresh()->state, 'the other claim is untouched');
+        $this->assertSame('no_output', TechnicianActionLog::where('run_id', $run->id)->latest('id')->value('result_status'), 'positive control: the no_output arm ran');
+    }
+
     /** #6197: an executed command whose close loses the fence is reported executed_with_fault, not executed. */
     public function test_an_executed_command_whose_close_loses_the_claim_is_executed_with_fault(): void
     {
