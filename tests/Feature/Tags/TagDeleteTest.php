@@ -37,6 +37,28 @@ class TagDeleteTest extends TestCase
         $this->assertFalse(Tag::whereKey($tag->id)->exists());
     }
 
+    /** @return array<string, array{0: string}> */
+    public static function internalSpacingNames(): array
+    {
+        return [
+            'three spaces inside' => ['Synthetic   Unused'],
+            'a tab inside' => ["synthetic\tUNUSED"],
+        ];
+    }
+
+    /** "Ignoring spacing" covers the inside of the name too: a run of spaces or a tab counts as one space. */
+    #[DataProvider('internalSpacingNames')]
+    public function test_delete_at_zero_links_ignores_internal_spacing_in_the_typed_name(string $typed): void
+    {
+        $tag = $this->makeTag('Synthetic Unused');
+
+        $this->actingAs($this->user(UserRole::Admin))
+            ->delete(route('tags.destroy', $tag), ['confirm_name' => $typed])
+            ->assertRedirect(route('tags.index'))->assertSessionHas('success', 'Tag deleted.');
+
+        $this->assertFalse(Tag::whereKey($tag->id)->exists(), 'a delete confirmed with internal spacing was refused');
+    }
+
     public function test_delete_at_zero_links_needs_the_typed_name(): void
     {
         $tag = $this->makeTag('Synthetic Unused');

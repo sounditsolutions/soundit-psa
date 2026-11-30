@@ -259,6 +259,42 @@ class TagDisplayTest extends TestCase
         $this->assertStringContainsString('data-tag-action="retire"', $admin);
     }
 
+    /** The one <input> element in $html whose id is $id; fails if there is not exactly one. */
+    private function inputWithId(string $html, string $id): string
+    {
+        $count = preg_match_all('/<input\b[^>]*\bid="'.preg_quote($id, '/').'"[^>]*>/', $html, $m);
+        $this->assertSame(1, $count, "expected one input with id {$id}");
+
+        return $m[0][0];
+    }
+
+    /**
+     * A tag name is typed by a Tech, and an Admin opens the rename and delete
+     * modals on the tag page. The name in the rename input's value and in the
+     * delete confirmation's placeholder is escaped. Each attribute is checked on
+     * its own input element, because the page heading escapes the name too.
+     */
+    public function test_the_admin_modals_escape_the_tag_name_in_the_rename_value_and_the_delete_placeholder(): void
+    {
+        $raw = '<b>"Q\'z</b>';
+        $tag = $this->makeTag($raw);
+        $this->assertSame($raw, $tag->fresh()->name);
+        $escaped = e($raw);
+        $this->assertSame('&lt;b&gt;&quot;Q&#039;z&lt;/b&gt;', $escaped);
+
+        $html = $this->actingAs($this->user(UserRole::Admin))->get(route('tags.show', $tag))->assertOk()->getContent();
+
+        $rename = $this->inputWithId($html, "tag-{$tag->id}-name");
+        $this->assertStringContainsString('name="name"', $rename);
+        $this->assertStringContainsString(' value="'.$escaped.'"', $rename, 'the rename input value is not the escaped name');
+        $this->assertStringNotContainsString($raw, $rename);
+
+        $confirm = $this->inputWithId($html, "tag-{$tag->id}-confirm");
+        $this->assertStringContainsString('name="confirm_name"', $confirm);
+        $this->assertStringContainsString(' placeholder="'.$escaped.'"', $confirm, 'the delete confirmation placeholder is not the escaped name');
+        $this->assertStringNotContainsString($raw, $confirm);
+    }
+
     public function test_the_sidebar_lists_tags_under_manage_for_admin_and_tech(): void
     {
         foreach ([UserRole::Admin, UserRole::Tech] as $role) {

@@ -284,6 +284,28 @@ class EntityTagSyncTest extends TestCase
         $this->assertSame(1, $person->fresh()->tags()->count());
     }
 
+    /**
+     * With no signed-in user, authorize() answers false on each sync route by
+     * itself, not only because the routes sit behind the auth middleware. The
+     * request carries the real named route, so a role check that let a missing
+     * user through would reach the update request, whose authorize() is true.
+     */
+    public function test_authorize_is_false_with_no_user_on_every_sync_route(): void
+    {
+        foreach (array_keys(EntityTagSyncRequest::UPDATE_REQUESTS) as $name) {
+            $route = Route::getRoutes()->getByName($name);
+            $this->assertNotNull($route, "{$name} is not registered");
+
+            $request = EntityTagSyncRequest::create('/'.$route->uri(), 'POST');
+            $request->setContainer($this->app);
+            $request->setRouteResolver(fn () => $route);
+            $request->setUserResolver(fn () => null);
+
+            $this->assertNull($request->user());
+            $this->assertFalse($request->authorize(), "{$name}: authorize() allowed a request with no user");
+        }
+    }
+
     public function test_each_sync_route_sits_in_the_same_middleware_group_as_its_update_route(): void
     {
         foreach (['people', 'clients', 'assets'] as $prefix) {

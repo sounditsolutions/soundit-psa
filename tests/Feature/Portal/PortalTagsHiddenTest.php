@@ -52,7 +52,10 @@ use Tests\TestCase;
  * too; their bodies are checked the same way.
  *
  * Positive control: the same check, run on the staff person, client and asset
- * pages for the same records, finds the names, so the check can fail.
+ * pages for the same records, fails on each page on a tag name: each page shows
+ * its own record's tag, and the failure message starts with "<url> renders the
+ * tag <name>", which only the name check writes. So the name check can fail,
+ * not only the pill check.
  */
 class PortalTagsHiddenTest extends TestCase
 {
@@ -281,12 +284,16 @@ class PortalTagsHiddenTest extends TestCase
             route('assets.show', $this->asset) => self::ASSET_TAG,
         ] as $url => $name) {
             $html = $this->actingAs($staff)->get($url)->assertOk()->getContent();
+            $this->assertStringContainsString($name, $html, "the staff page {$url} does not show its own tag");
             $failed = false;
             try {
                 $this->assertNoTagName($html, $url);
             } catch (\PHPUnit\Framework\ExpectationFailedException $e) {
                 $failed = true;
-                $this->assertStringContainsString($name, $e->getMessage());
+                // The message starts with our own text; PHPUnit's printed haystack comes after it.
+                // A page can show another record's tag first (the client page lists its tagged person).
+                $names = implode('|', [self::PERSON_TAG, self::ASSET_TAG, self::CLIENT_TAG]);
+                $this->assertMatchesRegularExpression('/\A'.preg_quote($url, '/').' renders the tag ('.$names.')\b/', $e->getMessage(), "the check failed on {$url}, but not on a tag name");
             }
             $this->assertTrue($failed, "the no-tag check passed on the staff page {$url}, so it cannot detect a tag");
         }
