@@ -55,6 +55,7 @@ class AssetController extends Controller
             'rmm' => $request->query('rmm'),
             'health' => $request->query('health'),
             'user_assignment' => $request->query('user_assignment'),
+            'tags' => \App\Support\TagFilter::ids($request),
             'show_inactive' => $request->boolean('show_inactive'),
             'show_deleted' => $request->boolean('show_deleted'),
             'sort' => $request->query('sort', 'hostname'),
@@ -110,7 +111,7 @@ class AssetController extends Controller
     public function show(int $asset, NinjaSyncService $ninjaSync)
     {
         $asset = Asset::withTrashed()->findOrFail($asset);
-        $asset->load(['client', 'contracts', 'activeAlerts', 'users', 'tacticalAsset']);
+        $asset->load(['client', 'contracts', 'activeAlerts', 'users', 'tacticalAsset', 'tags']);
 
         // On-access full enrichment for Ninja-linked assets. While NinjaRMM is
         // switched off the page renders from stored data only: NinjaClient would
@@ -441,7 +442,7 @@ class AssetController extends Controller
         $closedTicketCount = Ticket::closed()->whereHas('assets', fn ($q) => $q->where('assets.id', $asset->id))->count();
 
         // Load same data as show()
-        $asset->load(['client', 'contracts', 'activeAlerts', 'users', 'tacticalAsset']);
+        $asset->load(['client', 'contracts', 'activeAlerts', 'users', 'tacticalAsset', 'tags']);
 
         $this->refreshHealth($asset);
 

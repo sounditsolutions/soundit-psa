@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tags: People index with two active tag chips</title>
+<link rel="stylesheet" href="../_tokens.css">
+<link rel="stylesheet" href="_tags.css">
+</head>
+<body>
+<div class="shell">
+<nav class="sidebar" aria-label="Main"><div class="brand">Sound PSA</div>
+<a class="side-link" href="#">Dashboard</a>
+<div class="group-label">Manage</div>
+<a class="side-link" href="#">Clients</a>
+<a class="side-link active" href="#" aria-current="page">People</a>
+<a class="side-link" href="#">Assets</a>
+<div class="group-label">Service</div>
+<a class="side-link" href="#">Tickets</a>
+<a class="side-link" href="#">Ticket Categories</a>
+<a class="side-link" href="#">Cockpit</a>
+<a class="side-link" href="#">Calls</a>
+<div class="group-label">Billing</div>
+<a class="side-link" href="#">Invoices</a>
+<a class="side-link" href="#">Contracts</a>
+<div class="group-label">Settings</div>
+<a class="side-link" href="#">General</a>
+<a class="side-link" href="#">Staff</a>
+<a class="side-link" href="#">Integrations</a>
+<a class="side-link" href="#">Tags</a>
+<a class="side-link" href="#">MCP Tokens</a>
+</nav>
+<div class="main">
+<header class="topbar"><span class="muted small">Search (Ctrl K)</span><span class="who small">Signed in as Alex Tech (Tech)</span></header>
+<main class="content">
+<div class="head"><h4 class="section-title">People</h4><button class="btn btn-primary">+ New Contact</button></div><form class="filters" role="search">
+<input class="field grow" placeholder="Search by name, email, or phone..." aria-label="Search">
+<button class="btn btn-primary" type="button">Search</button>
+<select class="field" aria-label="Client"><option>All clients</option></select>
+<select class="field" aria-label="Type"><option>All types</option></select>
+<span class="rel"><button class="btn" type="button" aria-haspopup="dialog">Tags (2) &#9662;</button></span>
+<select class="field" aria-label="Status"><option>Active</option></select>
+</form><div class="chips"><span class="small" style="font-weight:600;color:var(--psa-colors-navy)">Tagged with all of:</span><span class="tag t-navy">Purchaser<span class="chip-x" aria-label="Remove">&times;</span></span> <span class="tag t-navy">Decision maker<span class="chip-x" aria-label="Remove">&times;</span></span>
+<a class="small" href="#">Clear tags</a></div><div class="card"><table class="data"><thead><tr><th style="width:36px"><span class="check"></span></th><th>Name</th><th>Email</th><th>Phone</th><th>Client</th></tr></thead>
+<tbody><tr><td><span class="check"></span></td><td><a href="#">Jordan Example</a> <span class="badge b-warning">Primary</span><div class="tag-row" style="margin-top:4px"><span class="tag t-navy">Purchaser</span> <span class="tag t-navy">Decision maker</span> <span class="tag t-success">Billing contact</span></div></td><td><a href="#">jordan@example.test</a></td><td>(555) 010-0114</td><td><a href="#">Example Dental Co.</a></td></tr><tr><td><span class="check"></span></td><td><a href="#">Casey Example</a><div class="tag-row" style="margin-top:4px"><span class="tag t-navy">Purchaser</span> <span class="tag t-navy">Decision maker</span></div></td><td><a href="#">casey@example.test</a></td><td>(555) 010-0113</td><td><a href="#">Example Law LLP</a></td></tr><tr><td><span class="check"></span></td><td><a href="#">Riley Example</a><div class="tag-row" style="margin-top:4px"><span class="tag t-navy">Purchaser</span> <span class="tag t-navy">Decision maker</span> <span class="tag t-info">VIP</span><span class="tag-more">+1</span></div></td><td><a href="#">riley@example.test</a></td><td>(555) 010-0113</td><td><a href="#">Example Bakery</a></td></tr></tbody></table></div><p class="small muted">3 people. Rows show up to three tags, then +N.</p>
+<div class="mock-note"><b>State:</b> filter applied. Each chip removes its own tag[] value; Clear tags removes all tag[] values and keeps the other filters. A retired tag on a row (Riley, Newsletter) still shows, outlined.</div>
+</main>
+</div>
+</div>
+</body>
+</html>

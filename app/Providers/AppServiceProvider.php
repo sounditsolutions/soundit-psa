@@ -7,6 +7,7 @@ use App\Models\Asset;
 use App\Models\Invoice;
 use App\Models\Person;
 use App\Models\Setting;
+use App\Models\Tag;
 use App\Models\TechnicianRun;
 use App\Models\Ticket;
 use App\Models\TicketNote;
@@ -16,6 +17,7 @@ use App\Observers\PersonObserver;
 use App\Observers\TechnicianRunObserver;
 use App\Observers\TicketNoteObserver;
 use App\Observers\TicketObserver;
+use App\Policies\TagPolicy;
 use App\Services\Agent\SignificanceGate;
 use App\Services\Agent\TechnicianAgent;
 use App\Services\Cipp\CippClient;
@@ -47,6 +49,7 @@ use Illuminate\Pagination\Paginator;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\View;
@@ -267,6 +270,10 @@ class AppServiceProvider extends ServiceProvider
         Paginator::useBootstrapFive();
 
         Event::listen(SocialiteWasCalled::class, MicrosoftExtendSocialite::class);
+
+        // The app's first model policy. Registered explicitly rather than left to
+        // name-based discovery, so the binding is visible where it is made.
+        Gate::policy(Tag::class, TagPolicy::class);
 
         // Portal guard + portal password broker resolve people through this
         // provider, which only ever returns Active-stage clients' contacts.

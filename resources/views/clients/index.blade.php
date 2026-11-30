@@ -12,27 +12,39 @@
     </div>
 </div>
 
+@php $tagIds = $tagIds ?? []; @endphp
 <form method="GET" action="{{ route('clients.index') }}" class="mb-3">
-    <div class="input-group">
-        <input type="text" name="search" class="form-control" placeholder="Search by name, phone, or email..."
-               value="{{ $search }}" autofocus>
-        <button class="btn btn-primary" type="submit"><i class="bi bi-search"></i></button>
-        @if($search)
-            <a href="{{ route('clients.index') }}" class="btn btn-outline-secondary" title="Clear"><i class="bi bi-x-lg"></i></a>
-        @endif
+    @if($stage !== 'all')<input type="hidden" name="stage" value="{{ $stage }}">@endif
+    <div class="row g-2">
+        <div class="col">
+            <div class="input-group">
+                <input type="text" name="search" class="form-control" placeholder="Search by name, phone, or email..."
+                       value="{{ $search }}" autofocus>
+                <button class="btn btn-primary" type="submit"><i class="bi bi-search"></i></button>
+                @if($search || $tagIds)
+                    <a href="{{ route('clients.index') }}" class="btn btn-outline-secondary" title="Clear"><i class="bi bi-x-lg"></i></a>
+                @endif
+            </div>
+        </div>
+        <div class="col-auto">
+            @include('tags._filter', ['part' => 'control', 'selectedTagIds' => $tagIds, 'tagCountType' => 'client'])
+        </div>
     </div>
 </form>
+@include('tags._filter', ['part' => 'chips', 'selectedTagIds' => $tagIds])
 
 <div class="btn-group btn-group-sm mb-3" role="group" aria-label="Filter clients by stage">
     @foreach(['all' => 'All', 'active' => 'Active', 'prospect' => 'Prospects'] as $stageKey => $stageLabel)
-        <a href="{{ route('clients.index', array_filter(['stage' => $stageKey, 'search' => $search])) }}"
+        <a href="{{ route('clients.index', array_filter(['stage' => $stageKey, 'search' => $search, 'tag' => $tagIds])) }}"
            class="btn {{ $stage === $stageKey ? 'btn-primary' : 'btn-outline-secondary' }}">{{ $stageLabel }}</a>
     @endforeach
 </div>
 
 @if($clients->isEmpty())
     <div class="alert alert-info">
-        @if($search)
+        @if($tagIds)
+            No clients match your filters.
+        @elseif($search)
             No clients match "{{ $search }}".
         @else
             No clients found.
@@ -62,6 +74,7 @@
                                 @if($client->reseller)
                                     <i class="bi bi-arrow-up-right-circle text-info ms-1" title="Reseller: {{ $client->reseller->name }}"></i>
                                 @endif
+                                @include('tags._pills', ['tags' => $client->tags])
 
                                 {{-- Mobile-only contact/action context: Phone/Email/People columns are
                                      hidden below md, so surface them stacked under the name here. --}}

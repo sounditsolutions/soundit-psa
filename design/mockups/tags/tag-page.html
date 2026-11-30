@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tags: /tags/{tag} page grouped by entity type</title>
+<link rel="stylesheet" href="../_tokens.css">
+<link rel="stylesheet" href="_tags.css">
+</head>
+<body>
+<div class="shell">
+<nav class="sidebar" aria-label="Main"><div class="brand">Sound PSA</div>
+<a class="side-link" href="#">Dashboard</a>
+<div class="group-label">Manage</div>
+<a class="side-link" href="#">Clients</a>
+<a class="side-link" href="#">People</a>
+<a class="side-link" href="#">Assets</a>
+<div class="group-label">Service</div>
+<a class="side-link" href="#">Tickets</a>
+<a class="side-link" href="#">Ticket Categories</a>
+<a class="side-link" href="#">Cockpit</a>
+<a class="side-link" href="#">Calls</a>
+<div class="group-label">Billing</div>
+<a class="side-link" href="#">Invoices</a>
+<a class="side-link" href="#">Contracts</a>
+<div class="group-label">Settings</div>
+<a class="side-link" href="#">General</a>
+<a class="side-link" href="#">Staff</a>
+<a class="side-link" href="#">Integrations</a>
+<a class="side-link active" href="#" aria-current="page">Tags</a>
+<a class="side-link" href="#">MCP Tokens</a>
+</nav>
+<div class="main">
+<header class="topbar"><span class="muted small">Search (Ctrl K)</span><span class="who small">Signed in as Sam Admin (Admin)</span></header>
+<main class="content">
+<a class="back" href="#">&larr; Back to Tags</a>
+<div class="head"><div><h4 class="section-title">Tag: <span class="tag t-navy">Purchaser</span></h4>
+<span class="small muted">Used on 215 records: 212 people, 2 clients, 1 asset. Created by Sam Admin.</span></div>
+<div><button class="btn">Rename</button> <button class="btn btn-grey">Retire</button></div></div>
+<div class="filters"><select class="field" aria-label="Client"><option>All clients</option></select><select class="field" aria-label="Status"><option>Active records</option></select></div>
+<div class="card"><div class="card-h"><span><span class="ic">&#9679;</span>People (212)</span><a class="small" style="color:var(--psa-colors-surface)" href="#">Open in People list &rarr;</a></div>
+<table class="data"><thead><tr><th>Name</th><th>Email</th><th>Client</th></tr></thead><tbody><tr><td><a href='#'>Jordan Example</a></td><td><a href='#'>jordan@example.test</a></td><td><a href='#'>Example Dental Co.</a></td></tr><tr><td><a href='#'>Casey Example</a></td><td><a href='#'>casey@example.test</a></td><td><a href='#'>Example Law LLP</a></td></tr><tr><td><a href='#'>Riley Example</a></td><td><a href='#'>riley@example.test</a></td><td><a href='#'>Example Bakery</a></td></tr></tbody></table></div>
+<p class="small muted" style="margin-top:-12px">Showing 3 of 212 people, 25 per page. <a href="#">Next page &rarr;</a></p>
+<div class="card"><div class="card-h"><span><span class="ic">&#9679;</span>Clients (2)</span><a class="small" style="color:var(--psa-colors-surface)" href="#">Open in Clients list &rarr;</a></div>
+<table class="data"><thead><tr><th>Name</th><th>Stage</th><th>People</th></tr></thead><tbody><tr><td><a href='#'>Example Dental Co.</a></td><td>Active</td><td>12</td></tr><tr><td><a href='#'>Example Bakery</a></td><td>Active</td><td>4</td></tr></tbody></table></div>
+<div class="card"><div class="card-h"><span><span class="ic">&#9679;</span>Assets (1)</span><a class="small" style="color:var(--psa-colors-surface)" href="#">Open in Assets list &rarr;</a></div>
+<table class="data"><thead><tr><th>Name</th><th>Type</th><th>Client</th></tr></thead><tbody><tr><td><a href='#'>PC-EXAMPLE-07</a></td><td>Workstation</td><td><a href='#'>Example Dental Co.</a></td></tr></tbody></table></div>
+<div class="mock-note"><b>State:</b> /tags/{tag} for Purchaser, as Admin. Three table cards, People, Clients and Assets, each with its count, paged per group, and a link to that list pre-filtered with this tag. An empty group shows &ldquo;No assets carry this tag.&rdquo; A Tech sees the same page without Rename and Retire.</div>
+</main>
+</div>
+</div>
+</body>
+</html>

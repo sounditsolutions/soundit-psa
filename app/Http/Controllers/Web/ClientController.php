@@ -61,9 +61,12 @@ class ClientController extends Controller
             default => Client::active(),
         };
 
+        $tagIds = \App\Support\TagFilter::ids($request);
+        \App\Support\TagFilter::apply($query, $tagIds);
+
         $clients = $query
             ->search($request->query('search'))
-            ->with('reseller:id,name')
+            ->with('reseller:id,name', 'tags')
             ->withCount('people')
             ->orderBy('name')
             ->paginate(50)
@@ -73,6 +76,7 @@ class ClientController extends Controller
             'clients' => $clients,
             'search' => $request->query('search'),
             'stage' => $stage,
+            'tagIds' => $tagIds,
         ]);
     }
 
@@ -199,9 +203,12 @@ class ClientController extends Controller
         $status = in_array($status, ['inactive', 'all'], true) ? $status : 'active';
 
         $query = Person::withStatus($status)
-            ->with('client')
+            ->with('client', 'tags')
             ->where('client_id', $client->id)
             ->search($request->query('search'));
+
+        $tagIds = \App\Support\TagFilter::ids($request);
+        \App\Support\TagFilter::apply($query, $tagIds);
 
         if ($request->filled('person_type')) {
             $query->where('person_type', $request->query('person_type'));
@@ -240,6 +247,7 @@ class ClientController extends Controller
             'peopleClientId' => $request->query('client_id'),
             'peoplePersonType' => $request->query('person_type'),
             'peopleStatus' => $status,
+            'peopleTagIds' => $tagIds,
         ]);
     }
 
@@ -329,6 +337,7 @@ class ClientController extends Controller
             'status' => $request->query('status'),
             'rmm' => $request->query('rmm'),
             'user_assignment' => $request->query('user_assignment'),
+            'tags' => \App\Support\TagFilter::ids($request),
             'show_inactive' => $request->boolean('show_inactive'),
             'show_deleted' => $request->boolean('show_deleted'),
             'sort' => $request->query('sort', 'hostname'),
