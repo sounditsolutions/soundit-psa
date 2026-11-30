@@ -52,11 +52,13 @@ use Tests\TestCase;
  * too; their bodies are checked the same way.
  *
  * Positive control: the same check, run on the staff person, client and asset
- * pages for the same records as a Tech, fails on each page on a tag name, and
- * the failure message starts with "<url> renders the tag <name>", which only
- * the name check writes. So the name check can fail, not only the pill check.
- * The names come from the tag picker (tags/_entity.blade.php): for a Tech it
- * prints every active tag, so each staff page fails first on a picker name.
+ * pages for the same records as a Tech, fails on each page on the person
+ * tag's name, and the failure message starts with "<url> renders the tag
+ * <person tag>", which only the name check writes. So the name check can fail,
+ * not only the pill check. The names come from the tag picker
+ * (tags/_entity.blade.php): for a Tech it prints every active tag, and
+ * assertNoTagName checks the person tag first, so the person tag fails first
+ * on each staff page.
  * The control does not prove that a page shows its own record's pill.
  */
 class PortalTagsHiddenTest extends TestCase
@@ -293,9 +295,8 @@ class PortalTagsHiddenTest extends TestCase
             } catch (\PHPUnit\Framework\ExpectationFailedException $e) {
                 $failed = true;
                 // The message starts with our own text; PHPUnit's printed haystack comes after it.
-                // Any of the three names can come first: for a Tech, the tag picker prints every active tag.
-                $names = implode('|', [self::PERSON_TAG, self::ASSET_TAG, self::CLIENT_TAG]);
-                $this->assertMatchesRegularExpression('/\A'.preg_quote($url, '/').' renders the tag ('.$names.')\b/', $e->getMessage(), "the check failed on {$url}, but not on a tag name");
+                // The person tag always fails first: assertNoTagName checks it first and, for a Tech, the picker prints every active tag.
+                $this->assertMatchesRegularExpression('/\A'.preg_quote($url, '/').' renders the tag '.preg_quote(self::PERSON_TAG, '/').'\b/', $e->getMessage(), "the check failed on {$url}, but not on the person tag's name");
             }
             $this->assertTrue($failed, "the no-tag check passed on the staff page {$url}, so it cannot detect a tag");
         }
