@@ -269,10 +269,12 @@ class InvoiceController extends Controller
                     return $this->alreadyLinkedRefusal($fresh, 'Stripe');
                 }
                 // Status only, the same set the bulk filter uses. A row with
-                // a Stripe id is left to pushInvoiceToStripe()'s own refusal
-                // above, whose text names the link; that check refuses only
-                // Void by status, so Paid and Synced are refused here. This
-                // covers "& Email" too: it is this route with send_email=1.
+                // a Stripe id is left to pushInvoiceToStripe()'s own admission
+                // check, which tests Void first: a Void row gets the "voided"
+                // text, and any other row with a Stripe id gets the link text.
+                // That check refuses only Void by status, so Paid and Synced
+                // rows without a Stripe id are refused here. This covers
+                // "& Email" too: it is this route with send_email=1.
                 if (! $fresh->stripe_invoice_id && ! $fresh->hasManuallyPushableStatus()) {
                     return $this->notPushableStatusRefusal($fresh, 'Stripe');
                 }
@@ -528,7 +530,10 @@ class InvoiceController extends Controller
      * inside that lock. The no-double-push guard lives in these entry points,
      * not in QboSyncService::pushInvoiceToQbo(), because that method's
      * existing-id UPDATE path is legitimate for its other callers (the edit
-     * re-sync in InvoiceService, the Draft bulk sync, the auto-push job).
+     * re-sync in InvoiceService, the Draft bulk sync, the auto-push job, and
+     * the portal and prepay order pushes in
+     * PortalOrderService::pushToBillingBackend() and
+     * PrepayOrderService::pushToBillingBackend()).
      * The lock closes the double-click window that a re-read alone leaves
      * open: two requests that both read "no id" before either records one.
      *

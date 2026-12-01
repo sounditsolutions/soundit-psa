@@ -271,9 +271,11 @@ class Invoice extends Model
      * Posted invoice that carries NO backend id. Posted covers the invoice a
      * portal or prepay order creates as Posted and strands when its own push
      * fails. An invoice holding either id is already linked upstream and is
-     * not offered or pushed by hand (InvoiceController refuses it server-side
-     * too); Synced, Paid and Void are never offered. The per-backend
-     * conditions (mapping, configuration) are the caller's.
+     * not offered or pushed by hand. Server-side, InvoiceController refuses
+     * either id on push-qbo and a QBO id on push-stripe; a Stripe id on
+     * push-stripe is refused by StripeSyncService::pushInvoiceToStripe(), not
+     * by the controller. Synced, Paid and Void are never offered. The
+     * per-backend conditions (mapping, configuration) are the caller's.
      */
     public function isManuallyPushable(): bool
     {
