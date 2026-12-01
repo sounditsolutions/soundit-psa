@@ -355,6 +355,11 @@ class InvoicePostedManualPushTest extends TestCase
             'cross: push-stripe, posted with qbo id' => ['invoices.push-stripe', InvoiceStatus::Posted, ['qbo_invoice_id' => '9304'], 'Invoice %s is already linked to QuickBooks invoice 9304, so it was not pushed to Stripe.'],
             'cross: push-stripe, synced with qbo id' => ['invoices.push-stripe', InvoiceStatus::Synced, ['qbo_invoice_id' => '9305'], 'Invoice %s is already linked to QuickBooks invoice 9305, so it was not pushed to Stripe.'],
             'cross: push-stripe, draft with qbo id' => ['invoices.push-stripe', InvoiceStatus::Draft, ['qbo_invoice_id' => '9306'], 'Invoice %s is already linked to QuickBooks invoice 9306, so it was not pushed to Stripe.'],
+            // Both ids: the show page offers "Refresh from Stripe" for such a
+            // row, not "Refresh from QBO", so push-qbo must not point at the
+            // QBO button; both routes name the QuickBooks link first.
+            'both ids: push-qbo, posted' => ['invoices.push-qbo', InvoiceStatus::Posted, ['qbo_invoice_id' => '9307', 'stripe_invoice_id' => 'in_both_1'], 'Invoice %s is already linked to QuickBooks invoice 9307, so it was not pushed to QuickBooks.'],
+            'both ids: push-stripe, posted' => ['invoices.push-stripe', InvoiceStatus::Posted, ['qbo_invoice_id' => '9308', 'stripe_invoice_id' => 'in_both_2'], 'Invoice %s is already linked to QuickBooks invoice 9308, so it was not pushed to Stripe.'],
         ];
     }
 
@@ -378,6 +383,51 @@ class InvoicePostedManualPushTest extends TestCase
         $this->assertSame(sprintf($expected, $invoice->invoice_number), session('error'));
         $this->assertNoUpstreamCall();
         $this->assertSame($before, $this->snapshot($invoice), 'a refused push writes nothing to the invoice');
+    }
+
+    // ── status: the single routes refuse what the bulk filter refuses ──
+
+    /**
+     * Every status isManuallyPushable() refuses, with no backend id, on each
+     * single push route; push-stripe "& Email" is the same route with
+     * send_email=1. The last element is the exact error flash, %s = invoice number.
+     *
+     * @return array<string, array{string, bool, InvoiceStatus, string}>
+     */
+    public static function refusedStatusPushes(): array
+    {
+        $rows = [];
+        foreach ([InvoiceStatus::Paid, InvoiceStatus::Void, InvoiceStatus::Synced] as $status) {
+            $rows['push-qbo, '.$status->value] = ['invoices.push-qbo', false, $status, 'Invoice %s is '.$status->label().', so it was not pushed to QuickBooks.'];
+            $rows['push-stripe, '.$status->value] = ['invoices.push-stripe', false, $status, 'Invoice %s is '.$status->label().', so it was not pushed to Stripe.'];
+            $rows['push-stripe & email, '.$status->value] = ['invoices.push-stripe', true, $status, 'Invoice %s is '.$status->label().', so it was not pushed to Stripe.'];
+        }
+
+        return $rows;
+    }
+
+    #[DataProvider('refusedStatusPushes')]
+    public function test_direct_push_of_a_synced_paid_or_void_invoice_with_no_backend_id_is_refused_by_status(
+        string $route, bool $sendEmail, InvoiceStatus $status, string $expected,
+    ): void {
+        $this->enableStripe();
+        // Mapped to both backends, with upstream replies queued, so a push
+        // that skipped the status check would really go out and be recorded.
+        $invoice = $this->makeInvoice($status, [], ['stripe_customer_id' => 'cus_synthetic', 'qbo_customer_id' => '58']);
+        $before = $this->snapshot($invoice);
+        $this->qboMock->append($this->qboCreated('9601', $invoice->invoice_number));
+        $this->queueStripePush('in_status_refused');
+        $this->stripeMock->append($this->stripeJson(['id' => 'in_status_refused', 'object' => 'invoice', 'status' => 'open']));
+
+        $response = $this->actingAs($this->staff())
+            ->post(route($route, $invoice), $sendEmail ? ['send_email' => '1'] : []);
+
+        $response->assertRedirect(route('invoices.show', $invoice))->assertSessionMissing('success');
+        $this->assertSame(sprintf($expected, $invoice->invoice_number), session('error'));
+        $this->assertNoUpstreamCall();
+        $this->assertSame($before, $this->snapshot($invoice), 'a refused push writes nothing to the invoice');
+        // Refused inside the lock body, so the lock was released.
+        $this->assertTrue(Cache::lock('invoice-manual-push:'.$invoice->id, 1)->get(), 'the push lock was released');
     }
 
     public function test_a_push_already_in_flight_for_the_invoice_refuses_the_second_request(): void
@@ -653,6 +703,50 @@ class InvoicePostedManualPushTest extends TestCase
         $this->assertNoUpstreamCall();
         $fresh = $invoice->fresh();
         $this->assertSame('9720', $fresh->qbo_invoice_id);
+        $this->assertNull($fresh->stripe_invoice_id);
+    }
+
+    /** As if a colleague marked the invoice Paid between this request's binding and its lock body. */
+    private function markedPaidAtLockTime(Invoice $invoice): void
+    {
+        $this->useHookedLockStore(function (string $name) use ($invoice): void {
+            if ($name === 'invoice-manual-push:'.$invoice->id) {
+                Invoice::whereKey($invoice->id)->update(['status' => InvoiceStatus::Paid->value]);
+            }
+        });
+    }
+
+    /** @return array<string, array{string, bool, string}> route, send_email, the backend named in the flash */
+    public static function stalePagePushes(): array
+    {
+        return [
+            'push-qbo' => ['invoices.push-qbo', false, 'QuickBooks'],
+            'push-stripe' => ['invoices.push-stripe', false, 'Stripe'],
+            'push-stripe & email' => ['invoices.push-stripe', true, 'Stripe'],
+        ];
+    }
+
+    #[DataProvider('stalePagePushes')]
+    public function test_a_push_from_a_stale_page_is_refused_when_the_invoice_was_marked_paid_after_binding(
+        string $route, bool $sendEmail, string $backend,
+    ): void {
+        $this->enableStripe();
+        $invoice = $this->makeInvoice(InvoiceStatus::Posted, [], ['stripe_customer_id' => 'cus_synthetic', 'qbo_customer_id' => '58']);
+        $this->qboMock->append($this->qboCreated('9731', $invoice->invoice_number));
+        $this->queueStripePush('in_stale_paid');
+        $this->stripeMock->append($this->stripeJson(['id' => 'in_stale_paid', 'object' => 'invoice', 'status' => 'open']));
+        $this->markedPaidAtLockTime($invoice);
+
+        $this->actingAs($this->staff())
+            ->post(route($route, $invoice), $sendEmail ? ['send_email' => '1'] : [])
+            ->assertRedirect(route('invoices.show', $invoice))
+            ->assertSessionMissing('success')
+            ->assertSessionHas('error', 'Invoice '.$invoice->invoice_number.' is Paid, so it was not pushed to '.$backend.'.');
+
+        $this->assertNoUpstreamCall();
+        $fresh = $invoice->fresh();
+        $this->assertSame(InvoiceStatus::Paid, $fresh->status);
+        $this->assertNull($fresh->qbo_invoice_id);
         $this->assertNull($fresh->stripe_invoice_id);
     }
 

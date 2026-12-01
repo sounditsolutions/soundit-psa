@@ -19,6 +19,15 @@ class Invoice extends Model
     use SoftDeletes;
 
     /**
+     * The statuses staff may push to a billing backend by hand. The one set
+     * behind isManuallyPushable() (show-page button, bulk 'push') and
+     * hasManuallyPushableStatus() (the single push-qbo / push-stripe routes).
+     *
+     * @var list<InvoiceStatus>
+     */
+    public const MANUALLY_PUSHABLE_STATUSES = [InvoiceStatus::Draft, InvoiceStatus::PendingSync, InvoiceStatus::Posted];
+
+    /**
      * What the writer about to save this instance wants recorded about the
      * status move it is making (#1173). Set immediately before the save;
      * InvoiceObserver consumes it and clears it, so it cannot leak onto a
@@ -268,9 +277,20 @@ class Invoice extends Model
      */
     public function isManuallyPushable(): bool
     {
-        return in_array($this->status, [InvoiceStatus::Draft, InvoiceStatus::PendingSync, InvoiceStatus::Posted], true)
+        return $this->hasManuallyPushableStatus()
             && ! $this->qbo_invoice_id
             && ! $this->stripe_invoice_id;
+    }
+
+    /**
+     * The status half of isManuallyPushable(), on its own: whether this
+     * invoice's status is one staff may push by hand (Draft, Pending Sync or
+     * Posted). The single push-qbo / push-stripe routes check it after their
+     * own id checks, so they and the bulk 'push' action share one set.
+     */
+    public function hasManuallyPushableStatus(): bool
+    {
+        return in_array($this->status, self::MANUALLY_PUSHABLE_STATUSES, true);
     }
 
     public function isOverdue(): bool

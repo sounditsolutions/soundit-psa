@@ -213,6 +213,12 @@ class InvoiceController extends Controller
                 if ($fresh->qbo_invoice_id || $fresh->stripe_invoice_id) {
                     return $this->alreadyLinkedRefusal($fresh, 'QuickBooks');
                 }
+                // The status half of the bulk filter (isManuallyPushable()):
+                // pushInvoiceToQbo() has no status check of its own, so a
+                // stale page must not create a QBO invoice for a Paid row.
+                if (! $fresh->hasManuallyPushableStatus()) {
+                    return $this->notPushableStatusRefusal($fresh, 'QuickBooks');
+                }
                 $syncService->pushInvoiceToQbo($fresh);
 
                 return null;
@@ -261,6 +267,14 @@ class InvoiceController extends Controller
                 // check, which is not duplicated here.
                 if ($fresh->qbo_invoice_id) {
                     return $this->alreadyLinkedRefusal($fresh, 'Stripe');
+                }
+                // Status only, the same set the bulk filter uses. A row with
+                // a Stripe id is left to pushInvoiceToStripe()'s own refusal
+                // above, whose text names the link; that check refuses only
+                // Void by status, so Paid and Synced are refused here. This
+                // covers "& Email" too: it is this route with send_email=1.
+                if (! $fresh->stripe_invoice_id && ! $fresh->hasManuallyPushableStatus()) {
+                    return $this->notPushableStatusRefusal($fresh, 'Stripe');
                 }
                 $service->pushInvoiceToStripe($fresh, $sendEmail);
 
@@ -585,6 +599,16 @@ class InvoiceController extends Controller
 
         return 'Invoice '.$invoice->invoice_number.' is already linked to '.$linked.' invoice '.$id
             .', so it was not pushed to '.$requested.'.';
+    }
+
+    /**
+     * The error flash for a single manual push refused because the invoice's
+     * status, read inside the push lock, is not one Invoice::hasManuallyPushableStatus()
+     * allows (Synced, Paid or Void). $requested is 'QuickBooks' or 'Stripe'.
+     */
+    private function notPushableStatusRefusal(Invoice $invoice, string $requested): string
+    {
+        return 'Invoice '.$invoice->invoice_number.' is '.$invoice->status->label().', so it was not pushed to '.$requested.'.';
     }
 
     public function markPaid(Invoice $invoice)
