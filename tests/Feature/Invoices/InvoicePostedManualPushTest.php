@@ -15,7 +15,10 @@ use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Response;
+use Illuminate\Cache\ArrayLock;
+use Illuminate\Cache\ArrayStore;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -336,22 +339,22 @@ class InvoicePostedManualPushTest extends TestCase
 
     // ── (c)/(d) server-side guard: a direct POST for a linked invoice is refused ──
 
-    /** @return array<string, array{string, InvoiceStatus, array<string, string>, string}> */
+    /** @return array<string, array{string, InvoiceStatus, array<string, string>, string}> the last element is the exact error flash, %s = invoice number */
     public static function refusedDirectPushes(): array
     {
         return [
-            'push-qbo, posted with qbo id' => ['invoices.push-qbo', InvoiceStatus::Posted, ['qbo_invoice_id' => '9301'], 'already linked to QuickBooks invoice 9301'],
-            'push-qbo, synced with qbo id' => ['invoices.push-qbo', InvoiceStatus::Synced, ['qbo_invoice_id' => '9302'], 'already linked to QuickBooks invoice 9302'],
-            'push-qbo, paid with qbo id' => ['invoices.push-qbo', InvoiceStatus::Paid, ['qbo_invoice_id' => '9303'], 'already linked to QuickBooks invoice 9303'],
-            'push-stripe, posted with stripe id' => ['invoices.push-stripe', InvoiceStatus::Posted, ['stripe_invoice_id' => 'in_linked_1'], 'already linked to Stripe invoice in_linked_1'],
-            'push-stripe, synced with stripe id' => ['invoices.push-stripe', InvoiceStatus::Synced, ['stripe_invoice_id' => 'in_linked_2'], 'already linked to Stripe invoice in_linked_2'],
-            'push-stripe, paid with stripe id' => ['invoices.push-stripe', InvoiceStatus::Paid, ['stripe_invoice_id' => 'in_linked_3'], 'already linked to Stripe invoice in_linked_3'],
+            'push-qbo, posted with qbo id' => ['invoices.push-qbo', InvoiceStatus::Posted, ['qbo_invoice_id' => '9301'], 'Invoice %s is already linked to QuickBooks invoice 9301, so it was not pushed. Use "Refresh from QBO" instead.'],
+            'push-qbo, synced with qbo id' => ['invoices.push-qbo', InvoiceStatus::Synced, ['qbo_invoice_id' => '9302'], 'Invoice %s is already linked to QuickBooks invoice 9302, so it was not pushed. Use "Refresh from QBO" instead.'],
+            'push-qbo, paid with qbo id' => ['invoices.push-qbo', InvoiceStatus::Paid, ['qbo_invoice_id' => '9303'], 'Invoice %s is already linked to QuickBooks invoice 9303, so it was not pushed. Use "Refresh from QBO" instead.'],
+            'push-stripe, posted with stripe id' => ['invoices.push-stripe', InvoiceStatus::Posted, ['stripe_invoice_id' => 'in_linked_1'], 'Stripe sync failed: Invoice %s is already linked to Stripe invoice in_linked_1 — pushing again would create a duplicate. Use "Refresh from Stripe" or "Email to Client" instead.'],
+            'push-stripe, synced with stripe id' => ['invoices.push-stripe', InvoiceStatus::Synced, ['stripe_invoice_id' => 'in_linked_2'], 'Stripe sync failed: Invoice %s is already linked to Stripe invoice in_linked_2 — pushing again would create a duplicate. Use "Refresh from Stripe" or "Email to Client" instead.'],
+            'push-stripe, paid with stripe id' => ['invoices.push-stripe', InvoiceStatus::Paid, ['stripe_invoice_id' => 'in_linked_3'], 'Stripe sync failed: Invoice %s is already linked to Stripe invoice in_linked_3 — pushing again would create a duplicate. Use "Refresh from Stripe" or "Email to Client" instead.'],
             // Cross-backend: billed in one system must never be billed in the other.
-            'cross: push-qbo, posted with stripe id' => ['invoices.push-qbo', InvoiceStatus::Posted, ['stripe_invoice_id' => 'in_linked_4'], 'already linked to Stripe invoice in_linked_4'],
-            'cross: push-qbo, synced with stripe id' => ['invoices.push-qbo', InvoiceStatus::Synced, ['stripe_invoice_id' => 'in_linked_5'], 'already linked to Stripe invoice in_linked_5'],
-            'cross: push-stripe, posted with qbo id' => ['invoices.push-stripe', InvoiceStatus::Posted, ['qbo_invoice_id' => '9304'], 'already linked to QuickBooks invoice 9304'],
-            'cross: push-stripe, synced with qbo id' => ['invoices.push-stripe', InvoiceStatus::Synced, ['qbo_invoice_id' => '9305'], 'already linked to QuickBooks invoice 9305'],
-            'cross: push-stripe, draft with qbo id' => ['invoices.push-stripe', InvoiceStatus::Draft, ['qbo_invoice_id' => '9306'], 'already linked to QuickBooks invoice 9306'],
+            'cross: push-qbo, posted with stripe id' => ['invoices.push-qbo', InvoiceStatus::Posted, ['stripe_invoice_id' => 'in_linked_4'], 'Invoice %s is already linked to Stripe invoice in_linked_4, so it was not pushed to QuickBooks.'],
+            'cross: push-qbo, synced with stripe id' => ['invoices.push-qbo', InvoiceStatus::Synced, ['stripe_invoice_id' => 'in_linked_5'], 'Invoice %s is already linked to Stripe invoice in_linked_5, so it was not pushed to QuickBooks.'],
+            'cross: push-stripe, posted with qbo id' => ['invoices.push-stripe', InvoiceStatus::Posted, ['qbo_invoice_id' => '9304'], 'Invoice %s is already linked to QuickBooks invoice 9304, so it was not pushed to Stripe.'],
+            'cross: push-stripe, synced with qbo id' => ['invoices.push-stripe', InvoiceStatus::Synced, ['qbo_invoice_id' => '9305'], 'Invoice %s is already linked to QuickBooks invoice 9305, so it was not pushed to Stripe.'],
+            'cross: push-stripe, draft with qbo id' => ['invoices.push-stripe', InvoiceStatus::Draft, ['qbo_invoice_id' => '9306'], 'Invoice %s is already linked to QuickBooks invoice 9306, so it was not pushed to Stripe.'],
         ];
     }
 
@@ -366,9 +369,13 @@ class InvoicePostedManualPushTest extends TestCase
 
         $response = $this->actingAs($this->staff())->post(route($route, $invoice));
 
+        // The exact flash per arm. push-qbo with a QBO id names Refresh from
+        // QBO and makes no claim about what a second push would do (it would
+        // UPDATE that QBO invoice). The cross-backend arm names the backend
+        // the invoice is linked to and the one that was requested. push-stripe
+        // with a Stripe id is StripeSyncService's own admission refusal.
         $response->assertRedirect(route('invoices.show', $invoice))->assertSessionMissing('success');
-        $this->assertStringContainsString($expected, (string) session('error'));
-        $this->assertStringContainsString('duplicate', (string) session('error'));
+        $this->assertSame(sprintf($expected, $invoice->invoice_number), session('error'));
         $this->assertNoUpstreamCall();
         $this->assertSame($before, $this->snapshot($invoice), 'a refused push writes nothing to the invoice');
     }
@@ -378,7 +385,7 @@ class InvoicePostedManualPushTest extends TestCase
         // A double click: the first request holds the per-invoice push lock.
         $invoice = $this->makeInvoice(InvoiceStatus::Posted);
         $before = $this->snapshot($invoice);
-        $held = \Illuminate\Support\Facades\Cache::lock('invoice-manual-push:'.$invoice->id, 300);
+        $held = Cache::lock('invoice-manual-push:'.$invoice->id, 300);
         $this->assertTrue($held->get());
 
         $this->actingAs($this->staff())
@@ -530,6 +537,201 @@ class InvoicePostedManualPushTest extends TestCase
         $this->assertSame(InvoiceStatus::Posted, $fresh->status);
         $this->assertNull($fresh->qbo_invoice_id);
         $this->assertNoUpstreamCall();
+    }
+
+    // ── the per-invoice push lock: re-read inside it, fail closed, always release ──
+
+    /**
+     * Make the default cache store a real ArrayStore whose locks run $onAcquire
+     * just before they acquire. The controller's Cache::lock()->get() goes
+     * through it, so the hook runs after route binding and before the lock
+     * body, inside the real request.
+     *
+     * @param  \Closure(string): void  $onAcquire  receives the lock name
+     */
+    private function useHookedLockStore(\Closure $onAcquire): void
+    {
+        $store = new class($onAcquire) extends ArrayStore
+        {
+            public function __construct(private \Closure $onAcquire)
+            {
+                parent::__construct();
+            }
+
+            public function lock($name, $seconds = 0, $owner = null)
+            {
+                return new class($this, $name, $seconds, $owner, $this->onAcquire) extends ArrayLock
+                {
+                    public function __construct($store, $name, $seconds, $owner, private \Closure $hook)
+                    {
+                        parent::__construct($store, $name, $seconds, $owner);
+                    }
+
+                    public function acquire()
+                    {
+                        ($this->hook)($this->name);
+
+                        return parent::acquire();
+                    }
+                };
+            }
+        };
+
+        Cache::extend('manual-push-hooked', fn () => Cache::repository($store));
+        config(['cache.stores.manual-push-hooked' => ['driver' => 'manual-push-hooked']]);
+        Cache::setDefaultDriver('manual-push-hooked');
+    }
+
+    /** As if another request recorded a QBO id between this request's binding and its lock body. */
+    private function qboIdAppearsAtLockTime(Invoice $invoice, string $qboId): void
+    {
+        $this->useHookedLockStore(function (string $name) use ($invoice, $qboId): void {
+            if ($name === 'invoice-manual-push:'.$invoice->id) {
+                // Query builder: no model events, no in-memory model touched.
+                Invoice::whereKey($invoice->id)->update(['qbo_invoice_id' => $qboId]);
+            }
+        });
+    }
+
+    /** The lock store fails: taking the per-invoice push lock throws. */
+    private function lockStoreThrows(): void
+    {
+        $this->useHookedLockStore(function (string $name): void {
+            if (str_starts_with($name, 'invoice-manual-push:')) {
+                throw new \RuntimeException('synthetic lock store failure');
+            }
+        });
+    }
+
+    public function test_push_qbo_refuses_when_the_invoice_gains_a_qbo_id_after_the_controller_bound_it(): void
+    {
+        $invoice = $this->makeInvoice(InvoiceStatus::Posted);
+        // Queued so that a push which ignored the new id would really go out
+        // (and be recorded) instead of dying on an empty mock queue.
+        $this->qboMock->append($this->qboCreated('9701', $invoice->invoice_number));
+        $this->qboIdAppearsAtLockTime($invoice, '9700');
+
+        $this->actingAs($this->staff())
+            ->post(route('invoices.push-qbo', $invoice))
+            ->assertRedirect(route('invoices.show', $invoice))
+            ->assertSessionMissing('success')
+            ->assertSessionHas('error', 'Invoice '.$invoice->invoice_number.' is already linked to QuickBooks invoice 9700, so it was not pushed. Use "Refresh from QBO" instead.');
+
+        $this->assertNoUpstreamCall();
+        $this->assertSame(1, $this->qboMock->count(), 'the queued QBO create was never consumed');
+        $fresh = $invoice->fresh();
+        $this->assertSame('9700', $fresh->qbo_invoice_id);
+        $this->assertSame(InvoiceStatus::Posted, $fresh->status);
+    }
+
+    public function test_bulk_push_skips_an_invoice_that_gains_a_qbo_id_after_the_list_was_loaded(): void
+    {
+        $invoice = $this->makeInvoice(InvoiceStatus::Posted);
+        $this->qboMock->append($this->qboCreated('9711', $invoice->invoice_number));
+        $this->qboIdAppearsAtLockTime($invoice, '9710');
+
+        $this->bulkPush([$invoice->id])->assertSessionHas('success', '0 invoice(s) pushed, 1 skipped.');
+
+        $this->assertNoUpstreamCall();
+        $this->assertSame(1, $this->qboMock->count());
+        $this->assertSame('9710', $invoice->fresh()->qbo_invoice_id);
+    }
+
+    public function test_push_stripe_refuses_when_the_invoice_gains_a_qbo_id_after_the_controller_bound_it(): void
+    {
+        $this->enableStripe();
+        $invoice = $this->makeInvoice(InvoiceStatus::Posted, [], ['stripe_customer_id' => 'cus_synthetic', 'qbo_customer_id' => '58']);
+        $this->queueStripePush('in_stale_bound');
+        $this->qboIdAppearsAtLockTime($invoice, '9720');
+
+        $this->actingAs($this->staff())
+            ->post(route('invoices.push-stripe', $invoice))
+            ->assertRedirect(route('invoices.show', $invoice))
+            ->assertSessionMissing('success')
+            ->assertSessionHas('error', 'Invoice '.$invoice->invoice_number.' is already linked to QuickBooks invoice 9720, so it was not pushed to Stripe.');
+
+        $this->assertNoUpstreamCall();
+        $fresh = $invoice->fresh();
+        $this->assertSame('9720', $fresh->qbo_invoice_id);
+        $this->assertNull($fresh->stripe_invoice_id);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function singlePushRoutes(): array
+    {
+        return ['push-qbo' => ['invoices.push-qbo'], 'push-stripe' => ['invoices.push-stripe']];
+    }
+
+    #[DataProvider('singlePushRoutes')]
+    public function test_a_lock_store_failure_pushes_nothing_and_says_the_lock_is_unavailable(string $route): void
+    {
+        $this->enableStripe();
+        $invoice = $this->makeInvoice(InvoiceStatus::Posted, [], ['stripe_customer_id' => 'cus_synthetic', 'qbo_customer_id' => '58']);
+        $before = $this->snapshot($invoice);
+        // Queued so that a push made without the lock would really go out.
+        $this->qboMock->append($this->qboCreated('9801', $invoice->invoice_number));
+        $this->queueStripePush('in_failopen');
+        $this->lockStoreThrows();
+
+        $this->actingAs($this->staff())
+            ->post(route($route, $invoice))
+            ->assertRedirect(route('invoices.show', $invoice))
+            ->assertSessionMissing('success')
+            ->assertSessionHas('error', 'The push lock for invoice '.$invoice->invoice_number.' is unavailable, so nothing was pushed. Try again in a moment.');
+
+        $this->assertNoUpstreamCall();
+        $this->assertSame($before, $this->snapshot($invoice));
+    }
+
+    public function test_bulk_push_counts_a_lock_store_failure_as_failed_under_a_warning_flash(): void
+    {
+        $invoice = $this->makeInvoice(InvoiceStatus::Posted);
+        $before = $this->snapshot($invoice);
+        $this->qboMock->append($this->qboCreated('9811', $invoice->invoice_number));
+        $this->lockStoreThrows();
+
+        $this->bulkPush([$invoice->id])
+            ->assertSessionMissing('success')
+            ->assertSessionHas('warning', '0 invoice(s) pushed, 1 failed.');
+
+        $this->assertNoUpstreamCall();
+        $this->assertSame($before, $this->snapshot($invoice));
+    }
+
+    public function test_control_bulk_push_still_counts_real_contention_as_skipped(): void
+    {
+        $invoice = $this->makeInvoice(InvoiceStatus::Posted);
+        $held = Cache::lock('invoice-manual-push:'.$invoice->id, 300);
+        $this->assertTrue($held->get());
+
+        $this->bulkPush([$invoice->id])->assertSessionHas('success', '0 invoice(s) pushed, 1 skipped.');
+
+        $this->assertNoUpstreamCall();
+        $held->release();
+    }
+
+    public function test_a_push_that_throws_releases_the_lock_so_the_next_push_proceeds(): void
+    {
+        $invoice = $this->makeInvoice(InvoiceStatus::Posted);
+        $this->qboMock->append(
+            new Response(500, ['Content-Type' => 'application/json'], '{}'),
+            $this->qboCreated('9901', $invoice->invoice_number),
+        );
+
+        $this->actingAs($this->staff())
+            ->post(route('invoices.push-qbo', $invoice))
+            ->assertRedirect(route('invoices.show', $invoice))
+            ->assertSessionHas('error', fn (string $e) => str_starts_with($e, 'QBO sync failed: '));
+        $this->assertCount(1, $this->qboHistory);
+        $this->assertNull($invoice->fresh()->qbo_invoice_id);
+
+        // The retry, at once: it must find the lock free and reach QBO.
+        $this->actingAs($this->staff())
+            ->post(route('invoices.push-qbo', $invoice))
+            ->assertRedirect(route('invoices.show', $invoice))
+            ->assertSessionHas('success', 'Invoice pushed to QuickBooks.');
+        $this->assertCount(2, $this->qboHistory);
+        $this->assertSame('9901', $invoice->fresh()->qbo_invoice_id);
     }
 
     // ── the predicate the page and the bulk filter share ──

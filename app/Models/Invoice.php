@@ -261,10 +261,10 @@ class Invoice extends Model
      * show-page button and the bulk 'push' action): a Draft, Pending Sync or
      * Posted invoice that carries NO backend id. Posted covers the invoice a
      * portal or prepay order creates as Posted and strands when its own push
-     * fails. An invoice holding either id is already linked upstream, so a
-     * push would create a second upstream invoice (InvoiceController refuses
-     * it server-side too); Synced, Paid and Void are never offered. The
-     * per-backend conditions (mapping, configuration) are the caller's.
+     * fails. An invoice holding either id is already linked upstream and is
+     * not offered or pushed by hand (InvoiceController refuses it server-side
+     * too); Synced, Paid and Void are never offered. The per-backend
+     * conditions (mapping, configuration) are the caller's.
      */
     public function isManuallyPushable(): bool
     {

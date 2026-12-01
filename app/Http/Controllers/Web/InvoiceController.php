@@ -211,7 +211,7 @@ class InvoiceController extends Controller
                 // UPDATE nobody asked for, and a Stripe id means the invoice is
                 // already billed there (cross-backend double billing).
                 if ($fresh->qbo_invoice_id || $fresh->stripe_invoice_id) {
-                    return $this->alreadyLinkedRefusal($fresh);
+                    return $this->alreadyLinkedRefusal($fresh, 'QuickBooks');
                 }
                 $syncService->pushInvoiceToQbo($fresh);
 
@@ -222,6 +222,9 @@ class InvoiceController extends Controller
                 ->with('error', 'QBO sync failed: '.$e->getMessage());
         }
 
+        if ($refusal === false) {
+            return redirect()->route('invoices.show', $invoice)->with('error', $this->manualPushLockUnavailable($invoice));
+        }
         if ($refusal !== null) {
             return redirect()->route('invoices.show', $invoice)->with('error', $refusal);
         }
@@ -257,7 +260,7 @@ class InvoiceController extends Controller
                 // by pushInvoiceToStripe()'s own locked, write-free admission
                 // check, which is not duplicated here.
                 if ($fresh->qbo_invoice_id) {
-                    return $this->alreadyLinkedRefusal($fresh);
+                    return $this->alreadyLinkedRefusal($fresh, 'Stripe');
                 }
                 $service->pushInvoiceToStripe($fresh, $sendEmail);
 
@@ -268,6 +271,9 @@ class InvoiceController extends Controller
                 ->with('error', 'Stripe sync failed: '.$e->getMessage());
         }
 
+        if ($refusal === false) {
+            return redirect()->route('invoices.show', $invoice)->with('error', $this->manualPushLockUnavailable($invoice));
+        }
         if ($refusal !== null) {
             return redirect()->route('invoices.show', $invoice)->with('error', $refusal);
         }
@@ -387,7 +393,9 @@ class InvoiceController extends Controller
                     case 'push':
                         // Re-read under the per-invoice lock: a row that gained
                         // either backend id since the list rendered is skipped,
-                        // never pushed a second time.
+                        // never pushed a second time. A lock that could not be
+                        // taken at all (false) pushed nothing and counts as a
+                        // failure, so the summary flash is a warning.
                         $notPushed = $this->underManualPushLock($invoice, function (Invoice $fresh) use ($stripeSyncService, $qboSyncService): ?string {
                             if (! $fresh->isManuallyPushable()) {
                                 return 'not pushable';
@@ -402,7 +410,13 @@ class InvoiceController extends Controller
 
                             return null;
                         });
-                        $notPushed === null ? $succeeded++ : $skipped++;
+                        if ($notPushed === false) {
+                            $failed++;
+                        } elseif ($notPushed === null) {
+                            $succeeded++;
+                        } else {
+                            $skipped++;
+                        }
                         break;
 
                     case 'post':
@@ -504,24 +518,26 @@ class InvoiceController extends Controller
      * The lock closes the double-click window that a re-read alone leaves
      * open: two requests that both read "no id" before either records one.
      *
+     * Fails closed: when the lock store itself throws, $push never runs and
+     * the caller gets false (see manualPushLockUnavailable()), which is kept
+     * apart from real contention (another request holds the lock).
+     *
      * @param  \Closure(Invoice): ?string  $push  returns null when it pushed, or why it did not
-     * @return string|null null when $push pushed; otherwise why nothing was pushed
+     * @return string|false|null null when $push pushed; false when the lock could not be taken at all; otherwise why nothing was pushed
      */
-    private function underManualPushLock(Invoice $invoice, \Closure $push): ?string
+    private function underManualPushLock(Invoice $invoice, \Closure $push): string|false|null
     {
-        $busy = 'Invoice '.$invoice->invoice_number.' is already being pushed by another request, so it was not pushed again. Reload the page in a minute to see the result.';
-        $lock = Cache::lock('invoice-manual-push:'.$invoice->getKey(), self::MANUAL_PUSH_LOCK_SECONDS);
-
         try {
+            $lock = Cache::lock('invoice-manual-push:'.$invoice->getKey(), self::MANUAL_PUSH_LOCK_SECONDS);
             if (! $lock->get()) {
-                return $busy;
+                return 'Invoice '.$invoice->invoice_number.' is already being pushed by another request, so it was not pushed again. Reload the page in a minute to see the result.';
             }
         } catch (\Throwable $e) {
             Log::warning('[Invoice] Manual push lock could not be taken', [
                 'invoice_id' => $invoice->id, 'error' => class_basename($e),
             ]);
 
-            return $busy;
+            return false;
         }
 
         try {
@@ -539,15 +555,36 @@ class InvoiceController extends Controller
         }
     }
 
-    /** The error flash for a manual push refused because the invoice already has a backend id. */
-    private function alreadyLinkedRefusal(Invoice $invoice): string
+    /** The error flash when the per-invoice push lock could not be taken because the lock store failed. */
+    private function manualPushLockUnavailable(Invoice $invoice): string
     {
-        [$backend, $id, $refresh] = $invoice->qbo_invoice_id
-            ? ['QuickBooks', $invoice->qbo_invoice_id, 'Refresh from QBO']
-            : ['Stripe', $invoice->stripe_invoice_id, 'Refresh from Stripe'];
+        return 'The push lock for invoice '.$invoice->invoice_number.' is unavailable, so nothing was pushed. Try again in a moment.';
+    }
 
-        return 'Invoice '.$invoice->invoice_number.' is already linked to '.$backend.' invoice '.$id
-            .', so it was not pushed again: a second push would create a duplicate. Use "'.$refresh.'" instead.';
+    /**
+     * The error flash for a manual push refused because the invoice already
+     * has a backend id. $requested is the backend this route pushes to
+     * ('QuickBooks' or 'Stripe'). A push-qbo on a row with only a QBO id
+     * points at "Refresh from QBO", the button the show page offers for it.
+     * Every other arm (push-qbo with a Stripe id, push-stripe with a QBO id,
+     * or a row holding both ids, where the page offers "Refresh from Stripe"
+     * instead) names the backend it is linked to and the one requested. A
+     * push-stripe with only a Stripe id is refused inside
+     * StripeSyncService::pushInvoiceToStripe(), not here.
+     */
+    private function alreadyLinkedRefusal(Invoice $invoice, string $requested): string
+    {
+        if ($requested === 'QuickBooks' && $invoice->qbo_invoice_id && ! $invoice->stripe_invoice_id) {
+            return 'Invoice '.$invoice->invoice_number.' is already linked to QuickBooks invoice '.$invoice->qbo_invoice_id
+                .', so it was not pushed. Use "Refresh from QBO" instead.';
+        }
+
+        [$linked, $id] = $invoice->qbo_invoice_id
+            ? ['QuickBooks', $invoice->qbo_invoice_id]
+            : ['Stripe', $invoice->stripe_invoice_id];
+
+        return 'Invoice '.$invoice->invoice_number.' is already linked to '.$linked.' invoice '.$id
+            .', so it was not pushed to '.$requested.'.';
     }
 
     public function markPaid(Invoice $invoice)
