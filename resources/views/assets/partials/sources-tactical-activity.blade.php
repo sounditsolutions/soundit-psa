@@ -6,6 +6,7 @@
         'ok' => ['bg-success', 'succeeded'],
         'offline' => ['bg-warning text-dark', 'no-op (agent unreachable)'],
         'outcome_unknown' => ['bg-warning text-dark', 'outcome unknown (may have run)'],
+        'no_output' => ['bg-warning text-dark', 'no output captured (retcode unknown)'],
         'error' => ['bg-danger', 'error'],
         default => ['bg-secondary', $status],
     };
