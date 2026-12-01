@@ -1,0 +1,555 @@
+<?php
+
+namespace Tests\Feature\Invoices;
+
+use App\Enums\InvoiceStatus;
+use App\Models\Client;
+use App\Models\Invoice;
+use App\Models\InvoiceLine;
+use App\Models\Setting;
+use App\Models\User;
+use App\Services\Qbo\QboClient;
+use App\Services\Stripe\StripeClient;
+use GuzzleHttp\Client as GuzzleClient;
+use GuzzleHttp\Handler\MockHandler;
+use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Middleware;
+use GuzzleHttp\Psr7\Response;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\TestCase;
+
+/**
+ * Manual push for a Posted invoice that has no backend id, and the
+ * server-side no-double-push guard on the manual push paths.
+ *
+ * Portal and prepay orders create invoices as Posted; when their own push
+ * fails the invoice is stranded with no QBO or Stripe id. The show page and
+ * the bulk 'push' action used to offer a push only for Draft and Pending
+ * Sync, so nothing could push it again. They now also accept Posted with no
+ * id. The push-qbo, push-stripe and bulk 'push' paths refuse an invoice that
+ * already holds either id, with no upstream call and no write.
+ *
+ * Both vendor clients are raw Guzzle (not the Http facade), so they are
+ * driven through a real Guzzle stack: a MockHandler with explicit stubbed
+ * responses plus a history middleware that records every request actually
+ * sent. "No upstream call" is asserted from that history (and from an empty
+ * MockHandler queue for an unexpected call, which throws). Http::fake with
+ * preventStrayRequests() also guards the facade, and phpunit.xml points the
+ * Guzzle proxy at a dead port. All data is synthetic.
+ *
+ * Response shapes: QBO's create-invoice response wraps the entity in
+ * "Invoice" with Id/DocNumber/TotalAmt/TxnTaxDetail.TotalTax (the keys
+ * QboSyncService::pushInvoiceToQbo reads, Intuit Accounting API invoice
+ * entity); Stripe invoice and invoiceitem objects carry id/object/status/
+ * hosted_invoice_url (StripeSyncService::pushInvoiceToStripe's reads).
+ */
+class InvoicePostedManualPushTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private static int $seq = 0;
+
+    /** @var array<int, array{request: \Psr\Http\Message\RequestInterface}> */
+    private array $qboHistory = [];
+
+    /** @var array<int, array{request: \Psr\Http\Message\RequestInterface}> */
+    private array $stripeHistory = [];
+
+    private MockHandler $qboMock;
+
+    private MockHandler $stripeMock;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        Http::preventStrayRequests();
+        Http::fake();
+
+        Setting::setValue('qbo_environment', 'sandbox');
+        Setting::setValue('qbo_realm_id', '4620816365');
+        Setting::setEncrypted('qbo_access_token', 'test-access-token');
+        Setting::setValue('qbo_token_expires_at', now()->addHour()->toDateTimeString());
+
+        $this->qboHistory = [];
+        $this->qboMock = new MockHandler;
+        $qboStack = HandlerStack::create($this->qboMock);
+        $qboStack->push(Middleware::history($this->qboHistory));
+        $this->app->instance(QboClient::class, new QboClient(new GuzzleClient(['handler' => $qboStack])));
+
+        $this->stripeHistory = [];
+        $this->stripeMock = new MockHandler;
+        $stripeStack = HandlerStack::create($this->stripeMock);
+        $stripeStack->push(Middleware::history($this->stripeHistory));
+        $this->app->instance(StripeClient::class, new StripeClient(
+            ['secret_key' => 'sk_test_synthetic'],
+            new GuzzleClient(['handler' => $stripeStack]),
+        ));
+    }
+
+    // ── fixtures ──
+
+    private function enableStripe(): void
+    {
+        Setting::setEncrypted('stripe_secret_key', 'sk_test_synthetic'); // StripeConfig::isConfigured()
+    }
+
+    private function makeInvoice(InvoiceStatus $status, array $attrs = [], array $clientAttrs = ['qbo_customer_id' => '58']): Invoice
+    {
+        // Customer ids are unique per client: suffix any mapped one so two
+        // invoices in one test get two distinct synthetic clients.
+        $n = ++self::$seq;
+        foreach (['qbo_customer_id', 'stripe_customer_id'] as $key) {
+            if (($clientAttrs[$key] ?? null) !== null) {
+                $clientAttrs[$key] .= '-'.$n;
+            }
+        }
+        $attrs['client_id'] ??= Client::factory()->create($clientAttrs)->id;
+
+        $invoice = Invoice::create(array_merge([
+            'invoice_number' => 'INV-PPUSH-'.str_pad((string) $n, 4, '0', STR_PAD_LEFT),
+            'invoice_date' => now()->subDays(2),
+            'due_date' => now()->addDays(28),
+            'subtotal' => '500.00',
+            'tax' => '0.00',
+            'total' => '500.00',
+            'total_cost' => '200.00',
+            'margin' => '300.00',
+            'status' => $status,
+        ], $attrs));
+
+        InvoiceLine::create([
+            'invoice_id' => $invoice->id,
+            'description' => 'Managed services',
+            'quantity' => 5,
+            'unit_price' => '100.00',
+            'unit_cost' => '40.00',
+            'amount' => '500.00',
+            'cost_amount' => '200.00',
+            'is_taxable' => false,
+            'sort_order' => 0,
+        ]);
+
+        return $invoice->fresh();
+    }
+
+    private function qboCreated(string $id, string $docNumber): Response
+    {
+        return new Response(200, ['Content-Type' => 'application/json'], (string) json_encode([
+            'Invoice' => [
+                'Id' => $id,
+                'SyncToken' => '0',
+                'DocNumber' => $docNumber,
+                'TotalAmt' => 500.00,
+                'TxnTaxDetail' => ['TotalTax' => 0],
+            ],
+            'time' => '2026-12-01T10:30:00Z',
+        ]));
+    }
+
+    private function stripeJson(array $body): Response
+    {
+        return new Response(200, ['Content-Type' => 'application/json'], (string) json_encode($body));
+    }
+
+    /** Draft create, one invoice item, then finalize — the sends a no-email Stripe push makes. */
+    private function queueStripePush(string $id): void
+    {
+        $this->stripeMock->append(
+            $this->stripeJson(['id' => $id, 'object' => 'invoice', 'status' => 'draft']),
+            $this->stripeJson(['id' => 'ii_synthetic', 'object' => 'invoiceitem']),
+            $this->stripeJson([
+                'id' => $id,
+                'object' => 'invoice',
+                'status' => 'open',
+                'hosted_invoice_url' => 'https://invoice.stripe.example/i/'.$id,
+            ]),
+        );
+    }
+
+    private function staff(): User
+    {
+        return User::factory()->create();
+    }
+
+    private function showHtml(Invoice $invoice): string
+    {
+        return $this->actingAs($this->staff())
+            ->get(route('invoices.show', $invoice))
+            ->assertOk()
+            ->getContent();
+    }
+
+    private function assertNoUpstreamCall(): void
+    {
+        $this->assertSame([], $this->qboHistory, 'no request may reach QBO');
+        $this->assertSame([], $this->stripeHistory, 'no request may reach Stripe');
+        Http::assertNothingSent();
+    }
+
+    /** Every persisted column except the timestamps a read could touch. */
+    private function snapshot(Invoice $invoice): array
+    {
+        return collect(Invoice::withTrashed()->findOrFail($invoice->getKey())->getAttributes())
+            ->except(['updated_at'])
+            ->all();
+    }
+
+    // ── (a) show page: Posted with no backend id offers the push ──
+
+    public function test_show_offers_push_to_qbo_for_a_posted_invoice_with_no_backend_id(): void
+    {
+        $invoice = $this->makeInvoice(InvoiceStatus::Posted);
+
+        $html = $this->showHtml($invoice);
+
+        $this->assertStringContainsString(route('invoices.push-qbo', $invoice), $html);
+        $this->assertStringContainsString('Push to QBO', $html);
+        $this->assertStringNotContainsString(route('invoices.push-stripe', $invoice), $html);
+        $this->assertNoUpstreamCall();
+    }
+
+    public function test_show_offers_push_to_stripe_for_a_posted_invoice_with_no_backend_id_when_stripe_is_configured_and_mapped(): void
+    {
+        $this->enableStripe();
+        $invoice = $this->makeInvoice(InvoiceStatus::Posted, [], ['stripe_customer_id' => 'cus_synthetic', 'qbo_customer_id' => '58']);
+
+        $html = $this->showHtml($invoice);
+
+        // Same backend choice as Draft: Stripe wins when configured and mapped.
+        $this->assertStringContainsString(route('invoices.push-stripe', $invoice), $html);
+        $this->assertStringContainsString('Push to Stripe', $html);
+        $this->assertStringNotContainsString(route('invoices.push-qbo', $invoice), $html);
+        $this->assertNoUpstreamCall();
+    }
+
+    public function test_show_offers_push_to_qbo_for_a_posted_stripe_mapped_invoice_when_stripe_is_not_configured(): void
+    {
+        $invoice = $this->makeInvoice(InvoiceStatus::Posted, [], ['stripe_customer_id' => 'cus_synthetic', 'qbo_customer_id' => '58']);
+
+        $html = $this->showHtml($invoice);
+
+        $this->assertStringContainsString(route('invoices.push-qbo', $invoice), $html);
+        $this->assertStringNotContainsString(route('invoices.push-stripe', $invoice), $html);
+    }
+
+    /** @return array<string, array{InvoiceStatus}> */
+    public static function draftAndPendingSync(): array
+    {
+        return ['draft' => [InvoiceStatus::Draft], 'pending sync' => [InvoiceStatus::PendingSync]];
+    }
+
+    #[DataProvider('draftAndPendingSync')]
+    public function test_control_show_still_offers_push_for_draft_and_pending_sync(InvoiceStatus $status): void
+    {
+        $qbo = $this->makeInvoice($status);
+        $this->assertStringContainsString(route('invoices.push-qbo', $qbo), $this->showHtml($qbo));
+
+        $this->enableStripe();
+        $stripe = $this->makeInvoice($status, [], ['stripe_customer_id' => 'cus_synthetic']);
+        $this->assertStringContainsString(route('invoices.push-stripe', $stripe), $this->showHtml($stripe));
+    }
+
+    // ── (c)/(d) show page: an invoice with either id gets no push button ──
+
+    /** @return array<string, array{InvoiceStatus, array<string, string>}> */
+    public static function linkedInvoices(): array
+    {
+        return [
+            'posted with qbo id' => [InvoiceStatus::Posted, ['qbo_invoice_id' => '9101']],
+            'synced with qbo id' => [InvoiceStatus::Synced, ['qbo_invoice_id' => '9102']],
+            'paid with qbo id' => [InvoiceStatus::Paid, ['qbo_invoice_id' => '9103']],
+            'posted with stripe id' => [InvoiceStatus::Posted, ['stripe_invoice_id' => 'in_posted_linked']],
+            'synced with stripe id' => [InvoiceStatus::Synced, ['stripe_invoice_id' => 'in_synced_linked']],
+            'paid with stripe id' => [InvoiceStatus::Paid, ['stripe_invoice_id' => 'in_paid_linked']],
+        ];
+    }
+
+    #[DataProvider('linkedInvoices')]
+    public function test_show_offers_no_push_for_an_invoice_with_a_backend_id(InvoiceStatus $status, array $ids): void
+    {
+        $this->enableStripe();
+        $invoice = $this->makeInvoice($status, $ids, ['stripe_customer_id' => 'cus_synthetic', 'qbo_customer_id' => '58']);
+
+        $html = $this->showHtml($invoice);
+
+        $this->assertStringNotContainsString(route('invoices.push-qbo', $invoice), $html);
+        $this->assertStringNotContainsString(route('invoices.push-stripe', $invoice), $html);
+    }
+
+    /** @return array<string, array{InvoiceStatus}> */
+    public static function neverPushableWithoutId(): array
+    {
+        return ['synced' => [InvoiceStatus::Synced], 'paid' => [InvoiceStatus::Paid], 'void' => [InvoiceStatus::Void]];
+    }
+
+    #[DataProvider('neverPushableWithoutId')]
+    public function test_show_offers_no_push_for_synced_paid_or_void_even_without_an_id(InvoiceStatus $status): void
+    {
+        $this->enableStripe();
+        $invoice = $this->makeInvoice($status, [], ['stripe_customer_id' => 'cus_synthetic', 'qbo_customer_id' => '58']);
+
+        $html = $this->showHtml($invoice);
+
+        $this->assertStringNotContainsString(route('invoices.push-qbo', $invoice), $html);
+        $this->assertStringNotContainsString(route('invoices.push-stripe', $invoice), $html);
+    }
+
+    // ── direct push of a Posted invoice with no backend id ──
+
+    public function test_push_qbo_pushes_a_posted_invoice_with_no_backend_id(): void
+    {
+        $invoice = $this->makeInvoice(InvoiceStatus::Posted);
+        $this->qboMock->append($this->qboCreated('9201', $invoice->invoice_number));
+
+        $this->actingAs($this->staff())
+            ->post(route('invoices.push-qbo', $invoice))
+            ->assertRedirect(route('invoices.show', $invoice))
+            ->assertSessionHas('success', 'Invoice pushed to QuickBooks.');
+
+        $this->assertCount(1, $this->qboHistory);
+        $this->assertSame('POST', $this->qboHistory[0]['request']->getMethod());
+        $fresh = $invoice->fresh();
+        $this->assertSame('9201', $fresh->qbo_invoice_id);
+        $this->assertSame(InvoiceStatus::Synced, $fresh->status);
+        $this->assertSame([], $this->stripeHistory);
+    }
+
+    public function test_push_stripe_pushes_a_posted_invoice_with_no_backend_id(): void
+    {
+        $this->enableStripe();
+        $invoice = $this->makeInvoice(InvoiceStatus::Posted, [], ['stripe_customer_id' => 'cus_synthetic']);
+        $this->queueStripePush('in_posted_new');
+
+        $this->actingAs($this->staff())
+            ->post(route('invoices.push-stripe', $invoice))
+            ->assertRedirect(route('invoices.show', $invoice))
+            ->assertSessionHas('success', 'Invoice pushed to Stripe.');
+
+        $this->assertCount(3, $this->stripeHistory); // create, item, finalize
+        $this->assertSame('/v1/invoices', $this->stripeHistory[0]['request']->getUri()->getPath());
+        $this->assertSame('in_posted_new', $invoice->fresh()->stripe_invoice_id);
+        $this->assertSame([], $this->qboHistory);
+    }
+
+    // ── (c)/(d) server-side guard: a direct POST for a linked invoice is refused ──
+
+    /** @return array<string, array{string, InvoiceStatus, array<string, string>, string}> */
+    public static function refusedDirectPushes(): array
+    {
+        return [
+            'push-qbo, posted with qbo id' => ['invoices.push-qbo', InvoiceStatus::Posted, ['qbo_invoice_id' => '9301'], 'already linked to QuickBooks invoice 9301'],
+            'push-qbo, synced with qbo id' => ['invoices.push-qbo', InvoiceStatus::Synced, ['qbo_invoice_id' => '9302'], 'already linked to QuickBooks invoice 9302'],
+            'push-qbo, paid with qbo id' => ['invoices.push-qbo', InvoiceStatus::Paid, ['qbo_invoice_id' => '9303'], 'already linked to QuickBooks invoice 9303'],
+            'push-stripe, posted with stripe id' => ['invoices.push-stripe', InvoiceStatus::Posted, ['stripe_invoice_id' => 'in_linked_1'], 'already linked to Stripe invoice in_linked_1'],
+            'push-stripe, synced with stripe id' => ['invoices.push-stripe', InvoiceStatus::Synced, ['stripe_invoice_id' => 'in_linked_2'], 'already linked to Stripe invoice in_linked_2'],
+            'push-stripe, paid with stripe id' => ['invoices.push-stripe', InvoiceStatus::Paid, ['stripe_invoice_id' => 'in_linked_3'], 'already linked to Stripe invoice in_linked_3'],
+            // Cross-backend: billed in one system must never be billed in the other.
+            'cross: push-qbo, posted with stripe id' => ['invoices.push-qbo', InvoiceStatus::Posted, ['stripe_invoice_id' => 'in_linked_4'], 'already linked to Stripe invoice in_linked_4'],
+            'cross: push-qbo, synced with stripe id' => ['invoices.push-qbo', InvoiceStatus::Synced, ['stripe_invoice_id' => 'in_linked_5'], 'already linked to Stripe invoice in_linked_5'],
+            'cross: push-stripe, posted with qbo id' => ['invoices.push-stripe', InvoiceStatus::Posted, ['qbo_invoice_id' => '9304'], 'already linked to QuickBooks invoice 9304'],
+            'cross: push-stripe, synced with qbo id' => ['invoices.push-stripe', InvoiceStatus::Synced, ['qbo_invoice_id' => '9305'], 'already linked to QuickBooks invoice 9305'],
+            'cross: push-stripe, draft with qbo id' => ['invoices.push-stripe', InvoiceStatus::Draft, ['qbo_invoice_id' => '9306'], 'already linked to QuickBooks invoice 9306'],
+        ];
+    }
+
+    #[DataProvider('refusedDirectPushes')]
+    public function test_direct_push_of_an_invoice_with_a_backend_id_is_refused_with_no_upstream_call_and_no_write(
+        string $route, InvoiceStatus $status, array $ids, string $expected,
+    ): void {
+        $this->enableStripe();
+        // Mapped to BOTH backends, so only the guard can stop the push.
+        $invoice = $this->makeInvoice($status, $ids, ['stripe_customer_id' => 'cus_synthetic', 'qbo_customer_id' => '58']);
+        $before = $this->snapshot($invoice);
+
+        $response = $this->actingAs($this->staff())->post(route($route, $invoice));
+
+        $response->assertRedirect(route('invoices.show', $invoice))->assertSessionMissing('success');
+        $this->assertStringContainsString($expected, (string) session('error'));
+        $this->assertStringContainsString('duplicate', (string) session('error'));
+        $this->assertNoUpstreamCall();
+        $this->assertSame($before, $this->snapshot($invoice), 'a refused push writes nothing to the invoice');
+    }
+
+    public function test_a_push_already_in_flight_for_the_invoice_refuses_the_second_request(): void
+    {
+        // A double click: the first request holds the per-invoice push lock.
+        $invoice = $this->makeInvoice(InvoiceStatus::Posted);
+        $before = $this->snapshot($invoice);
+        $held = \Illuminate\Support\Facades\Cache::lock('invoice-manual-push:'.$invoice->id, 300);
+        $this->assertTrue($held->get());
+
+        $this->actingAs($this->staff())
+            ->post(route('invoices.push-qbo', $invoice))
+            ->assertRedirect(route('invoices.show', $invoice))
+            ->assertSessionHas('error', fn (string $e) => str_contains($e, 'already being pushed by another request'));
+
+        $this->assertNoUpstreamCall();
+        $this->assertSame($before, $this->snapshot($invoice));
+        $held->release();
+    }
+
+    // ── (e) unmapped client: the push fails clearly and leaves the invoice Posted with no id ──
+
+    public function test_push_qbo_for_an_unmapped_client_fails_clearly_and_leaves_the_invoice_posted_with_no_id(): void
+    {
+        $invoice = $this->makeInvoice(InvoiceStatus::Posted, [], ['qbo_customer_id' => null, 'stripe_customer_id' => null]);
+
+        // The button may still show for an unmapped client (no per-backend button
+        // here because neither backend is mapped); the POST is what must fail.
+        $this->actingAs($this->staff())
+            ->post(route('invoices.push-qbo', $invoice))
+            ->assertRedirect(route('invoices.show', $invoice))
+            ->assertSessionMissing('success')
+            ->assertSessionHas('error', fn (string $e) => str_starts_with($e, 'QBO sync failed: ')
+                && str_contains($e, 'has no QBO customer linked'));
+
+        $fresh = $invoice->fresh();
+        $this->assertSame(InvoiceStatus::Posted, $fresh->status);
+        $this->assertNull($fresh->qbo_invoice_id);
+        $this->assertNull($fresh->stripe_invoice_id);
+        $this->assertNoUpstreamCall();
+    }
+
+    public function test_push_stripe_for_a_client_unmapped_in_stripe_fails_clearly_and_leaves_the_invoice_posted_with_no_id(): void
+    {
+        $this->enableStripe();
+        $invoice = $this->makeInvoice(InvoiceStatus::Posted, [], ['qbo_customer_id' => null, 'stripe_customer_id' => null]);
+
+        $this->actingAs($this->staff())
+            ->post(route('invoices.push-stripe', $invoice))
+            ->assertRedirect(route('invoices.show', $invoice))
+            ->assertSessionMissing('success')
+            ->assertSessionHas('error', fn (string $e) => str_contains($e, 'has no Stripe customer linked'));
+
+        $fresh = $invoice->fresh();
+        $this->assertSame(InvoiceStatus::Posted, $fresh->status);
+        $this->assertNull($fresh->qbo_invoice_id);
+        $this->assertNull($fresh->stripe_invoice_id);
+        $this->assertNoUpstreamCall();
+    }
+
+    // ── (b) bulk push ──
+
+    private function bulkPush(array $ids): \Illuminate\Testing\TestResponse
+    {
+        return $this->actingAs($this->staff())
+            ->post(route('invoices.bulk-action'), ['action' => 'push', 'invoice_ids' => $ids])
+            ->assertRedirect(route('invoices.index'));
+    }
+
+    public function test_bulk_push_pushes_a_posted_invoice_with_no_backend_id_to_qbo(): void
+    {
+        $invoice = $this->makeInvoice(InvoiceStatus::Posted);
+        $this->qboMock->append($this->qboCreated('9401', $invoice->invoice_number));
+
+        $this->bulkPush([$invoice->id])->assertSessionHas('success', '1 invoice(s) pushed.');
+
+        $this->assertCount(1, $this->qboHistory);
+        $this->assertSame('POST', $this->qboHistory[0]['request']->getMethod());
+        $this->assertSame('9401', $invoice->fresh()->qbo_invoice_id);
+        $this->assertSame(InvoiceStatus::Synced, $invoice->fresh()->status);
+        $this->assertSame([], $this->stripeHistory);
+    }
+
+    public function test_bulk_push_pushes_a_posted_invoice_with_no_backend_id_to_stripe(): void
+    {
+        $this->enableStripe();
+        $invoice = $this->makeInvoice(InvoiceStatus::Posted, [], ['stripe_customer_id' => 'cus_synthetic', 'qbo_customer_id' => '58']);
+        $this->queueStripePush('in_bulk_posted');
+
+        $this->bulkPush([$invoice->id])->assertSessionHas('success', '1 invoice(s) pushed.');
+
+        $this->assertCount(3, $this->stripeHistory);
+        $this->assertSame('in_bulk_posted', $invoice->fresh()->stripe_invoice_id);
+        $this->assertSame([], $this->qboHistory);
+    }
+
+    #[DataProvider('draftAndPendingSync')]
+    public function test_control_bulk_push_still_pushes_draft_and_pending_sync(InvoiceStatus $status): void
+    {
+        $invoice = $this->makeInvoice($status);
+        $this->qboMock->append($this->qboCreated('9402', $invoice->invoice_number));
+
+        $this->bulkPush([$invoice->id])->assertSessionHas('success', '1 invoice(s) pushed.');
+
+        $this->assertCount(1, $this->qboHistory);
+        $this->assertSame('9402', $invoice->fresh()->qbo_invoice_id);
+    }
+
+    /** @return array<string, array{InvoiceStatus, array<string, string>}> */
+    public static function bulkSkipped(): array
+    {
+        return self::linkedInvoices() + [
+            // Cross-backend and pre-existing id on a Draft: skipped, never pushed to the other system.
+            'draft with qbo id' => [InvoiceStatus::Draft, ['qbo_invoice_id' => '9501']],
+            'draft with stripe id' => [InvoiceStatus::Draft, ['stripe_invoice_id' => 'in_draft_linked']],
+            'pending sync with stripe id' => [InvoiceStatus::PendingSync, ['stripe_invoice_id' => 'in_pending_linked']],
+            'synced, no id' => [InvoiceStatus::Synced, []],
+            'void, no id' => [InvoiceStatus::Void, []],
+        ];
+    }
+
+    #[DataProvider('bulkSkipped')]
+    public function test_bulk_push_skips_an_invoice_with_a_backend_id_with_no_upstream_call_and_no_write(InvoiceStatus $status, array $ids): void
+    {
+        $this->enableStripe();
+        // Mapped to BOTH backends, so only the status/id filter can stop the push.
+        $invoice = $this->makeInvoice($status, $ids, ['stripe_customer_id' => 'cus_synthetic', 'qbo_customer_id' => '58']);
+        $before = $this->snapshot($invoice);
+
+        $this->bulkPush([$invoice->id])->assertSessionHas('success', '0 invoice(s) pushed, 1 skipped.');
+
+        $this->assertNoUpstreamCall();
+        $this->assertSame($before, $this->snapshot($invoice));
+    }
+
+    public function test_bulk_push_in_one_request_pushes_the_stranded_invoice_and_skips_the_linked_one(): void
+    {
+        $stranded = $this->makeInvoice(InvoiceStatus::Posted);
+        $linked = $this->makeInvoice(InvoiceStatus::Posted, ['qbo_invoice_id' => '9601']);
+        $linkedBefore = $this->snapshot($linked);
+        $this->qboMock->append($this->qboCreated('9602', $stranded->invoice_number));
+
+        $this->bulkPush([$stranded->id, $linked->id])->assertSessionHas('success', '1 invoice(s) pushed, 1 skipped.');
+
+        $this->assertCount(1, $this->qboHistory);
+        $this->assertSame('9602', $stranded->fresh()->qbo_invoice_id);
+        $this->assertSame($linkedBefore, $this->snapshot($linked));
+    }
+
+    public function test_bulk_push_for_an_unmapped_posted_invoice_is_skipped_and_stays_posted_with_no_id(): void
+    {
+        $invoice = $this->makeInvoice(InvoiceStatus::Posted, [], ['qbo_customer_id' => null, 'stripe_customer_id' => null]);
+
+        $this->bulkPush([$invoice->id])->assertSessionHas('success', '0 invoice(s) pushed, 1 skipped.');
+
+        $fresh = $invoice->fresh();
+        $this->assertSame(InvoiceStatus::Posted, $fresh->status);
+        $this->assertNull($fresh->qbo_invoice_id);
+        $this->assertNoUpstreamCall();
+    }
+
+    // ── the predicate the page and the bulk filter share ──
+
+    public function test_is_manually_pushable_truth_table(): void
+    {
+        $cases = [
+            [InvoiceStatus::Draft, [], true],
+            [InvoiceStatus::PendingSync, [], true],
+            [InvoiceStatus::Posted, [], true],
+            [InvoiceStatus::Posted, ['qbo_invoice_id' => '1'], false],
+            [InvoiceStatus::Posted, ['stripe_invoice_id' => 'in_1'], false],
+            [InvoiceStatus::Draft, ['qbo_invoice_id' => '1'], false],
+            [InvoiceStatus::Synced, [], false],
+            [InvoiceStatus::Paid, [], false],
+            [InvoiceStatus::Void, [], false],
+        ];
+        foreach ($cases as [$status, $ids, $expected]) {
+            $invoice = new Invoice(array_merge(['status' => $status], $ids));
+            $this->assertSame($expected, $invoice->isManuallyPushable(), $status->value.' '.json_encode($ids));
+        }
+    }
+}
