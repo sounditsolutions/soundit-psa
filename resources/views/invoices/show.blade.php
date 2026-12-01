@@ -23,7 +23,7 @@
                     <i class="bi bi-pencil me-1"></i>Edit
                 </a>
             @endif
-                @if(in_array($invoice->status, [\App\Enums\InvoiceStatus::Draft, \App\Enums\InvoiceStatus::PendingSync]))
+                @if($invoice->isManuallyPushable())
                     @if(\App\Support\StripeConfig::isConfigured() && $invoice->client->stripe_customer_id && !$invoice->stripe_invoice_id)
                         <form method="POST" action="{{ route('invoices.push-stripe', $invoice) }}" id="push-stripe-form">
                             @csrf
