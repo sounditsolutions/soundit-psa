@@ -1189,18 +1189,22 @@ document.addEventListener('alpine:init', function () {
                     event.preventDefault();
                     return;
                 }
-                if (event.key === '?') {
-                    this.showHelp = true;
-                    event.preventDefault();
-                    return;
-                }
-                const target = event.target;
-                const typing = target && ['TEXTAREA', 'INPUT', 'SELECT'].includes(target.tagName);
+                // Read focus at keydown time (the event target, then document.activeElement);
+                // never a cached value. A field being typed in keeps every key, including '?'.
+                const isTypingField = (el) => !!el
+                    && (['TEXTAREA', 'INPUT', 'SELECT'].includes(el.tagName) || el.isContentEditable === true);
+                const target = [event.target, document.activeElement].find(isTypingField);
+                const typing = !!target;
                 if (typing) {
                     if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
                         target.form?.requestSubmit();
                         event.preventDefault();
                     }
+                    return;
+                }
+                if (event.key === '?') {
+                    this.showHelp = true;
+                    event.preventDefault();
                     return;
                 }
                 const sectionKeys = ['replies', 'closures', 'actions', 'intake', 'flagged', 'needs'];
