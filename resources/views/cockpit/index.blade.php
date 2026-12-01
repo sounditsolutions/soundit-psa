@@ -1190,7 +1190,9 @@ document.addEventListener('alpine:init', function () {
                     return;
                 }
                 // Read focus at keydown time (the event target, then document.activeElement);
-                // never a cached value. A field being typed in keeps every key, including '?'.
+                // never a cached value. In a field being typed in, every key goes to the field,
+                // including '?', except Ctrl/Cmd+Enter: it is taken (preventDefault) and submits
+                // the field's form; a field with no form (e.g. contenteditable) gets no submit.
                 const isTypingField = (el) => !!el
                     && (['TEXTAREA', 'INPUT', 'SELECT'].includes(el.tagName) || el.isContentEditable === true);
                 const target = [event.target, document.activeElement].find(isTypingField);
