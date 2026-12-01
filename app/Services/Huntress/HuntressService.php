@@ -32,11 +32,12 @@ class HuntressService
      * Create a ticket from CW-format data sent by Huntress incident webhooks.
      *
      * Huntress titles follow: "(CRITICAL|HIGH|LOW) - Incident on $agent ($org)"
-     * Client resolution (see resolveClient): the org id in the body's huntress.io/org/{id}/
-     * URL, through clients.huntress_organization_id, when the body carries exactly one
-     * distinct org id and exactly one operational client maps it; otherwise the payload
-     * company.id, then an exact match on the org name parsed from the title.
-     * Dedup: client_id + subject hash within 15-min window.
+     * Client resolution (see resolveClient): the org id in a body https://huntress.io/org/{id}/
+     * URL that starts a token, through clients.huntress_organization_id, when the body carries
+     * exactly one distinct such org id and exactly one operational client maps it; otherwise
+     * the payload company.id, then a name match on the org name parsed from the title.
+     * Dedup, scoped to the resolved client_id: the incident-report URL in the body when there
+     * is one, otherwise the subject hash within a 15-minute window.
      */
     public function createTicketFromCw(array $data): array
     {
@@ -66,7 +67,7 @@ class HuntressService
         $priority = HuntressFieldMapper::severityToTicketPriority($parsed['severity']);
 
         // Resolve client: body URL org id via huntress_organization_id (one distinct id, one
-        // operational client), else payload company.id, else exact org-name match.
+        // operational client), else payload company.id, else org-name match.
         $client = $this->resolveClient($data, $parsed['organization'], $description);
 
         // Silently drop incidents for unmapped organizations
@@ -415,24 +416,28 @@ class HuntressService
      *
      * Priority:
      *  1. The org id in the body's https://(sub.)huntress.io/org/{id}/ URLs, mapped through
-     *     clients.huntress_organization_id. Used only when the body yields exactly ONE
-     *     distinct org id (two or more: warning, no pick) and exactly ONE operational client
-     *     carries it. The schema keeps that column unique today; the count (never first())
-     *     is the guard regardless, so a duplicated mapping can never pick one silently.
+     *     clients.huntress_organization_id. A URL counts only where it starts a token (see
+     *     orgIdFromBody). Used only when the body yields exactly ONE distinct org id (two or
+     *     more: warning, no pick) and exactly ONE operational client carries it. The count is
+     *     over operational clients only, never first(): two operational clients on one org id
+     *     fall through to (2), while one operational client plus any number of non-operational
+     *     ones resolves to the operational one without a log line. The schema keeps the column
+     *     unique today; the count is the guard regardless.
      *  2. The payload company.id (our internal client id), if that client is operational.
      *     Huntress's CW integration can send the MSP's own client here, which is why it
      *     no longer comes first.
-     *  3. An exact match on the org name parsed from the title.
+     *  3. A name match on the org name parsed from the title: clients.name equality under the
+     *     database collation (case-insensitive on MariaDB's default collation).
      *  4. null (the caller drops the incident as unmapped).
-     * When (1) resolves and company.id names a different client, a warning is logged with
-     * ids only. Local database reads only; no vendor request.
+     * When (1) resolves and the payload company.id is a positive id that differs from the
+     * resolved client's id, a warning is logged with ids only. Whether that company.id is an
+     * existing client is not checked. Local database reads only; no vendor request.
      */
     private function resolveClient(array $data, ?string $orgName, string $description): ?Client
     {
         $companyId = $data['company']['id'] ?? null;
 
-        // 1. Org id from the body URL. Host guard is the incident-signal regex's: huntress.io
-        // or a subdomain of it, never a host that merely contains that string.
+        // 1. Org id from a body URL (one distinct id, one operational client).
         $urlOrgId = $this->orgIdFromBody($description, $companyId);
         if ($urlOrgId !== null) {
             $mapped = Client::where('huntress_organization_id', $urlOrgId)
@@ -442,7 +447,7 @@ class HuntressService
             if ($mapped->count() === 1) {
                 $client = $mapped->first();
                 if (is_numeric($companyId) && (int) $companyId > 0 && (int) $companyId !== (int) $client->id) {
-                    Log::warning('[Huntress CW] Body URL org and payload company.id name different clients; using the URL org', [
+                    Log::warning('[Huntress CW] Payload company.id differs from the client resolved by the body URL org; using the URL org', [
                         'url_org_id' => (int) $urlOrgId,
                         'resolved_client_id' => (int) $client->id,
                         'company_id' => (int) $companyId,
@@ -461,7 +466,8 @@ class HuntressService
             }
         }
 
-        // Try org name match against huntress_organization_id-mapped clients
+        // 3. Name match on the title's org name against operational clients (any client, not
+        // only huntress_organization_id-mapped ones; equality under the database collation).
         if ($orgName) {
             $client = Client::where('name', $orgName)->operational()->first();
             if ($client) {
@@ -474,7 +480,7 @@ class HuntressService
             }
         }
 
-        Log::warning('[Huntress CW] Could not resolve client — ticket will be created without client', [
+        Log::warning('[Huntress CW] Could not resolve client — incident will be dropped as unmapped', [
             'company_id' => $companyId,
             'org_name' => $orgName,
         ]);
@@ -483,13 +489,21 @@ class HuntressService
     }
 
     /**
-     * The single distinct Huntress org id named by host-guarded huntress.io/org/{id}/ URLs in
-     * the body, or null when there is none or more than one (the latter logs a warning with
-     * ids only).
+     * The single distinct Huntress org id named by huntress.io/org/{id}/ URLs in the body, or
+     * null when there is none or more than one (the latter logs a warning with ids only).
+     *
+     * A URL counts when it is https, its host is huntress.io or a subdomain of it (the same host
+     * part as the incident-signal regex in createTicketFromCwLocked, so lookalike hosts such as
+     * phish-huntress.io or huntress.io.evil.example never count), the org id is all digits and
+     * is followed by "/", AND it starts a token: at the start of the body or right after
+     * whitespace, a quote, "<", ">", "(" or "[". That left boundary is where this differs from
+     * the incident-signal regex, which has none: a URL embedded in another URL or token (a
+     * redirect parameter such as ?u=https://..., or xhttps://...) yields no org id here, so the
+     * resolution falls through to company.id.
      */
     private function orgIdFromBody(string $description, mixed $companyId): ?int
     {
-        if (preg_match_all('#https://(?:[\w-]+\.)*huntress\.io/org/(\d{1,18})/#i', $description, $m) < 1) {
+        if (preg_match_all('#(?<![^\s"\'<>(\[])https://(?:[\w-]+\.)*huntress\.io/org/(\d{1,18})/#i', $description, $m) < 1) {
             return null;
         }
 

@@ -9,6 +9,8 @@ use App\Models\Ticket;
 use App\Models\User;
 use App\Services\Huntress\HuntressService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Events\RequestSending;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
@@ -19,11 +21,14 @@ use Tests\TestCase;
  * CW-format ingest client resolution (HuntressService::resolveClient). Huntress's CW
  * integration can send a company.id for the MSP's own client while the body links the
  * real tenant's https://<sub>.huntress.io/org/{id}/... record. The org id in a host-guarded
- * body URL is used first, but only when the body yields exactly one distinct org id and
- * exactly one operational client carries that huntress_organization_id. Otherwise the
- * resolution is unchanged: company.id, then the exact org-name match from the title.
+ * body URL that starts a token is used first, but only when the body yields exactly one
+ * distinct org id and exactly one operational client carries that huntress_organization_id.
+ * Otherwise the resolution is unchanged: company.id, then the org-name match from the title.
  *
- * Synthetic data only; no vendor request is made on this path (preventStrayRequests).
+ * Synthetic data only. No HTTP request may be made on this path: setUp registers no fake
+ * response, so with preventStrayRequests any request throws; and assertPostConditions fails
+ * the test if any request was even attempted (RequestSending) or recorded, so a request whose
+ * exception is swallowed is caught too.
  */
 class HuntressCwClientResolveTest extends TestCase
 {
@@ -35,11 +40,16 @@ class HuntressCwClientResolveTest extends TestCase
 
     private Client $tenant;
 
+    private int $httpAttempts = 0;
+
     protected function setUp(): void
     {
         parent::setUp();
         Http::preventStrayRequests();
-        Http::fake();
+        Http::record();
+        Event::listen(RequestSending::class, function () {
+            $this->httpAttempts++;
+        });
         Queue::fake();
         $user = User::factory()->create();
         Setting::setValue('huntress_system_user_id', (string) $user->id);
@@ -58,13 +68,25 @@ class HuntressCwClientResolveTest extends TestCase
         ]);
     }
 
+    protected function assertPostConditions(): void
+    {
+        $this->assertSame(0, $this->httpAttempts, 'an HTTP request was attempted on the CW ingest path');
+        Http::assertNothingSent();
+        parent::assertPostConditions();
+    }
+
     private function ingest(string $description, ?int $companyId = null, string $summary = 'HIGH - Escalation: synthetic activity'): Ticket
     {
-        $result = app(HuntressService::class)->createTicketFromCw([
+        return $this->ingestPayload([
             'summary' => $summary,
             'initialDescription' => $description,
             'company' => ['id' => $companyId ?? $this->mspOwn->id],
         ]);
+    }
+
+    private function ingestPayload(array $payload): Ticket
+    {
+        $result = app(HuntressService::class)->createTicketFromCw($payload);
         $this->assertGreaterThan(0, $result['id'], 'ingest dropped the incident');
 
         return Ticket::where('source', TicketSource::Huntress->value)->findOrFail($result['id']);
@@ -147,7 +169,7 @@ class HuntressCwClientResolveTest extends TestCase
     // (c) Lookalike hosts are ignored.
     public function test_lookalike_host_is_ignored(): void
     {
-        foreach (['phish-huntress.io', 'huntress.io.evil.example', 'nothuntress.io'] as $i => $host) {
+        foreach (['phish-huntress.io.invalid', 'huntress.io.evil.example', 'nothuntress.test'] as $i => $host) {
             $ticket = $this->ingest($this->escalationBody(self::ORG, $host, 7100 + $i));
             $this->assertSame($this->mspOwn->id, $ticket->client_id, $host);
         }
@@ -167,7 +189,15 @@ class HuntressCwClientResolveTest extends TestCase
         $this->assertNotSame($other->id, $ticket->client_id);
         $multi = $this->warningsWithKey('url_org_ids');
         $this->assertCount(1, $multi, 'two-org warning logged once');
-        $this->assertSame([self::ORG, 900002], $multi[0][2]['url_org_ids']);
+        $this->assertSame([
+            'url_org_ids' => [self::ORG, 900002],
+            'company_id' => $this->mspOwn->id,
+        ], $multi[0][2], 'context is exactly the org ids and company.id');
+        $flat = $multi[0][1].json_encode($multi[0][2]);
+        foreach (['Synthetic Tenant', 'Synthetic MSP Own', $other->name, 'Escalation detail', 'Review the activity', 'See https'] as $leak) {
+            $this->assertStringNotContainsString($leak, $flat);
+        }
+        $this->assertSame([], $this->warningsWithKey('resolved_client_id'));
     }
 
     /**
@@ -195,8 +225,15 @@ class HuntressCwClientResolveTest extends TestCase
         $this->tenant->update(['is_active' => false]);
         $prospect = Client::factory()->prospect()->create(['huntress_organization_id' => 900003]);
 
-        $this->assertSame($this->mspOwn->id, $this->ingest($this->escalationBody(self::ORG))->client_id);
-        $this->assertNotSame($prospect->id, $this->ingest($this->escalationBody(900003, esc: 7003))->client_id);
+        $first = $this->ingest($this->escalationBody(self::ORG));
+        $this->assertSame($this->mspOwn->id, $first->client_id);
+
+        // A distinct summary, so subject-hash dedup cannot hand back the first ticket.
+        $second = $this->ingest($this->escalationBody(900003, esc: 7003), null, 'HIGH - Escalation: synthetic activity two');
+        $this->assertNotSame($first->id, $second->id, 'second ingest made a fresh ticket');
+        $this->assertSame($this->mspOwn->id, $second->client_id);
+        $this->assertNotSame($prospect->id, $second->client_id);
+        $this->assertSame(2, Ticket::count());
     }
 
     // A non-operational duplicate does not stop the one operational mapping from resolving.
@@ -235,5 +272,86 @@ class HuntressCwClientResolveTest extends TestCase
 
         $this->assertSame(0, $result['id']);
         $this->assertSame(0, Ticket::count());
+    }
+
+    // company.id 0, negative or absent: the URL org resolves and there is no disagreement warning.
+    public function test_non_positive_or_missing_company_id_resolves_by_url_org_without_warning(): void
+    {
+        $this->recordLogs();
+
+        foreach ([0, -1] as $i => $companyId) {
+            $ticket = $this->ingest($this->escalationBody(self::ORG, esc: 7200 + $i), $companyId, "HIGH - Escalation: synthetic company {$i}");
+            $this->assertSame($this->tenant->id, $ticket->client_id, "company.id {$companyId}");
+        }
+        $ticket = $this->ingestPayload([
+            'summary' => 'HIGH - Escalation: synthetic no company',
+            'initialDescription' => $this->escalationBody(self::ORG, esc: 7210),
+        ]);
+        $this->assertSame($this->tenant->id, $ticket->client_id, 'no company key');
+
+        $this->assertSame(3, Ticket::count());
+        $this->assertSame([], $this->warningsWithKey('resolved_client_id'));
+    }
+
+    // An http:// org URL does not count; resolution falls back to company.id.
+    public function test_http_org_url_is_ignored(): void
+    {
+        $ticket = $this->ingest('Escalation detail: http://synthetic.huntress.io/org/'.self::ORG.'/escalations/7300');
+
+        $this->assertSame($this->mspOwn->id, $ticket->client_id);
+    }
+
+    // The org id must be all digits and followed by "/": /org/{id} at the end of the body, or
+    // /org/{id}abc/, does not count.
+    public function test_org_id_must_be_followed_by_a_slash(): void
+    {
+        $bodies = [
+            'Escalation detail: https://synthetic.huntress.io/org/'.self::ORG,
+            'Escalation detail: https://synthetic.huntress.io/org/'.self::ORG.'abc/escalations/7311',
+            'Escalation detail: https://synthetic.huntress.io/org/'.self::ORG.'?x=1',
+        ];
+        foreach ($bodies as $i => $body) {
+            $ticket = $this->ingest($body, null, "HIGH - Escalation: synthetic slash {$i}");
+            $this->assertSame($this->mspOwn->id, $ticket->client_id, $body);
+        }
+    }
+
+    // A URL that does not start a token (embedded in another URL, or glued to a word) yields
+    // no org id, so resolution falls back to company.id.
+    public function test_org_url_not_starting_a_token_is_ignored(): void
+    {
+        $bodies = [
+            'Open https://evil.example/?u=https://huntress.io/org/'.self::ORG.'/x',
+            'xhttps://huntress.io/org/'.self::ORG.'/escalations/7321',
+            'See:https://huntress.io/org/'.self::ORG.'/escalations/7322',
+        ];
+        foreach ($bodies as $i => $body) {
+            $ticket = $this->ingest($body, null, "HIGH - Escalation: synthetic boundary {$i}");
+            $this->assertSame($this->mspOwn->id, $ticket->client_id, $body);
+        }
+    }
+
+    // A genuine link resolves at the start of the body, after whitespace, and inside quotes,
+    // angle brackets, parentheses or square brackets.
+    public function test_org_url_starting_a_token_resolves(): void
+    {
+        $url = 'https://synthetic.huntress.io/org/'.self::ORG.'/escalations/7330';
+        $bodies = [
+            $url.' is the escalation',
+            "Detail:\n".$url,
+            "Detail:\t".$url,
+            'Link: "'.$url.'"',
+            "Link: '".$url."'",
+            'Link: <'.$url.'>',
+            '<a href="'.$url.'">open</a>',
+            '<p>'.$url.'</p>',
+            'Detail ('.$url.')',
+            'Detail ['.$url.']',
+        ];
+        foreach ($bodies as $i => $body) {
+            $ticket = $this->ingest($body, null, "HIGH - Escalation: synthetic token {$i}");
+            $this->assertSame($this->tenant->id, $ticket->client_id, $body);
+        }
+        $this->assertSame(count($bodies), Ticket::count());
     }
 }
