@@ -421,17 +421,19 @@ class HuntressService
      *     more: warning, no pick) and exactly ONE operational client carries it. The count is
      *     over operational clients only, never first(): two operational clients on one org id
      *     fall through to (2), while one operational client plus any number of non-operational
-     *     ones resolves to the operational one without a log line. The schema keeps the column
-     *     unique today; the count is the guard regardless.
+     *     ones resolves to the operational one. That duplicate mapping is not logged; the
+     *     disagreement warning below still fires when company.id names a different id. The
+     *     schema keeps the column unique today; the count is the guard regardless.
      *  2. The payload company.id (our internal client id), if that client is operational.
      *     Huntress's CW integration can send the MSP's own client here, which is why it
      *     no longer comes first.
      *  3. A name match on the org name parsed from the title: clients.name equality under the
      *     database collation (case-insensitive on MariaDB's default collation).
      *  4. null (the caller drops the incident as unmapped).
-     * When (1) resolves and the payload company.id is a positive id that differs from the
-     * resolved client's id, a warning is logged with ids only. Whether that company.id is an
-     * existing client is not checked. Local database reads only; no vendor request.
+     * When (1) resolves and the payload company.id is numeric (is_numeric, so "abc" or "5x"
+     * never count) and its integer value is positive and differs from the resolved client's id,
+     * a warning is logged with ids only. Whether that company.id is an existing client is not
+     * checked. Local database reads only; no vendor request.
      */
     private function resolveClient(array $data, ?string $orgName, string $description): ?Client
     {
@@ -490,16 +492,28 @@ class HuntressService
 
     /**
      * The single distinct Huntress org id named by huntress.io/org/{id}/ URLs in the body, or
-     * null when there is none or more than one (the latter logs a warning with ids only).
+     * null when there is none or more than one (the latter logs a warning with ids only; its
+     * company_id is null when company.id is not numeric).
      *
-     * A URL counts when it is https, its host is huntress.io or a subdomain of it (the same host
-     * part as the incident-signal regex in createTicketFromCwLocked, so lookalike hosts such as
-     * phish-huntress.io or huntress.io.evil.example never count), the org id is all digits and
-     * is followed by "/", AND it starts a token: at the start of the body or right after
-     * whitespace, a quote, "<", ">", "(" or "[". That left boundary is where this differs from
-     * the incident-signal regex, which has none: a URL embedded in another URL or token (a
-     * redirect parameter such as ?u=https://..., or xhttps://...) yields no org id here, so the
-     * resolution falls through to company.id.
+     * The match is case-insensitive (/i). A URL counts when it is https, its host is huntress.io
+     * or a subdomain of it (lookalike hosts such as phish-huntress.io or huntress.io.evil.example
+     * never count), the org id is 1 to 18 digits followed by "/" (any path may follow), AND it
+     * starts a token: at the start of the body or right after ASCII whitespace, a quote, "<",
+     * ">", "(" or "[".
+     *
+     * The left boundary rejects a URL glued to any other preceding character: xhttps://...,
+     * a redirect parameter such as ?u=https://..., or a URL right after ":", "/", "#", "&", ","
+     * or ";". It does not detect embedding as such: a URL inside another URL still counts when
+     * the character before it is one of the boundary characters above. For example
+     * https://evil.example/r?(https://huntress.io/org/5/x yields 5, and so does the same string
+     * with "[" or a quote in place of "(".
+     *
+     * Compared with the two huntress.io regexes in createTicketFromCwLocked (the incident-report
+     * URL capture and the incident-signal record-path match), which share this host pattern:
+     * neither has a left boundary; both take the org id as \d+ with no length bound; the
+     * incident-report capture is case-sensitive while the incident-signal match is /i like this
+     * one; and both require a record path after /org/{id} ((infection|incident)_reports/{id},
+     * or record-type segments ending in a numeric id), where this one accepts any path.
      */
     private function orgIdFromBody(string $description, mixed $companyId): ?int
     {

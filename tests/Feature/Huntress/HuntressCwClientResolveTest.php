@@ -25,10 +25,15 @@ use Tests\TestCase;
  * distinct org id and exactly one operational client carries that huntress_organization_id.
  * Otherwise the resolution is unchanged: company.id, then the org-name match from the title.
  *
- * Synthetic data only. No HTTP request may be made on this path: setUp registers no fake
- * response, so with preventStrayRequests any request throws; and assertPostConditions fails
- * the test if any request was even attempted (RequestSending) or recorded, so a request whose
- * exception is swallowed is caught too.
+ * Synthetic data only. The HTTP guards here cover Laravel's Http client only: setUp registers
+ * no fake response, so with preventStrayRequests a request through the Http facade throws, and
+ * assertPostConditions fails the test if one was even attempted (RequestSending) or recorded,
+ * so such a request whose exception is swallowed is caught too. They cannot see HuntressClient
+ * or HuntressWriteClient, which build their own Guzzle clients. The CW ingest path under test
+ * makes no HuntressClient call; that was checked by reading the code, not by a guard in this
+ * file: HuntressService, HuntressLinkService, HuntressLinkPolicy, AlertService, TicketService
+ * and the Ticket/TicketNote observers reference neither client, and the jobs they dispatch are
+ * queued (Queue::fake here).
  */
 class HuntressCwClientResolveTest extends TestCase
 {
@@ -169,7 +174,7 @@ class HuntressCwClientResolveTest extends TestCase
     // (c) Lookalike hosts are ignored.
     public function test_lookalike_host_is_ignored(): void
     {
-        foreach (['phish-huntress.io.invalid', 'huntress.io.evil.example', 'nothuntress.test'] as $i => $host) {
+        foreach (['phish-huntress.io.invalid', 'huntress.io.evil.example', 'nothuntress.test', 'phish-huntress.io'] as $i => $host) {
             $ticket = $this->ingest($this->escalationBody(self::ORG, $host, 7100 + $i));
             $this->assertSame($this->mspOwn->id, $ticket->client_id, $host);
         }
@@ -245,7 +250,7 @@ class HuntressCwClientResolveTest extends TestCase
         $this->assertSame($this->tenant->id, $this->ingest($this->escalationBody(self::ORG))->client_id);
     }
 
-    // (g) No org URL: company.id first, then the exact name match — both branches.
+    // (g) No org URL: company.id first, then the name match — both branches.
     public function test_no_org_url_uses_company_id(): void
     {
         $ticket = $this->ingest('No links in this body.', $this->tenant->id,
@@ -301,8 +306,8 @@ class HuntressCwClientResolveTest extends TestCase
         $this->assertSame($this->mspOwn->id, $ticket->client_id);
     }
 
-    // The org id must be all digits and followed by "/": /org/{id} at the end of the body, or
-    // /org/{id}abc/, does not count.
+    // The org id must be digits followed by "/": /org/{id} at the end of the body, /org/{id}abc/
+    // or /org/{id}?x=1 does not count.
     public function test_org_id_must_be_followed_by_a_slash(): void
     {
         $bodies = [
@@ -353,5 +358,113 @@ class HuntressCwClientResolveTest extends TestCase
             $this->assertSame($this->tenant->id, $ticket->client_id, $body);
         }
         $this->assertSame(count($bodies), Ticket::count());
+    }
+
+    // A URL embedded after "/", "#", "&", "," or ";" does not start a token: no org id, so
+    // resolution falls back to company.id.
+    public function test_org_url_after_other_separators_is_ignored(): void
+    {
+        $inner = 'https://huntress.io/org/'.self::ORG.'/';
+        $bodies = [
+            'Open https://evil.example/'.$inner,
+            'Open https://evil.example/#'.$inner,
+            'Open https://evil.example/?a=1&'.$inner,
+            'a,'.$inner,
+            'a;'.$inner,
+        ];
+        foreach ($bodies as $i => $body) {
+            $ticket = $this->ingest($body, null, "HIGH - Escalation: synthetic separator {$i}");
+            $this->assertSame($this->mspOwn->id, $ticket->client_id, $body);
+        }
+    }
+
+    // The dot in huntress.io is literal: huntressxio is not huntress.io.
+    public function test_host_with_any_character_for_the_dot_is_ignored(): void
+    {
+        $bodies = [
+            'Escalation detail: https://huntressxio/org/'.self::ORG.'/escalations/7401',
+            'Escalation detail: https://sub.huntressxio/org/'.self::ORG.'/escalations/7402',
+        ];
+        foreach ($bodies as $i => $body) {
+            $ticket = $this->ingest($body, null, "HIGH - Escalation: synthetic dot {$i}");
+            $this->assertSame($this->mspOwn->id, $ticket->client_id, $body);
+        }
+    }
+
+    // Ruled behaviour: a genuine token-start link to ORG plus a different mapped org named only
+    // inside a redirect parameter resolves by ORG; the embedded URL is not counted, so there is
+    // no multi-org warning.
+    public function test_genuine_link_plus_embedded_other_org_resolves_by_genuine_link(): void
+    {
+        Client::factory()->create(['is_active' => true, 'huntress_organization_id' => 900002]);
+        $this->recordLogs();
+
+        $body = $this->escalationBody(self::ORG)
+            ."\nRedirect: https://evil.example/r?u=https://huntress.io/org/900002/escalations/7501";
+        $ticket = $this->ingest($body);
+
+        $this->assertSame($this->tenant->id, $ticket->client_id);
+        $this->assertSame([], $this->warningsWithKey('url_org_ids'));
+    }
+
+    // A body with no qualifying URL logs no multi-org warning.
+    public function test_body_without_org_url_logs_no_multi_org_warning(): void
+    {
+        $this->recordLogs();
+
+        $ticket = $this->ingest('No links in this body.');
+
+        $this->assertSame($this->mspOwn->id, $ticket->client_id);
+        $this->assertSame([], $this->warningsWithKey('url_org_ids'));
+        foreach ($this->logs as [$level, $msg]) {
+            $this->assertStringNotContainsString('more than one Huntress org', $msg, $level);
+        }
+    }
+
+    // A non-numeric company.id ("abc", or a numeric-prefixed "<id>x") is logged as null in the
+    // multi-org warning context.
+    public function test_non_numeric_company_id_is_null_in_multi_org_warning(): void
+    {
+        Client::factory()->create(['is_active' => true, 'huntress_organization_id' => 900002]);
+        $this->recordLogs();
+
+        $body = $this->escalationBody(self::ORG)
+            ."\nSee https://synthetic.huntress.io/org/900002/escalations/7602";
+        foreach (['abc', $this->mspOwn->id.'x'] as $i => $companyId) {
+            $ticket = $this->ingestPayload([
+                'summary' => "HIGH - Incident on SYNTH-PC{$i} (Synthetic MSP Own)",
+                'initialDescription' => $body,
+                'company' => ['id' => $companyId],
+            ]);
+            $this->assertSame($this->mspOwn->id, $ticket->client_id, "company.id {$companyId}");
+        }
+
+        $multi = $this->warningsWithKey('url_org_ids');
+        $this->assertCount(2, $multi);
+        foreach ($multi as $warning) {
+            $this->assertSame([
+                'url_org_ids' => [self::ORG, 900002],
+                'company_id' => null,
+            ], $warning[2]);
+        }
+    }
+
+    // A non-numeric company.id ("abc", or a numeric-prefixed "<id>x") never triggers the
+    // disagreement warning when the URL org resolves.
+    public function test_non_numeric_company_id_logs_no_disagreement(): void
+    {
+        $this->recordLogs();
+
+        foreach (['abc', $this->mspOwn->id.'x'] as $i => $companyId) {
+            $ticket = $this->ingestPayload([
+                'summary' => "HIGH - Escalation: synthetic non-numeric {$i}",
+                'initialDescription' => $this->escalationBody(self::ORG, esc: 7700 + $i),
+                'company' => ['id' => $companyId],
+            ]);
+            $this->assertSame($this->tenant->id, $ticket->client_id, "company.id {$companyId}");
+        }
+
+        $this->assertSame(2, Ticket::count());
+        $this->assertSame([], $this->warningsWithKey('resolved_client_id'));
     }
 }
