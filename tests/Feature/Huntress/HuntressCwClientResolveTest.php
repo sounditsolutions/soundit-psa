@@ -171,10 +171,11 @@ class HuntressCwClientResolveTest extends TestCase
         $this->assertSame($this->mspOwn->id, $this->ingest($this->escalationBody(912345))->client_id);
     }
 
-    // (c) Lookalike hosts are ignored.
+    // (c) Lookalike hosts are ignored. ".huntress.io" (empty leading label) and "-huntress.io"
+    // (label starting with "-") end in huntress.io without being a subdomain of it.
     public function test_lookalike_host_is_ignored(): void
     {
-        foreach (['phish-huntress.io.invalid', 'huntress.io.evil.example', 'nothuntress.test', 'phish-huntress.io'] as $i => $host) {
+        foreach (['phish-huntress.io.invalid', 'huntress.io.evil.example', 'nothuntress.test', '.huntress.io', '-huntress.io'] as $i => $host) {
             $ticket = $this->ingest($this->escalationBody(self::ORG, $host, 7100 + $i));
             $this->assertSame($this->mspOwn->id, $ticket->client_id, $host);
         }
@@ -389,6 +390,54 @@ class HuntressCwClientResolveTest extends TestCase
             $ticket = $this->ingest($body, null, "HIGH - Escalation: synthetic dot {$i}");
             $this->assertSame($this->mspOwn->id, $ticket->client_id, $body);
         }
+    }
+
+    // A URL right after "?", "." or ")" does not start a token: no org id, so resolution falls
+    // back to company.id.
+    public function test_org_url_after_question_mark_dot_or_closing_paren_is_ignored(): void
+    {
+        $inner = 'https://huntress.io/org/'.self::ORG.'/escalations/7801';
+        $bodies = [
+            'x?'.$inner,
+            'x.'.$inner,
+            'x)'.$inner,
+        ];
+        foreach ($bodies as $i => $body) {
+            $ticket = $this->ingest($body, null, "HIGH - Escalation: synthetic punctuation {$i}");
+            $this->assertSame($this->mspOwn->id, $ticket->client_id, $body);
+        }
+    }
+
+    // A host label counts only when it is word characters and "-": a label containing "!" or
+    // "%" yields no org id, so resolution falls back to company.id.
+    public function test_host_label_with_other_characters_is_ignored(): void
+    {
+        foreach (['a!b.huntress.io', 'a%2eb.huntress.io'] as $i => $host) {
+            $ticket = $this->ingest($this->escalationBody(self::ORG, $host, 7810 + $i), null, "HIGH - Escalation: synthetic label {$i}");
+            $this->assertSame($this->mspOwn->id, $ticket->client_id, $host);
+        }
+    }
+
+    // The org id is at most 18 digits: a 19-digit id yields no org id even when a client is
+    // mapped to exactly that id, so resolution falls back to company.id.
+    public function test_nineteen_digit_org_id_is_ignored(): void
+    {
+        $big = Client::factory()->create(['is_active' => true, 'huntress_organization_id' => 1234567890123456789]);
+        $this->assertSame(1234567890123456789, $big->fresh()->huntress_organization_id, 'the column holds the 19-digit id');
+
+        $ticket = $this->ingest('Escalation detail: https://synthetic.huntress.io/org/1234567890123456789/escalations/7820');
+
+        $this->assertSame($this->mspOwn->id, $ticket->client_id);
+        $this->assertNotSame($big->id, $ticket->client_id);
+    }
+
+    // Only the /org/ path names an org: a mapped id under another path on a genuine huntress.io
+    // host yields no org id, so resolution falls back to company.id.
+    public function test_non_org_path_is_ignored(): void
+    {
+        $ticket = $this->ingest('Escalation detail: https://synthetic.huntress.io/agents/'.self::ORG.'/escalations/7830');
+
+        $this->assertSame($this->mspOwn->id, $ticket->client_id);
     }
 
     // Ruled behaviour: a genuine token-start link to ORG plus a different mapped org named only
