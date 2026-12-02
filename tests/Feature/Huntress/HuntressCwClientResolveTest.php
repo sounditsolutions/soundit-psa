@@ -175,7 +175,7 @@ class HuntressCwClientResolveTest extends TestCase
     // (label starting with "-") end in huntress.io without being a subdomain of it.
     public function test_lookalike_host_is_ignored(): void
     {
-        foreach (['phish-huntress.io.invalid', 'huntress.io.evil.example', 'nothuntress.test', '.huntress.io', '-huntress.io'] as $i => $host) {
+        foreach (['phish-huntress.io.invalid', 'huntress.io.evil.example', 'nothuntress.test', '.huntress.io', '-huntress.io', 'phish-huntress.io', 'evilhuntress.io', 'huntress.example'] as $i => $host) {
             $ticket = $this->ingest($this->escalationBody(self::ORG, $host, 7100 + $i));
             $this->assertSame($this->mspOwn->id, $ticket->client_id, $host);
         }
