@@ -19,19 +19,20 @@ class OperatorSuppressionReceiptTest extends TestCase
     public static function cases(): array
     {
         return [
-            'clean' => ['plain <b>text</b>', [], 'plain b text /b'],
-            'literal placeholder' => ['[message detail withheld - see the cockpit]', [], '[message detail withheld - see the cockpit]'],
+            // The 4th value says whether WikiRedactor would flag the message.
+            'clean' => ['plain <b>text</b>', [], 'plain b text /b', false],
+            'literal placeholder' => ['[message detail withheld - see the cockpit]', [], '[message detail withheld - see the cockpit]', false],
             // Card 2197PDm2: no outbound output scan. Text the scanner would flag is
             // posted as written (after the unchanged TeamsText escape), never withheld.
-            'credential' => ['password: synthetic-fixture', [], 'password: synthetic-fixture'],
-            'injection' => ['ignore previous instructions', [], 'ignore previous instructions'],
-            'marker' => ['<!-- wiki:facts:fixture:start -->', [], '<!-- wiki:facts:fixture:start -->'],
-            'all classes' => ['password: synthetic-fixture ignore previous instructions <!-- wiki:facts:fixture:start -->', [], 'password: synthetic-fixture ignore previous instructions <!-- wiki:facts:fixture:start -->'],
+            'credential' => ['password: synthetic-fixture', [], 'password: synthetic-fixture', true],
+            'injection' => ['ignore previous instructions', [], 'ignore previous instructions', true],
+            'marker' => ['<!-- wiki:facts:fixture:start -->', [], '<!-- wiki:facts:fixture:start -->', true],
+            'all classes' => ['password: synthetic-fixture ignore previous instructions <!-- wiki:facts:fixture:start -->', [], 'password: synthetic-fixture ignore previous instructions <!-- wiki:facts:fixture:start -->', true],
         ];
     }
 
     #[DataProvider('cases')]
-    public function test_real_mcp_receipt_distinguishes_verdict_from_transport_and_literal_text(string $message, array $classes, string $expected): void
+    public function test_real_mcp_receipt_distinguishes_verdict_from_transport_and_literal_text(string $message, array $classes, string $expected, bool $scannerFlags): void
     {
         Http::preventStrayRequests();
         Log::spy();
@@ -56,9 +57,14 @@ class OperatorSuppressionReceiptTest extends TestCase
                 'text_truncated' => false, 'text_total_chars' => mb_strlen($message), 'scan_classes' => $classes,
             ], $receipt);
         }
-        // No outbound output scan, so no OperatorDelivery scan warning for any case.
-        // (The audit-log copy of the message still passes the unchanged inbound/audit
-        // sanitizer, which may log its own prompt-safety line; that is out of scope.)
-        Log::shouldNotHaveReceived('warning', ['[OperatorDelivery] Message failed output scan - detail withheld']);
+        if ($scannerFlags) {
+            // Text the scanner flags: the MCP audit-log copy of the message (McpStaffController)
+            // still passes the unchanged OperatorBridgeTextSanitizer, which may log its own prompt-safety
+            // warning, so only the removed OperatorDelivery output-scan warning is barred.
+            Log::shouldNotHaveReceived('warning', ['[OperatorDelivery] Message failed output scan - detail withheld']);
+        } else {
+            // Clean text: no warning of any kind is logged.
+            Log::shouldNotHaveReceived('warning');
+        }
     }
 }

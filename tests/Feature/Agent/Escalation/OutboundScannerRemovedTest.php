@@ -38,8 +38,9 @@ use Tests\TestCase;
  * it reports scan metadata at all, and log no output-scan line.
  *
  * Every fixture is synthetic. The provider strings are ones the scanner DOES
- * flag (credential class), which setUp() asserts, so each test is a real
- * control: on the pre-removal tree every one of them is withheld or
+ * flag (credential class), which the positive-control test
+ * test_the_wiki_redactor_still_flags_the_fixture() asserts, so each test is a
+ * real control: on the pre-removal tree every one of them is withheld or
  * quarantined.
  */
 class OutboundScannerRemovedTest extends TestCase
