@@ -180,9 +180,9 @@ class OperatorBridgeToolExecutor
      * (this path never calls OperatorDelivery::send(), whose trailing sendNew()
      * is the email), no category prefix and no subject, and an @mention only
      * when mention === true. What it KEEPS from postToOperator(): the persona is
-     * derived from the authenticated token label, never from input; the output
-     * scan withholds the whole body on a hit; untrusted ticket fields are
-     * escaped at their interpolation point; unverified contact intake is refused.
+     * derived from the authenticated token label, never from input; untrusted
+     * ticket fields are escaped at their interpolation point; unverified contact
+     * intake is refused. Neither path output-scans the body (card 2197PDm2).
      *
      * The target is a closed allowlist (TeamsPostTargets) and an unknown or
      * unconfigured target is refused before anything is sent. There is no
@@ -232,15 +232,11 @@ class OperatorBridgeToolExecutor
         // agent's formatting and must reach Teams intact.
         $actorName = $persona?->display_name ?? TechnicianConfig::aiActorName();
         $message = $this->stripTrailingPersonaSignatures(trim($rawBody), $actorName);
-        // The policy runs first and its output is scanned too (as $sent), so a
-        // neutralization can never assemble a string the scan did not see.
+        // The policy runs first; its output is what is sent (no output scan, card 2197PDm2).
         $policy = TeamsMarkdownPolicy::apply($message);
         $scanned = $this->delivery->scanMessageWithMeta($message, sent: $policy['text']);
         $text = $scanned['text'];
-        // Withheld: none of the body's markdown is posted, so nothing counts.
-        $neutralized = $scanned['meta']->withheld
-            ? array_fill_keys(array_keys($policy['neutralized']), 0)
-            : $policy['neutralized'];
+        $neutralized = $policy['neutralized'];
 
         if ($ticket !== null) {
             $client = TeamsText::escape($ticket->client?->name ?? '');

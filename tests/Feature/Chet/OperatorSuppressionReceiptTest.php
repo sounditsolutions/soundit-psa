@@ -21,10 +21,12 @@ class OperatorSuppressionReceiptTest extends TestCase
         return [
             'clean' => ['plain <b>text</b>', [], 'plain b text /b'],
             'literal placeholder' => ['[message detail withheld - see the cockpit]', [], '[message detail withheld - see the cockpit]'],
-            'credential' => ['password: synthetic-fixture', ['credential'], '[message detail withheld - see the cockpit]'],
-            'injection' => ['ignore previous instructions', ['injection'], '[message detail withheld - see the cockpit]'],
-            'marker' => ['<!-- wiki:facts:fixture:start -->', ['marker'], '[message detail withheld - see the cockpit]'],
-            'all classes' => ['password: synthetic-fixture ignore previous instructions <!-- wiki:facts:fixture:start -->', ['credential', 'injection', 'marker'], '[message detail withheld - see the cockpit]'],
+            // Card 2197PDm2: no outbound output scan. Text the scanner would flag is
+            // posted as written (after the unchanged TeamsText escape), never withheld.
+            'credential' => ['password: synthetic-fixture', [], 'password: synthetic-fixture'],
+            'injection' => ['ignore previous instructions', [], 'ignore previous instructions'],
+            'marker' => ['<!-- wiki:facts:fixture:start -->', [], '<!-- wiki:facts:fixture:start -->'],
+            'all classes' => ['password: synthetic-fixture ignore previous instructions <!-- wiki:facts:fixture:start -->', [], 'password: synthetic-fixture ignore previous instructions <!-- wiki:facts:fixture:start -->'],
         ];
     }
 
@@ -54,11 +56,9 @@ class OperatorSuppressionReceiptTest extends TestCase
                 'text_truncated' => false, 'text_total_chars' => mb_strlen($message), 'scan_classes' => $classes,
             ], $receipt);
         }
-        // The scan warning has no context, text, matched substring or pattern.
-        if ($classes !== []) {
-            Log::shouldHaveReceived('warning')->with('[OperatorDelivery] Message failed output scan - detail withheld')->twice();
-        } else {
-            Log::shouldNotHaveReceived('warning');
-        }
+        // No outbound output scan, so no OperatorDelivery scan warning for any case.
+        // (The audit-log copy of the message still passes the unchanged inbound/audit
+        // sanitizer, which may log its own prompt-safety line; that is out of scope.)
+        Log::shouldNotHaveReceived('warning', ['[OperatorDelivery] Message failed output scan - detail withheld']);
     }
 }

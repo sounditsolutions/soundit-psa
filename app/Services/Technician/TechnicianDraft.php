@@ -2,7 +2,7 @@
 
 namespace App\Services\Technician;
 
-/** A fenced, output-scanned, house-voiced reply draft awaiting approval. */
+/** A fenced, house-voiced reply draft awaiting approval. */
 final class TechnicianDraft
 {
     public function __construct(

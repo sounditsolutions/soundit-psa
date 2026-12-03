@@ -16,7 +16,7 @@ use LogicException;
  * The AI Technician's HELD client-reply tool (A2).
  *
  * Calling send_reply lets the agent CHOOSE to draft a client-facing reply — but the
- * BODY is composed by the FENCED, output-scanned TechnicianReplyDrafter, never model
+ * BODY is composed by the FENCED TechnicianReplyDrafter, never model
  * free-text. The draft is recorded as a held TechnicianRun in DraftPipeline's exact
  * shape (proposed_content = undisclosed body; proposed_meta = ['to', 'reasons'];
  * content_hash = sha256('send_reply:'.ticketId.':'.body) — the DRAFT identity/dedup
@@ -150,8 +150,8 @@ class SendReplyTool
         if ($allowSuppliedBody && array_key_exists('body', $input) && is_string($input['body']) && trim($input['body']) !== '') {
             $body = $input['body'];
         } else {
-            // The BODY comes from the fenced + output-scanned drafter. A null draft means
-            // the drafter declined or the output scan quarantined it.
+            // The BODY comes from the fenced drafter. A null draft means the drafter
+            // declined (no AI, an AI error or an empty draft).
             $draft = $this->replyDrafter->draft($ticket, TechnicianConfig::aiActorName());
             if ($draft === null) {
                 return "Left ticket #{$ticket->id} (no reply drafted).";

@@ -159,26 +159,25 @@ class TeamsPostMessageToolTest extends TestCase
         ]], $activity['entities']);
     }
 
-    public function test_secret_scan_still_withholds_the_whole_body(): void
+    public function test_scanner_flagged_body_is_posted_with_only_the_policy_neutralization(): void
     {
+        // Card 2197PDm2: no outbound output scan. The body is posted, with only the
+        // unchanged markdown neutralization applied.
         $out = $this->decoded($this->postTool(['chat_or_channel' => 'operator', 'body' => "Status: <b>down</b>\n\npassword: synthetic-fixture-value"]));
 
-        $this->assertTrue($out['text_withheld']);
-        $this->assertContains('credential', $out['scan_classes']);
-        $text = $this->onlyActivity()['text'];
-        $this->assertStringNotContainsString('synthetic-fixture-value', $text);
-        $this->assertSame('[message detail withheld - see the cockpit]', $text);
-        // Withheld: none of the body's markdown was posted, so nothing counts as neutralized.
-        $this->assertSame(['html_tags' => 0, 'images' => 0, 'links' => 0], $out['markdown_neutralized']);
+        $this->assertFalse($out['text_withheld']);
+        $this->assertSame([], $out['scan_classes']);
+        $this->assertSame("Status: \u{FF1C}b>down\u{FF1C}/b>\n\npassword: synthetic-fixture-value", $this->onlyActivity()['text']);
+        $this->assertSame(['html_tags' => 2, 'images' => 0, 'links' => 0], $out['markdown_neutralized']);
     }
 
-    public function test_the_scan_also_covers_the_neutralized_text_that_is_sent(): void
+    public function test_the_sent_text_is_returned_unscanned(): void
     {
         $delivery = app(OperatorDelivery::class);
 
-        $hit = $delivery->scanMessageWithMeta('Plain synthetic update.', sent: 'password: synthetic-fixture-value');
-        $this->assertTrue($hit['meta']->withheld);
-        $this->assertSame('[message detail withheld - see the cockpit]', $hit['text']);
+        $flagged = $delivery->scanMessageWithMeta('Plain synthetic update.', sent: 'password: synthetic-fixture-value');
+        $this->assertFalse($flagged['meta']->withheld);
+        $this->assertSame('password: synthetic-fixture-value', $flagged['text']);
 
         $clean = $delivery->scanMessageWithMeta('a <b>', sent: "a \u{FF1C}b>");
         $this->assertFalse($clean['meta']->withheld);
