@@ -59,9 +59,10 @@ class OperatorReceiptCallersTest extends TestCase
         return [
             ['plain blocker', false, false, []],
             ['[escalation detail withheld - open the ticket]', false, false, []],
-            ['password: fixture', true, false, ['credential']],
+            // Card 2197PDm2: a scanner-flagged blocker is no longer withheld.
+            ['password: fixture', false, false, []],
             [str_repeat('a', 510), false, true, []],
-            ['password: fixture '.str_repeat('a', 510), true, false, ['credential']],
+            ['password: fixture '.str_repeat('a', 510), false, true, []],
             [str_repeat('a', 500).' password: fixture', false, true, []],
         ];
     }
@@ -94,18 +95,16 @@ class OperatorReceiptCallersTest extends TestCase
         $this->assertStringContainsString(': '.$fragment.'. Open the cockpit:', $body);
     }
 
-    public function test_scan_runs_once_and_metadata_does_not_contain_raw_patterns(): void
+    public function test_outbound_delivery_never_calls_the_scanner_and_keeps_the_metadata_shape(): void
     {
-        $redactor = $this->mock(WikiRedactor::class);
-        $redactor->shouldReceive('scan')->once()->with('fixture')->andReturn([
-            ['class' => 'credential', 'pattern' => 'NEVER-SERIALIZE'],
-            ['class' => 'credential', 'pattern' => 'SECOND-PATTERN'],
-            ['class' => 'future-unsafe-class', 'pattern' => 'OTHER'],
-        ]);
+        // Card 2197PDm2: the outbound output scan is gone. Even a scanner that would
+        // flag everything is never asked, and the receipt keeps its keys.
+        $this->mock(WikiRedactor::class)->shouldNotReceive('scan');
         $safe = app(OperatorDelivery::class)->sanitizeMessageWithMeta('fixture');
+        $this->assertSame('fixture', $safe['text']);
         $this->assertSame([
-            'scan_status' => 'assessed', 'text_withheld' => true, 'text_truncated' => false,
-            'text_total_chars' => 7, 'scan_classes' => ['credential'],
+            'scan_status' => 'assessed', 'text_withheld' => false, 'text_truncated' => false,
+            'text_total_chars' => 7, 'scan_classes' => [],
         ], $safe['meta']->toArray());
     }
 }

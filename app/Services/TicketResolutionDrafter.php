@@ -8,7 +8,6 @@ use App\Models\Ticket;
 use App\Models\WikiRun;
 use App\Services\Ai\AiClient;
 use App\Services\Tactical\TacticalContextProvider;
-use App\Services\Wiki\Mining\WikiRedactor;
 use App\Services\Wiki\Mining\WikiTicketContext;
 use App\Support\WikiBudget;
 use Illuminate\Support\Facades\Log;
@@ -40,12 +39,12 @@ PROMPT;
     public function __construct(
         private readonly AiClient $ai,
         private readonly WikiTicketContext $context,
-        private readonly WikiRedactor $redactor,
     ) {}
 
     /**
      * A concise resolution drafted from the ticket's content, or null
-     * (no substance / budget spent / AI found none / unsafe output).
+     * (no substance / budget spent / AI found none). The text is not output-scanned:
+     * the outbound withhold-on-scan-hit was removed (card 2197PDm2).
      */
     public function draft(Ticket $ticket, string $triggeredBy = 'manual'): ?string
     {
@@ -94,12 +93,6 @@ PROMPT;
 
         if ($resolution === '') {
             $run->update(['status' => WikiRunStatus::Completed->value, 'ai_tokens_used' => $tokens]);
-
-            return null;
-        }
-
-        if ($this->redactor->scan($resolution) !== []) {
-            $run->update(['status' => WikiRunStatus::Quarantined->value, 'ai_tokens_used' => $tokens]);
 
             return null;
         }

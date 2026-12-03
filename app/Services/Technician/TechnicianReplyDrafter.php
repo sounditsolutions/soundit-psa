@@ -6,15 +6,15 @@ use App\Models\Person;
 use App\Models\Ticket;
 use App\Services\Ai\AiClient;
 use App\Services\Triage\ContextBuilder;
-use App\Services\Wiki\Mining\WikiRedactor;
 use App\Support\AiConfig;
 use Illuminate\Support\Facades\Log;
 
 /**
  * Drafts the substantive client reply in house voice (spec §4.2). Reuses the
- * redaction-wired ContextBuilder + the configured reply guidelines, FENCES the
- * untrusted client conversation, and SCANS the output before returning it
- * (quarantine on any violation). The disclosure is appended by the sending layer
+ * redaction-wired ContextBuilder + the configured reply guidelines and FENCES the
+ * untrusted client conversation. The draft is not output-scanned (the outbound
+ * withhold-on-scan-hit was removed, card 2197PDm2); it is held for operator
+ * approval before anything is sent. The disclosure is appended by the sending layer
  * at approval time (Plan 1B) — never here, and the prompt forbids a human sign-off.
  */
 class TechnicianReplyDrafter
@@ -30,7 +30,6 @@ class TechnicianReplyDrafter
 
     public function __construct(
         private readonly AiClient $ai,
-        private readonly WikiRedactor $redactor,
     ) {}
 
     public function draft(Ticket $ticket, string $actorName): ?TechnicianDraft
@@ -77,13 +76,6 @@ class TechnicianReplyDrafter
 
         $body = trim((string) ($res['draft'] ?? ''));
         if ($body === '') {
-            return null;
-        }
-
-        // MANDATORY output scan (spec §7) — quarantine on any violation.
-        if ($this->redactor->scan($body) !== []) {
-            Log::warning('[Technician] Reply draft quarantined by output scan', ['ticket_id' => $ticket->id]);
-
             return null;
         }
 

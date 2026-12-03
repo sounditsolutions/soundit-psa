@@ -8,7 +8,6 @@ use App\Services\EmailService;
 use App\Services\Teams\TeamsBotClient;
 use App\Services\Technician\Notify\TeamsNotifier;
 use App\Services\Technician\Notify\TeamsText;
-use App\Services\Wiki\Mining\WikiRedactor;
 use App\Support\TeamsBotConfig;
 use Illuminate\Support\Facades\Log;
 
@@ -26,7 +25,6 @@ class OperatorDelivery
         private readonly TeamsBotClient $bot,
         private readonly TeamsNotifier $teamsWebhook,
         private readonly EmailService $email,
-        private readonly WikiRedactor $redactor,
     ) {}
 
     public function sanitize(string $fragment, string $placeholder = '[message detail withheld - see the cockpit]'): string
@@ -52,18 +50,17 @@ class OperatorDelivery
     }
 
     /**
-     * The SAME output scan as sanitizeMessageWithMeta(), WITHOUT TeamsText::escape
-     * (teams_post_message, card 5sALzgSC). The agent's own message is not untrusted
-     * interpolated data: escaping it stripped its markdown, parentheses and blank
-     * lines (TeamsText's docblock says it belongs at interpolation points, never
-     * across a whole body). The credential/injection scan still runs and still
-     * replaces the whole body with the placeholder on a hit. Markdown hardening
-     * is the caller's job (TeamsMarkdownPolicy). The caller runs it first and
-     * passes its result as $sent, and $sent is scanned as well, so the hardening
-     * can never assemble a string that the scan of $message did not see. A hit in
-     * either withholds the whole body. Otherwise the returned text is $sent, or
-     * $message when no $sent is given. text_total_chars and text_truncated
-     * describe $message.
+     * sanitizeMessageWithMeta() WITHOUT TeamsText::escape (teams_post_message,
+     * card 5sALzgSC). The agent's own message is not untrusted interpolated data:
+     * escaping it stripped its markdown, parentheses and blank lines (TeamsText's
+     * docblock says it belongs at interpolation points, never across a whole
+     * body). Markdown hardening is the caller's job (TeamsMarkdownPolicy): the
+     * caller runs it first and passes its result as $sent. The returned text is
+     * $sent, or $message when no $sent is given. text_total_chars and
+     * text_truncated describe $message.
+     *
+     * The method name and $placeholder are kept so callers compile unchanged; the
+     * placeholder is no longer used (see scanAndEscape()).
      *
      * @return array{text: string, meta: OperatorScanMetadata}
      */
@@ -72,27 +69,27 @@ class OperatorDelivery
         return $this->scanAndEscape($message, $placeholder, 'Message', mb_strlen($message), escape: false, sent: $sent);
     }
 
-    /** @return array{text: string, meta: OperatorScanMetadata} */
+    /**
+     * Escape (or not) the outbound text and describe it. There is no output scan:
+     * the operator removed the withhold-on-scan-hit from every outbound surface
+     * (card 2197PDm2), so the text is never replaced by $placeholder and
+     * text_withheld is always false. The metadata keeps its shape for callers and
+     * stored receipts; scan_classes is always empty. $placeholder and $label are
+     * kept in the signature so the public wrappers stay source-compatible.
+     *
+     * @return array{text: string, meta: OperatorScanMetadata}
+     */
     private function scanAndEscape(string $text, string $placeholder, string $label, int $totalChars, bool $escape = true, ?string $sent = null): array
     {
-        $violations = $this->redactor->scan($text);
-        if ($violations === [] && $sent !== null && $sent !== $text) {
-            $violations = $this->redactor->scan($sent);
-        }
-        $withheld = $violations !== [];
-        if ($withheld) {
-            Log::warning("[OperatorDelivery] {$label} failed output scan - detail withheld");
-        }
-
-        $out = $withheld ? $placeholder : ($sent ?? $text);
+        $out = $sent ?? $text;
 
         return [
             'text' => $escape ? TeamsText::escape($out) : $out,
             'meta' => new OperatorScanMetadata(
-                $withheld,
-                ! $withheld && $totalChars > mb_strlen($text),
+                false,
+                $totalChars > mb_strlen($text),
                 $totalChars,
-                array_column($violations, 'class'),
+                [],
             ),
         ];
     }

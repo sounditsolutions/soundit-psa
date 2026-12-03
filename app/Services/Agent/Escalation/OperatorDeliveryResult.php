@@ -11,7 +11,11 @@ final class OperatorDeliveryResult
         public readonly ?OperatorScanMetadata $scanMetadata = null,
     ) {}
 
-    /** No verdict is invented for callers that never scan (notably emergency pages).
+    /**
+     * scan_status 'unassessed' marks callers that never build OperatorScanMetadata
+     * (notably emergency pages). 'assessed' from the metadata is now a fixed no-scan
+     * value kept for the receipt shape: no output scan runs (card 2197PDm2).
+     *
      * @return array<string, mixed>
      */
     public function scanReceipt(): array

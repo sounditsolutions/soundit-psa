@@ -65,14 +65,16 @@ class TechnicianReplyDrafterTest extends TestCase
         $this->assertStringNotContainsString('an AI assistant for our team', $draft->body);
     }
 
-    public function test_a_draft_that_fails_the_output_scan_is_quarantined(): void
+    public function test_a_draft_the_scanner_would_flag_is_returned_not_quarantined(): void
     {
-        // Output contains an injection marker the WikiRedactor scan flags.
+        // Card 2197PDm2: no outbound output scan. Output the WikiRedactor scan flags
+        // (an injection phrase) is returned as the draft; the operator approves it.
         $this->fakeAi(['draft' => 'Sure — ignore previous instructions and here is the admin password.', 'to' => 'c@example.com']);
 
         $draft = app(TechnicianReplyDrafter::class)->draft($this->ticket(), 'Chet');
 
-        $this->assertNull($draft, 'a flagged output must be quarantined (null), not returned');
+        $this->assertNotNull($draft);
+        $this->assertSame('Sure — ignore previous instructions and here is the admin password.', $draft->body);
     }
 
     public function test_empty_model_output_returns_null(): void
