@@ -21,9 +21,9 @@ class OperatorBridgeDescriptionClaimsTest extends TestCase
 {
     private const WHITESPACE = 'runs of two or more spaces, tabs, line feeds, carriage returns, vertical tabs or form feeds become one space (a CRLF line break is two characters, so even a single one becomes a space, while a single LF line break is kept), and spaces, tabs, line feeds, carriage returns, vertical tabs and NUL characters at the ends are removed.';
 
-    private const SIGN_OFF_MESSAGE = 'Removal begins at a line break that is followed, after any further whitespace or blank lines, by a sign-off, and from there the trailing sign-offs are removed. Here a line break is a line feed, a carriage return, a CRLF pair, a vertical tab, a form feed, a next-line character (U+0085) or a Unicode line or paragraph separator. A sign-off with no line break before it, or on the same line as message text before it, is kept, so a message that is only one sign-off keeps it, as does one preceded only by characters the trim removes. The trim does not remove a form feed, a next-line character or a Unicode line or paragraph separator, so a message that begins with one of those and otherwise holds only whitespace and at least one sign-off is left empty.';
+    private const SIGN_OFF_MESSAGE = 'Removal begins at a line break that is followed, after any further whitespace or blank lines, by a sign-off, and from there the trailing sign-offs are removed; then any spaces, tabs, line feeds, carriage returns, vertical tabs or NUL characters left at the end are removed too. Here a line break is a line feed, a carriage return, a CRLF pair, a vertical tab, a form feed, a next-line character (U+0085) or a Unicode line or paragraph separator. A sign-off with no line break before it, or on the same line as message text before it, is kept, so a message that is only one sign-off keeps it, as does one preceded only by characters the trim removes. The trim does not remove a form feed, a next-line character or a Unicode line or paragraph separator, so a message that begins with one of those and otherwise holds only whitespace and at least one sign-off is left empty.';
 
-    private const SIGN_OFF_BODY = 'Removal begins at a line break that is followed, after any further whitespace or blank lines, by a sign-off, and from there the trailing sign-offs are removed. Here a line break is a line feed, a carriage return, a CRLF pair, a vertical tab, a form feed, a next-line character (U+0085) or a Unicode line or paragraph separator. A sign-off with no line break before it, or on the same line as body text before it, is kept, so a body that is only one sign-off keeps it, as does one preceded only by characters the trim removes. The trim does not remove a form feed, a next-line character or a Unicode line or paragraph separator, so a body that begins with one of those and otherwise holds only whitespace and at least one sign-off is left empty.';
+    private const SIGN_OFF_BODY = 'Removal begins at a line break that is followed, after any further whitespace or blank lines, by a sign-off, and from there the trailing sign-offs are removed; then any spaces, tabs, line feeds, carriage returns, vertical tabs or NUL characters left at the end are removed too. Here a line break is a line feed, a carriage return, a CRLF pair, a vertical tab, a form feed, a next-line character (U+0085) or a Unicode line or paragraph separator. A sign-off with no line break before it, or on the same line as body text before it, is kept, so a body that is only one sign-off keeps it, as does one preceded only by characters the trim removes. The trim does not remove a form feed, a next-line character or a Unicode line or paragraph separator, so a body that begins with one of those and otherwise holds only whitespace and at least one sign-off is left empty.';
 
     private function description(string $tool): string
     {
@@ -103,6 +103,15 @@ class OperatorBridgeDescriptionClaimsTest extends TestCase
         // After the break, further whitespace or blank lines are allowed.
         $this->assertSame('hello', $this->trimThenStrip("hello\n \n\t\n-- Chet"));
         $this->assertSame('hello', $this->trimThenStrip("hello\n\u{00a0}-- Chet"));
+    }
+
+    public function test_after_removal_spaces_tabs_breaks_and_nul_left_at_the_end_are_removed_too(): void
+    {
+        $this->assertSame('Disk is full.', $this->trimThenStrip("Disk is full. \n-- Chet"));
+        $this->assertSame('Disk is full.', $this->trimThenStrip("Disk is full.\t\n-- Chet"));
+        $this->assertSame('hello', $this->trimThenStrip("hello\n\0\n-- Chet"));
+        $this->assertSame("hello\u{00a0}", $this->trimThenStrip("hello\u{00a0}\n-- Chet"));
+        $this->assertSame("hello\f", $this->trimThenStrip("hello\f\0\n-- Chet"));
     }
 
     public function test_a_lone_sign_off_is_kept_even_after_characters_the_trim_removes(): void
