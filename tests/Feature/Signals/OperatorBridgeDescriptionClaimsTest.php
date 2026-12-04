@@ -1,0 +1,133 @@
+<?php
+
+namespace Tests\Feature\Signals;
+
+use App\Services\Chet\OperatorBridgeToolExecutor;
+use App\Services\Chet\OperatorBridgeTools;
+use App\Services\Technician\Notify\TeamsText;
+use Tests\TestCase;
+
+/**
+ * Card 2197PDm2 (F1 item 6): the whitespace and sign-off sentences in the
+ * post_to_operator and teams_post_message descriptions, pinned to the code they
+ * describe (TeamsText::escape and the executor's sign-off removal). F2 (Jeeves
+ * r2 ruling): both sentences are pinned whole, with the CRLF, vertical-tab,
+ * form-feed and sign-off inputs the ruling names. PR B (Jeeves's wording
+ * ruling, measured first): the sign-off sentence names every line break \R
+ * matches and the inputs the trim leaves in place, and the whitespace sentence
+ * adds NUL at the ends.
+ */
+class OperatorBridgeDescriptionClaimsTest extends TestCase
+{
+    private const WHITESPACE = 'runs of two or more spaces, tabs, line feeds, carriage returns, vertical tabs or form feeds become one space (a CRLF line break is two characters, so even a single one becomes a space, while a single LF line break is kept), and spaces, tabs, line feeds, carriage returns, vertical tabs and NUL characters at the ends are removed.';
+
+    private const SIGN_OFF_MESSAGE = 'Removal begins at a line break that is followed, after any further whitespace or blank lines, by a sign-off, and from there the trailing sign-offs are removed. Here a line break is a line feed, a carriage return, a CRLF pair, a vertical tab, a form feed, a next-line character (U+0085) or a Unicode line or paragraph separator. A sign-off with no line break before it, or on the same line as message text before it, is kept, so a message that is only one sign-off keeps it, as does one preceded only by characters the trim removes. The trim does not remove a form feed, a next-line character or a Unicode line or paragraph separator, so a message that begins with one of those and otherwise holds only whitespace and at least one sign-off is left empty.';
+
+    private const SIGN_OFF_BODY = 'Removal begins at a line break that is followed, after any further whitespace or blank lines, by a sign-off, and from there the trailing sign-offs are removed. Here a line break is a line feed, a carriage return, a CRLF pair, a vertical tab, a form feed, a next-line character (U+0085) or a Unicode line or paragraph separator. A sign-off with no line break before it, or on the same line as body text before it, is kept, so a body that is only one sign-off keeps it, as does one preceded only by characters the trim removes. The trim does not remove a form feed, a next-line character or a Unicode line or paragraph separator, so a body that begins with one of those and otherwise holds only whitespace and at least one sign-off is left empty.';
+
+    private function description(string $tool): string
+    {
+        return (string) collect(OperatorBridgeTools::definitions())->firstWhere('name', $tool)['description'];
+    }
+
+    private function stripSignOff(string $message, string $actorName): string
+    {
+        $method = new \ReflectionMethod(OperatorBridgeToolExecutor::class, 'stripTrailingPersonaSignatures');
+
+        return $method->invoke(app(OperatorBridgeToolExecutor::class), $message, $actorName);
+    }
+
+    /** The send path: both tools trim the text first, then remove sign-offs. */
+    private function trimThenStrip(string $message): string
+    {
+        return $this->stripSignOff(trim($message), 'Chet');
+    }
+
+    public function test_post_to_operator_states_the_whitespace_rule_and_teams_escape_follows_it(): void
+    {
+        $this->assertStringContainsString(self::WHITESPACE, $this->description('post_to_operator'));
+
+        $this->assertSame('a b c d', TeamsText::escape("a  b\t\tc\n\nd"));
+        $this->assertSame('a b', TeamsText::escape(" \t\na \t\n b\n\t "));
+        $this->assertSame('a b', TeamsText::escape('a b'));
+
+        // A single LF and a single tab are kept; a single CRLF is two characters and becomes one space.
+        $this->assertSame("a\nb", TeamsText::escape("a\nb"));
+        $this->assertSame("a\tb", TeamsText::escape("a\tb"));
+        $this->assertSame('a b', TeamsText::escape("a\r\nb"));
+        // Tabs, line feeds and carriage returns at the ends are removed.
+        $this->assertSame('a b', TeamsText::escape("\ta b\n"));
+        $this->assertSame('a b', TeamsText::escape("\ra b\r"));
+        // Two vertical tabs or two form feeds in the middle become one space.
+        $this->assertSame('a b', TeamsText::escape("a\v\vb"));
+        $this->assertSame('a b', TeamsText::escape("a\f\fb"));
+        // A single form feed at an end is kept (it is not in the removed-at-the-ends list).
+        $this->assertSame("a b\f", TeamsText::escape("a b\f"));
+        // NUL and vertical tab at the ends are removed.
+        $this->assertSame('a b', TeamsText::escape("\0a b\0"));
+        $this->assertSame('a b', TeamsText::escape("a b\v"));
+        $this->assertSame('a b', TeamsText::escape("\va b\v"));
+    }
+
+    public function test_both_tools_state_the_sign_off_rule(): void
+    {
+        $this->assertStringContainsString(self::SIGN_OFF_MESSAGE, $this->description('post_to_operator'));
+        $this->assertStringContainsString(self::SIGN_OFF_BODY, $this->description('teams_post_message'));
+    }
+
+    public function test_sign_off_lines_after_a_line_break_are_removed_and_a_lone_sign_off_is_kept(): void
+    {
+        $this->assertSame('Disk is full.', $this->stripSignOff("Disk is full.\n-- Chet", 'Chet'));
+        $this->assertSame('Disk is full.', $this->stripSignOff("Disk is full.\n-- chet.\n— Chet!", 'Chet'));
+        $this->assertSame('-- Chet', $this->stripSignOff('-- Chet', 'Chet'));
+        $this->assertSame('Disk is full. -- Chet', $this->stripSignOff('Disk is full. -- Chet', 'Chet'));
+
+        // From the first sign-off after a line break, every trailing sign-off goes, on the same line or split across lines.
+        $this->assertSame('hello', $this->stripSignOff("hello\n-- Chet -- Chet", 'Chet'));
+        $this->assertSame('hello', $this->stripSignOff("hello\n--\nChet", 'Chet'));
+        // A sign-off with no line break before it is kept, even when a later one is removed.
+        $this->assertSame('-- Chet', $this->stripSignOff("-- Chet\n-- Chet", 'Chet'));
+        // A sign-off on the same line as message text before it is kept.
+        $this->assertSame('hello -- Chet', $this->stripSignOff("hello -- Chet\n-- Chet", 'Chet'));
+        $this->assertSame("a\nb -- Chet", $this->stripSignOff("a\nb -- Chet", 'Chet'));
+    }
+
+    public function test_every_listed_line_break_starts_removal_and_others_do_not(): void
+    {
+        foreach (["\n", "\r", "\r\n", "\v", "\f", "\u{0085}", "\u{2028}", "\u{2029}"] as $break) {
+            $this->assertSame('hello', $this->trimThenStrip("hello{$break}-- Chet"), json_encode($break));
+        }
+        foreach (["\0", "\u{00a0}", "\u{200b}", "\t", ' '] as $notBreak) {
+            $this->assertSame("hello{$notBreak}-- Chet", $this->trimThenStrip("hello{$notBreak}-- Chet"), json_encode($notBreak));
+        }
+        // After the break, further whitespace or blank lines are allowed.
+        $this->assertSame('hello', $this->trimThenStrip("hello\n \n\t\n-- Chet"));
+        $this->assertSame('hello', $this->trimThenStrip("hello\n\u{00a0}-- Chet"));
+    }
+
+    public function test_a_lone_sign_off_is_kept_even_after_characters_the_trim_removes(): void
+    {
+        foreach (["\n", "\r", "\r\n", "\v", "\0", " \t\n"] as $lead) {
+            $this->assertSame('-- Chet', $this->trimThenStrip("{$lead}-- Chet"), json_encode($lead));
+        }
+        // NBSP is not trimmed and is not a line break, so the sign-off is kept with it.
+        $this->assertSame("\u{00a0}-- Chet", $this->trimThenStrip("\u{00a0}-- Chet"));
+    }
+
+    public function test_a_leading_character_the_trim_keeps_empties_whitespace_plus_a_sign_off(): void
+    {
+        foreach (["\f", "\u{0085}", "\u{2028}", "\u{2029}"] as $lead) {
+            // Not empty after the trim, so the tools' empty check passes it ...
+            $this->assertNotSame('', trim("{$lead}-- Chet"), json_encode($lead));
+            // ... and the sign-off removal then leaves it empty.
+            $this->assertSame('', $this->trimThenStrip("{$lead}-- Chet"), json_encode($lead));
+        }
+        $this->assertSame('', $this->trimThenStrip("\f \n\t-- Chet\n"));
+        $this->assertSame('', $this->trimThenStrip("\f-- Chet -- Chet"));
+        // With no sign-off nothing is removed: a lone form feed stays a form feed.
+        $this->assertSame("\f", $this->trimThenStrip("\f"));
+        $this->assertSame("\f\f", $this->trimThenStrip("\f\f"));
+        // Other text keeps the sign-off.
+        $this->assertSame("\f-- Chet x", $this->trimThenStrip("\f-- Chet x"));
+    }
+}
