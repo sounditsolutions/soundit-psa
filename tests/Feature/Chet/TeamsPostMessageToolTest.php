@@ -7,10 +7,12 @@ use App\Models\Setting;
 use App\Models\Ticket;
 use App\Models\User;
 use App\Services\Agent\Escalation\OperatorDelivery;
+use App\Services\Chet\OperatorBridgeToolExecutor;
 use App\Services\Chet\TeamsMarkdownPolicy;
 use App\Services\EmailService;
 use App\Services\Technician\Notify\TeamsNotifier;
 use App\Support\McpConfig;
+use App\Support\TechnicianConfig;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -316,6 +318,77 @@ class TeamsPostMessageToolTest extends TestCase
         $r->assertOk();
         $this->assertTrue((bool) $r->json('result.isError'));
         $this->assertSame([], $this->activities);
+    }
+
+    /**
+     * Issue #8627: the trailing sign-off is removed inside the executor, so these
+     * go through the MCP endpoint. No persona is configured here, so the name
+     * stripped is the global actor name, read rather than hard-coded.
+     */
+    public function test_trailing_sign_off_is_removed_from_the_sent_activity(): void
+    {
+        $name = TechnicianConfig::aiActorName();
+
+        $out = $this->decoded($this->postTool(['chat_or_channel' => 'operator', 'body' => "Hello there\n-- {$name}"]));
+
+        $this->assertTrue($out['posted']);
+        $this->assertSame('Hello there', $this->onlyActivity()['text']);
+        // The result carries no text field; its character count is of the text after the sign-off is removed.
+        $this->assertSame(mb_strlen('Hello there'), $out['text_total_chars']);
+    }
+
+    public function test_body_is_trimmed_before_the_sign_off_is_removed(): void
+    {
+        $name = TechnicianConfig::aiActorName();
+
+        $this->decoded($this->postTool(['chat_or_channel' => 'operator', 'body' => "  \n Hello there\n-- {$name}\n  "]));
+
+        $this->assertSame('Hello there', $this->onlyActivity()['text']);
+    }
+
+    public function test_a_body_that_is_only_the_sign_off_keeps_it(): void
+    {
+        $name = TechnicianConfig::aiActorName();
+
+        // The second body has a line break before the sign-off only until it is
+        // trimmed; trimmed first, nothing precedes the sign-off, so it is kept.
+        foreach (["-- {$name}", "  \n-- {$name}\n "] as $body) {
+            $this->activities = [];
+            $this->decoded($this->postTool(['chat_or_channel' => 'operator', 'body' => $body]));
+
+            $this->assertSame("-- {$name}", $this->onlyActivity()['text'], json_encode($body));
+        }
+    }
+
+    /**
+     * The HTTP kernel's TrimStrings middleware trims the JSON body's strings before
+     * the executor runs, so through the endpoint the executor's own trim cannot be
+     * seen. These bodies go to the executor directly to pin trim-then-strip there.
+     */
+    public function test_executor_trims_before_it_removes_the_sign_off(): void
+    {
+        $name = TechnicianConfig::aiActorName();
+        $cases = [
+            "  \n Hello there\n-- {$name}\n  " => 'Hello there',
+            "  \n-- {$name}\n " => "-- {$name}",
+        ];
+
+        foreach ($cases as $body => $expected) {
+            $this->activities = [];
+            $out = app(OperatorBridgeToolExecutor::class)->execute('teams_post_message', ['chat_or_channel' => 'operator', 'body' => $body]);
+
+            $this->assertTrue($out['posted'], json_encode($body));
+            $this->assertSame($expected, $this->onlyActivity()['text'], json_encode($body));
+        }
+    }
+
+    public function test_a_sign_off_on_the_same_line_as_text_is_kept(): void
+    {
+        $name = TechnicianConfig::aiActorName();
+
+        $this->decoded($this->postTool(['chat_or_channel' => 'operator', 'body' => "Hello -- {$name}"]));
+
+        $this->assertSame("Hello -- {$name}", $this->onlyActivity()['text']);
     }
 
     public function test_post_to_operator_still_emails_and_prefixes(): void
