@@ -38,11 +38,13 @@ use Tests\TestCase;
  * scanner from every outbound surface, so SignalHub stores the summary and the
  * allow-listed context values as written (summary still capped at 500 chars).
  *
- * Each test drives SignalHub::emit() through the real router and DeliverSignal
+ * Each sink test drives SignalHub::emit() through the real router and DeliverSignal
  * (QUEUE_CONNECTION=sync) to one sink's real output, using the two fixture
- * strings from OutboundScannerRemovedTest::outboundStrings(). Both strings are
- * scanner-flagged (positive control below), so on the pre-removal tree each sink
- * received "[detail withheld]" instead. All data is synthetic.
+ * strings from OutboundScannerRemovedTest::outboundStrings(). The positive
+ * control, test_the_wiki_redactor_still_flags_the_fixture, drives no sink: it
+ * only shows that WikiRedactor::scan() still flags both strings, so on the
+ * pre-removal tree each sink received "[detail withheld]" instead. All data is
+ * synthetic.
  */
 class SignalSinksAsWrittenTest extends TestCase
 {
