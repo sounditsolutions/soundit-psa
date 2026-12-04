@@ -4,6 +4,7 @@ namespace Tests\Feature\Chet;
 
 use App\Models\Client;
 use App\Models\Setting;
+use App\Models\TeamsPersona;
 use App\Models\Ticket;
 use App\Models\User;
 use App\Services\Agent\Escalation\OperatorDelivery;
@@ -12,6 +13,7 @@ use App\Services\Chet\TeamsMarkdownPolicy;
 use App\Services\EmailService;
 use App\Services\Technician\Notify\TeamsNotifier;
 use App\Support\McpConfig;
+use App\Support\TeamsPersonaConfig;
 use App\Support\TechnicianConfig;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
@@ -337,7 +339,12 @@ class TeamsPostMessageToolTest extends TestCase
         $this->assertSame(mb_strlen('Hello there'), $out['text_total_chars']);
     }
 
-    public function test_body_is_trimmed_before_the_sign_off_is_removed(): void
+    /**
+     * TrimStrings trims this body before the executor sees it, so this checks only
+     * the end-to-end result; it cannot tell whether the executor trims first.
+     * test_executor_trims_before_it_removes_the_sign_off pins that order.
+     */
+    public function test_untrimmed_body_through_the_endpoint_loses_its_sign_off(): void
     {
         $name = TechnicianConfig::aiActorName();
 
@@ -350,8 +357,10 @@ class TeamsPostMessageToolTest extends TestCase
     {
         $name = TechnicianConfig::aiActorName();
 
-        // The second body has a line break before the sign-off only until it is
-        // trimmed; trimmed first, nothing precedes the sign-off, so it is kept.
+        // The second body has surrounding whitespace. TrimStrings removes it before
+        // the executor runs, so through the endpoint it checks only that the kept
+        // sign-off is sent trimmed; the executor's own trim order is pinned by
+        // test_executor_trims_before_it_removes_the_sign_off.
         foreach (["-- {$name}", "  \n-- {$name}\n "] as $body) {
             $this->activities = [];
             $this->decoded($this->postTool(['chat_or_channel' => 'operator', 'body' => $body]));
@@ -379,6 +388,71 @@ class TeamsPostMessageToolTest extends TestCase
 
             $this->assertTrue($out['posted'], json_encode($body));
             $this->assertSame($expected, $this->onlyActivity()['text'], json_encode($body));
+        }
+    }
+
+    /**
+     * Issue #8627 r1: with an active persona token the sign-off removed is the
+     * persona's display_name, not the global actor name. The name differs from
+     * aiActorName() and carries regex metacharacters, so the test also fails if
+     * the name is put into the pattern unquoted. Synthetic persona and token.
+     */
+    private function personaToken(): array
+    {
+        // TeamsPersonaConfig memoizes enabled() in a static that RefreshDatabase does not reset.
+        TeamsPersonaConfig::flush();
+        $token = McpConfig::rotateStaffToken(allowedTools: ['teams_post_message'], label: 'gus-mcp');
+        $persona = TeamsPersona::create([
+            'persona_key' => 'gus',
+            'display_name' => 'Gus (AI)',
+            'bot_app_id' => 'persona-app-id',
+            'tenant_id' => 'persona-tenant-id',
+            'bot_client_secret' => 'persona-secret',
+            'enabled' => true,
+            'mcp_token_label' => 'gus-mcp',
+            'conversation_refs' => [
+                'conversation_id' => '19:gus-chat@thread.v2',
+                'service_url' => self::SERVICE_URL,
+            ],
+        ]);
+        TeamsPersonaConfig::flush();
+
+        $this->assertSame($persona->id, TeamsPersonaConfig::byTokenLabel('gus-mcp')?->id, 'the persona is active for its token');
+        $this->assertNotSame(TechnicianConfig::aiActorName(), $persona->display_name);
+
+        return [$token, $persona->display_name];
+    }
+
+    public function test_a_persona_token_removes_the_persona_sign_off(): void
+    {
+        [$token, $name] = $this->personaToken();
+
+        try {
+            $out = $this->decoded($this->postTool(['chat_or_channel' => 'operator', 'body' => "Hello there\n-- {$name}"], $token));
+
+            $this->assertTrue($out['posted']);
+            $activity = $this->onlyActivity();
+            $this->assertSame('Hello there', $activity['text']);
+            $this->assertStringContainsString(rawurlencode('19:gus-chat@thread.v2'), $this->activities[0]['url']);
+        } finally {
+            TeamsPersonaConfig::flush();
+        }
+    }
+
+    public function test_a_persona_token_keeps_the_global_name_sign_off(): void
+    {
+        [$token] = $this->personaToken();
+        $global = TechnicianConfig::aiActorName();
+
+        try {
+            $out = $this->decoded($this->postTool(['chat_or_channel' => 'operator', 'body' => "Hello there\n-- {$global}"], $token));
+
+            $this->assertTrue($out['posted']);
+            $activity = $this->onlyActivity();
+            $this->assertSame("Hello there\n-- {$global}", $activity['text']);
+            $this->assertStringContainsString(rawurlencode('19:gus-chat@thread.v2'), $this->activities[0]['url']);
+        } finally {
+            TeamsPersonaConfig::flush();
         }
     }
 
