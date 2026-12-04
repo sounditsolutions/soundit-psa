@@ -174,4 +174,12 @@ class OperatorBridgeDescriptionClaimsTest extends TestCase
             $this->assertSame('text', $this->trimThenStrip('text'.str_repeat("\r\n— chet!", $n)), "{$n} trailing em-dash sign-offs");
         }
     }
+
+    public function test_a_failed_match_keeps_the_whole_message(): void
+    {
+        // Invalid UTF-8 makes every /u match fail. The strip step then returns the
+        // message as it came (right-trimmed), never an empty or a cut-down one.
+        $this->assertSame("\xff\n-- Chet", $this->stripSignOff("\xff\n-- Chet", 'Chet'));
+        $this->assertSame("text\n-- Chet\xff", $this->stripSignOff("text\n-- Chet\xff \n", 'Chet'));
+    }
 }
