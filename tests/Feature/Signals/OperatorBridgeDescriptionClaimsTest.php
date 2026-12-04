@@ -156,7 +156,9 @@ class OperatorBridgeDescriptionClaimsTest extends TestCase
 
     public function test_long_whitespace_runs_and_repeated_sign_offs_still_lose_the_trailing_sign_off(): void
     {
-        // Issue #8625: the other two causes the old sentence named.
+        // Issue #8625: the other two causes the old sentence named, long whitespace runs
+        // and repeated sign-off lines. Not every case here made the old regex give up
+        // (5000 spaces and tabs did not); they pin that the removal holds on all of them.
         $spaces = 'a'.str_repeat(" \t", 2500).'text';
         $this->assertSame($spaces, $this->trimThenStrip("{$spaces}\n-- Chet"), '5000 spaces and tabs');
         $mixed = 'a'.str_repeat(" \n", 50).'text';
@@ -173,6 +175,29 @@ class OperatorBridgeDescriptionClaimsTest extends TestCase
             $this->assertSame('text', $this->trimThenStrip('text'.str_repeat("\n-- Chet", $n)), "{$n} trailing sign-offs");
             $this->assertSame('text', $this->trimThenStrip('text'.str_repeat("\r\n— chet!", $n)), "{$n} trailing em-dash sign-offs");
         }
+    }
+
+    public function test_near_miss_sign_offs_are_kept_and_edge_forms_are_removed(): void
+    {
+        // Issue #8625 review: each input below gives the same result as the old regex.
+        // A single hyphen is not a sign-off dash.
+        $this->assertSame("Hello there\n- Chet", $this->trimThenStrip("Hello there\n- Chet"));
+        $this->assertSame("Hello there\n-xChet", $this->trimThenStrip("Hello there\n-xChet"));
+        // "--" with no space before the name is a sign-off.
+        $this->assertSame('Hello there', $this->trimThenStrip("Hello there\n--Chet"));
+        // Whitespace after the dash may be a multi-byte character (NBSP, line separator).
+        $this->assertSame('Hello there', $this->trimThenStrip("Hello there\n--\u{00A0}Chet"));
+        $this->assertSame('Hello there', $this->trimThenStrip("Hello there\n—\u{2028}Chet"));
+        // The name matches in any case even when the case-folded form has another byte
+        // length: the Kelvin sign (3 bytes) matches "k" (1 byte).
+        $this->assertSame('x', $this->stripSignOff("x\n-- k", "\u{212A}"));
+        $this->assertSame("x\n-- k!!", $this->stripSignOff("x\n-- k!!", "\u{212A}"));
+        // A "." or "!" after the name must end the message (or be followed only by sign-offs).
+        $this->assertSame("Status\n-- Chet. Please call back today.", $this->trimThenStrip("Status\n-- Chet. Please call back today."));
+        $this->assertSame("Status\n-- Chet! more", $this->trimThenStrip("Status\n-- Chet! more"));
+        // A dash at the very end with no name is kept.
+        $this->assertSame("Rebooting now\n--", $this->trimThenStrip("Rebooting now\n--"));
+        $this->assertSame("ok\n—", $this->trimThenStrip("ok\n—"));
     }
 
     public function test_a_failed_match_keeps_the_whole_message(): void

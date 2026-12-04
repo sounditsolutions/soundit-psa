@@ -468,7 +468,8 @@ class TeamsPostMessageToolTest extends TestCase
     /**
      * Issue #8625 (and #8628 review diff:3): each arm of the sign-off removal,
      * through the executor, so the activity sent is what is checked. The bodies
-     * go to the executor directly because TrimStrings would trim them first.
+     * go to the executor directly, skipping the HTTP layer; the executor trims
+     * each body itself before removing the sign-off, as on the endpoint path.
      */
     public function test_executor_removes_every_form_of_trailing_sign_off(): void
     {
