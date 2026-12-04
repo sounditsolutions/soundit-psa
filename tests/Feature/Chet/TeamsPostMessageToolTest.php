@@ -465,6 +465,52 @@ class TeamsPostMessageToolTest extends TestCase
         $this->assertSame("Hello -- {$name}", $this->onlyActivity()['text']);
     }
 
+    /**
+     * Issue #8625 (and #8628 review diff:3): each arm of the sign-off removal,
+     * through the executor, so the activity sent is what is checked. The bodies
+     * go to the executor directly because TrimStrings would trim them first.
+     */
+    public function test_executor_removes_every_form_of_trailing_sign_off(): void
+    {
+        $name = TechnicianConfig::aiActorName();
+        $upper = mb_strtoupper($name);
+        $lower = mb_strtolower($name);
+        $cases = [
+            'em dash' => "Hello there\n— {$name}",
+            'em dash, no space' => "Hello there\n—{$name}",
+            'trailing period' => "Hello there\n-- {$name}.",
+            'trailing exclamation' => "Hello there\n-- {$name}!",
+            'upper case' => "Hello there\n-- {$upper}",
+            'lower case' => "Hello there\n-- {$lower}",
+            'stacked' => "Hello there\n\n-- {$name}\n— {$upper}!\n-- {$lower}.",
+            'CRLF' => "Hello there\r\n-- {$name}\r\n",
+            'CRLF stacked' => "Hello there\r\n\r\n-- {$name}\r\n— {$name}.",
+        ];
+
+        foreach ($cases as $label => $body) {
+            $this->activities = [];
+            $out = app(OperatorBridgeToolExecutor::class)->execute('teams_post_message', ['chat_or_channel' => 'operator', 'body' => $body]);
+
+            $this->assertTrue($out['posted'], $label);
+            $this->assertSame('Hello there', $this->onlyActivity()['text'], $label);
+        }
+    }
+
+    /**
+     * Issue #8625: the old pattern gave up on a long run of line breaks between
+     * pieces of text, and the sign-off was posted. Through the real endpoint.
+     */
+    public function test_a_long_run_of_line_breaks_through_the_endpoint_still_loses_its_sign_off(): void
+    {
+        $name = TechnicianConfig::aiActorName();
+        $text = 'Hello'.str_repeat("\n", 500).'there';
+
+        $out = $this->decoded($this->postTool(['chat_or_channel' => 'operator', 'body' => "{$text}\n-- {$name}"]));
+
+        $this->assertTrue($out['posted']);
+        $this->assertSame($text, $this->onlyActivity()['text']);
+    }
+
     public function test_post_to_operator_still_emails_and_prefixes(): void
     {
         $this->mock(EmailService::class, fn (MockInterface $m) => $m->shouldReceive('sendNew')->once()->andReturnNull());
