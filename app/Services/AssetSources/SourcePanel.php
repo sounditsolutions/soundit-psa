@@ -329,13 +329,15 @@ class SourcePanel
 
     /**
      * Recent Tactical actions (local action log, already redacted at write), newest
-     * first, ticket-linked. No vendor call.
+     * first, ticket-linked. No vendor call. Includes the rows of every asset merged
+     * into this one (Asset::tacticalHistoryAssetIds, #8646).
      *
      * @return array{total: int, rows: list<array{action: string, actor: string, result_status: string, ticket_id: ?int, when: ?CarbonInterface}>}
      */
     private static function tacticalActivity(Asset $asset): array
     {
-        $rows = TacticalActionLog::where('asset_id', $asset->id)
+        $historyIds = $asset->tacticalHistoryAssetIds();
+        $rows = TacticalActionLog::whereIn('asset_id', $historyIds)
             ->orderByDesc('created_at')
             ->orderByDesc('id')
             ->limit(self::RECENT_ACTIONS_SHOWN)
@@ -349,7 +351,7 @@ class SourcePanel
             ])
             ->all();
 
-        return ['total' => TacticalActionLog::where('asset_id', $asset->id)->count(), 'rows' => $rows];
+        return ['total' => TacticalActionLog::whereIn('asset_id', $historyIds)->count(), 'rows' => $rows];
     }
 
     /**

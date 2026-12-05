@@ -1825,9 +1825,11 @@ class StaffTacticalActionToolExecutor
         $since = now()->subSeconds($cooldownSeconds);
 
         if ($actionKey = $this->tacticalActionKey($tool)) {
+            // A merged duplicate is the same machine record, so its recent action
+            // counts toward the survivor's cooldown (Asset::tacticalHistoryAssetIds, #8646).
             return TacticalActionLog::query()
                 ->where('action_key', $actionKey)
-                ->where('asset_id', $asset->id)
+                ->whereIn('asset_id', $asset->tacticalHistoryAssetIds())
                 ->where('created_at', '>=', $since)
                 ->exists();
         }

@@ -829,9 +829,13 @@ class TacticalReadOnlyToolset
                 return $resolved;
             }
 
-            $query->where('asset_id', $resolved['asset']->id);
+            // The device's history includes every asset merged into it (#8646); the
+            // resolver above did the client and site checks on the device itself.
+            $query->whereIn('asset_id', $resolved['asset']->tacticalHistoryAssetIds());
         } else {
-            $assetIds = Asset::where('client_id', $clientId)->pluck('id');
+            // The client's live assets plus every asset merged into them (#8646): a
+            // merged duplicate is soft-deleted, so this query alone would miss its rows.
+            $assetIds = Asset::tacticalHistoryAssetIdsFor(Asset::where('client_id', $clientId)->pluck('id')->all());
             $query->whereIn('asset_id', $assetIds);
         }
 
