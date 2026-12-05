@@ -210,6 +210,33 @@ class OperatorBridgeDescriptionClaimsTest extends TestCase
         $this->assertSame('x', $this->stripSignOff("x\n-- A.B", 'A.B'));
     }
 
+    public function test_the_name_start_terminator_and_dash_set_are_exact(): void
+    {
+        // Issue #8625 follow-up (#8637-#8640): each input below gives the same result as
+        // the old regex, and each one fails if the matching rule is widened or narrowed.
+        // The name must start inside the whitespace right after the dash, not one
+        // character past it.
+        $this->assertSame("Hello\n--x Chet", $this->trimThenStrip("Hello\n--x Chet"));
+        $this->assertSame("x\n--xChet", $this->trimThenStrip("x\n--xChet"));
+        $this->assertSame("x\n---Chet", $this->trimThenStrip("x\n---Chet"));
+        // Only "." or "!" may follow the name.
+        $this->assertSame("Hi\n-- Chet?", $this->trimThenStrip("Hi\n-- Chet?"));
+        $this->assertSame("Hi\n-- Chet,", $this->trimThenStrip("Hi\n-- Chet,"));
+        // Only "--" and an em dash are sign-off dashes; other dash-like characters are not.
+        $this->assertSame("Hi\n\u{2015} Chet", $this->trimThenStrip("Hi\n\u{2015} Chet"));
+        $this->assertSame("Hi\n\u{2012} Chet", $this->trimThenStrip("Hi\n\u{2012} Chet"));
+        $this->assertSame("Hi\n\u{2212} Chet", $this->trimThenStrip("Hi\n\u{2212} Chet"));
+        // A name that itself starts with whitespace may begin anywhere in the run after
+        // the dash, not only where the run ends.
+        $this->assertSame('x', $this->stripSignOff("x\n-- Bot", ' Bot'));
+        $this->assertSame('x', $this->stripSignOff("x\n--  Bot", ' Bot'));
+        // The name must match where the scan stands: a later copy of the name does not
+        // make an earlier dash a sign-off. Names of other lengths than "Chet" are used so
+        // this does not depend on one word length.
+        $this->assertSame("Thanks\n-- Ops", $this->stripSignOff("Thanks\n-- Ops\n-- Bot", 'Bot'));
+        $this->assertSame("Thanks\n-- Review", $this->stripSignOff("Thanks\n-- Review\n-- Helper", 'Helper'));
+    }
+
     public function test_a_failed_match_keeps_the_whole_message(): void
     {
         // Invalid UTF-8 makes every /u match fail. The strip step then returns the
