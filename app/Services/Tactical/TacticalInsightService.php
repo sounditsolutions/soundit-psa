@@ -383,13 +383,14 @@ class TacticalInsightService
 
     /**
      * Recent Tactical actions for the asset, newest first, capped. These rows
-     * were already redacted at write (P2/P3) — no re-leak here.
+     * were already redacted at write (P2/P3) — no re-leak here. Includes the rows
+     * of every asset merged into this one (Asset::tacticalHistoryAssetIds, #8646).
      *
      * @return array<int, array{action: string, actor: string, result_status: string, ticket_id: ?int, when: ?string}>
      */
     private function recentActions(Asset $asset): array
     {
-        return TacticalActionLog::where('asset_id', $asset->id)
+        return TacticalActionLog::whereIn('asset_id', $asset->tacticalHistoryAssetIds())
             ->orderByDesc('created_at')
             ->orderByDesc('id') // stable newest-first when timestamps tie
             ->limit(self::RECENT_ACTIONS_LIMIT)
