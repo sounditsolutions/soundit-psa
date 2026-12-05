@@ -284,10 +284,85 @@ class OperatorBridgeToolExecutor
             return $message;
         }
 
+        // The removed tail is a line break, any whitespace, then one or more sign-offs
+        // ("--" or "—", whitespace, the name in any case, whitespace, an optional "." or
+        // "!", whitespace) running to the end. It is decided here with single-pass,
+        // anchored matches only, so its cost grows with the message length (#8625). On a
+        // match failure the message is kept whole, as before.
+        $length = strlen($message);
         $quotedActorName = preg_quote($actorName, '/');
-        $stripped = preg_replace('/(?:\R\s*)+(?:(?:--|—)\s*'.$quotedActorName.'\s*[.!]?\s*(?:\R\s*)*)+$/iu', '', $message);
+        if (preg_match_all('/\s+/u', $message, $runs, PREG_OFFSET_CAPTURE) === false
+            || preg_match_all('/(?=--|—)/u', $message, $dashes, PREG_OFFSET_CAPTURE) === false
+            || preg_match_all('/[\n\v\f\r\x{85}\x{2028}\x{2029}]/u', $message, $breaks, PREG_OFFSET_CAPTURE) === false) {
+            return rtrim($message);
+        }
 
-        return rtrim($stripped ?? $message);
+        // Whitespace runs as [start => end] in byte offsets, and their starts in order.
+        $runEnds = [];
+        foreach ($runs[0] as [$run, $start]) {
+            $runEnds[$start] = $start + strlen($run);
+        }
+        unset($runs);
+        $runStarts = array_keys($runEnds);
+        // The end of the whitespace run containing $at, or $at itself when it is not whitespace.
+        $skipSpace = function (int $at) use ($runEnds, $runStarts): int {
+            if (isset($runEnds[$at])) {
+                return $runEnds[$at];
+            }
+            [$low, $high] = [0, count($runStarts) - 1];
+            while ($low <= $high) {
+                $mid = intdiv($low + $high, 2);
+                if ($runStarts[$mid] > $at) {
+                    $high = $mid - 1;
+                } elseif ($runEnds[$runStarts[$mid]] <= $at) {
+                    $low = $mid + 1;
+                } else {
+                    return $runEnds[$runStarts[$mid]];
+                }
+            }
+
+            return $at;
+        };
+
+        // $signOffs[$at]: from $at to the end is one or more sign-offs. Decided right to
+        // left, so each sign-off only looks up positions already decided.
+        $signOffs = [];
+        $endsHere = function (int $at) use (&$signOffs, $length): bool {
+            return $at === $length || isset($signOffs[$at]);
+        };
+        foreach (array_reverse($dashes[0]) as [, $at]) {
+            $nameAt = $at + ($message[$at] === '-' ? 2 : 3);
+            $spaceEnd = $skipSpace($nameAt);
+            // The name may start anywhere in the whitespace after the dash.
+            while ($nameAt <= $spaceEnd) {
+                $matched = preg_match('/\G'.$quotedActorName.'/iu', $message, $name, 0, $nameAt);
+                if ($matched === false) {
+                    return rtrim($message);
+                }
+                if ($matched === 1) {
+                    $after = $skipSpace($nameAt + strlen($name[0]));
+                    if ($endsHere($after)
+                        || ($after < $length && ($message[$after] === '.' || $message[$after] === '!') && $endsHere($skipSpace($after + 1)))) {
+                        $signOffs[$at] = true;
+                        break;
+                    }
+                }
+                if ($nameAt === $length) {
+                    break;
+                }
+                $lead = ord($message[$nameAt]);
+                $nameAt += $lead < 0x80 ? 1 : ($lead < 0xE0 ? 2 : ($lead < 0xF0 ? 3 : 4));
+            }
+        }
+
+        // Removal starts at the first line break whose whitespace run ends at a sign-off.
+        foreach ($breaks[0] as [, $at]) {
+            if (isset($signOffs[$skipSpace($at)])) {
+                return rtrim(substr($message, 0, $at));
+            }
+        }
+
+        return rtrim($message);
     }
 
     /**

@@ -132,6 +132,12 @@ class PostToOperatorToolTest extends TestCase
             'em dash signature' => ["Thanks, I will keep going.\n\n— Chet"],
             'case variant with period' => ["Thanks, I will keep going.\n\n-- cHeT."],
             'repeated signatures' => ["Thanks, I will keep going.\n\n-- Chet\n\n— CHET!"],
+            'CRLF signature' => ["Thanks, I will keep going.\r\n-- Chet\r\n"],
+            'trailing exclamation' => ["Thanks, I will keep going.\n-- chet!"],
+            'after 50 repeated signatures' => ['Thanks, I will keep going.'.str_repeat("\n-- Chet", 50)],
+            // Issue #8625: inputs the old regex gave up on (backtrack limit), posting the sign-off.
+            'after 200 line feeds' => ['Thanks,'.str_repeat("\n", 200)."I will keep going.\n-- Chet"],
+            'after 50 CRLF' => ['Thanks,'.str_repeat("\r\n", 50)."I will keep going.\r\n-- Chet"],
         ];
     }
 

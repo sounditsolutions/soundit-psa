@@ -21,9 +21,9 @@ class OperatorBridgeDescriptionClaimsTest extends TestCase
 {
     private const WHITESPACE = 'runs of two or more spaces, tabs, line feeds, carriage returns, vertical tabs or form feeds become one space (a CRLF line break is two characters, so even a single one becomes a space, while a single LF line break is kept), and spaces, tabs, line feeds, carriage returns, vertical tabs and NUL characters at the ends are removed.';
 
-    private const SIGN_OFF_MESSAGE = 'Removal begins at a line break that is followed, after any further whitespace or blank lines, by a sign-off, and from there the trailing sign-offs are removed; then any spaces, tabs, line feeds, carriage returns, vertical tabs or NUL characters left at the end are removed too. The removal can fail on a message with very long runs of line breaks, whitespace or repeated sign-off lines (19 line feeds in a row between pieces of message text is enough); no sign-off is then removed. Here a line break is a line feed, a carriage return, a CRLF pair, a vertical tab, a form feed, a next-line character (U+0085) or a Unicode line or paragraph separator. A sign-off with no line break before it, or on the same line as message text before it, is kept, so a message that is only one sign-off keeps it, as does one preceded only by characters the trim removes. The trim does not remove a form feed, a next-line character or a Unicode line or paragraph separator, so a message that begins with one of those and otherwise holds only whitespace and at least one sign-off is left empty.';
+    private const SIGN_OFF_MESSAGE = 'Removal begins at a line break that is followed, after any further whitespace or blank lines, by a sign-off, and from there the trailing sign-offs are removed; then any spaces, tabs, line feeds, carriage returns, vertical tabs or NUL characters left at the end are removed too. Here a line break is a line feed, a carriage return, a CRLF pair, a vertical tab, a form feed, a next-line character (U+0085) or a Unicode line or paragraph separator. A sign-off with no line break before it, or on the same line as message text before it, is kept, so a message that is only one sign-off keeps it, as does one preceded only by characters the trim removes. The trim does not remove a form feed, a next-line character or a Unicode line or paragraph separator, so a message that begins with one of those and otherwise holds only whitespace and at least one sign-off is left empty.';
 
-    private const SIGN_OFF_BODY = 'Removal begins at a line break that is followed, after any further whitespace or blank lines, by a sign-off, and from there the trailing sign-offs are removed; then any spaces, tabs, line feeds, carriage returns, vertical tabs or NUL characters left at the end are removed too. The removal can fail on a message with very long runs of line breaks, whitespace or repeated sign-off lines (19 line feeds in a row between pieces of message text is enough); no sign-off is then removed. Here a line break is a line feed, a carriage return, a CRLF pair, a vertical tab, a form feed, a next-line character (U+0085) or a Unicode line or paragraph separator. A sign-off with no line break before it, or on the same line as body text before it, is kept, so a body that is only one sign-off keeps it, as does one preceded only by characters the trim removes. The trim does not remove a form feed, a next-line character or a Unicode line or paragraph separator, so a body that begins with one of those and otherwise holds only whitespace and at least one sign-off is left empty.';
+    private const SIGN_OFF_BODY = 'Removal begins at a line break that is followed, after any further whitespace or blank lines, by a sign-off, and from there the trailing sign-offs are removed; then any spaces, tabs, line feeds, carriage returns, vertical tabs or NUL characters left at the end are removed too. Here a line break is a line feed, a carriage return, a CRLF pair, a vertical tab, a form feed, a next-line character (U+0085) or a Unicode line or paragraph separator. A sign-off with no line break before it, or on the same line as body text before it, is kept, so a body that is only one sign-off keeps it, as does one preceded only by characters the trim removes. The trim does not remove a form feed, a next-line character or a Unicode line or paragraph separator, so a body that begins with one of those and otherwise holds only whitespace and at least one sign-off is left empty.';
 
     private function description(string $tool): string
     {
@@ -140,14 +140,81 @@ class OperatorBridgeDescriptionClaimsTest extends TestCase
         $this->assertSame("\f-- Chet x", $this->trimThenStrip("\f-- Chet x"));
     }
 
-    public function test_a_long_run_of_line_feeds_between_pieces_of_text_keeps_every_sign_off(): void
+    public function test_a_long_run_of_line_feeds_between_pieces_of_text_still_loses_the_sign_off(): void
     {
-        // Jeeves b2 ruling B (ii): the regex gives up (backtrack limit) and the message is posted unchanged.
-        foreach ([19, 200] as $n) {
-            $message = 'a'.str_repeat("\n", $n)."text\n-- Chet";
-            $this->assertSame($message, $this->trimThenStrip($message), "{$n} line feeds");
+        // Issue #8625: the old regex gave up at 19 line feeds (13 CRLF) and the strip
+        // step returned its input with the sign-off; for valid UTF-8 the removal now runs.
+        foreach ([19, 200, 5000] as $n) {
+            $text = 'a'.str_repeat("\n", $n).'text';
+            $this->assertSame($text, $this->trimThenStrip("{$text}\n-- Chet"), "{$n} line feeds");
+            $text = 'a'.str_repeat("\r\n", $n).'text';
+            $this->assertSame($text, $this->trimThenStrip("{$text}\r\n-- Chet"), "{$n} CRLF");
         }
         // A run at the start is not between pieces of text: the trim takes it, and the sign-off is removed.
         $this->assertSame('text', $this->trimThenStrip(str_repeat("\n", 19)."text\n-- Chet"));
+    }
+
+    public function test_long_whitespace_runs_and_repeated_sign_offs_still_lose_the_trailing_sign_off(): void
+    {
+        // Issue #8625: the other two causes the old sentence named, long whitespace runs
+        // and repeated sign-off lines. Not every case here made the old regex give up
+        // (5000 spaces and tabs did not); they pin that the removal holds on all of them.
+        $spaces = 'a'.str_repeat(" \t", 2500).'text';
+        $this->assertSame($spaces, $this->trimThenStrip("{$spaces}\n-- Chet"), '5000 spaces and tabs');
+        $mixed = 'a'.str_repeat(" \n", 50).'text';
+        $this->assertSame($mixed, $this->trimThenStrip("{$mixed}\n-- Chet"), '50 space-newline pairs');
+        $afterSignOff = 'x'.str_repeat("\n", 50).'text';
+        $this->assertSame($afterSignOff, $this->trimThenStrip("{$afterSignOff}\n-- Chet"));
+        $this->assertSame("x\n-- Chet".str_repeat("\n", 50).'text', $this->trimThenStrip("x\n-- Chet".str_repeat("\n", 50)."text\n-- Chet"), 'a sign-off, 50 line feeds, text, a sign-off');
+
+        // 50 sign-off lines followed by text are not trailing: they stay, and only the last one goes.
+        $middle = 'text'.str_repeat("\n-- Chet", 50)."\nmore";
+        $this->assertSame($middle, $this->trimThenStrip("{$middle}\n-- Chet"), '50 sign-offs, text, a sign-off');
+        // A long stack of trailing sign-offs is removed whole.
+        foreach ([50, 5000] as $n) {
+            $this->assertSame('text', $this->trimThenStrip('text'.str_repeat("\n-- Chet", $n)), "{$n} trailing sign-offs");
+            $this->assertSame('text', $this->trimThenStrip('text'.str_repeat("\r\n— chet!", $n)), "{$n} trailing em-dash sign-offs");
+        }
+    }
+
+    public function test_near_miss_sign_offs_are_kept_and_edge_forms_are_removed(): void
+    {
+        // Issue #8625 review: each input below gives the same result as the old regex.
+        // A single hyphen is not a sign-off dash.
+        $this->assertSame("Hello there\n- Chet", $this->trimThenStrip("Hello there\n- Chet"));
+        $this->assertSame("Hello there\n-xChet", $this->trimThenStrip("Hello there\n-xChet"));
+        // "--" with no space before the name is a sign-off.
+        $this->assertSame('Hello there', $this->trimThenStrip("Hello there\n--Chet"));
+        // Whitespace after the dash may be a multi-byte character (NBSP, line separator).
+        $this->assertSame('Hello there', $this->trimThenStrip("Hello there\n--\u{00A0}Chet"));
+        $this->assertSame('Hello there', $this->trimThenStrip("Hello there\n—\u{2028}Chet"));
+        // The name matches in any case even when the case-folded form has another byte
+        // length: the Kelvin sign (3 bytes) matches "k" (1 byte).
+        $this->assertSame('x', $this->stripSignOff("x\n-- k", "\u{212A}"));
+        $this->assertSame("x\n-- k!!", $this->stripSignOff("x\n-- k!!", "\u{212A}"));
+        // A "." or "!" after the name must end the message (or be followed only by sign-offs).
+        $this->assertSame("Status\n-- Chet. Please call back today.", $this->trimThenStrip("Status\n-- Chet. Please call back today."));
+        $this->assertSame("Status\n-- Chet! more", $this->trimThenStrip("Status\n-- Chet! more"));
+        // A dash at the very end with no name is kept.
+        $this->assertSame("Rebooting now\n--", $this->trimThenStrip("Rebooting now\n--"));
+        $this->assertSame("ok\n—", $this->trimThenStrip("ok\n—"));
+        // The name must start in the whitespace right after its dash: a dash followed by
+        // other text is not a sign-off, even when the name comes later in the message.
+        $this->assertSame("Thanks\n-- Team", $this->trimThenStrip("Thanks\n-- Team\n-- Chet"));
+        $this->assertSame("Thanks\n--note -- Chet", $this->trimThenStrip("Thanks\n--note -- Chet"));
+        $this->assertSame("Plan\n--done", $this->trimThenStrip("Plan\n--done\n-- Chet"));
+        // An en dash (U+2013) is not a sign-off dash.
+        $this->assertSame("Hi\n\u{2013} Chet", $this->trimThenStrip("Hi\n\u{2013} Chet"));
+        // A regex character in the name matches only itself.
+        $this->assertSame("x\n-- AxB", $this->stripSignOff("x\n-- AxB", 'A.B'));
+        $this->assertSame('x', $this->stripSignOff("x\n-- A.B", 'A.B'));
+    }
+
+    public function test_a_failed_match_keeps_the_whole_message(): void
+    {
+        // Invalid UTF-8 makes every /u match fail. The strip step then returns the
+        // message as it came (right-trimmed), never an empty or a cut-down one.
+        $this->assertSame("\xff\n-- Chet", $this->stripSignOff("\xff\n-- Chet", 'Chet'));
+        $this->assertSame("text\n-- Chet\xff", $this->stripSignOff("text\n-- Chet\xff \n", 'Chet'));
     }
 }
