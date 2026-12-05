@@ -22,7 +22,8 @@ use Tests\TestCase;
 
 /**
  * Unlink releases an asset's Tactical binding in both directions, locally only.
- * Synthetic data only; the one sync in here runs against a Guzzle MockHandler.
+ * Synthetic data only; every sync in here goes through syncWith(), which runs
+ * it against a Guzzle MockHandler.
  */
 class TacticalAssetUnlinkTest extends TestCase
 {
@@ -368,6 +369,33 @@ class TacticalAssetUnlinkTest extends TestCase
     }
 
     /**
+     * Refused outright, with no fall-through to another candidate: a second
+     * unbound asset with the same hostname in the same client sits beside the
+     * barred one, and the barred agent is linked to neither.
+     */
+    public function test_the_refusal_does_not_fall_through_to_a_second_same_hostname_asset(): void
+    {
+        $twin = Asset::factory()->create([
+            'client_id' => $this->client->id, 'name' => 'EXAMPLE-WS-01', 'hostname' => 'EXAMPLE-WS-01',
+        ]);
+        $this->assertNull($twin->tactical_asset_id);
+        $this->assertGreaterThan($this->asset->id, $twin->id, 'the barred asset is the first candidate');
+        $this->assertTrue($this->unlink()['success']);
+        $assetsBefore = Asset::withTrashed()->count();
+
+        $sync = $this->syncWith([$this->oldAgentPayload()]);
+
+        $this->assertSame(0, $sync->errors);
+        $this->assertNull($this->agent->fresh()->asset_id, 'the barred agent is linked to no asset');
+        $this->assertNull($this->asset->fresh()->tactical_asset_id);
+        $this->assertNull($twin->fresh()->tactical_asset_id, 'the second same-hostname asset is not adopted');
+        $this->assertSame(0, $sync->details['linked'] ?? 0);
+        $this->assertSame(0, $sync->details['assets_created'] ?? 0);
+        $this->assertSame($assetsBefore, Asset::withTrashed()->count());
+        $this->assertSame(['unlinked_by_staff' => 1], $sync->details['assets_skipped_reasons'] ?? []);
+    }
+
+    /**
      * The helper's rule: ANY unlink row naming an agent for an asset bars that
      * agent from that asset. Unlink agent 1, link agent 2, unlink agent 2: both
      * stay barred, so a sync listing both (agent 1 first) links neither and
@@ -421,8 +449,9 @@ class TacticalAssetUnlinkTest extends TestCase
 
     /**
      * The bar is per agent: an unlink row on this asset naming another agent
-     * (here agent Y, unlinked earlier) does not bar agent X from this asset,
-     * even when Y is listed too.
+     * (here agent Y, unlinked earlier) does not bar agent X from this asset.
+     * Only X is listed here; the case where Y is listed beside X is pinned by
+     * the old-agent-listed-first and old-agent-listed-second tests.
      */
     public function test_an_unlink_naming_another_agent_does_not_bar_this_agent(): void
     {

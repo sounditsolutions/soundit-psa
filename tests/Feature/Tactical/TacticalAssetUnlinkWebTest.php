@@ -297,6 +297,56 @@ class TacticalAssetUnlinkWebTest extends TestCase
         $this->assertNull($this->asset->fresh()->tactical_asset_id);
     }
 
+    /**
+     * setUp gives the asset and its client the same id, so a toggle that asked
+     * the bar about the client id would still find the unlink row. Move the
+     * asset to a second client so the two ids differ before the unlink.
+     */
+    private function separateAssetIdFromClientId(): void
+    {
+        $other = Client::factory()->create(['name' => 'Example Second Co.']);
+        $this->asset->update(['client_id' => $other->id]);
+        $this->asset->refresh();
+        $this->assertNotSame($this->asset->id, (int) $this->asset->client_id, 'asset id and client id differ');
+    }
+
+    public function test_comet_toggle_asks_the_bar_about_the_asset_not_the_client(): void
+    {
+        Http::fake([]);
+        $this->separateAssetIdFromClientId();
+        $history = $this->unlinkAndListAgents([$this->listedAgent('AGENT-SYNTH-1'), $this->listedAgent('AGENT-SYNTH-2')]);
+
+        $this->actingAs(User::factory()->tech()->create())
+            ->post(route('assets.comet.toggle-backup', $this->asset->id))->assertRedirect();
+
+        $this->assertNull($this->agent->fresh()->asset_id, 'the unlinked agent is not re-adopted');
+        $next = TacticalAsset::where('agent_id', 'AGENT-SYNTH-2')->sole();
+        $this->assertSame($this->asset->id, $next->asset_id);
+        $this->assertSame($next->id, $this->asset->fresh()->tactical_asset_id);
+        $this->assertCount(2, $history);
+        $this->assertStringEndsWith('agents/AGENT-SYNTH-2/', (string) $history[1]['request']->getUri());
+        Http::assertNothingSent();
+    }
+
+    public function test_servosity_toggle_asks_the_bar_about_the_asset_not_the_client(): void
+    {
+        Http::fake([]);
+        $this->separateAssetIdFromClientId();
+        $this->asset->client->update(['servosity_company_id' => 4242]);
+        $this->unlinkAndListAgents([$this->listedAgent('AGENT-SYNTH-1'), $this->listedAgent('AGENT-SYNTH-2')]);
+
+        // As in the Servosity test above: the enable after the link has no test
+        // seam and fails at the suite's egress sink; this test is about the link.
+        $this->actingAs(User::factory()->tech()->create())
+            ->post(route('assets.servosity.toggle-backup', $this->asset->id))->assertRedirect();
+
+        $this->assertNull($this->agent->fresh()->asset_id, 'the unlinked agent is not re-adopted');
+        $next = TacticalAsset::where('agent_id', 'AGENT-SYNTH-2')->sole();
+        $this->assertSame($this->asset->id, $next->asset_id);
+        $this->assertSame($next->id, $this->asset->fresh()->tactical_asset_id);
+        Http::assertNothingSent();
+    }
+
     public function test_route_sits_in_the_same_middleware_group_as_asset_update(): void
     {
         $routes = \Illuminate\Support\Facades\Route::getRoutes();
