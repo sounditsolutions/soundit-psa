@@ -252,7 +252,8 @@ class OperatorBridgeDescriptionClaimsTest extends TestCase
         $this->assertSame("Hi\n\u{2796} Chet", $this->trimThenStrip("Hi\n\u{2796} Chet"));
         // Only the ASCII "." and "!" end a sign-off; a full-width "!" does not.
         $this->assertSame("Hi\n-- Chet\u{FF01}", $this->trimThenStrip("Hi\n-- Chet\u{FF01}"));
-        // The name may start three characters into the run after the dash.
+        // In a run of three spaces after the dash, a name that itself starts with
+        // whitespace may begin at the run's third character (' Bot') or its second ('  Bot').
         $this->assertSame('x', $this->stripSignOff("x\n--   Bot", ' Bot'));
         $this->assertSame('x', $this->stripSignOff("x\n--   Bot", '  Bot'));
         // A line break may sit between the name and its ".".
@@ -261,7 +262,9 @@ class OperatorBridgeDescriptionClaimsTest extends TestCase
         foreach (str_split('"#$%&\'()*+,-/:;<=>?@[\\]^_`{|}~') as $mark) {
             $this->assertSame("Hi\n-- Chet".$mark, $this->trimThenStrip("Hi\n-- Chet".$mark), 'terminator '.$mark);
         }
-        // No dash punctuation (Unicode Pd) other than the em dash starts a sign-off.
+        // A single dash-punctuation character (Unicode Pd) at U+0080 or above, other than the
+        // em dash, does not start a sign-off. The sweep starts at U+0080, so it does not cover
+        // the ASCII hyphen-minus (U+002D, also Pd); "--" is a sign-off.
         $swept = [];
         foreach (range(0x80, 0x10FFFF) as $code) {
             $dash = mb_chr($code, 'UTF-8');
