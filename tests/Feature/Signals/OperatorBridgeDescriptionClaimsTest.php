@@ -213,7 +213,8 @@ class OperatorBridgeDescriptionClaimsTest extends TestCase
     public function test_the_name_start_terminator_and_dash_set_are_exact(): void
     {
         // Issue #8625 follow-up (#8637-#8640): each input below gives the same result as
-        // the old regex, and each one fails if the matching rule is widened or narrowed.
+        // the old regex. Inputs kept whole fail if the matching rule is widened; inputs
+        // that are stripped fail if it is narrowed.
         // The name must start inside the whitespace right after the dash, not one
         // character past it.
         $this->assertSame("Hello\n--x Chet", $this->trimThenStrip("Hello\n--x Chet"));
@@ -235,6 +236,23 @@ class OperatorBridgeDescriptionClaimsTest extends TestCase
         // this does not depend on one word length.
         $this->assertSame("Thanks\n-- Ops", $this->stripSignOff("Thanks\n-- Ops\n-- Bot", 'Bot'));
         $this->assertSame("Thanks\n-- Review", $this->stripSignOff("Thanks\n-- Review\n-- Helper", 'Helper'));
+        // A longer decoy before the name is kept too.
+        $this->assertSame("Thanks\n-- Reviewer", $this->stripSignOff("Thanks\n-- Reviewer\n-- Helper", 'Helper'));
+        // Whitespace may sit between the name and its "." or "!".
+        $this->assertSame('Hi', $this->trimThenStrip("Hi\n-- Chet .\n"));
+        $this->assertSame('Hi', $this->trimThenStrip("Hi\n-- Chet\t!"));
+        // No other ASCII punctuation may follow the name.
+        foreach (str_split('"#$%&\'()*+,-/:;<=>?@[\\]^_`{|}~') as $mark) {
+            $this->assertSame("Hi\n-- Chet".$mark, $this->trimThenStrip("Hi\n-- Chet".$mark), 'terminator '.$mark);
+        }
+        // No dash punctuation (Unicode Pd) other than the em dash starts a sign-off.
+        foreach (range(0x80, 0x10FFFF) as $code) {
+            $dash = mb_chr($code, 'UTF-8');
+            if ($dash === false || $dash === "\u{2014}" || preg_match('/^\p{Pd}$/u', $dash) !== 1) {
+                continue;
+            }
+            $this->assertSame("Hi\n".$dash.' Chet', $this->trimThenStrip("Hi\n".$dash.' Chet'), sprintf('dash U+%04X', $code));
+        }
     }
 
     public function test_a_failed_match_keeps_the_whole_message(): void
