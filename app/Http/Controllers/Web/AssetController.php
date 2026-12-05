@@ -318,7 +318,6 @@ class AssetController extends Controller
             ['alerts', 'alert', 'alerts'],
             ['users', 'user assignment', 'user assignments'],
             ['contracts', 'contract', 'contracts'],
-            ['tactical_logs', 'Tactical action log', 'Tactical action logs'],
             ['screenconnect_events', 'ScreenConnect event', 'ScreenConnect events'],
         ] as [$key, $one, $many]) {
             if (! empty($summary[$key])) {
@@ -326,6 +325,9 @@ class AssetController extends Controller
             }
         }
         $movedText = $parts ? ' Moved '.implode(', ', $parts).'.' : '';
+        // Tactical action logs are not moved (append-only, #8646); this says where they
+        // are, and whether this asset's Tactical history shows them (read after the merge).
+        $movedText .= \App\Services\AssetService::tacticalLogsKeptSentence((int) ($summary['tactical_logs'] ?? 0), $survivor);
         $duplicateLabel = $duplicate->hostname ?: $duplicate->name;
         $survivorLabel = $survivor->hostname ?: $survivor->name;
         $message = "Merged {$duplicateLabel} into {$survivorLabel}.{$movedText}";
@@ -407,7 +409,8 @@ class AssetController extends Controller
      * Total Tactical action-log rows for the asset (the insight caps its list at
      * 10 newest-first; this total drives the "showing the N most recent of M"
      * overflow affordance on the change-history panel — amendment K). Zero when
-     * not linked / no actions.
+     * not linked / no actions. Counts the rows of every asset merged into this one
+     * (Asset::tacticalHistoryAssetIds, #8646), the same set the insight lists.
      */
     private function tacticalActionTotal(Asset $asset): int
     {
@@ -415,7 +418,7 @@ class AssetController extends Controller
             return 0;
         }
 
-        return \App\Models\TacticalActionLog::where('asset_id', $asset->id)->count();
+        return \App\Models\TacticalActionLog::whereIn('asset_id', $asset->tacticalHistoryAssetIds())->count();
     }
 
     public function tickets(Request $request, Asset $asset)

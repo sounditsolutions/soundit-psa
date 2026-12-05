@@ -35,7 +35,12 @@ class TacticalAssetUnlinkService
      * row names that agent for that asset. Every unlink adds a bar and none is
      * ever lifted here: unlinking a different agent from the same asset later
      * bars that agent too, and the earlier one stays barred. A row for another
-     * asset, or naming another agent, does not bar this pair. This makes an
+     * asset, or naming another agent, does not bar this pair. A merge does not
+     * drop a bar (#8646): the rows of every asset merged into this one, through
+     * the whole chain, count as this asset's rows, read through
+     * Asset::tacticalHistoryAssetIdsFor() like every other asset-scoped read of
+     * tactical_action_logs. A bar on a merged-away duplicate therefore bars the
+     * same agent from the survivor. This makes an
      * unlink one-way for that agent on that asset; nothing here puts a mistaken
      * unlink back (tactical_action_logs is append-only, so an undo would have
      * to lift the bar by a new row).
@@ -46,14 +51,15 @@ class TacticalAssetUnlinkService
      * agent while auto-linking by hostname, and go on to a later matching agent
      * in the list, if any).
      *
-     * The query is an exists() on asset_id, action_key and agent_id. On MariaDB
+     * The query is an exists() on asset_id (the merge chain's id list),
+     * action_key and agent_id. On MariaDB
      * asset_id carries the index InnoDB creates for its foreign key
      * (migration 2026_06_15_000002); action_key and agent_id have their own.
      */
     public static function isAgentBarredFrom(int $assetId, string $agentId): bool
     {
         return TacticalActionLog::query()
-            ->where('asset_id', $assetId)
+            ->whereIn('asset_id', Asset::tacticalHistoryAssetIdsFor([$assetId]))
             ->where('action_key', self::ACTION_KEY)
             ->where('agent_id', $agentId)
             ->exists();
