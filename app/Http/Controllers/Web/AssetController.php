@@ -324,8 +324,9 @@ class AssetController extends Controller
             }
         }
         $movedText = $parts ? ' Moved '.implode(', ', $parts).'.' : '';
-        // Tactical action logs are not moved (append-only, #8646); this says where they are.
-        $movedText .= \App\Services\AssetService::tacticalLogsKeptSentence((int) ($summary['tactical_logs'] ?? 0));
+        // Tactical action logs are not moved (append-only, #8646); this says where they
+        // are, and whether this asset's Tactical history shows them (read after the merge).
+        $movedText .= \App\Services\AssetService::tacticalLogsKeptSentence((int) ($summary['tactical_logs'] ?? 0), $survivor);
         $duplicateLabel = $duplicate->hostname ?: $duplicate->name;
         $survivorLabel = $survivor->hostname ?: $survivor->name;
         $message = "Merged {$duplicateLabel} into {$survivorLabel}.{$movedText}";

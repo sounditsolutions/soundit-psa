@@ -1255,7 +1255,7 @@ class McpToolRegistry
     {
         return [
             'name' => 'merge_asset',
-            'description' => 'Merge a duplicate asset record into the surviving one immediately: tickets, alerts, ScreenConnect events and user/contract assignments move to the survivor; Tactical action history stays recorded on the retired duplicate and is read through the survivor. The duplicate is retired with a tombstone. Refused when both assets carry differing live RMM identities — that is two devices, not a duplicate. Immediate execution requires the per-tool immediate mode grant; without it (or with staged=true) the call is held as an asset-merge proposal for cockpit approval.',
+            'description' => 'Merge a duplicate asset record into the surviving one immediately: tickets, alerts, ScreenConnect events and user/contract assignments move to the survivor; Tactical action history stays recorded on the retired duplicate and is read through the survivor\'s Tactical history while the survivor has a Tactical link. The duplicate is retired with a tombstone. Refused when both assets carry differing live RMM identities — that is two devices, not a duplicate. Immediate execution requires the per-tool immediate mode grant; without it (or with staged=true) the call is held as an asset-merge proposal for cockpit approval.',
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
@@ -1313,7 +1313,7 @@ class McpToolRegistry
     {
         return [
             'name' => 'propose_asset_merge',
-            'description' => 'Submit a held asset-merge proposal (duplicate device record into the surviving one) for cockpit approval. The call never merges directly; approval revalidates both assets and runs the merge: tickets, alerts, ScreenConnect events and user/contract assignments move to the survivor; Tactical action history stays recorded on the retired duplicate and is read through the survivor. The duplicate is retired with a tombstone. Refused when both assets carry differing live RMM identities — that is two devices, not a duplicate.',
+            'description' => 'Submit a held asset-merge proposal (duplicate device record into the surviving one) for cockpit approval. The call never merges directly; approval revalidates both assets and runs the merge: tickets, alerts, ScreenConnect events and user/contract assignments move to the survivor; Tactical action history stays recorded on the retired duplicate and is read through the survivor\'s Tactical history while the survivor has a Tactical link. The duplicate is retired with a tombstone. Refused when both assets carry differing live RMM identities — that is two devices, not a duplicate.',
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [

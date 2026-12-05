@@ -13,6 +13,7 @@ use App\Services\AssetSources\SourcePanel;
 use App\Services\Mcp\StaffTacticalActionToolExecutor;
 use App\Services\Tactical\TacticalInsightService;
 use App\Services\Tactical\TacticalReadOnlyToolset;
+use App\Support\McpToolRegistry;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
@@ -29,6 +30,14 @@ use Tests\TestCase;
 class TacticalHistoryMergeChainTest extends TestCase
 {
     use RefreshDatabase;
+
+    private const LINKED_ONE = '1 Tactical action log stays on the duplicate and is shown in this asset\'s Tactical history.';
+
+    private const LINKED_TWO = '2 Tactical action logs stay on the duplicate and are shown in this asset\'s Tactical history.';
+
+    private const UNLINKED_ONE = '1 Tactical action log stays on the duplicate and will show in this asset\'s Tactical history once it is linked to a Tactical agent.';
+
+    private const UNLINKED_TWO = '2 Tactical action logs stay on the duplicate and will show in this asset\'s Tactical history once it is linked to a Tactical agent.';
 
     private int $seq = 0;
 
@@ -186,8 +195,10 @@ class TacticalHistoryMergeChainTest extends TestCase
         $this->assertSame(1, $summary['tactical_logs'], 'the duplicate\'s rows, not the survivor\'s');
         $this->assertSame(2, TacticalActionLog::whereIn('asset_id', $survivor->fresh()->tacticalHistoryAssetIds())->count());
 
+        // Neither asset has a Tactical link, so no survivor-page reader shows the row yet.
         $note = (string) $survivor->fresh()->notes;
-        $this->assertStringContainsString('1 Tactical action log stays on the duplicate and is shown in this asset\'s Tactical history.', $note);
+        $this->assertStringContainsString(self::UNLINKED_ONE, $note);
+        $this->assertStringNotContainsString('shown in this asset', $note);
         $this->assertStringNotContainsString('Moved: 1 Tactical', $note);
     }
 
@@ -207,10 +218,103 @@ class TacticalHistoryMergeChainTest extends TestCase
 
         $response->assertSessionHas('success');
         $flash = (string) session('success');
-        $this->assertStringContainsString('2 Tactical action logs stay on the duplicate and are shown in this asset\'s Tactical history.', $flash);
+        // Neither asset is linked: the unlinked sentence, in the flash and the note.
+        $this->assertStringContainsString(self::UNLINKED_TWO, $flash);
+        $this->assertStringNotContainsString('shown in this asset', $flash);
         $this->assertStringNotContainsString('Moved 2 Tactical', $flash);
         $this->assertSame(2, TacticalActionLog::where('asset_id', $duplicate->id)->count());
-        $this->assertStringContainsString('2 Tactical action logs stay on the duplicate', (string) $survivor->fresh()->notes);
+        $this->assertStringContainsString(self::UNLINKED_TWO, (string) $survivor->fresh()->notes);
+    }
+
+    // -- the sentence follows the survivor's Tactical link at the end of the merge --
+
+    public function test_note_says_shown_when_the_survivor_is_linked(): void
+    {
+        $client = $this->client();
+        $survivor = $this->link($this->asset($client, ['hostname' => 'WS-03']), 'agent-ws03');
+        $duplicate = $this->asset($client, ['hostname' => 'WS-03-DUP']);
+        $this->logRow($duplicate->id);
+
+        $this->merge($survivor, $duplicate);
+
+        $note = (string) $survivor->fresh()->notes;
+        $this->assertStringContainsString(self::LINKED_ONE, $note);
+        $this->assertStringNotContainsString('once it is linked', $note);
+    }
+
+    public function test_flash_and_note_say_shown_in_the_plural_when_the_survivor_is_linked(): void
+    {
+        $client = $this->client();
+        $survivor = $this->link($this->asset($client, ['hostname' => 'WS-04']), 'agent-ws04');
+        $duplicate = $this->asset($client, ['hostname' => 'WS-04-DUP']);
+        $this->logRow($duplicate->id);
+        $this->logRow($duplicate->id, 'tactical.run_script');
+
+        $this->actingAs(User::factory()->create())
+            ->post(route('assets.merge', $survivor), ['duplicate_id' => $duplicate->id])
+            ->assertSessionHas('success');
+
+        $flash = (string) session('success');
+        $this->assertStringContainsString(self::LINKED_TWO, $flash);
+        $this->assertStringNotContainsString('once it is linked', $flash);
+        $this->assertStringContainsString(self::LINKED_TWO, (string) $survivor->fresh()->notes);
+    }
+
+    public function test_a_tactical_link_carried_from_the_duplicate_makes_note_and_flash_say_shown(): void
+    {
+        // The duplicate holds the agent, the survivor none: the merge repoints the
+        // agent's detail row (and carries tactical_asset_id) to the survivor, so the
+        // survivor ends the merge linked and its readers show the duplicate's rows.
+        $client = $this->client();
+        $survivor = $this->asset($client, ['hostname' => 'WS-05']);
+        $duplicate = $this->link($this->asset($client, ['hostname' => 'WS-05-DUP']), 'agent-ws05');
+        $this->logRow($duplicate->id);
+        $this->assertNull($survivor->fresh()->tacticalAsset, 'survivor starts unlinked');
+
+        $this->actingAs(User::factory()->create())
+            ->post(route('assets.merge', $survivor), ['duplicate_id' => $duplicate->id])
+            ->assertSessionHas('success');
+
+        $this->assertNotNull($survivor->fresh()->tacticalAsset, 'the link carried to the survivor');
+        $flash = (string) session('success');
+        $this->assertStringContainsString(self::LINKED_ONE, $flash);
+        $this->assertStringContainsString(self::LINKED_ONE, (string) $survivor->fresh()->notes);
+        // And the readers do show it.
+        $this->assertSame(1, SourcePanel::build($survivor->fresh(), 'tactical')['activity']['total']);
+    }
+
+    public function test_helper_reads_the_link_fresh_not_off_the_instance_it_is_given(): void
+    {
+        $client = $this->client();
+        $survivor = $this->asset($client);
+        $stale = $survivor->fresh();
+        $stale->load('tacticalAsset'); // relation cached as null
+        $this->assertNull($stale->tacticalAsset);
+        $this->link($survivor, 'agent-fresh'); // linked after the instance was loaded
+
+        $this->assertSame(' '.self::LINKED_ONE, AssetService::tacticalLogsKeptSentence(1, $stale));
+
+        $unlinked = $this->asset($client);
+        $this->assertSame(' '.self::UNLINKED_TWO, AssetService::tacticalLogsKeptSentence(2, $unlinked));
+    }
+
+    public function test_merge_tool_descriptions_and_the_confirm_text_carry_the_link_condition(): void
+    {
+        $ruled = 'Tactical action history stays recorded on the retired duplicate and is read through the survivor\'s Tactical history while the survivor has a Tactical link. The duplicate is retired with a tombstone.';
+        foreach ([McpToolRegistry::mergeAssetTool(), McpToolRegistry::proposeAssetMergeTool()] as $tool) {
+            $this->assertStringContainsString($ruled, $tool['description'], $tool['name']);
+            $this->assertSame(1, substr_count($tool['description'], 'The duplicate is retired with a tombstone.'), $tool['name']);
+        }
+
+        $client = $this->client();
+        $survivor = $this->asset($client, ['hostname' => 'WS-06']);
+        $this->asset($client, ['hostname' => 'WS-06']); // a merge candidate, so the modal renders
+        $html = $this->actingAs(User::factory()->tech()->create())->get(route('assets.show', $survivor))->assertOk()->getContent();
+
+        $this->assertStringContainsString(
+            'its Tactical action history stays recorded on the selected asset and shows in this asset\'s Tactical history while this asset is linked to a Tactical agent.',
+            preg_replace('/\s+/', ' ', $html),
+        );
     }
 
     public function test_merge_with_no_tactical_rows_says_nothing_about_them(): void
@@ -224,7 +328,7 @@ class TacticalHistoryMergeChainTest extends TestCase
 
         $this->assertSame(0, $summary['tactical_logs']);
         $this->assertStringNotContainsString('Tactical action log', (string) $survivor->fresh()->notes);
-        $this->assertSame('', AssetService::tacticalLogsKeptSentence(0));
+        $this->assertSame('', AssetService::tacticalLogsKeptSentence(0, $survivor));
     }
 
     // -- the readers: each shows a merged duplicate's rows on the survivor -----

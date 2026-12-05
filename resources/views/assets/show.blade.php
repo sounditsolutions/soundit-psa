@@ -2243,7 +2243,8 @@
                         <i class="bi bi-exclamation-triangle me-1"></i><strong>This cannot be undone.</strong>
                         All tickets, alerts, ScreenConnect events, and user &amp; contract assignments
                         from the selected asset move to this asset; its Tactical action history stays
-                        recorded on the selected asset and shows on this one. Any RMM/backup links this
+                        recorded on the selected asset and shows in this asset's Tactical history while
+                        this asset is linked to a Tactical agent. Any RMM/backup links this
                         asset lacks transfer here too. The selected asset is then retired with a pointer to this
                         one. If both devices have their own live RMM agent the merge will refuse —
                         two live agents means two real devices.

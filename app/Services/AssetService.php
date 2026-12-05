@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Asset;
 use App\Models\User;
+use App\Services\AssetSources\AssetSources;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 
@@ -288,16 +289,29 @@ class AssetService
      * append-only): they stay on the duplicate and the survivor reads them through
      * Asset::tacticalHistoryAssetIds() (#8646). Used by the survivor's merge note
      * and the web flash, so the two say the same thing.
+     *
+     * Every survivor-page reader of that history (AssetController::tacticalActionTotal,
+     * SourcePanel activity, TacticalInsightService::forAsset) shows nothing unless the
+     * survivor has a Tactical detail row (the tacticalAsset relation, which is also
+     * AssetSources::isLinked(..., 'tactical')), so the sentence says "shown" only then.
+     * The link is read here from a freshly loaded survivor row, so a caller must call
+     * this AFTER the merge has repointed the duplicate's Tactical detail row: a
+     * duplicate's link can move to the survivor in the same merge.
      */
-    public static function tacticalLogsKeptSentence(int $count): string
+    public static function tacticalLogsKeptSentence(int $count, Asset $survivor): string
     {
         if ($count <= 0) {
             return '';
         }
 
+        $fresh = Asset::withTrashed()->find($survivor->id);
+        $linked = $fresh !== null && AssetSources::isLinked($fresh, 'tactical');
+
         return ' '.$count.' Tactical action log'.($count === 1 ? '' : 's')
-            .' stay'.($count === 1 ? 's' : '').' on the duplicate and '.($count === 1 ? 'is' : 'are')
-            .' shown in this asset\'s Tactical history.';
+            .' stay'.($count === 1 ? 's' : '').' on the duplicate and '
+            .($linked
+                ? ($count === 1 ? 'is' : 'are').' shown in this asset\'s Tactical history.'
+                : 'will show in this asset\'s Tactical history once it is linked to a Tactical agent.');
     }
 
     /**
@@ -600,7 +614,9 @@ class AssetService
                 }
             }
             $movedSummary = $moved ? ' Moved: '.implode(', ', $moved).'.' : '';
-            $movedSummary .= self::tacticalLogsKeptSentence($tacticalLogCount);
+            // After the Tactical detail row repoint above, so a link carried from the
+            // duplicate counts (the helper reads the survivor row fresh).
+            $movedSummary .= self::tacticalLogsKeptSentence($tacticalLogCount, $survivor);
             $carriedSummary = $carriedIdentities ? ' Carried identities: '.implode(', ', $carriedIdentities).'.' : '';
             $foldedSummary = $foldedTicketCount
                 ? " Kept Halo/primary link data from {$foldedTicketCount} shared ticket link".($foldedTicketCount === 1 ? '' : 's').'.'
