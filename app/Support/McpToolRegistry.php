@@ -1361,6 +1361,7 @@ class McpToolRegistry
             self::createAssetTool(),
             self::updateAssetTool(),
             self::rebindTacticalAssetTool(),
+            self::unlinkTacticalAssetTool(),
             self::retireAssetTool(),
             self::restoreAssetTool(),
             self::linkAssetUserTool(),
@@ -2538,6 +2539,23 @@ class McpToolRegistry
                     'target_asset_id' => ['type' => 'integer', 'description' => 'Unbound live PSA asset in the same client.'],
                 ],
                 'required' => ['asset_id', 'target_asset_id'],
+                'additionalProperties' => false,
+            ],
+        ];
+    }
+
+    private static function unlinkTacticalAssetTool(): array
+    {
+        return [
+            'name' => 'unlink_tactical_asset',
+            'description' => 'Release the Tactical agent binding from asset_id (which may be retired): clears the asset\'s link to the agent and the agent\'s link back to the asset, clears the connectivity, last-user and boot observations that only Tactical kept current (kept when Ninja or Level also maintains the asset), and records the authenticated actor, both IDs and your reason atomically. Refuses when the asset has no binding or the binding is inconsistent in either direction. Does NOT call Tactical, delete the agent record, retire the asset or move any history; the next device sync may link any unlinked agent with the same hostname to this asset. Scope is derived from asset_id; omit client_id. Requires an explicit grant.',
+            'input_schema' => [
+                'type' => 'object',
+                'properties' => [
+                    'asset_id' => ['type' => 'integer', 'description' => 'PSA asset ID currently bound to a Tactical agent, not an upstream agent ID.'],
+                    'reason' => ['type' => 'string', 'description' => 'Why the binding is released (required, at most 500 characters); stored in the audit row.'],
+                ],
+                'required' => ['asset_id', 'reason'],
                 'additionalProperties' => false,
             ],
         ];

@@ -275,6 +275,12 @@ class AppServiceProvider extends ServiceProvider
         // name-based discovery, so the binding is visible where it is made.
         Gate::policy(Tag::class, TagPolicy::class);
 
+        // Unlinking a Tactical agent is an asset edit: whoever may edit the asset
+        // (AssetUpdateRequest::authorize()) may unlink it. The asset page's button
+        // and the POST route both ask this one ability.
+        Gate::define(\App\Http\Requests\TacticalUnlinkRequest::ABILITY,
+            fn (\App\Models\User $user, Asset $asset): bool => \App\Http\Requests\TacticalUnlinkRequest::mayEditAsset($user));
+
         // Portal guard + portal password broker resolve people through this
         // provider, which only ever returns Active-stage clients' contacts.
         // Keeps prospects structurally out of login and the reset broker.

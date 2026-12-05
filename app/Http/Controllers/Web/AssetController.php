@@ -9,6 +9,7 @@ use App\Enums\TicketType;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\AssetStoreRequest;
 use App\Http\Requests\AssetUpdateRequest;
+use App\Http\Requests\TacticalUnlinkRequest;
 use App\Jobs\RefreshAssetHealth;
 use App\Models\Asset;
 use App\Models\Client;
@@ -593,6 +594,33 @@ class AssetController extends Controller
 
         return redirect()->route('assets.show', $asset)
             ->with('success', 'Control D link removed.');
+    }
+
+    /**
+     * Release this asset's Tactical agent binding in both directions (local only,
+     * no vendor call). Authorization and the required reason are the form
+     * request's; the binding checks and the audit row are the service's, shared
+     * with the unlink_tactical_asset MCP verb.
+     */
+    public function unlinkTactical(TacticalUnlinkRequest $request, Asset $asset)
+    {
+        $user = $request->user();
+
+        try {
+            app(\App\Services\Tactical\TacticalAssetUnlinkService::class)->unlink(
+                $asset->id,
+                (int) $asset->client_id,
+                (string) ($user?->email ?? $user?->name ?? ''),
+                (string) $request->validated('reason'),
+            );
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return redirect()->route('assets.show', $asset->id)
+                ->withErrors($e->errors())
+                ->with('error', $e->validator->errors()->first());
+        }
+
+        return redirect()->route('assets.show', $asset->id)
+            ->with('success', 'Tactical agent unlinked. The next device sync can link an agent with this hostname to this asset.');
     }
 
     public function controldActivity(Request $request, Asset $asset)
