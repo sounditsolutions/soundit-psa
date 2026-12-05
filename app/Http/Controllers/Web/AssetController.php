@@ -619,8 +619,13 @@ class AssetController extends Controller
                 ->with('error', $e->validator->errors()->first());
         }
 
-        return redirect()->route('assets.show', $asset->id)
-            ->with('success', 'Tactical agent unlinked. The next device sync can link an agent with this hostname to this asset.');
+        // One-way for the unlinked agent (TacticalAssetUnlinkService::barredAgentFor);
+        // a retired asset is not adopted by the sync at all until it is restored.
+        $message = $asset->trashed()
+            ? 'Tactical agent unlinked. This asset is retired, so the sync will not link any agent to it until it is restored. The unlinked agent will not be linked to this asset again by the sync.'
+            : 'Tactical agent unlinked. The next device sync can link a NEW agent with this hostname to this asset. The unlinked agent will not be linked to this asset again by the sync.';
+
+        return redirect()->route('assets.show', $asset->id)->with('success', $message);
     }
 
     public function controldActivity(Request $request, Asset $asset)
@@ -758,6 +763,13 @@ class AssetController extends Controller
             ->with('success', 'Zorus link removed.');
     }
 
+    /**
+     * With no Tactical link, the enable path auto-links the first getAgents()
+     * row whose hostname matches. An agent staff unlinked from this asset
+     * (TacticalAssetUnlinkService::barredAgentFor) is skipped, and the loop goes
+     * on to a later matching agent in the list, if any; with none, nothing is
+     * linked.
+     */
     public function toggleCometBackup(Request $request, Asset $asset)
     {
         $enabling = ! $asset->comet_backup_enabled;
@@ -774,7 +786,11 @@ class AssetController extends Controller
             try {
                 $tacticalClient = app(\App\Services\Tactical\TacticalClient::class);
                 $agents = $tacticalClient->getAgents();
+                $barred = \App\Services\Tactical\TacticalAssetUnlinkService::barredAgentFor($asset->id);
                 foreach ($agents as $agent) {
+                    if ($barred !== null && (string) ($agent['agent_id'] ?? '') === $barred) {
+                        continue;
+                    }
                     if (strcasecmp($agent['hostname'] ?? '', $asset->hostname) === 0) {
                         // Found matching agent — create TacticalAsset and link
                         $ta = \App\Models\TacticalAsset::updateOrCreate(
@@ -813,6 +829,10 @@ class AssetController extends Controller
         return redirect($redirectTo)->with('success', "Comet backup {$status} for {$asset->hostname}.");
     }
 
+    /**
+     * Same auto-link rule as toggleCometBackup: an agent staff unlinked from this
+     * asset is skipped and a later matching agent in the list is linked, if any.
+     */
     public function toggleServosityBackup(Request $request, Asset $asset)
     {
         $redirectTo = url()->previous(route('clients.show', $asset->client_id));
@@ -845,7 +865,11 @@ class AssetController extends Controller
             try {
                 $tacticalClient = app(\App\Services\Tactical\TacticalClient::class);
                 $agents = $tacticalClient->getAgents();
+                $barred = \App\Services\Tactical\TacticalAssetUnlinkService::barredAgentFor($asset->id);
                 foreach ($agents as $agent) {
+                    if ($barred !== null && (string) ($agent['agent_id'] ?? '') === $barred) {
+                        continue;
+                    }
                     if (strcasecmp($agent['hostname'] ?? '', $asset->hostname) === 0) {
                         $ta = \App\Models\TacticalAsset::updateOrCreate(
                             ['agent_id' => $agent['agent_id']],

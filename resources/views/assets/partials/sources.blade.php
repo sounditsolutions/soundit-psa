@@ -154,9 +154,9 @@
                     <details class="border rounded p-2 mt-3" data-tactical-unlink {{ $errors->has('reason') ? 'open' : '' }}>
                         <summary class="fw-semibold">Unlink agent</summary>
                         <form method="POST" action="{{ route('assets.tactical-unlink', $asset->id) }}" class="mt-2"
-                              onsubmit="return confirm('Unlink the Tactical agent from this asset? Tickets, notes and history stay on this asset, and nothing is changed in Tactical.')">
+                              onsubmit="return confirm('Unlink the Tactical agent from this asset? The sync will not link this agent to this asset again. Tickets, notes and history stay on this asset, and nothing is changed in Tactical.')">
                             @csrf
-                            <p class="small text-muted mb-2">Releases this asset's link to its Tactical agent, for example after the machine was reinstalled and a new agent reports the same hostname. The next device sync can then link that agent here. Nothing is changed in Tactical, the old agent record is kept, and this asset's tickets and history stay where they are.</p>
+                            <p class="small text-muted mb-2">Releases this asset's link to its Tactical agent, for example after the machine was reinstalled and a new agent reports the same hostname. {{ $asset->trashed() ? 'This asset is retired, so the sync will not link any agent to it until it is restored.' : 'The next device sync can then link that new agent here.' }} The unlinked agent will not be linked to this asset again by the sync. Nothing is changed in Tactical, the old agent record is kept, and this asset's tickets and history stay where they are.</p>
                             <label for="tactical-unlink-reason" class="form-label small fw-semibold">Reason (required)</label>
                             <textarea id="tactical-unlink-reason" name="reason" rows="2" maxlength="{{ \App\Services\Tactical\TacticalAssetUnlinkService::REASON_MAX }}" required
                                       class="form-control form-control-sm @error('reason') is-invalid @enderror">{{ old('reason') }}</textarea>

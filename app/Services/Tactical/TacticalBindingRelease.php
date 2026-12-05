@@ -5,15 +5,17 @@ namespace App\Services\Tactical;
 use App\Models\Asset;
 
 /**
- * Clears an asset's forward Tactical link and the observations only that link
- * kept current. Shared by rebind (the source, and a displaced target) and unlink.
+ * Clears an asset's forward Tactical link and, unless the asset has a ninja_id
+ * or level_id, its rmm_online, last_seen_at, last_user and last_boot_at. Shared
+ * by rebind (the source, and a displaced target) and unlink.
  *
- * rmm_online/last_seen_at/last_user are written by syncDevices' per-run refresh
- * and last_boot_at by refreshAssetBootTime. Once the link is gone neither touches
- * this asset again (the not-seen sweep only writes tactical_assets), so leaving
- * them would assert another agent's connectivity and logged-in user with no
- * writer left to correct it. They stay when Ninja or Level still maintain the
- * row: those syncs write the same columns on their own cadence.
+ * Tactical writes those four through syncDevices' per-run refresh and
+ * refreshAssetBootTime; once the link is gone neither touches this asset again
+ * (the not-seen sweep only writes tactical_assets). They stay when Ninja or
+ * Level still maintain the row: those syncs write the same columns on their own
+ * cadence. Litsrmm is not in that keep condition: LitsrmmAssetSyncService also
+ * writes these fields, so for a Litsrmm-linked asset they are cleared here and
+ * Litsrmm sets the ones it observes again on its next sync.
  */
 final class TacticalBindingRelease
 {

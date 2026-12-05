@@ -301,6 +301,167 @@ class TacticalAssetUnlinkTest extends TestCase
         $this->assertNull($this->agent->fresh()->asset_id);
     }
 
+    /**
+     * The OLD agent after a reinstall: same hostname, still listed by Tactical
+     * (offline). Same producer subset as newAgentPayload().
+     *
+     * @return array<string, mixed>
+     */
+    private function oldAgentPayload(): array
+    {
+        return array_merge($this->newAgentPayload(), [
+            'agent_id' => 'fixture-old-agent', 'status' => 'offline',
+            'last_seen' => '2026-11-10T03:00:00Z', 'logged_username' => 'fixture-old-user',
+        ]);
+    }
+
+    private function assertNewAgentLinkedNothingCreated(\App\Services\SyncResult $sync, int $assetsBefore): void
+    {
+        $this->assertSame(0, $sync->errors);
+        $new = TacticalAsset::where('agent_id', 'fixture-new-agent')->sole();
+        $this->assertSame($new->id, $this->asset->fresh()->tactical_asset_id);
+        $this->assertSame($this->asset->id, $new->asset_id);
+        $this->assertNull($this->agent->fresh()->asset_id, 'the old agent is not re-adopted');
+        $this->assertSame(1, $sync->details['linked'] ?? 0);
+        $this->assertSame(0, $sync->details['assets_created'] ?? 0);
+        $this->assertSame($assetsBefore, Asset::withTrashed()->count());
+    }
+
+    public function test_old_agent_listed_first_is_not_re_adopted_and_the_new_agent_links(): void
+    {
+        $assetsBefore = Asset::withTrashed()->count();
+        $this->assertTrue($this->unlink()['success']);
+
+        $sync = $this->syncWith([$this->oldAgentPayload(), $this->newAgentPayload()]);
+
+        $this->assertNewAgentLinkedNothingCreated($sync, $assetsBefore);
+        $this->assertSame(1, $sync->details['assets_skipped_reasons']['unlinked_by_staff'] ?? 0);
+    }
+
+    public function test_old_agent_listed_second_is_not_re_adopted_and_the_new_agent_links(): void
+    {
+        $assetsBefore = Asset::withTrashed()->count();
+        $this->assertTrue($this->unlink()['success']);
+
+        $sync = $this->syncWith([$this->newAgentPayload(), $this->oldAgentPayload()]);
+
+        $this->assertNewAgentLinkedNothingCreated($sync, $assetsBefore);
+    }
+
+    public function test_old_agent_alone_stays_unlinked_creates_nothing_and_is_counted(): void
+    {
+        $assetsBefore = Asset::withTrashed()->count();
+        $this->assertTrue($this->unlink()['success']);
+
+        $sync = $this->syncWith([$this->oldAgentPayload()]);
+
+        $this->assertSame(0, $sync->errors);
+        $this->assertNull($this->asset->fresh()->tactical_asset_id);
+        $this->assertNull($this->agent->fresh()->asset_id);
+        $this->assertSame($assetsBefore, Asset::withTrashed()->count());
+        $this->assertSame(0, $sync->details['linked'] ?? 0);
+        $this->assertSame(0, $sync->details['assets_created'] ?? 0);
+        // Refused outright: no fall-through to createAssetFromAgent, whose
+        // conflict check would have counted a hostname_conflict as well.
+        $this->assertSame(['unlinked_by_staff' => 1], $sync->details['assets_skipped_reasons'] ?? []);
+        $this->assertSame(1, $sync->details['assets_skipped'] ?? 0);
+    }
+
+    /**
+     * The helper's rule: only the latest unlink row for the asset counts and it
+     * bars only the agent it names. Unlink old, link new, unlink new: now the
+     * new agent is barred and the old one is not.
+     */
+    public function test_a_later_unlink_of_a_different_agent_replaces_the_bar(): void
+    {
+        $this->assertTrue($this->unlink()['success']);
+        $this->syncWith([$this->newAgentPayload()]);
+        $new = TacticalAsset::where('agent_id', 'fixture-new-agent')->sole();
+        $this->assertSame($new->id, $this->asset->fresh()->tactical_asset_id);
+        $this->assertTrue($this->unlink(reason: 'Second reinstall; the first agent was right after all.')['success']);
+        $this->assertSame('fixture-new-agent', TacticalAssetUnlinkService::barredAgentFor($this->asset->id));
+        $assetsBefore = Asset::withTrashed()->count();
+
+        // The newly unlinked agent is listed first, so it gets the first try.
+        $sync = $this->syncWith([$this->newAgentPayload(), $this->oldAgentPayload()]);
+
+        $this->assertSame(0, $sync->errors);
+        $this->assertNull($new->fresh()->asset_id, 'the newly unlinked agent is barred');
+        $this->assertSame($this->agent->id, $this->asset->fresh()->tactical_asset_id, 'the earlier agent can link again');
+        $this->assertSame($this->asset->id, $this->agent->fresh()->asset_id);
+        $this->assertSame(1, $sync->details['assets_skipped_reasons']['unlinked_by_staff'] ?? 0);
+        $this->assertSame(1, $sync->details['linked'] ?? 0);
+        $this->assertSame($assetsBefore, Asset::withTrashed()->count());
+    }
+
+    public function test_only_unlink_rows_count_toward_the_bar(): void
+    {
+        $this->assertTrue($this->unlink()['success']);
+        // A newer audit row of another kind on the same asset, naming another
+        // agent, must not replace the unlink row as "the latest".
+        TacticalActionLog::create([
+            'actor_label' => 'fixture-tech', 'action_key' => 'tactical.remote_control',
+            'agent_id' => 'fixture-unrelated-agent', 'asset_id' => $this->asset->id,
+            'target_label' => 'EXAMPLE-WS-01', 'params' => ['link_type' => 'control'],
+            'result_status' => 'ok', 'correlation_id' => (string) \Illuminate\Support\Str::uuid(),
+        ]);
+        $this->assertSame('fixture-old-agent', TacticalAssetUnlinkService::barredAgentFor($this->asset->id));
+        $assetsBefore = Asset::withTrashed()->count();
+
+        $sync = $this->syncWith([$this->oldAgentPayload(), $this->newAgentPayload()]);
+
+        $this->assertNewAgentLinkedNothingCreated($sync, $assetsBefore);
+    }
+
+    public function test_retired_asset_after_unlink_is_not_linked_by_the_sync(): void
+    {
+        $this->asset->delete();
+        $this->assertTrue($this->unlink()['success']);
+        $assetsBefore = Asset::withTrashed()->count();
+
+        $sync = $this->syncWith([$this->newAgentPayload()]);
+
+        $this->assertSame(0, $sync->errors);
+        $this->assertNull(Asset::withTrashed()->find($this->asset->id)->tactical_asset_id);
+        $this->assertNull(TacticalAsset::where('agent_id', 'fixture-new-agent')->sole()->asset_id);
+        $this->assertSame(1, $sync->details['assets_skipped_reasons']['soft_deleted_conflict'] ?? 0);
+        $this->assertSame($assetsBefore, Asset::withTrashed()->count());
+    }
+
+    public function test_mcp_description_states_one_way_retired_and_litsrmm_behaviour(): void
+    {
+        $tool = collect(\App\Support\McpToolRegistry::psaRecordsTools())->firstWhere('name', 'unlink_tactical_asset');
+        $description = $tool['description'];
+        $this->assertStringContainsString('will NOT be linked to this asset again by the sync', $description);
+        $this->assertStringContainsString('a retired asset is not linked to any agent by the sync until it is restored', $description);
+        $this->assertStringContainsString('Unless the asset has a Ninja or Level link', $description);
+        $this->assertStringContainsString('Litsrmm', $description);
+        $this->assertStringNotContainsString('only Tactical kept current', $description);
+    }
+
+    public function test_executor_refuses_unlink_while_the_kill_switch_is_engaged(): void
+    {
+        \App\Models\Setting::setValue('technician_kill_switch', '1');
+        $result = app(StaffPsaActionToolExecutor::class)->execute('unlink_tactical_asset', [
+            'asset_id' => $this->asset->id, 'reason' => 'fixture',
+        ], $this->client->id, 'mcp:fixture-operator');
+        $this->assertStringContainsString('kill-switch engaged', $result['error'] ?? '');
+        $this->assertArrayNotHasKey('success', $result);
+        $this->assertUnchanged();
+    }
+
+    public function test_executor_refuses_a_client_id_without_the_controller_in_front(): void
+    {
+        // Straight to the executor, in the right client scope: only its own
+        // 'prohibited' rule stands between this call and an unlink.
+        $result = app(StaffPsaActionToolExecutor::class)->execute('unlink_tactical_asset', [
+            'asset_id' => $this->asset->id, 'reason' => 'fixture', 'client_id' => $this->client->id,
+        ], $this->client->id, 'mcp:fixture-operator');
+        $this->assertStringContainsString('client id field is prohibited', $result['error'] ?? '');
+        $this->assertArrayNotHasKey('success', $result);
+        $this->assertUnchanged();
+    }
+
     private function rpc(string $token, string $method, array $params): \Illuminate\Testing\TestResponse
     {
         return $this->withHeaders(['Authorization' => 'Bearer '.$token])->postJson('/api/mcp/staff', [

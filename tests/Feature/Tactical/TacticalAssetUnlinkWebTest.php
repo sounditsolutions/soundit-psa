@@ -158,6 +158,132 @@ class TacticalAssetUnlinkWebTest extends TestCase
         $this->assertSame(0, TacticalActionLog::count());
     }
 
+    public function test_confirm_and_panel_say_the_unlinked_agent_is_not_linked_again(): void
+    {
+        $panel = $this->tacticalPanel($this->actingAs(User::factory()->tech()->create())->get(route('assets.show', $this->asset))->assertOk()->getContent());
+        $confirm = substr($panel, (int) strpos($panel, 'return confirm('), 400);
+        $this->assertStringContainsString('will not link this agent to this asset again', $confirm);
+        $this->assertStringContainsString('will not be linked to this asset again by the sync', $panel);
+        $this->assertStringContainsString('link that new agent here', $panel);
+    }
+
+    public function test_live_asset_flash_says_one_way_and_a_new_agent_can_link(): void
+    {
+        $this->actingAs(User::factory()->tech()->create())
+            ->post(route('assets.tactical-unlink', $this->asset->id), ['reason' => 'fixture'])
+            ->assertSessionHas('success', function (string $flash): bool {
+                return str_contains($flash, 'will not be linked to this asset again by the sync')
+                    && str_contains($flash, 'can link a NEW agent with this hostname')
+                    && ! str_contains($flash, 'retired');
+            });
+    }
+
+    public function test_retired_asset_unlinks_with_the_retired_flash(): void
+    {
+        $this->asset->delete();
+        $this->actingAs(User::factory()->tech()->create())
+            ->post(route('assets.tactical-unlink', $this->asset->id), ['reason' => 'fixture'])
+            ->assertRedirect(route('assets.show', $this->asset->id))
+            ->assertSessionHas('success', function (string $flash): bool {
+                return str_contains($flash, 'retired, so the sync will not link any agent to it until it is restored')
+                    && str_contains($flash, 'will not be linked to this asset again by the sync')
+                    && ! str_contains($flash, 'can link a NEW agent');
+            });
+        $this->assertNull(Asset::withTrashed()->find($this->asset->id)->tactical_asset_id);
+        $this->assertNull($this->agent->fresh()->asset_id);
+        $this->assertSame(1, TacticalActionLog::count());
+    }
+
+    /**
+     * Unlink AGENT-SYNTH-1 through the service, enable Tactical, and bind a
+     * TacticalClient whose getAgents() lists $agents. Http::fake cannot reach
+     * TacticalClient (it calls Guzzle directly), so it runs on a MockHandler;
+     * preventStrayRequests from setUp stays on. Returns the request history.
+     *
+     * @param  array<int, array<string, mixed>>  $agents
+     */
+    private function unlinkAndListAgents(array $agents): \ArrayObject
+    {
+        app(\App\Services\Tactical\TacticalAssetUnlinkService::class)->unlink($this->asset->id, (int) $this->asset->client_id, 'fixture-tech', 'Reinstalled.');
+        \App\Models\Setting::setValue('tactical_api_url', 'https://tactical-api.example.test');
+        \App\Models\Setting::setEncrypted('tactical_api_key', 'synthetic-tactical-key');
+        $history = new \ArrayObject;
+        $stack = \GuzzleHttp\HandlerStack::create(new \GuzzleHttp\Handler\MockHandler([
+            new \GuzzleHttp\Psr7\Response(200, [], json_encode($agents)),
+            new \GuzzleHttp\Psr7\Response(200, [], '{}'),
+        ]));
+        $stack->push(\GuzzleHttp\Middleware::history($history));
+        $this->app->instance(\App\Services\Tactical\TacticalClient::class, new \App\Services\Tactical\TacticalClient(
+            new \GuzzleHttp\Client(['base_uri' => 'https://tactical-api.example.test/', 'handler' => $stack]),
+        ));
+
+        return $history;
+    }
+
+    /** Producer subset: agents/serializers.py AgentTableSerializer (agent_id, hostname). Synthetic. */
+    private function listedAgent(string $agentId): array
+    {
+        return ['agent_id' => $agentId, 'hostname' => 'desk-example-01', 'client_name' => 'Example', 'site_name' => 'Main'];
+    }
+
+    public function test_comet_toggle_skips_the_unlinked_agent_and_links_the_next_match(): void
+    {
+        $history = $this->unlinkAndListAgents([$this->listedAgent('AGENT-SYNTH-1'), $this->listedAgent('AGENT-SYNTH-2')]);
+
+        $this->actingAs(User::factory()->tech()->create())
+            ->post(route('assets.comet.toggle-backup', $this->asset->id))->assertRedirect();
+
+        $this->assertNull($this->agent->fresh()->asset_id, 'the unlinked agent is not re-adopted');
+        $next = TacticalAsset::where('agent_id', 'AGENT-SYNTH-2')->sole();
+        $this->assertSame($this->asset->id, $next->asset_id);
+        $this->assertSame($next->id, $this->asset->fresh()->tactical_asset_id);
+        // The Comet flag went to the linked agent, not the unlinked one.
+        $this->assertCount(2, $history);
+        $this->assertStringEndsWith('agents/AGENT-SYNTH-2/', (string) $history[1]['request']->getUri());
+    }
+
+    public function test_comet_toggle_links_nothing_when_only_the_unlinked_agent_matches(): void
+    {
+        $history = $this->unlinkAndListAgents([$this->listedAgent('AGENT-SYNTH-1')]);
+
+        $this->actingAs(User::factory()->tech()->create())
+            ->post(route('assets.comet.toggle-backup', $this->asset->id))->assertRedirect();
+
+        $this->assertNull($this->agent->fresh()->asset_id);
+        $this->assertNull($this->asset->fresh()->tactical_asset_id);
+        $this->assertCount(1, $history, 'no Tactical field write without a linked agent');
+    }
+
+    public function test_servosity_toggle_skips_the_unlinked_agent_and_links_the_next_match(): void
+    {
+        $this->asset->client->update(['servosity_company_id' => 4242]);
+        $this->unlinkAndListAgents([$this->listedAgent('AGENT-SYNTH-1'), $this->listedAgent('AGENT-SYNTH-2')]);
+
+        // The Servosity enable after the link has no test seam and fails at the
+        // suite's egress sink; this test is about the auto-link before it.
+        $this->actingAs(User::factory()->tech()->create())
+            ->post(route('assets.servosity.toggle-backup', $this->asset->id))->assertRedirect();
+
+        $this->assertNull($this->agent->fresh()->asset_id, 'the unlinked agent is not re-adopted');
+        $next = TacticalAsset::where('agent_id', 'AGENT-SYNTH-2')->sole();
+        $this->assertSame($this->asset->id, $next->asset_id);
+        $this->assertSame($next->id, $this->asset->fresh()->tactical_asset_id);
+    }
+
+    public function test_servosity_toggle_links_nothing_when_only_the_unlinked_agent_matches(): void
+    {
+        $this->asset->client->update(['servosity_company_id' => 4242]);
+        $this->unlinkAndListAgents([$this->listedAgent('AGENT-SYNTH-1')]);
+
+        $this->actingAs(User::factory()->tech()->create())
+            ->post(route('assets.servosity.toggle-backup', $this->asset->id))
+            ->assertRedirect()
+            ->assertSessionHas('error', 'No Tactical RMM agent found for DESK-EXAMPLE-01. Link the device first.');
+
+        $this->assertNull($this->agent->fresh()->asset_id);
+        $this->assertNull($this->asset->fresh()->tactical_asset_id);
+    }
+
     public function test_route_sits_in_the_same_middleware_group_as_asset_update(): void
     {
         $routes = \Illuminate\Support\Facades\Route::getRoutes();
