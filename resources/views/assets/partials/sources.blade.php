@@ -148,6 +148,26 @@
                     </div>
                     @endif
 
+                    @if($p['source'] === 'tactical' && $asset->tactical_asset_id !== null && auth()->user()?->can(\App\Http\Requests\TacticalUnlinkRequest::ABILITY, $asset))
+                    {{-- Unlink the Tactical agent (local only: no Tactical call, no history move).
+                         Reason is required; the browser confirm is the established confirm step. --}}
+                    <details class="border rounded p-2 mt-3" data-tactical-unlink {{ $errors->has('reason') ? 'open' : '' }}>
+                        <summary class="fw-semibold">Unlink agent</summary>
+                        <form method="POST" action="{{ route('assets.tactical-unlink', $asset->id) }}" class="mt-2"
+                              onsubmit="return confirm('Unlink the Tactical agent from this asset? The sync will not link this agent to this asset again. Tickets, notes and history stay on this asset, and nothing is changed in Tactical.')">
+                            @csrf
+                            <p class="small text-muted mb-2">Releases this asset's link to its Tactical agent, for example after the machine was reinstalled and a new agent reports the same hostname. {{ $asset->trashed() ? 'This asset is retired, so the sync will not link any agent to it until it is restored.' : 'The next device sync can then link that new agent here.' }} The unlinked agent will not be linked to this asset again by the sync. Nothing is changed in Tactical, the old agent record is kept, and this asset's tickets and history stay where they are.</p>
+                            <label for="tactical-unlink-reason" class="form-label small fw-semibold">Reason (required)</label>
+                            <textarea id="tactical-unlink-reason" name="reason" rows="2" maxlength="{{ \App\Services\Tactical\TacticalAssetUnlinkService::REASON_MAX }}" required
+                                      class="form-control form-control-sm @error('reason') is-invalid @enderror">{{ old('reason') }}</textarea>
+                            @error('reason')<div class="invalid-feedback">{{ $message }}</div>@enderror
+                            <button type="submit" class="btn btn-outline-danger btn-sm mt-2" data-tactical-unlink-submit>
+                                <i class="bi bi-x-circle me-1"></i>Unlink agent
+                            </button>
+                        </form>
+                    </details>
+                    @endif
+
                     <div class="d-flex justify-content-between align-items-center border-top mt-3 pt-2 small text-muted" data-panel-section="footer">
                         <span>
                             <span data-footer-text>{{ $p['footer']['text'] }}</span>
