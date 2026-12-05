@@ -368,44 +368,85 @@ class TacticalAssetUnlinkTest extends TestCase
     }
 
     /**
-     * The helper's rule: only the latest unlink row for the asset counts and it
-     * bars only the agent it names. Unlink old, link new, unlink new: now the
-     * new agent is barred and the old one is not.
+     * The helper's rule: ANY unlink row naming an agent for an asset bars that
+     * agent from that asset. Unlink agent 1, link agent 2, unlink agent 2: both
+     * stay barred, so a sync listing both (agent 1 first) links neither and
+     * creates nothing.
      */
-    public function test_a_later_unlink_of_a_different_agent_replaces_the_bar(): void
+    public function test_a_later_unlink_of_a_different_agent_keeps_the_earlier_bar(): void
     {
         $this->assertTrue($this->unlink()['success']);
         $this->syncWith([$this->newAgentPayload()]);
         $new = TacticalAsset::where('agent_id', 'fixture-new-agent')->sole();
         $this->assertSame($new->id, $this->asset->fresh()->tactical_asset_id);
         $this->assertTrue($this->unlink(reason: 'Second reinstall; the first agent was right after all.')['success']);
-        $this->assertSame('fixture-new-agent', TacticalAssetUnlinkService::barredAgentFor($this->asset->id));
         $assetsBefore = Asset::withTrashed()->count();
 
-        // The newly unlinked agent is listed first, so it gets the first try.
-        $sync = $this->syncWith([$this->newAgentPayload(), $this->oldAgentPayload()]);
+        // The earlier agent is listed first, so it gets the first try.
+        $sync = $this->syncWith([$this->oldAgentPayload(), $this->newAgentPayload()]);
 
         $this->assertSame(0, $sync->errors);
-        $this->assertNull($new->fresh()->asset_id, 'the newly unlinked agent is barred');
-        $this->assertSame($this->agent->id, $this->asset->fresh()->tactical_asset_id, 'the earlier agent can link again');
-        $this->assertSame($this->asset->id, $this->agent->fresh()->asset_id);
-        $this->assertSame(1, $sync->details['assets_skipped_reasons']['unlinked_by_staff'] ?? 0);
-        $this->assertSame(1, $sync->details['linked'] ?? 0);
+        $this->assertNull($this->asset->fresh()->tactical_asset_id, 'the asset stays unlinked');
+        $this->assertNull($this->agent->fresh()->asset_id, 'the earlier agent stays barred');
+        $this->assertNull($new->fresh()->asset_id, 'the later agent is barred');
+        $this->assertSame(0, $sync->details['linked'] ?? 0);
+        $this->assertSame(0, $sync->details['assets_created'] ?? 0);
+        $this->assertSame(['unlinked_by_staff' => 2], $sync->details['assets_skipped_reasons'] ?? []);
         $this->assertSame($assetsBefore, Asset::withTrashed()->count());
+    }
+
+    /**
+     * The bar is per asset: an unlink row for this agent on asset A does not
+     * bar the same agent from asset B. The machine is renamed to asset B's
+     * hostname after it was unlinked from A.
+     */
+    public function test_an_unlink_on_one_asset_does_not_bar_the_agent_from_another_asset(): void
+    {
+        $other = Asset::factory()->create([
+            'client_id' => $this->client->id, 'name' => 'EXAMPLE-WS-02', 'hostname' => 'EXAMPLE-WS-02',
+        ]);
+        $this->assertTrue($this->unlink()['success']);
+        $assetsBefore = Asset::withTrashed()->count();
+
+        $sync = $this->syncWith([array_merge($this->oldAgentPayload(), ['hostname' => 'EXAMPLE-WS-02'])]);
+
+        $this->assertSame(0, $sync->errors);
+        $this->assertSame($other->id, $this->agent->fresh()->asset_id, 'the agent links to the other asset');
+        $this->assertSame($this->agent->id, $other->fresh()->tactical_asset_id);
+        $this->assertNull($this->asset->fresh()->tactical_asset_id);
+        $this->assertSame(1, $sync->details['linked'] ?? 0);
+        $this->assertArrayNotHasKey('unlinked_by_staff', $sync->details['assets_skipped_reasons'] ?? []);
+        $this->assertSame($assetsBefore, Asset::withTrashed()->count());
+    }
+
+    /**
+     * The bar is per agent: an unlink row on this asset naming another agent
+     * (here agent Y, unlinked earlier) does not bar agent X from this asset,
+     * even when Y is listed too.
+     */
+    public function test_an_unlink_naming_another_agent_does_not_bar_this_agent(): void
+    {
+        $this->assertTrue($this->unlink()['success']);
+        $this->assertSame(['fixture-old-agent'], TacticalActionLog::pluck('agent_id')->all());
+        $assetsBefore = Asset::withTrashed()->count();
+
+        $sync = $this->syncWith([$this->newAgentPayload()]);
+
+        $this->assertNewAgentLinkedNothingCreated($sync, $assetsBefore);
+        $this->assertArrayNotHasKey('unlinked_by_staff', $sync->details['assets_skipped_reasons'] ?? []);
     }
 
     public function test_only_unlink_rows_count_toward_the_bar(): void
     {
         $this->assertTrue($this->unlink()['success']);
-        // A newer audit row of another kind on the same asset, naming another
-        // agent, must not replace the unlink row as "the latest".
+        // An audit row of another kind on the same asset, naming the NEW agent,
+        // must not bar it: only tactical.unlink_asset rows count.
         TacticalActionLog::create([
             'actor_label' => 'fixture-tech', 'action_key' => 'tactical.remote_control',
-            'agent_id' => 'fixture-unrelated-agent', 'asset_id' => $this->asset->id,
+            'agent_id' => 'fixture-new-agent', 'asset_id' => $this->asset->id,
             'target_label' => 'EXAMPLE-WS-01', 'params' => ['link_type' => 'control'],
             'result_status' => 'ok', 'correlation_id' => (string) \Illuminate\Support\Str::uuid(),
         ]);
-        $this->assertSame('fixture-old-agent', TacticalAssetUnlinkService::barredAgentFor($this->asset->id));
         $assetsBefore = Asset::withTrashed()->count();
 
         $sync = $this->syncWith([$this->oldAgentPayload(), $this->newAgentPayload()]);

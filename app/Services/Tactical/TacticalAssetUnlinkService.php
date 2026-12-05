@@ -17,9 +17,9 @@ use Illuminate\Validation\ValidationException;
  * next device sync may adopt this asset for a DIFFERENT unlinked agent that
  * reports the same hostname (linkOrCreateAsset only adopts live assets whose
  * tactical_asset_id is NULL), which is how a reinstalled machine's new agent
- * reaches its old record. The agent unlinked here is not re-adopted: see
- * barredAgentFor(). A retired asset is never adopted by the sync until it is
- * restored.
+ * reaches its old record. The agent unlinked here is never re-adopted by that
+ * asset's automatic paths, however many unlinks follow: see isAgentBarredFrom().
+ * A retired asset is never adopted by the sync until it is restored.
  */
 class TacticalAssetUnlinkService
 {
@@ -28,34 +28,35 @@ class TacticalAssetUnlinkService
     public const ACTION_KEY = 'tactical.unlink_asset';
 
     /**
-     * The Tactical agent_id that may not be linked to this asset again by an
-     * automatic path, or null when none is barred.
+     * Whether staff unlinked this Tactical agent from this asset, so that no
+     * automatic path may link the two again.
      *
-     * The rule: only the MOST RECENT tactical.unlink_asset row for the asset
-     * counts (highest id), and it bars only the agent it names. A later unlink
-     * of a different agent on the same asset replaces the bar: the earlier
-     * agent is no longer barred and the newly unlinked one is. This makes an
-     * unlink one-way for that agent; nothing here puts a mistaken unlink back.
+     * The rule: the agent is barred from the asset if ANY tactical.unlink_asset
+     * row names that agent for that asset. Every unlink adds a bar and none is
+     * ever lifted here: unlinking a different agent from the same asset later
+     * bars that agent too, and the earlier one stays barred. A row for another
+     * asset, or naming another agent, does not bar this pair. This makes an
+     * unlink one-way for that agent on that asset; nothing here puts a mistaken
+     * unlink back (tactical_action_logs is append-only, so an undo would have
+     * to lift the bar by a new row).
      *
      * Callers, one rule in one place: TacticalDeviceSyncService::linkOrCreateAsset
      * (refuses the adoption and counts it as unlinked_by_staff) and
-     * AssetController::toggleCometBackup / toggleServosityBackup (skip the barred
+     * AssetController::toggleCometBackup / toggleServosityBackup (skip a barred
      * agent while auto-linking by hostname, and go on to a later matching agent
      * in the list, if any).
      *
-     * The query filters on asset_id and action_key and orders by id. On MariaDB
+     * The query is an exists() on asset_id, action_key and agent_id. On MariaDB
      * asset_id carries the index InnoDB creates for its foreign key
-     * (migration 2026_06_15_000002); action_key has its own index.
+     * (migration 2026_06_15_000002); action_key and agent_id have their own.
      */
-    public static function barredAgentFor(int $assetId): ?string
+    public static function isAgentBarredFrom(int $assetId, string $agentId): bool
     {
-        $agentId = TacticalActionLog::query()
+        return TacticalActionLog::query()
             ->where('asset_id', $assetId)
             ->where('action_key', self::ACTION_KEY)
-            ->orderByDesc('id')
-            ->value('agent_id');
-
-        return $agentId === null ? null : (string) $agentId;
+            ->where('agent_id', $agentId)
+            ->exists();
     }
 
     /** @return array{success: true, asset_id: int, agent_id: string|null, audit_id: int} */

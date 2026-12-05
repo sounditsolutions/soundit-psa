@@ -69,7 +69,7 @@ textarea { width: 100%; max-width: 760px; border: 1px solid var(--psa-colors-nav
         <p class="sub" style="margin:0">No recent activity is shown for this source here.</p>
         <details class="box" open>
           <summary>Unlink agent</summary>
-          <p class="help">Releases this asset's link to its Tactical agent, for example after the machine was reinstalled and a new agent reports the same hostname. The next device sync can then link that agent here. Nothing is changed in Tactical, the old agent record is kept, and this asset's tickets and history stay where they are.</p>
+          <p class="help">Releases this asset's link to its Tactical agent, for example after the machine was reinstalled and a new agent reports the same hostname. The next device sync can then link that new agent here. The unlinked agent will not be linked to this asset again by the sync. Nothing is changed in Tactical, the old agent record is kept, and this asset's tickets and history stay where they are.</p>
           <label for="r">Reason (required)</label>
           <textarea id="r" rows="2">Machine reinstalled; the new agent reports the same hostname.</textarea>
           <div style="margin-top:8px"><span class="btn btn-danger">&#x2715; Unlink agent</span></div>
@@ -82,7 +82,7 @@ textarea { width: 100%; max-width: 760px; border: 1px solid var(--psa-colors-nav
 <div class="overlay">
   <div class="dialog" role="dialog" aria-label="Confirm unlink">
     <div class="t">psa.example.test says</div>
-    <div>Unlink the Tactical agent from this asset? Tickets, notes and history stay on this asset, and nothing is changed in Tactical.</div>
+    <div>Unlink the Tactical agent from this asset? The sync will not link this agent to this asset again. Tickets, notes and history stay on this asset, and nothing is changed in Tactical.</div>
     <div class="acts"><span class="btn btn-outline">Cancel</span><span class="btn btn-primary">OK</span></div>
   </div>
 </div>

@@ -619,7 +619,7 @@ class AssetController extends Controller
                 ->with('error', $e->validator->errors()->first());
         }
 
-        // One-way for the unlinked agent (TacticalAssetUnlinkService::barredAgentFor);
+        // One-way for the unlinked agent (TacticalAssetUnlinkService::isAgentBarredFrom);
         // a retired asset is not adopted by the sync at all until it is restored.
         $message = $asset->trashed()
             ? 'Tactical agent unlinked. This asset is retired, so the sync will not link any agent to it until it is restored. The unlinked agent will not be linked to this asset again by the sync.'
@@ -766,7 +766,7 @@ class AssetController extends Controller
     /**
      * With no Tactical link, the enable path auto-links the first getAgents()
      * row whose hostname matches. An agent staff unlinked from this asset
-     * (TacticalAssetUnlinkService::barredAgentFor) is skipped, and the loop goes
+     * (TacticalAssetUnlinkService::isAgentBarredFrom) is skipped, and the loop goes
      * on to a later matching agent in the list, if any; with none, nothing is
      * linked.
      */
@@ -786,9 +786,9 @@ class AssetController extends Controller
             try {
                 $tacticalClient = app(\App\Services\Tactical\TacticalClient::class);
                 $agents = $tacticalClient->getAgents();
-                $barred = \App\Services\Tactical\TacticalAssetUnlinkService::barredAgentFor($asset->id);
                 foreach ($agents as $agent) {
-                    if ($barred !== null && (string) ($agent['agent_id'] ?? '') === $barred) {
+                    if (strcasecmp($agent['hostname'] ?? '', $asset->hostname) === 0
+                        && \App\Services\Tactical\TacticalAssetUnlinkService::isAgentBarredFrom($asset->id, (string) ($agent['agent_id'] ?? ''))) {
                         continue;
                     }
                     if (strcasecmp($agent['hostname'] ?? '', $asset->hostname) === 0) {
@@ -865,9 +865,9 @@ class AssetController extends Controller
             try {
                 $tacticalClient = app(\App\Services\Tactical\TacticalClient::class);
                 $agents = $tacticalClient->getAgents();
-                $barred = \App\Services\Tactical\TacticalAssetUnlinkService::barredAgentFor($asset->id);
                 foreach ($agents as $agent) {
-                    if ($barred !== null && (string) ($agent['agent_id'] ?? '') === $barred) {
+                    if (strcasecmp($agent['hostname'] ?? '', $asset->hostname) === 0
+                        && \App\Services\Tactical\TacticalAssetUnlinkService::isAgentBarredFrom($asset->id, (string) ($agent['agent_id'] ?? ''))) {
                         continue;
                     }
                     if (strcasecmp($agent['hostname'] ?? '', $asset->hostname) === 0) {

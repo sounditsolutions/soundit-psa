@@ -1149,7 +1149,7 @@ class TacticalDeviceSyncService
                 // Staff unlinked THIS agent from the picked asset: do not adopt
                 // it again. Refuse outright, with no fall-through to another
                 // candidate or to a create; the rule is the helper's docblock.
-                if ($asset && TacticalAssetUnlinkService::barredAgentFor($asset->id) === (string) $tacticalAsset->agent_id) {
+                if ($asset && TacticalAssetUnlinkService::isAgentBarredFrom($asset->id, (string) $tacticalAsset->agent_id)) {
                     $barredFromAssetId = $asset->id;
                     $asset = null;
 

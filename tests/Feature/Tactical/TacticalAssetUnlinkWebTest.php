@@ -165,6 +165,19 @@ class TacticalAssetUnlinkWebTest extends TestCase
         $this->assertStringContainsString('will not link this agent to this asset again', $confirm);
         $this->assertStringContainsString('will not be linked to this asset again by the sync', $panel);
         $this->assertStringContainsString('link that new agent here', $panel);
+        $this->assertStringNotContainsString('This asset is retired', $panel);
+    }
+
+    public function test_retired_asset_panel_and_confirm_give_the_retired_text(): void
+    {
+        $this->asset->delete();
+        $panel = $this->tacticalPanel($this->actingAs(User::factory()->tech()->create())->get(route('assets.show', $this->asset->id))->assertOk()->getContent());
+        $this->assertStringContainsString('data-tactical-unlink', $panel);
+        $confirm = substr($panel, (int) strpos($panel, 'return confirm('), 400);
+        $this->assertStringContainsString('will not link this agent to this asset again', $confirm);
+        $this->assertStringContainsString('This asset is retired, so the sync will not link any agent to it until it is restored.', $panel);
+        $this->assertStringContainsString('will not be linked to this asset again by the sync', $panel);
+        $this->assertStringNotContainsString('link that new agent here', $panel);
     }
 
     public function test_live_asset_flash_says_one_way_and_a_new_agent_can_link(): void
