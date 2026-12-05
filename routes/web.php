@@ -709,6 +709,8 @@ Route::middleware('auth')->group(function () {
     Route::post('/assets/{asset}/tactical/reboot', [AssetController::class, 'rebootTacticalAgent'])->name('assets.reboot-tactical');
     Route::post('/assets/{asset}/tactical/recover', [AssetController::class, 'recoverTacticalAgent'])->name('assets.recover-tactical');
     Route::post('/assets/{asset}/tactical/maintenance', [AssetController::class, 'setTacticalMaintenance'])->name('assets.maintenance-tactical');
+    // Local only: releases the agent binding, no vendor call (TacticalAssetUnlinkService).
+    Route::post('/assets/{asset}/tactical/unlink', [AssetController::class, 'unlinkTactical'])->withTrashed()->name('assets.tactical-unlink');
     // Asset Sources S1: refresh-now runs the shared Sync now pipeline, so it shares the
     // sync route's request throttle bucket (prefix source-sync, keyed per user).
     Route::post('/assets/{asset}/tactical/refresh', [AssetController::class, 'refreshTactical'])

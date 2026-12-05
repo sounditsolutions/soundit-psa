@@ -235,6 +235,7 @@ class McpStaffController extends Controller
         'delete_contact',
         'create_asset',
         'rebind_tactical_asset',
+        'unlink_tactical_asset',
         'update_asset',
         'retire_asset',
         'restore_asset',
@@ -270,6 +271,7 @@ class McpStaffController extends Controller
      */
     private const PSA_RECORDS_ASSET_SCOPED_TOOLS = [
         'rebind_tactical_asset',
+        'unlink_tactical_asset',
         'update_asset',
         'retire_asset',
         'restore_asset',
@@ -2019,6 +2021,10 @@ class McpStaffController extends Controller
 
         if ($tool === 'rebind_tactical_asset') {
             return array_intersect_key($args, array_flip(['asset_id', 'target_asset_id']));
+        }
+
+        if ($tool === 'unlink_tactical_asset') {
+            return array_intersect_key($args, array_flip(['asset_id', 'reason']));
         }
 
         if ($tool === 'create_asset' || $tool === 'update_asset') {

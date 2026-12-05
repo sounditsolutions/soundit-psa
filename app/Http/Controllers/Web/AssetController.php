@@ -9,6 +9,7 @@ use App\Enums\TicketType;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\AssetStoreRequest;
 use App\Http\Requests\AssetUpdateRequest;
+use App\Http\Requests\TacticalUnlinkRequest;
 use App\Jobs\RefreshAssetHealth;
 use App\Models\Asset;
 use App\Models\Client;
@@ -598,6 +599,38 @@ class AssetController extends Controller
             ->with('success', 'Control D link removed.');
     }
 
+    /**
+     * Release this asset's Tactical agent binding in both directions (local only,
+     * no vendor call). Authorization and the required reason are the form
+     * request's; the binding checks and the audit row are the service's, shared
+     * with the unlink_tactical_asset MCP verb.
+     */
+    public function unlinkTactical(TacticalUnlinkRequest $request, Asset $asset)
+    {
+        $user = $request->user();
+
+        try {
+            app(\App\Services\Tactical\TacticalAssetUnlinkService::class)->unlink(
+                $asset->id,
+                (int) $asset->client_id,
+                (string) ($user?->email ?? $user?->name ?? ''),
+                (string) $request->validated('reason'),
+            );
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return redirect()->route('assets.show', $asset->id)
+                ->withErrors($e->errors())
+                ->with('error', $e->validator->errors()->first());
+        }
+
+        // One-way for the unlinked agent (TacticalAssetUnlinkService::isAgentBarredFrom);
+        // a retired asset is not adopted by the sync at all until it is restored.
+        $message = $asset->trashed()
+            ? 'Tactical agent unlinked. This asset is retired, so the sync will not link any agent to it until it is restored. The unlinked agent will not be linked to this asset again by the sync.'
+            : 'Tactical agent unlinked. The next device sync can link a NEW agent with this hostname to this asset. The unlinked agent will not be linked to this asset again by the sync.';
+
+        return redirect()->route('assets.show', $asset->id)->with('success', $message);
+    }
+
     public function controldActivity(Request $request, Asset $asset)
     {
         if (! $asset->controld_device_id) {
@@ -733,6 +766,13 @@ class AssetController extends Controller
             ->with('success', 'Zorus link removed.');
     }
 
+    /**
+     * With no Tactical link, the enable path auto-links the first getAgents()
+     * row whose hostname matches. An agent staff unlinked from this asset
+     * (TacticalAssetUnlinkService::isAgentBarredFrom) is skipped, and the loop goes
+     * on to a later matching agent in the list, if any; with none, nothing is
+     * linked.
+     */
     public function toggleCometBackup(Request $request, Asset $asset)
     {
         $enabling = ! $asset->comet_backup_enabled;
@@ -750,6 +790,10 @@ class AssetController extends Controller
                 $tacticalClient = app(\App\Services\Tactical\TacticalClient::class);
                 $agents = $tacticalClient->getAgents();
                 foreach ($agents as $agent) {
+                    if (strcasecmp($agent['hostname'] ?? '', $asset->hostname) === 0
+                        && \App\Services\Tactical\TacticalAssetUnlinkService::isAgentBarredFrom($asset->id, (string) ($agent['agent_id'] ?? ''))) {
+                        continue;
+                    }
                     if (strcasecmp($agent['hostname'] ?? '', $asset->hostname) === 0) {
                         // Found matching agent — create TacticalAsset and link
                         $ta = \App\Models\TacticalAsset::updateOrCreate(
@@ -788,6 +832,10 @@ class AssetController extends Controller
         return redirect($redirectTo)->with('success', "Comet backup {$status} for {$asset->hostname}.");
     }
 
+    /**
+     * Same auto-link rule as toggleCometBackup: an agent staff unlinked from this
+     * asset is skipped and a later matching agent in the list is linked, if any.
+     */
     public function toggleServosityBackup(Request $request, Asset $asset)
     {
         $redirectTo = url()->previous(route('clients.show', $asset->client_id));
@@ -821,6 +869,10 @@ class AssetController extends Controller
                 $tacticalClient = app(\App\Services\Tactical\TacticalClient::class);
                 $agents = $tacticalClient->getAgents();
                 foreach ($agents as $agent) {
+                    if (strcasecmp($agent['hostname'] ?? '', $asset->hostname) === 0
+                        && \App\Services\Tactical\TacticalAssetUnlinkService::isAgentBarredFrom($asset->id, (string) ($agent['agent_id'] ?? ''))) {
+                        continue;
+                    }
                     if (strcasecmp($agent['hostname'] ?? '', $asset->hostname) === 0) {
                         $ta = \App\Models\TacticalAsset::updateOrCreate(
                             ['agent_id' => $agent['agent_id']],

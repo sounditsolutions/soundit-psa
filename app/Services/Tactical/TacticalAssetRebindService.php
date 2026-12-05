@@ -106,12 +106,7 @@ class TacticalAssetRebindService
 
     private function release(Asset $asset): void
     {
-        $release = ['tactical_asset_id' => null];
-        if ($asset->ninja_id === null && $asset->level_id === null) {
-            // No longer observed is Unknown, not a permanent Offline / -30.
-            $release += ['rmm_online' => null, 'last_seen_at' => null, 'last_user' => null, 'last_boot_at' => null];
-        }
-        $asset->update($release);
+        TacticalBindingRelease::release($asset);
     }
 
     private function hasFreshDeadEvidence(TacticalAsset $agent): bool

@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Asset sources: Tactical panel, Unlink agent with reason and confirm (mockup e)</title>
+<link rel="stylesheet" href="../_tokens.css">
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--psa-colors-canvas); color: var(--psa-colors-ink); font-family: var(--psa-typography-body-font-family); font-size: 0.875rem; line-height: var(--psa-typography-body-line-height); }
+.main { padding: var(--psa-spacing-lg); max-width: 1440px; }
+.section-title { font-family: var(--psa-typography-display-font-family); font-weight: 800; font-size: 1.35rem; color: var(--psa-colors-navy); text-transform: uppercase; letter-spacing: 0.5px; margin: 0 0 var(--psa-spacing-md); position: relative; padding-bottom: 6px; }
+.section-title::after { content: ""; position: absolute; left: 0; bottom: 0; width: 60px; height: 3px; background: var(--psa-colors-signal-gold); }
+.sub { color: var(--psa-colors-muted-ink); font-size: 0.8rem; }
+.badge { display: inline-block; border-radius: var(--psa-rounded-pill); padding: 2px var(--psa-spacing-sm); font-size: 0.7rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.3px; }
+.b-neutral { background: var(--psa-colors-neutral); color: var(--psa-colors-surface); }
+.b-success { background: var(--psa-colors-success); color: var(--psa-colors-surface); }
+.pane { background: var(--psa-colors-surface); border: 1px solid var(--psa-colors-border); border-radius: var(--psa-rounded-md); padding: var(--psa-spacing-md); display: grid; grid-template-columns: 230px 1fr; gap: var(--psa-spacing-md); }
+.rail { border-right: 1px solid var(--psa-colors-border); padding-right: var(--psa-spacing-md); }
+.rail .label { font-family: var(--psa-typography-title-font-family); font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; color: var(--psa-colors-muted-ink); margin: 0 0 var(--psa-spacing-sm); }
+.rail a { display: flex; justify-content: space-between; padding: 7px var(--psa-spacing-sm); border-radius: var(--psa-rounded-sm); color: var(--psa-colors-ink); text-decoration: none; border: 1px solid transparent; }
+.rail a.sel { background: var(--psa-colors-canvas); border-color: var(--psa-colors-border); color: var(--psa-colors-navy); font-weight: 600; }
+.card { border: 1px solid var(--psa-colors-border); border-radius: var(--psa-rounded-md); overflow: hidden; }
+.card-header { background: var(--psa-colors-navy); color: var(--psa-colors-surface); font-family: var(--psa-typography-title-font-family); font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; padding: var(--psa-spacing-sm) var(--psa-spacing-md); display: flex; justify-content: space-between; align-items: center; }
+.card-body { padding: var(--psa-spacing-md); }
+.chips { display: flex; gap: var(--psa-spacing-lg); padding-bottom: var(--psa-spacing-md); border-bottom: 1px solid var(--psa-colors-border); }
+.chip .k { font-size: 0.7rem; text-transform: uppercase; font-weight: 600; color: var(--psa-colors-muted-ink); }
+.chip .v { font-weight: 600; }
+.chip .n { font-size: 0.75rem; color: var(--psa-colors-muted-ink); }
+.h { font-size: 0.7rem; text-transform: uppercase; font-weight: 600; margin: var(--psa-spacing-md) 0 var(--psa-spacing-sm); }
+.box { border: 1px solid var(--psa-colors-border); border-radius: var(--psa-rounded-sm); padding: var(--psa-spacing-sm); margin-top: var(--psa-spacing-md); }
+.box summary { font-weight: 600; color: var(--psa-colors-ink); }
+.help { color: var(--psa-colors-muted-ink); font-size: 0.8rem; margin: var(--psa-spacing-sm) 0; max-width: 760px; }
+label { display: block; color: var(--psa-colors-navy); font-weight: 600; font-size: 0.8rem; margin-bottom: 4px; }
+textarea { width: 100%; max-width: 760px; border: 1px solid var(--psa-colors-navy-light); border-radius: var(--psa-rounded-sm); padding: 6px 8px; font: inherit; box-shadow: 0 0 0 3px rgba(26,54,93,0.12); }
+.btn { display: inline-block; border-radius: 6px; padding: 4px 10px; font-size: 0.8rem; font-weight: 500; background: var(--psa-colors-surface); }
+.btn-danger { color: var(--psa-colors-danger); border: 1px solid var(--psa-colors-danger); }
+.btn-outline { color: var(--psa-colors-navy); border: 1px solid var(--psa-colors-navy); }
+.footer { display: flex; justify-content: space-between; align-items: center; border-top: 1px solid var(--psa-colors-border); margin-top: var(--psa-spacing-md); padding-top: var(--psa-spacing-sm); font-size: 0.8rem; color: var(--psa-colors-muted-ink); }
+.overlay { position: fixed; inset: 0; background: rgba(15,36,64,0.35); display: flex; align-items: flex-start; justify-content: center; padding-top: 120px; }
+.dialog { background: var(--psa-colors-surface); border-radius: var(--psa-rounded-md); box-shadow: 0 10px 30px rgba(0,0,0,0.25); width: 460px; padding: var(--psa-spacing-md); }
+.dialog .t { font-weight: 600; margin-bottom: var(--psa-spacing-sm); }
+.dialog .acts { display: flex; justify-content: flex-end; gap: var(--psa-spacing-sm); margin-top: var(--psa-spacing-md); }
+.btn-primary { background: var(--psa-colors-navy); color: var(--psa-colors-surface); border: 1px solid var(--psa-colors-navy); }
+.note { position: fixed; right: var(--psa-spacing-md); bottom: var(--psa-spacing-md); font-size: 0.75rem; color: var(--psa-colors-muted-ink); background: var(--psa-colors-surface); border: 1px solid var(--psa-colors-border); border-radius: var(--psa-rounded-sm); padding: var(--psa-spacing-sm); max-width: 360px; }
+</style>
+</head>
+<body>
+<div class="main">
+  <h1 class="section-title">DESK-EXAMPLE-01</h1>
+  <p class="sub">Example Dental Co. · Workstation · Sources tab</p>
+  <div class="pane">
+    <div class="rail">
+      <div class="label">Data sources</div>
+      <a class="sel" href="#">Tactical RMM <span class="badge b-success">Live</span></a>
+      <a href="#">Control D <span class="badge b-success">Live</span></a>
+      <a href="#">ScreenConnect <span class="badge b-success">Live</span></a>
+    </div>
+    <div class="card">
+      <div class="card-header"><span>Tactical RMM</span><span class="badge b-success">Live</span></div>
+      <div class="card-body">
+        <div class="chips">
+          <div class="chip"><div class="k">Agent</div><div class="v">Offline</div><div class="n">last seen 41 days ago</div></div>
+          <div class="chip"><div class="k">Checks</div><div class="v">0 failing</div><div class="n">at last sync</div></div>
+          <div class="chip"><div class="k">Reboot</div><div class="v">Not needed</div><div class="n">at last sync</div></div>
+        </div>
+        <div class="h">Needs attention</div>
+        <p class="sub" style="margin:0">Nothing in the stored data for this source needs a look.</p>
+        <div class="h">Recent activity</div>
+        <p class="sub" style="margin:0">No recent activity is shown for this source here.</p>
+        <details class="box" open>
+          <summary>Unlink agent</summary>
+          <p class="help">Releases this asset's link to its Tactical agent, for example after the machine was reinstalled and a new agent reports the same hostname. The next device sync can then link that new agent here. The unlinked agent will not be linked to this asset again by the sync. Nothing is changed in Tactical, the old agent record is kept, and this asset's tickets and history stay where they are.</p>
+          <label for="r">Reason (required)</label>
+          <textarea id="r" rows="2">Machine reinstalled; the new agent reports the same hostname.</textarea>
+          <div style="margin-top:8px"><span class="btn btn-danger">&#x2715; Unlink agent</span></div>
+        </details>
+        <div class="footer"><span>Last synced 4 minutes ago</span><span class="btn btn-outline">Sync now</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="overlay">
+  <div class="dialog" role="dialog" aria-label="Confirm unlink">
+    <div class="t">psa.example.test says</div>
+    <div>Unlink the Tactical agent from this asset? The sync will not link this agent to this asset again. Tickets, notes and history stay on this asset, and nothing is changed in Tactical.</div>
+    <div class="acts"><span class="btn btn-outline">Cancel</span><span class="btn btn-primary">OK</span></div>
+  </div>
+</div>
+<div class="note">The confirm step is the browser's own dialog (the established pattern on this page); it is drawn here only to show its text.</div>
+</body>
+</html>
