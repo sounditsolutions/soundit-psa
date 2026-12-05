@@ -232,27 +232,49 @@ class OperatorBridgeDescriptionClaimsTest extends TestCase
         $this->assertSame('x', $this->stripSignOff("x\n-- Bot", ' Bot'));
         $this->assertSame('x', $this->stripSignOff("x\n--  Bot", ' Bot'));
         // The name must match where the scan stands: a later copy of the name does not
-        // make an earlier dash a sign-off. Names of other lengths than "Chet" are used so
-        // this does not depend on one word length.
+        // make an earlier dash a sign-off. In the first two rows each decoy is as long as
+        // its name.
         $this->assertSame("Thanks\n-- Ops", $this->stripSignOff("Thanks\n-- Ops\n-- Bot", 'Bot'));
         $this->assertSame("Thanks\n-- Review", $this->stripSignOff("Thanks\n-- Review\n-- Helper", 'Helper'));
-        // A longer decoy before the name is kept too.
+        // A longer decoy before the name is kept too. This row only pins that the decoy is
+        // kept; it does not catch a scan that ignores where it stands.
         $this->assertSame("Thanks\n-- Reviewer", $this->stripSignOff("Thanks\n-- Reviewer\n-- Helper", 'Helper'));
         // Whitespace may sit between the name and its "." or "!".
         $this->assertSame('Hi', $this->trimThenStrip("Hi\n-- Chet .\n"));
         $this->assertSame('Hi', $this->trimThenStrip("Hi\n-- Chet\t!"));
+        // r2 adjudication: each row below kills one measured survivor at e6c740de.
+        // A rejected mark after whitespace is kept, like one right after the name.
+        $this->assertSame("Hi\n-- Chet ;", $this->trimThenStrip("Hi\n-- Chet ;"));
+        // A non-sign-off dash right before the name, or doubled, is kept.
+        $this->assertSame("Hi\n\u{2013}Chet", $this->trimThenStrip("Hi\n\u{2013}Chet"));
+        $this->assertSame("Hi\n\u{2013}\u{2013} Chet", $this->trimThenStrip("Hi\n\u{2013}\u{2013} Chet"));
+        // A dash-like character outside Pd is kept.
+        $this->assertSame("Hi\n\u{2796} Chet", $this->trimThenStrip("Hi\n\u{2796} Chet"));
+        // Only the ASCII "." and "!" end a sign-off; a full-width "!" does not.
+        $this->assertSame("Hi\n-- Chet\u{FF01}", $this->trimThenStrip("Hi\n-- Chet\u{FF01}"));
+        // The name may start three characters into the run after the dash.
+        $this->assertSame('x', $this->stripSignOff("x\n--   Bot", ' Bot'));
+        $this->assertSame('x', $this->stripSignOff("x\n--   Bot", '  Bot'));
+        // A line break may sit between the name and its ".".
+        $this->assertSame('Hi', $this->stripSignOff("Hi\n-- Chet\n.", 'Chet'));
         // No other ASCII punctuation may follow the name.
         foreach (str_split('"#$%&\'()*+,-/:;<=>?@[\\]^_`{|}~') as $mark) {
             $this->assertSame("Hi\n-- Chet".$mark, $this->trimThenStrip("Hi\n-- Chet".$mark), 'terminator '.$mark);
         }
         // No dash punctuation (Unicode Pd) other than the em dash starts a sign-off.
+        $swept = [];
         foreach (range(0x80, 0x10FFFF) as $code) {
             $dash = mb_chr($code, 'UTF-8');
             if ($dash === false || $dash === "\u{2014}" || preg_match('/^\p{Pd}$/u', $dash) !== 1) {
                 continue;
             }
             $this->assertSame("Hi\n".$dash.' Chet', $this->trimThenStrip("Hi\n".$dash.' Chet'), sprintf('dash U+%04X', $code));
+            $swept[] = $code;
         }
+        // The sweep must have visited at least 20 dashes, U+2013 and U+2015 among them.
+        $this->assertGreaterThanOrEqual(20, count($swept), 'Pd sweep visited too few dashes');
+        $this->assertContains(0x2013, $swept, 'Pd sweep did not visit U+2013');
+        $this->assertContains(0x2015, $swept, 'Pd sweep did not visit U+2015');
     }
 
     public function test_a_failed_match_keeps_the_whole_message(): void
