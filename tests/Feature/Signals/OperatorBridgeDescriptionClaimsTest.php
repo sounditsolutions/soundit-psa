@@ -143,7 +143,7 @@ class OperatorBridgeDescriptionClaimsTest extends TestCase
     public function test_a_long_run_of_line_feeds_between_pieces_of_text_still_loses_the_sign_off(): void
     {
         // Issue #8625: the old regex gave up at 19 line feeds (13 CRLF) and the strip
-        // step returned its input with the sign-off; the removal now always runs.
+        // step returned its input with the sign-off; for valid UTF-8 the removal now runs.
         foreach ([19, 200, 5000] as $n) {
             $text = 'a'.str_repeat("\n", $n).'text';
             $this->assertSame($text, $this->trimThenStrip("{$text}\n-- Chet"), "{$n} line feeds");
@@ -198,6 +198,16 @@ class OperatorBridgeDescriptionClaimsTest extends TestCase
         // A dash at the very end with no name is kept.
         $this->assertSame("Rebooting now\n--", $this->trimThenStrip("Rebooting now\n--"));
         $this->assertSame("ok\n—", $this->trimThenStrip("ok\n—"));
+        // The name must start in the whitespace right after its dash: a dash followed by
+        // other text is not a sign-off, even when the name comes later in the message.
+        $this->assertSame("Thanks\n-- Team", $this->trimThenStrip("Thanks\n-- Team\n-- Chet"));
+        $this->assertSame("Thanks\n--note -- Chet", $this->trimThenStrip("Thanks\n--note -- Chet"));
+        $this->assertSame("Plan\n--done", $this->trimThenStrip("Plan\n--done\n-- Chet"));
+        // An en dash (U+2013) is not a sign-off dash.
+        $this->assertSame("Hi\n\u{2013} Chet", $this->trimThenStrip("Hi\n\u{2013} Chet"));
+        // A regex character in the name matches only itself.
+        $this->assertSame("x\n-- AxB", $this->stripSignOff("x\n-- AxB", 'A.B'));
+        $this->assertSame('x', $this->stripSignOff("x\n-- A.B", 'A.B'));
     }
 
     public function test_a_failed_match_keeps_the_whole_message(): void

@@ -466,8 +466,9 @@ class TeamsPostMessageToolTest extends TestCase
     }
 
     /**
-     * Issue #8625 (and #8628 review diff:3): each arm of the sign-off removal,
-     * through the executor, so the activity sent is what is checked. The bodies
+     * Issue #8625 (and #8628 review diff:3): removal cases of the sign-off strip
+     * (em dash, trailing period or exclamation, case, stacked, CRLF), through the
+     * executor, so the activity sent is what is checked. The bodies
      * go to the executor directly, skipping the HTTP layer; the executor trims
      * each body itself before removing the sign-off, as on the endpoint path.
      */
