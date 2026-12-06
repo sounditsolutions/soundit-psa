@@ -266,7 +266,7 @@ class OperatorBridgeDescriptionClaimsTest extends TestCase
         // em dash, does not start a sign-off. The sweep starts at U+0080, so it does not cover
         // the ASCII hyphen-minus (U+002D, also Pd); "--" is a sign-off.
         $swept = [];
-        foreach (range(0x80, 0x10FFFF) as $code) {
+        for ($code = 0x80; $code <= 0x10FFFF; $code++) {
             $dash = mb_chr($code, 'UTF-8');
             if ($dash === false || $dash === "\u{2014}" || preg_match('/^\p{Pd}$/u', $dash) !== 1) {
                 continue;
