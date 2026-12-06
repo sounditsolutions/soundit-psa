@@ -197,10 +197,25 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
         $this->assertCodeSet(self::whitespace(), $stripped, 'X then em dash: the stripped set');
     }
 
+    public function test_a_doubled_hyphen_minus_with_any_other_character_beside_it_is_not_a_sign_off(): void
+    {
+        // "--" X and X "--" for every X, the doubled-hyphen counterparts of the pairs above.
+        // Only the whitespace class strips: after "--" it is part of the run the name may
+        // start in, and before it the line break's run still reaches the dash. Nothing else
+        // is stepped over, on either side; U+2010 after or before "--" is kept.
+        $stripped = $this->sweep(fn (string $x): string => "Hi\n--{$x} Chet", 'doubled hyphen then X');
+        $this->assertCodeSet(self::whitespace(), $stripped, 'doubled hyphen then X: the stripped set');
+        $stripped = $this->sweep(fn (string $x): string => "Hi\n{$x}-- Chet", 'X then doubled hyphen');
+        $this->assertCodeSet(self::whitespace(), $stripped, 'X then doubled hyphen: the stripped set');
+    }
+
     public function test_no_whitespace_character_is_a_sign_off_dash(): void
     {
         // The whitespace class in the dash shapes: every one is kept, alone, doubled or
-        // beside a hyphen. (The sweeps above already cover these; this names the class.)
+        // beside a hyphen. The sweeps above cover the first two shapes, W " Chet" and
+        // W W " Chet". They do not cover the last two, "-" W "Chet" and W "-" "Chet": the
+        // hyphen sweeps put a space before the name, so in this class these two shapes are
+        // pinned only by the rows here.
         foreach (self::whitespace() as $code) {
             $w = mb_chr($code, 'UTF-8');
             foreach (["Hi\n{$w} Chet", "Hi\n{$w}{$w} Chet", "Hi\n-{$w}Chet", "Hi\n{$w}-Chet"] as $input) {
@@ -282,8 +297,9 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
         // A dash, a run of $run whitespace characters (0 to 8), then "Bot"; the name is
         // "Bot" with $lead (0 to 9) of the same whitespace in front. It strips exactly when
         // $lead <= $run: for runs of 0 to 8 the name may start at any offset of the run
-        // (offset $run - $lead), including offset 3 and the end of runs of 4 to 8, and
-        // never one past the run.
+        // (offset $run - $lead), including offset 3 and the end of runs of 4 to 8. With
+        // $lead > $run the name has more whitespace in front than the run holds, so it
+        // would have to start before the run, and it is kept.
         foreach (['--', "\u{2014}"] as $dash) {
             foreach ([' ', "\t", "\u{3000}"] as $w) {
                 for ($run = 0; $run <= 8; $run++) {
@@ -303,7 +319,8 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
     public function test_the_name_may_start_at_every_offset_of_a_run_of_40(): void
     {
         // A run of 40, with the name at each of its 41 offsets (0 to 40); with 41 of the
-        // run's character in front it would start past the run, and it is kept. A scan
+        // run's character in front, one more than the run holds, it would have to start
+        // before the run, and it is kept. A scan
         // that tried only the first N and last N of these 41 offsets would miss offset 20
         // for any N up to 20 (first N: 0 to N-1; last N: 41-N to 40). The runs of 100 and
         // 1000 below raise that bound to 50 and 500.
@@ -356,7 +373,7 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
         }
     }
 
-    public function test_whitespace_inside_the_name_matches_only_the_same_characters(): void
+    public function test_inside_the_name_a_space_tab_u00a0_u3000_or_two_spaces_matches_only_itself(): void
     {
         // "Chet" W "Bot" as the name against "Chet" V "Bot" in the message, for W and V
         // each one of a space, a tab, U+00A0, U+3000 and two spaces: it strips exactly when
@@ -376,7 +393,7 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
         $this->assertSame("Hi\n-- Chet\tBot", $this->stripSignOff("Hi\n-- Chet\tBot", 'Chet Bot'));
     }
 
-    public function test_whitespace_at_the_end_of_the_name_must_be_in_the_message(): void
+    public function test_at_the_end_of_the_name_a_space_tab_u00a0_or_u3000_must_be_in_the_message(): void
     {
         // "Bot" W as the name, for W a space, a tab, U+00A0 or U+3000. A message ending in
         // "Bot" without W keeps the line; one ending in "Bot" W, or "Bot" W ".", strips;
@@ -402,7 +419,7 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
         $this->assertSame("x\n-- Bot", $this->stripSignOff("x\n-- Bot", 'Bot '));
     }
 
-    public function test_whitespace_in_the_name_matches_only_the_same_character(): void
+    public function test_at_the_start_of_the_name_1_to_3_of_space_tab_u00a0_or_u3000_match_only_themselves_in_runs_of_up_to_4(): void
     {
         // Whitespace at the start of the name is matched as written, not as a class. For
         // space, tab, U+3000 and U+00A0, a run of 0 to 4 of one of them never supplies a
@@ -430,6 +447,38 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
         }
         // The row the r1 panel gave: two spaces do not supply two tabs.
         $this->assertSame("x\n--  Bot", $this->stripSignOff("x\n--  Bot", "\t\tBot"));
+    }
+
+    public function test_cr_lf_or_crlf_at_the_start_end_or_inside_of_the_name_must_be_in_the_message(): void
+    {
+        // A name carrying B, one of "\r", "\n" and "\r\n", at its start, at its end or
+        // inside, against a message carrying V in the same place, V one of nothing, a
+        // space, "\r", "\n", "\r\n", " \n" and "\n ". The line break in the name is
+        // matched as written, never trimmed: at the start the run after the dash must end
+        // in B, at the end the message must go on with B, and inside V must be B.
+        $breaks = ["\r", "\n", "\r\n"];
+        $gaps = ['', ' ', "\r", "\n", "\r\n", " \n", "\n "];
+        $stripped = 0;
+        $kept = 0;
+        foreach (['--', "\u{2014}"] as $dash) {
+            foreach ($breaks as $b) {
+                foreach ($gaps as $v) {
+                    $rows = [
+                        ['start', "x\n{$dash}{$v}Bot", "{$b}Bot", str_ends_with($v, $b)],
+                        ['end', "x\n{$dash} Bot{$v}", "Bot{$b}", str_starts_with($v, $b)],
+                        ['inside', "x\n{$dash} Chet{$v}Bot", "Chet{$b}Bot", $v === $b],
+                    ];
+                    foreach ($rows as [$where, $input, $name, $strips]) {
+                        $strips ? $stripped++ : $kept++;
+                        $this->assertSame($strips ? 'x' : rtrim($input), $this->stripSignOff($input, $name), json_encode([$dash, $where, $b, $v]));
+                    }
+                }
+            }
+        }
+        $this->assertSame([26, 100], [$stripped, $kept], 'rows that strip and rows that keep');
+        // The rows the r3 panel gave.
+        $this->assertSame("x\n-- Bot", $this->stripSignOff("x\n-- Bot", "Bot\n"));
+        $this->assertSame("x\n--Bot", $this->stripSignOff("x\n--Bot", "\nBot"));
     }
 
     public function test_the_name_may_not_start_one_character_past_the_run(): void
