@@ -185,7 +185,7 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
         $this->assertCodeSet([0x2D], $stripped, 'X then hyphen: the stripped set');
     }
 
-    public function test_an_em_dash_paired_with_any_other_character_is_not_a_sign_off(): void
+    public function test_an_em_dash_paired_with_any_non_whitespace_character_is_not_a_sign_off(): void
     {
         // The em-dash counterparts of the hyphen pairs, "—" X and X "—" for every X.
         // Only the whitespace class strips: after the em dash it is part of the run the
@@ -197,7 +197,7 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
         $this->assertCodeSet(self::whitespace(), $stripped, 'X then em dash: the stripped set');
     }
 
-    public function test_a_doubled_hyphen_minus_with_any_other_character_beside_it_is_not_a_sign_off(): void
+    public function test_a_doubled_hyphen_minus_with_any_non_whitespace_character_beside_it_is_not_a_sign_off(): void
     {
         // "--" X and X "--" for every X, the doubled-hyphen counterparts of the pairs above.
         // Only the whitespace class strips: after "--" it is part of the run the name may
@@ -301,7 +301,7 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
         // $lead > $run the name has more whitespace in front than the run holds, so it
         // would have to start before the run, and it is kept.
         foreach (['--', "\u{2014}"] as $dash) {
-            foreach ([' ', "\t", "\u{3000}"] as $w) {
+            foreach ([' ', "\t", "\u{A0}", "\u{3000}"] as $w) {
                 for ($run = 0; $run <= 8; $run++) {
                     for ($lead = 0; $lead <= 9; $lead++) {
                         $input = "x\n".$dash.str_repeat($w, $run).'Bot';
@@ -421,11 +421,13 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
 
     public function test_at_the_start_of_the_name_1_to_3_of_space_tab_u00a0_or_u3000_match_only_themselves_in_runs_of_up_to_4(): void
     {
-        // Whitespace at the start of the name is matched as written, not as a class. For
-        // space, tab, U+3000 and U+00A0, a run of 0 to 4 of one of them never supplies a
-        // name that leads with 1 to 3 of another; a run of 3 that ends in the name's own
-        // character does. (Whitespace inside and at the end of the name is pinned by the
-        // two tests before this one.)
+        // For space, tab, U+3000 and U+00A0, whitespace at the start of the name is matched
+        // as written, not as a class: a run of 0 to 4 of one of them never supplies a name
+        // that leads with 1 to 3 of another; 3 of the other character followed by the
+        // name's own (4 in all) supplies a name that leads with 1 of its own, the one strip
+        // row here. (Each of the four as a lead of 1 to 9 against runs of 0 to 8 of itself
+        // is pinned by the runs-of-8 test; whitespace inside and at the end of the name by
+        // the two tests before this one.)
         $kinds = [' ', "\t", "\u{3000}", "\u{A0}"];
         foreach (['--', "\u{2014}"] as $dash) {
             foreach ($kinds as $w) {
@@ -483,8 +485,8 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
 
     public function test_the_name_may_not_start_one_character_past_the_run(): void
     {
-        // A non-whitespace character between the run and the name keeps the line whole,
-        // for runs of 0 to 8.
+        // The letter x between the run and the name keeps the line whole, for runs of
+        // 0 to 8.
         $this->assertSame("x\n-- xChet", $this->stripSignOff("x\n-- xChet", 'Chet'));
         foreach (['--', "\u{2014}"] as $dash) {
             foreach ([' ', "\t", "\u{3000}"] as $w) {
