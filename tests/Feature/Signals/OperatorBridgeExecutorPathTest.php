@@ -38,8 +38,11 @@ use Tests\TestCase;
  * webhook card title and summary.
  *
  * Every transport is a fake. Bot Framework: an Http::fake() callback answers
- * every request (the /activities post is recorded and gets 201; any other URL
- * gets 404), so no Http request reaches the network. Teams webhook and Graph
+ * every request, so no Http request reaches the network. It has four arms: the
+ * login.microsoftonline.com token URL gets 200 with a token; a /members/ lookup
+ * is recorded and gets 200 with the member while memberFound is true (404
+ * otherwise); the /activities post is recorded and gets 201; any other URL gets
+ * 404. Teams webhook and Graph
  * sendMail: the real TeamsNotifier and GraphClient on a Guzzle MockHandler that
  * records each request, with fixed response queues: 4 for the webhook, and 1
  * token response plus 8 sendMail responses for Graph. All data is synthetic.
