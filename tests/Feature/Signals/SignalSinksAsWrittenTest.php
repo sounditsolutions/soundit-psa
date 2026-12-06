@@ -42,8 +42,10 @@ use Tests\TestCase;
  * scanner from every outbound surface, so SignalHub stores the summary and the
  * allow-listed context values as written (summary still capped at 500 chars).
  *
- * Each sink test drives SignalHub::emit() through the real router and DeliverSignal
- * (QUEUE_CONNECTION=sync) to one sink's real output, using the two fixture
+ * Each sink test, except the asset-watch MCP test, drives SignalHub::emit() through
+ * the real router and DeliverSignal (QUEUE_CONNECTION=sync) to one sink's real
+ * output; the asset-watch test makes its SignalDelivery row by hand and dispatches
+ * DeliverSignal itself, as its own docblock says. The tests use the two fixture
  * strings from OutboundScannerRemovedTest::outboundStrings(). The positive
  * control, test_the_wiki_redactor_still_flags_the_fixture, drives no sink: it
  * only shows that WikiRedactor::scan() still flags both strings, so on the
@@ -189,7 +191,7 @@ class SignalSinksAsWrittenTest extends TestCase
         return $cases;
     }
 
-    /** The key lists above are the ones McpSink declares, so a newly forwarded key cannot go uncovered. */
+    /** The key lists in this file equal McpSink's two context-key constants, so a key added to either constant turns this test red. */
     public function test_the_keys_this_file_covers_are_the_ones_mcp_sink_forwards(): void
     {
         $declared = fn (string $name) => (new \ReflectionClassConstant(McpSink::class, $name))->getValue();

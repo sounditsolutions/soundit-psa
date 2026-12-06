@@ -37,11 +37,12 @@ use Tests\TestCase;
  * characters that "become spaces", and the server-built email subject and
  * webhook card title and summary.
  *
- * Every transport is a fake. Bot Framework: Http::fake() with
- * Http::preventStrayRequests(). Teams webhook and Graph sendMail: the real
- * TeamsNotifier and GraphClient on a Guzzle MockHandler that records each
- * request (Http::preventStrayRequests() does not guard Guzzle; the MockHandler
- * answers every request, so nothing leaves the box). All data is synthetic.
+ * Every transport is a fake. Bot Framework: an Http::fake() callback answers
+ * every request (the /activities post is recorded and gets 201; any other URL
+ * gets 404), so no Http request reaches the network. Teams webhook and Graph
+ * sendMail: the real TeamsNotifier and GraphClient on a Guzzle MockHandler that
+ * records each request, with fixed response queues: 4 for the webhook, and 1
+ * token response plus 8 sendMail responses for Graph. All data is synthetic.
  */
 class OperatorBridgeExecutorPathTest extends TestCase
 {
