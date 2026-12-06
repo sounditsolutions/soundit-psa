@@ -223,6 +223,8 @@ class OperatorBridgeExecutorPathTest extends TestCase
             'a CR sign-off is removed' => ["Thanks\r-- Chet", 'Thanks'],
             'a tab-indented sign-off is removed' => ["Thanks\t\n\t-- Chet\t", 'Thanks'],
             'whitespace before the sign-off line is removed' => ["Thanks \t\r\n— chet!", 'Thanks'],
+            // The message is trimmed before sign-offs are removed, so this one keeps its sign-off.
+            'a sign-off preceded only by trimmed characters is kept' => ["\r\n\t-- Chet\r\n", '-- Chet'],
         ];
     }
 
@@ -262,6 +264,7 @@ class OperatorBridgeExecutorPathTest extends TestCase
             // Removal cuts at the line break; the spaces and tab before it are then removed.
             'whitespace before the sign-off line is removed' => ["Thanks \t\r\n— chet!", 'Thanks'],
             'interior CRLF survives a sign-off removal' => ["One\r\n\tTwo\r\n-- Chet", "One\r\n\tTwo"],
+            'a sign-off preceded only by trimmed characters is kept' => ["\r\n\t-- Chet\r\n", '-- Chet'],
         ];
     }
 
