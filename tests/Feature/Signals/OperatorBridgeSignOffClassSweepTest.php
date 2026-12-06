@@ -54,17 +54,23 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
         return array_map(self::label(...), $codes);
     }
 
+    /** At most this many code points are printed when a set assertion fails. */
+    private const SHOWN = 20;
+
     /**
-     * Runs $shape over every scalar value. Each result must be either "Hi" (the
-     * sign-off was removed) or the whole input right-trimmed (it was kept); any
-     * other result is collected too. Returns the code points that were removed.
+     * Runs $shape over every scalar value. Each result must be either the removed
+     * value ($removed of X, "Hi" by default: the sign-off was removed) or the whole
+     * input right-trimmed (it was kept); any other result fails the sweep. Returns
+     * the code points that were removed and the code points that were kept.
      *
      * @param  callable(string): string  $shape
-     * @return list<string>
+     * @param  (callable(string): string)|null  $removed
+     * @return array{stripped: list<int>, kept: list<int>}
      */
-    private function sweep(callable $shape, string $what): array
+    private function sweepBoth(callable $shape, string $what, ?callable $removed = null): array
     {
         $stripped = [];
+        $kept = [];
         $other = [];
         $visited = 0;
         for ($code = 0; $code <= 0x10FFFF; $code++) {
@@ -74,18 +80,56 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
                 continue;
             }
             $visited++;
-            $input = $shape(mb_chr($code, 'UTF-8'));
+            $x = mb_chr($code, 'UTF-8');
+            $input = $shape($x);
             $result = $this->stripSignOff($input);
-            if ($result === 'Hi') {
-                $stripped[] = self::label($code);
-            } elseif ($result !== rtrim($input)) {
+            if ($result === ($removed === null ? 'Hi' : $removed($x))) {
+                $stripped[] = $code;
+            } elseif ($result === rtrim($input)) {
+                $kept[] = $code;
+            } elseif (count($other) < self::SHOWN) {
                 $other[] = self::label($code).' => '.json_encode($result);
+            } else {
+                $other[] = $code;
             }
         }
         $this->assertSame(self::SCALAR_COUNT, $visited, "{$what}: the sweep did not visit every scalar value");
-        $this->assertSame([], $other, "{$what}: results that are neither removed nor kept whole");
+        $this->assertSame(0, count($other), "{$what}: ".count($other).' results are neither removed nor kept whole; the first '.self::SHOWN.': '.implode(', ', array_slice($other, 0, self::SHOWN)));
 
-        return $stripped;
+        return ['stripped' => $stripped, 'kept' => $kept];
+    }
+
+    /**
+     * The code points $shape removes, over every scalar value.
+     *
+     * @param  callable(string): string  $shape
+     * @return list<int>
+     */
+    private function sweep(callable $shape, string $what): array
+    {
+        return $this->sweepBoth($shape, $what)['stripped'];
+    }
+
+    /**
+     * Asserts that $actual is exactly the set $expected. On a failure it gives the
+     * two counts and names at most the first SHOWN code points on each side, so a
+     * broad regression does not print a million entries.
+     *
+     * @param  list<int>  $expected
+     * @param  list<int>  $actual
+     */
+    private function assertCodeSet(array $expected, array $actual, string $what): void
+    {
+        $extra = array_values(array_diff($actual, $expected));
+        $missing = array_values(array_diff($expected, $actual));
+        $this->assertSame(
+            [0, 0],
+            [count($extra), count($missing)],
+            "{$what}: ".count($extra).' code points in the set that should not be (first '.self::SHOWN.': '
+            .implode(', ', self::labels(array_slice($extra, 0, self::SHOWN))).'), '
+            .count($missing).' missing from it (first '.self::SHOWN.': '
+            .implode(', ', self::labels(array_slice($missing, 0, self::SHOWN))).')'
+        );
     }
 
     /** @return list<int> */
@@ -99,16 +143,19 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
         // The terminator sweeps treat whitespace as its own class, so the class list must
         // be exactly the code points \s matches under /u, the class the function skips.
         $matched = [];
+        $visited = 0;
         for ($code = 0; $code <= 0x10FFFF; $code++) {
             if ($code === 0xD800) {
                 $code = 0xDFFF;
 
                 continue;
             }
+            $visited++;
             if (preg_match('/^\s$/u', mb_chr($code, 'UTF-8')) === 1) {
                 $matched[] = $code;
             }
         }
+        $this->assertSame(self::SCALAR_COUNT, $visited, 'the whitespace loop did not visit every scalar value');
         $this->assertSame(self::labels(self::whitespace()), self::labels($matched));
         $this->assertCount(20, self::UNICODE_WHITESPACE);
     }
@@ -118,7 +165,7 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
         // "Hi\n" X " Chet" for every X: only the em dash (U+2014) is a one-character
         // sign-off dash. A single "-" is not.
         $stripped = $this->sweep(fn (string $x): string => "Hi\n{$x} Chet", 'single dash');
-        $this->assertSame(['U+2014'], $stripped, 'single dash: the stripped set');
+        $this->assertCodeSet([0x2014], $stripped, 'single dash: the stripped set');
     }
 
     public function test_only_a_doubled_hyphen_minus_starts_a_sign_off_as_a_pair(): void
@@ -126,16 +173,28 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
         // "Hi\n" XX " Chet" for every X: only "--" strips. No doubled code point at or
         // above U+0080 does (a doubled em dash is an em dash followed by a non-name).
         $stripped = $this->sweep(fn (string $x): string => "Hi\n{$x}{$x} Chet", 'doubled dash');
-        $this->assertSame(['U+002D'], $stripped, 'doubled dash: the stripped set');
+        $this->assertCodeSet([0x2D], $stripped, 'doubled dash: the stripped set');
     }
 
     public function test_a_hyphen_minus_paired_with_any_other_character_is_not_a_sign_off(): void
     {
         // "-" X and X "-" for every X: only X = "-" (that is, "--") strips.
         $stripped = $this->sweep(fn (string $x): string => "Hi\n-{$x} Chet", 'hyphen then X');
-        $this->assertSame(['U+002D'], $stripped, 'hyphen then X: the stripped set');
+        $this->assertCodeSet([0x2D], $stripped, 'hyphen then X: the stripped set');
         $stripped = $this->sweep(fn (string $x): string => "Hi\n{$x}- Chet", 'X then hyphen');
-        $this->assertSame(['U+002D'], $stripped, 'X then hyphen: the stripped set');
+        $this->assertCodeSet([0x2D], $stripped, 'X then hyphen: the stripped set');
+    }
+
+    public function test_an_em_dash_paired_with_any_other_character_is_not_a_sign_off(): void
+    {
+        // The em-dash counterparts of the hyphen pairs, "—" X and X "—" for every X.
+        // Only the whitespace class strips: after the em dash it is part of the run the
+        // name may start in, and before it the line break's run still reaches the dash.
+        // Nothing else is stepped over, on either side.
+        $stripped = $this->sweep(fn (string $x): string => "Hi\n\u{2014}{$x} Chet", 'em dash then X');
+        $this->assertCodeSet(self::whitespace(), $stripped, 'em dash then X: the stripped set');
+        $stripped = $this->sweep(fn (string $x): string => "Hi\n{$x}\u{2014} Chet", 'X then em dash');
+        $this->assertCodeSet(self::whitespace(), $stripped, 'X then em dash: the stripped set');
     }
 
     public function test_no_whitespace_character_is_a_sign_off_dash(): void
@@ -156,16 +215,47 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
         // The whitespace class strips too, because whitespace after the name is skipped
         // before the end check; it is asserted as its own class.
         $stripped = $this->sweep(fn (string $x): string => "Hi\n-- Chet{$x}", 'terminator after the name');
-        $this->assertSame(['U+0021', 'U+002E'], array_values(array_diff($stripped, self::labels(self::whitespace()))), 'terminator after the name: the stripped set outside whitespace');
-        $this->assertSame(self::labels(self::whitespace()), array_values(array_intersect($stripped, self::labels(self::whitespace()))), 'terminator after the name: the whitespace class');
+        $this->assertCodeSet([0x21, 0x2E], array_values(array_diff($stripped, self::whitespace())), 'terminator after the name: the stripped set outside whitespace');
+        $this->assertCodeSet(self::whitespace(), array_values(array_intersect($stripped, self::whitespace())), 'terminator after the name: the whitespace class');
     }
 
     public function test_only_ascii_full_stop_and_exclamation_mark_end_a_sign_off_after_whitespace(): void
     {
         // "Hi\n-- Chet " X for every X: the same two marks, and the same whitespace class.
         $stripped = $this->sweep(fn (string $x): string => "Hi\n-- Chet {$x}", 'terminator after whitespace');
-        $this->assertSame(['U+0021', 'U+002E'], array_values(array_diff($stripped, self::labels(self::whitespace()))), 'terminator after whitespace: the stripped set outside whitespace');
-        $this->assertSame(self::labels(self::whitespace()), array_values(array_intersect($stripped, self::labels(self::whitespace()))), 'terminator after whitespace: the whitespace class');
+        $this->assertCodeSet([0x21, 0x2E], array_values(array_diff($stripped, self::whitespace())), 'terminator after whitespace: the stripped set outside whitespace');
+        $this->assertCodeSet(self::whitespace(), array_values(array_intersect($stripped, self::whitespace())), 'terminator after whitespace: the whitespace class');
+    }
+
+    public function test_nothing_but_whitespace_may_follow_a_full_stop_or_exclamation_mark(): void
+    {
+        // "Hi\n-- Chet." X and "Hi\n-- Chet!" X for every X: the mark ends the sign-off, so
+        // only the whitespace class may follow it. A second mark ("?", ".", "!") keeps
+        // the line whole.
+        foreach (['.', '!'] as $mark) {
+            $stripped = $this->sweep(fn (string $x): string => "Hi\n-- Chet{$mark}{$x}", "after the mark {$mark}");
+            $this->assertCodeSet(self::whitespace(), $stripped, "after the mark {$mark}: the stripped set");
+        }
+    }
+
+    public function test_removal_starts_only_at_a_line_break(): void
+    {
+        // "hello" X "-- Chet" for every X: the sign-off is removed only when X is one of
+        // the seven single code points \R matches (LF, VT, FF, CR, NEL, LS, PS). Other
+        // whitespace, U+3000 among it, does not start a removal. (CRLF is pinned in
+        // OperatorBridgeDescriptionClaimsTest.)
+        $result = $this->sweepBoth(fn (string $x): string => "hello{$x}-- Chet", 'before the dash', fn (string $x): string => 'hello');
+        $this->assertCodeSet([0x0A, 0x0B, 0x0C, 0x0D, 0x85, 0x2028, 0x2029], $result['stripped'], 'before the dash: the stripped set');
+    }
+
+    public function test_a_sign_off_is_removed_whatever_character_the_message_holds(): void
+    {
+        // X "\nHi\n-- Chet" for every X: the sign-off line is the same, so it is removed
+        // for every X, and the message before it is kept as written. A character that
+        // made the function give up and keep the whole message would show here as kept.
+        $result = $this->sweepBoth(fn (string $x): string => "{$x}\nHi\n-- Chet", 'any character before the sign-off', fn (string $x): string => "{$x}\nHi");
+        $this->assertCodeSet([], $result['kept'], 'any character before the sign-off: the kept set');
+        $this->assertSame(self::SCALAR_COUNT, count($result['stripped']), 'any character before the sign-off: the stripped count');
     }
 
     public function test_ascii_punctuation_ends_a_sign_off_only_as_full_stop_or_exclamation_mark(): void
@@ -206,6 +296,49 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
         // The rows #8643 names: the end of a run of 4, and offset 3 of the same run.
         $this->assertSame('x', $this->stripSignOff("x\n--    Bot", 'Bot'));
         $this->assertSame('x', $this->stripSignOff("x\n--    Bot", ' Bot'));
+    }
+
+    public function test_the_name_may_start_at_every_offset_of_a_long_run(): void
+    {
+        // A run of 40, with the name at each of its 41 offsets: no window of the first
+        // and last few offsets covers the middle of the run. Past the run it is kept.
+        foreach (['--', "\u{2014}"] as $dash) {
+            foreach ([' ', "\t", "\u{3000}"] as $w) {
+                $input = "x\n".$dash.str_repeat($w, 40).'Bot';
+                for ($lead = 0; $lead <= 41; $lead++) {
+                    $expected = $lead <= 40 ? 'x' : $input;
+                    $this->assertSame($expected, $this->stripSignOff($input, str_repeat($w, $lead).'Bot'), json_encode([$dash, $w, $lead]));
+                }
+            }
+        }
+    }
+
+    public function test_whitespace_in_the_name_matches_only_the_same_character(): void
+    {
+        // The name's whitespace is matched as written, not as a class. A run of one
+        // whitespace character never supplies a name that leads with another one, at any
+        // run length; a run that ends in the name's own characters does.
+        $kinds = [' ', "\t", "\u{3000}", "\u{A0}"];
+        foreach (['--', "\u{2014}"] as $dash) {
+            foreach ($kinds as $w) {
+                foreach ($kinds as $v) {
+                    if ($v === $w) {
+                        continue;
+                    }
+                    for ($run = 0; $run <= 4; $run++) {
+                        for ($lead = 1; $lead <= 3; $lead++) {
+                            $input = "x\n".$dash.str_repeat($w, $run).'Bot';
+                            $this->assertSame($input, $this->stripSignOff($input, str_repeat($v, $lead).'Bot'), json_encode([$dash, $w, $v, $run, $lead]));
+                        }
+                    }
+                    // The other character at the end of the run: the name starts there.
+                    $input = "x\n".$dash.str_repeat($w, 3).$v.'Bot';
+                    $this->assertSame('x', $this->stripSignOff($input, $v.'Bot'), json_encode([$dash, $w, $v, 'tail']));
+                }
+            }
+        }
+        // The row the r1 panel gave: two spaces do not supply two tabs.
+        $this->assertSame("x\n--  Bot", $this->stripSignOff("x\n--  Bot", "\t\tBot"));
     }
 
     public function test_the_name_may_not_start_one_character_past_the_run(): void
