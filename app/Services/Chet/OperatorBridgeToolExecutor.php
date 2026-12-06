@@ -286,9 +286,13 @@ class OperatorBridgeToolExecutor
 
         // The removed tail is a line break, any whitespace, then one or more sign-offs
         // ("--" or "—", whitespace, the name in any case, whitespace, an optional "." or
-        // "!", whitespace) running to the end. It is decided here with single-pass,
-        // anchored matches only, so its cost grows with the message length (#8625). On a
-        // match failure the message is kept whole, as before.
+        // "!", whitespace) running to the end. Three scans over the whole message find the
+        // whitespace runs, the dash positions and the line breaks. Then, for each dash, a
+        // \G-anchored name match is tried at each character offset from just after the
+        // dash to the end of the whitespace that follows it, stopping at the first that
+        // completes a sign-off. Its cost grows with the message length (#8625). When a
+        // match call fails, or no sign-off tail is found, the message is returned through
+        // rtrim(): whole, minus its trailing whitespace.
         $length = strlen($message);
         $quotedActorName = preg_quote($actorName, '/');
         if (preg_match_all('/\s+/u', $message, $runs, PREG_OFFSET_CAPTURE) === false
