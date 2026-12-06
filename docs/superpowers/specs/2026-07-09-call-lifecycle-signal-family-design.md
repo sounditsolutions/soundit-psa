@@ -323,7 +323,7 @@ recommendation **and** a concrete first consumer.
 emit site (observer / controller / service)
   → SignalHub::emit(typeKey, entity, summary, context)      app/Services/Signals/SignalHub.php:24
       • SignalEventTypes::has(typeKey)  — unknown types dropped                 :32
-      • sanitizeSummary()   — WikiRedactor scan + 500-char cap                  :61
+      • capSummary()        — 500-char cap (the scan has since been removed)    :74
       • sanitizeContext()   — ALLOWLIST [category, priority, client_id,         :70
                               destination_id]; everything else dropped          :13–18
       • SignalEvent::create(...)   context stored as JSON column

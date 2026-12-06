@@ -46,7 +46,7 @@ class SignalHub
                 'type_key' => $typeKey,
                 'entity_type' => $entity?->getMorphClass(),
                 'entity_id' => $entity?->getKey(),
-                'summary' => $this->sanitizeSummary($summary),
+                'summary' => $this->capSummary($summary),
                 'context' => $this->sanitizeContext($context),
                 'origin_event_id' => $originEventId,
                 'occurred_at' => now(),
@@ -71,7 +71,7 @@ class SignalHub
      * outbound surface (card 2197PDm2), and the email and webhook sinks send
      * this stored value.
      */
-    private function sanitizeSummary(string $summary): string
+    private function capSummary(string $summary): string
     {
         return mb_substr($summary, 0, 500);
     }
