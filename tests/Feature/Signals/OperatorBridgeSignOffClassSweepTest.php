@@ -248,10 +248,11 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
         $this->assertCodeSet([0x0A, 0x0B, 0x0C, 0x0D, 0x85, 0x2028, 0x2029], $result['stripped'], 'before the dash: the stripped set');
     }
 
-    public function test_a_sign_off_is_removed_whatever_character_the_message_holds(): void
+    public function test_a_sign_off_is_removed_whatever_character_starts_the_message(): void
     {
         // X "\nHi\n-- Chet" for every X: the sign-off line is the same, so it is removed
-        // for every X, and the message before it is kept as written. A character that
+        // for every X, and the message before it is kept as written. This pins one
+        // character at the start of the message, not every position in it. A character that
         // made the function give up and keep the whole message would show here as kept.
         $result = $this->sweepBoth(fn (string $x): string => "{$x}\nHi\n-- Chet", 'any character before the sign-off', fn (string $x): string => "{$x}\nHi");
         $this->assertCodeSet([], $result['kept'], 'any character before the sign-off: the kept set');
@@ -276,12 +277,13 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
         }
     }
 
-    public function test_the_name_may_start_at_any_offset_of_the_whitespace_run_and_no_further(): void
+    public function test_the_name_may_start_at_any_offset_of_runs_of_up_to_8_and_no_further(): void
     {
-        // A dash, a run of $run whitespace characters, then "Bot"; the name is "Bot" with
-        // $lead of the same whitespace in front. It strips exactly when $lead <= $run: the
-        // name may start at any offset of the run (offset $run - $lead), including offset
-        // 3 and the end of a run of 4 or more, and never past the run.
+        // A dash, a run of $run whitespace characters (0 to 8), then "Bot"; the name is
+        // "Bot" with $lead (0 to 9) of the same whitespace in front. It strips exactly when
+        // $lead <= $run: for runs of 0 to 8 the name may start at any offset of the run
+        // (offset $run - $lead), including offset 3 and the end of runs of 4 to 8, and
+        // never one past the run.
         foreach (['--', "\u{2014}"] as $dash) {
             foreach ([' ', "\t", "\u{3000}"] as $w) {
                 for ($run = 0; $run <= 8; $run++) {
@@ -298,10 +300,13 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
         $this->assertSame('x', $this->stripSignOff("x\n--    Bot", ' Bot'));
     }
 
-    public function test_the_name_may_start_at_every_offset_of_a_long_run(): void
+    public function test_the_name_may_start_at_every_offset_of_a_run_of_40(): void
     {
-        // A run of 40, with the name at each of its 41 offsets: no window of the first
-        // and last few offsets covers the middle of the run. Past the run it is kept.
+        // A run of 40, with the name at each of its 41 offsets (0 to 40); with 41 of the
+        // run's character in front it would start past the run, and it is kept. A scan
+        // that tried only the first N and last N of these 41 offsets would miss offset 20
+        // for any N up to 20 (first N: 0 to N-1; last N: 41-N to 40). The runs of 100 and
+        // 1000 below raise that bound to 50 and 500.
         foreach (['--', "\u{2014}"] as $dash) {
             foreach ([' ', "\t", "\u{3000}"] as $w) {
                 $input = "x\n".$dash.str_repeat($w, 40).'Bot';
@@ -313,11 +318,97 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
         }
     }
 
+    public function test_the_name_may_start_at_every_offset_of_a_run_of_100(): void
+    {
+        // A run of 100, with the name at each of its 101 offsets (0 to 100), and kept with
+        // 101 of the run's character in front. Offset 50 is the name with 50 in front; a
+        // scan that tried only the first N and last N offsets misses it for any N up to 50
+        // (first N: 0 to N-1; last N: 101-N to 100). Offset 100 is the 101st offset a scan
+        // from offset 0 upward reaches, so such a scan capped at 100 tries or fewer misses it.
+        foreach (['--', "\u{2014}"] as $dash) {
+            foreach ([' ', "\t", "\u{3000}"] as $w) {
+                $input = "x\n".$dash.str_repeat($w, 100).'Bot';
+                for ($lead = 0; $lead <= 101; $lead++) {
+                    $expected = $lead <= 100 ? 'x' : $input;
+                    $this->assertSame($expected, $this->stripSignOff($input, str_repeat($w, $lead).'Bot'), json_encode([$dash, $w, 100, $lead]));
+                }
+            }
+        }
+        // The row the r2 panel gave: 50 spaces of a run of 100.
+        $this->assertSame('x', $this->stripSignOff("x\n--".str_repeat(' ', 100).'Bot', str_repeat(' ', 50).'Bot'));
+    }
+
+    public function test_the_name_may_start_at_the_ends_and_middle_of_a_run_of_1000(): void
+    {
+        // A run of 1000, with the name at the offsets 1000, 999, 750, 501, 500, 499, 250,
+        // 1 and 0 (0 to 1000 of the run's character in front), and kept with 1001 in
+        // front. Only these nine of the 1001 offsets are tried. Offset 500 is missed by a
+        // first-N/last-N window for any N up to 500, and offset 1000 by a scan from offset 0
+        // upward capped at 1000 tries or fewer.
+        foreach (['--', "\u{2014}"] as $dash) {
+            foreach ([' ', "\t", "\u{3000}"] as $w) {
+                $input = "x\n".$dash.str_repeat($w, 1000).'Bot';
+                foreach ([0, 1, 250, 499, 500, 501, 750, 999, 1000, 1001] as $lead) {
+                    $expected = $lead <= 1000 ? 'x' : $input;
+                    $this->assertSame($expected, $this->stripSignOff($input, str_repeat($w, $lead).'Bot'), json_encode([$dash, $w, 1000, $lead]));
+                }
+            }
+        }
+    }
+
+    public function test_whitespace_inside_the_name_matches_only_the_same_characters(): void
+    {
+        // "Chet" W "Bot" as the name against "Chet" V "Bot" in the message, for W and V
+        // each one of a space, a tab, U+00A0, U+3000 and two spaces: it strips exactly when
+        // V is W. Among these five, whitespace inside the name is matched as written, not
+        // as a class.
+        $inner = [' ', "\t", "\u{A0}", "\u{3000}", '  '];
+        foreach (['--', "\u{2014}"] as $dash) {
+            foreach ($inner as $inName) {
+                foreach ($inner as $inMessage) {
+                    $input = "Hi\n{$dash} Chet{$inMessage}Bot";
+                    $expected = $inName === $inMessage ? 'Hi' : $input;
+                    $this->assertSame($expected, $this->stripSignOff($input, "Chet{$inName}Bot"), json_encode([$dash, $inName, $inMessage]));
+                }
+            }
+        }
+        // The row the r2 panel gave: a tab does not supply the name's space.
+        $this->assertSame("Hi\n-- Chet\tBot", $this->stripSignOff("Hi\n-- Chet\tBot", 'Chet Bot'));
+    }
+
+    public function test_whitespace_at_the_end_of_the_name_must_be_in_the_message(): void
+    {
+        // "Bot" W as the name, for W a space, a tab, U+00A0 or U+3000. A message ending in
+        // "Bot" without W keeps the line; one ending in "Bot" W, or "Bot" W ".", strips;
+        // one ending in "Bot" and another of the four keeps it. For these four, whitespace
+        // at the end of the name is not trimmed. (Whitespace at the start of the name is
+        // pinned by the run-0 rows of the next test: "x\n--Bot" against a name led by
+        // 1 to 3 of any of the four is kept.)
+        $kinds = [' ', "\t", "\u{A0}", "\u{3000}"];
+        foreach (['--', "\u{2014}"] as $dash) {
+            foreach ($kinds as $w) {
+                $this->assertSame("x\n{$dash} Bot", $this->stripSignOff("x\n{$dash} Bot", "Bot{$w}"), json_encode([$dash, $w, 'absent']));
+                $this->assertSame('x', $this->stripSignOff("x\n{$dash} Bot{$w}", "Bot{$w}"), json_encode([$dash, $w, 'present']));
+                $this->assertSame('x', $this->stripSignOff("x\n{$dash} Bot{$w}.", "Bot{$w}"), json_encode([$dash, $w, 'present, then a full stop']));
+                foreach ($kinds as $v) {
+                    if ($v !== $w) {
+                        $input = "x\n{$dash} Bot{$v}";
+                        $this->assertSame(rtrim($input), $this->stripSignOff($input, "Bot{$w}"), json_encode([$dash, $w, $v]));
+                    }
+                }
+            }
+        }
+        // The row the r2 panel gave.
+        $this->assertSame("x\n-- Bot", $this->stripSignOff("x\n-- Bot", 'Bot '));
+    }
+
     public function test_whitespace_in_the_name_matches_only_the_same_character(): void
     {
-        // The name's whitespace is matched as written, not as a class. A run of one
-        // whitespace character never supplies a name that leads with another one, at any
-        // run length; a run that ends in the name's own characters does.
+        // Whitespace at the start of the name is matched as written, not as a class. For
+        // space, tab, U+3000 and U+00A0, a run of 0 to 4 of one of them never supplies a
+        // name that leads with 1 to 3 of another; a run of 3 that ends in the name's own
+        // character does. (Whitespace inside and at the end of the name is pinned by the
+        // two tests before this one.)
         $kinds = [' ', "\t", "\u{3000}", "\u{A0}"];
         foreach (['--', "\u{2014}"] as $dash) {
             foreach ($kinds as $w) {
@@ -344,7 +435,7 @@ class OperatorBridgeSignOffClassSweepTest extends TestCase
     public function test_the_name_may_not_start_one_character_past_the_run(): void
     {
         // A non-whitespace character between the run and the name keeps the line whole,
-        // whatever the length of the run.
+        // for runs of 0 to 8.
         $this->assertSame("x\n-- xChet", $this->stripSignOff("x\n-- xChet", 'Chet'));
         foreach (['--', "\u{2014}"] as $dash) {
             foreach ([' ', "\t", "\u{3000}"] as $w) {
