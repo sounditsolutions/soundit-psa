@@ -24,6 +24,9 @@ Provenance: producer contract measured September 16, 2026; development rulings o
 - `provision.json` copies the field names/types of the recorded root/sub-org GET rows,
   substituting synthetic values. The no-expiry value 0, integer counters/status, 32-character
   code and object profile/ctrld are from that observation, not inferred from this implementation.
+  The code length is not fixed: on 2026-12-07 Control D issued active, installable codes of 31
+  and of 32 characters. The read-back accepts ControlDProvisioning::isCodeShaped() (31 to 64
+  characters: an optional `org-v1-` prefix, then letters and digits only), not exactly 32.
   The chosen fixture is active/unexpired; recorded upstream examples also included expired codes.
 - PIN and prefix variants in tests are synthetic contract fixtures, NOT captured live writes.
   The explicit numeric PIN ruling permits integer wire values and requires matching integer

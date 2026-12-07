@@ -12,6 +12,39 @@ use stdClass;
  */
 class ControlDProvisioning
 {
+    /**
+     * AT1PIEoL: the shortest provisioning code the read-back accepts. Control D issues codes of
+     * more than one length: on 2026-12-07 it issued active, installable codes of 31 and of 32
+     * characters, so the old exact-32 rule refused valid codes. 31 is the shortest length the
+     * vendor has been observed to issue.
+     */
+    public const CODE_MIN_LENGTH = 31;
+
+    /** The longest code accepted: ctrld's own input check refuses a --cd-org value over 64. */
+    public const CODE_MAX_LENGTH = 64;
+
+    /**
+     * The prefix the vendor's installers and ctrld name for current provisioning codes; older
+     * codes lack it (ctrld v1.5.12 cmd/cli/cli.go provisionTokenExpectedPrefix).
+     */
+    public const CODE_PREFIX = 'org-v1-';
+
+    /**
+     * True when $code has the shape of a Control D provisioning code: CODE_MIN_LENGTH to
+     * CODE_MAX_LENGTH characters in all, an optional CODE_PREFIX, then ASCII letters and digits
+     * only. Empty, short, over-long, whitespace, control, punctuation, a hyphen outside the
+     * prefix and any other character refuse. Every code this accepts is one
+     * ControlDClient::carriesCodeRun() flags, so redaction covers it.
+     */
+    public static function isCodeShaped(mixed $code): bool
+    {
+        if (! is_string($code) || strlen($code) < self::CODE_MIN_LENGTH || strlen($code) > self::CODE_MAX_LENGTH) {
+            return false;
+        }
+
+        return preg_match('/\A(?:'.preg_quote(self::CODE_PREFIX, '/').')?[A-Za-z0-9]+\z/', $code) === 1;
+    }
+
     public function __construct(private readonly ControlDClient $client) {}
 
     /**
@@ -107,7 +140,7 @@ class ControlDProvisioning
         } elseif (property_exists($row, 'deactivation_pin')) {
             $this->refuse('Provisioning read-back has an unexpected PIN.');
         }
-        if (! is_string($row->code ?? null) || strlen($row->code) !== 32
+        if (! self::isCodeShaped($row->code ?? null)
             || ($row->status ?? null) !== 1 || ($row->expired ?? null) !== 0) {
             $this->refuse('Provisioning read-back is not an active usable code.');
         }

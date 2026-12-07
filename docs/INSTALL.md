@@ -1673,9 +1673,11 @@ quote it as "Control D's message (code N)" (a JSON-escaped string, so an embedde
 double quote cannot end the quote). Only a string is kept, with control and format
 characters replaced with a space, whitespace collapsed and a 200-character cap. As a
 secret guard, it is dropped (null) when it contains the API key, the PIN, the name
-prefix, the contact email or organization name sent, or a run of 32 or more letters
-and digits (also when split by a zero-width character, or by whitespace into pieces
-that each hold a digit or are 16 or more characters long). Uncertain and transport
+prefix, the contact email or organization name sent, or a code-shaped run: 31 or more
+letters and digits, or `org-v`, digits and a hyphen followed by 8 or more letters and
+digits (both also when split by a zero-width character), or 31 or more letters and
+digits split by whitespace into pieces that each hold a digit or are 16 or more
+characters long. 31 is the shortest provisioning code Control D has issued. Uncertain and transport
 outcomes keep nothing and leave that column out of their write. On a rejected approval
 the log lines written are status-only and do not carry it. The message parameters of
 `ControlDClient::vendorMessage()`, the rejection exception's constructor and the

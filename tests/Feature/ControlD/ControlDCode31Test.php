@@ -1,0 +1,309 @@
+<?php
+
+namespace Tests\Feature\ControlD;
+
+use App\Models\Client;
+use App\Models\ControlDOnboardingIntent;
+use App\Models\Setting;
+use App\Models\User;
+use App\Services\ControlD\ControlDClient;
+use App\Services\ControlD\ControlDClientException;
+use App\Services\ControlD\ControlDOnboardingStaged;
+use App\Services\ControlD\ControlDProvisioning;
+use App\Services\ControlD\ControlDTacticalDeploy;
+use App\Services\ControlD\ControlDWriteRejectedException;
+use App\Support\ControlDConfig;
+use GuzzleHttp\Handler\MockHandler;
+use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Middleware;
+use GuzzleHttp\Psr7\Response;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Foundation\Testing\RefreshDatabaseState;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\TestCase;
+
+/**
+ * AT1PIEoL: Control D issues provisioning codes of 31 characters as well as 32. The read-back
+ * (create() and the in-app reconcile, both through confirmRow()) accepts the vendor's code shape
+ * (ControlDProvisioning::isCodeShaped()), not exactly 32, and still refuses empty, short and
+ * malformed codes. Redaction (ControlDClient::carriesCodeRun()) covers a 31-character code.
+ * Every code here is synthetic. Every vendor exchange is a Guzzle MockHandler;
+ * Http::fake() and Http::preventStrayRequests() guard the rest.
+ */
+class ControlDCode31Test extends TestCase
+{
+    use RefreshDatabase;
+
+    private const KEY = 'synthetic-key';
+
+    private const ORG = 'testorg001';
+
+    /** Synthetic: 31 letters and digits. */
+    private const CODE31 = 'syn31abcdef0123456789ABCDEFGHIJ';
+
+    /** Synthetic: the vendor's org-v1- prefix and a tail, 31 characters in all. */
+    private const PREFIXED31 = 'org-v1-synth0123456789abcdefABC';
+
+    /** Synthetic: 32 letters and digits (the length every earlier code had). */
+    private const CODE32 = 'syn32abcdef0123456789ABCDEFGHIJK';
+
+    private array $history = [];
+
+    /** B3 refuses an ambient transaction; same construction as ControlDReconcileTest. */
+    public function beginDatabaseTransaction(): void
+    {
+        $this->beforeApplicationDestroyed(function (): void {
+            RefreshDatabaseState::$migrated = false;
+        });
+    }
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Http::preventStrayRequests();
+        Http::fake();
+        Setting::setValue('controld_enabled', '1');
+        Setting::setEncrypted('controld_api_key', self::KEY);
+        Setting::setValue('controld_stats_endpoint', 'synthetic-region');
+        foreach (['tactical_client_field_id' => '18', 'default_profile_id' => 'testprofile01', 'code_profile_id' => '444444synthDD', 'code_expiry_days' => '7',
+            'code_device_limit_headroom' => '2', 'code_analytics_level' => '0', 'code_intercept_mode' => 'standard'] as $key => $value) {
+            Setting::setValue('controld_'.$key, $value);
+        }
+        Setting::setValue(ControlDConfig::ONBOARDING_ENABLED_SETTING, '1');
+    }
+
+    public function test_the_synthetic_codes_have_the_lengths_they_claim(): void
+    {
+        $this->assertSame([31, 31, 32], [strlen(self::CODE31), strlen(self::PREFIXED31), strlen(self::CODE32)]);
+    }
+
+    private function ok(array $body): Response
+    {
+        return new Response(200, [], json_encode(['success' => true, 'body' => $body], JSON_THROW_ON_ERROR));
+    }
+
+    private function transport(array $responses): ControlDClient
+    {
+        $this->history = [];
+        $stack = HandlerStack::create(new MockHandler([...$responses, ...array_fill(0, 8, new Response(503))]));
+        $stack->push(Middleware::history($this->history));
+
+        return new ControlDClient(['api_key' => self::KEY, 'handler' => $stack]);
+    }
+
+    private function row(array $overrides = []): array
+    {
+        $row = json_decode(file_get_contents(base_path('tests/Fixtures/ControlD/provision.json')), true, flags: JSON_THROW_ON_ERROR);
+
+        return array_merge($row, $overrides);
+    }
+
+    private function fields(): array
+    {
+        return array_intersect_key($this->row(), array_flip(['icon', 'profile_id', 'max', 'ts_exp', 'stats', 'intercept_mode']));
+    }
+
+    /** create(): preflight GETs, the POST, then the read-back GET carrying $row. */
+    private function create(array $row): array
+    {
+        $preflight = [
+            $this->ok(['types' => ['os' => ['icons' => ['desktop-windows' => ['name' => 'Windows']]]]]),
+            $this->ok(['profiles' => [['PK' => 'testprofile01']]]),
+        ];
+        $service = new ControlDProvisioning($this->transport([...$preflight, $this->ok(['provision' => $row]), $this->ok(['provisions' => [$row]])]));
+
+        return $service->create(self::ORG, $this->fields());
+    }
+
+    public static function acceptedCodes(): array
+    {
+        return [
+            '31 letters and digits' => [self::CODE31],
+            '31 with the org-v1- prefix' => [self::PREFIXED31],
+            '32 letters and digits' => [self::CODE32],
+            '64, the longest' => [str_repeat('a1', 32)],
+        ];
+    }
+
+    #[DataProvider('acceptedCodes')]
+    public function test_create_binds_a_code_of_the_vendors_shape(string $code): void
+    {
+        $this->assertSame(['PK' => 'fixture001', 'code' => $code, 'deactivation_pin' => null], $this->create($this->row(['code' => $code])));
+        $this->assertSame(['GET', 'GET', 'POST', 'GET'], array_map(fn ($h) => $h['request']->getMethod(), $this->history));
+    }
+
+    public static function refusedCodes(): array
+    {
+        return [
+            'absent' => ['__absent__'],
+            'null' => [null],
+            'integer' => [1234567890123456789],
+            'empty' => [''],
+            'short (30)' => [substr(self::CODE31, 0, 30)],
+            'short prefixed (30)' => [substr(self::PREFIXED31, 0, 30)],
+            'prefix only' => ['org-v1-'],
+            'over-long (65)' => [str_repeat('a', 65)],
+            'leading space' => [' '.substr(self::CODE32, 1)],
+            'trailing newline' => [self::CODE31."\n"],
+            'inner space' => [substr(self::CODE32, 0, 16).' '.substr(self::CODE32, 17)],
+            'tab' => [substr(self::CODE32, 0, 16)."\t".substr(self::CODE32, 17)],
+            'zero-width space' => [self::CODE31."\u{200B}"],
+            'NUL' => [self::CODE31."\0"],
+            'underscore' => [substr(self::CODE32, 0, 16).'_'.substr(self::CODE32, 17)],
+            'slash' => ['../'.self::CODE31],
+            'hyphen outside the prefix' => [substr(self::CODE32, 0, 16).'-'.substr(self::CODE32, 17)],
+            'trailing hyphen' => [self::CODE31.'-'],
+            'other prefix' => ['org-v2-'.substr(self::CODE32, 7)],
+            'non-ASCII letter' => [substr(self::CODE32, 0, 31).'é'],
+        ];
+    }
+
+    #[DataProvider('refusedCodes')]
+    public function test_create_refuses_an_empty_short_or_malformed_code_as_uncertain(mixed $code): void
+    {
+        $row = $code === '__absent__' ? array_diff_key($this->row(), ['code' => true]) : $this->row(['code' => $code]);
+        try {
+            $this->create($row);
+            $this->fail('Expected the read-back to refuse.');
+        } catch (\App\Services\ControlD\ControlDWriteUncertainException $e) {
+            $this->assertSame('read-back', $e->phase);
+        }
+    }
+
+    #[DataProvider('refusedCodes')]
+    public function test_the_shape_refuses_an_empty_short_or_malformed_code(mixed $code): void
+    {
+        $this->assertFalse(ControlDProvisioning::isCodeShaped($code === '__absent__' ? null : $code));
+    }
+
+    #[DataProvider('acceptedCodes')]
+    public function test_the_shape_accepts_the_vendors_codes(string $code): void
+    {
+        $this->assertTrue(ControlDProvisioning::isCodeShaped($code));
+    }
+
+    /** A 31-character code is still refused when the row is not an active, unexpired code. */
+    public function test_a_31_character_code_on_an_inactive_row_still_refuses(): void
+    {
+        foreach ([['status' => -1], ['status' => 0], ['expired' => 1], ['status' => '1']] as $drift) {
+            $service = new ControlDProvisioning($this->transport([]));
+            try {
+                $service->confirmExisting((object) $this->row(['code' => self::CODE31] + $drift), 'fixture001', $this->fields());
+                $this->fail('Expected a refusal: '.json_encode($drift));
+            } catch (ControlDClientException $e) {
+                $this->assertSame('Provisioning read-back is not an active usable code.', $e->getMessage());
+            }
+        }
+        // Control: the same row active binds.
+        $this->assertSame(self::CODE31, (new ControlDProvisioning($this->transport([])))->confirmExisting((object) $this->row(['code' => self::CODE31]), 'fixture001', $this->fields())['code']);
+    }
+
+    // ── reconcile ─────────────────────────────────────────────────────────────────
+
+    private function codeIntent(Client $client): ControlDOnboardingIntent
+    {
+        $intent = new ControlDOnboardingIntent;
+        $intent->forceFill(['id' => (string) Str::uuid(), 'client_id' => $client->id, 'actor_id' => User::factory()->admin()->create()->id,
+            'active_client_id' => $client->id, 'operation' => 'code', 'state' => 'uncertain', 'phase' => 'readback',
+            'payload' => ['icon' => 'desktop-windows', 'pin' => null, 'name_prefix' => null, 'fields' => $this->fields()],
+            'org_pk' => self::ORG, 'vendor_pk' => 'fixture001', 'reason' => 'outcome requires reconciliation; do not retry'])->saveOrFail();
+
+        return $intent;
+    }
+
+    private function reconcileWith(string $code): array
+    {
+        $client = Client::factory()->create(['controld_org_id' => self::ORG]);
+        $intent = $this->codeIntent($client);
+        $transport = $this->transport([$this->ok(['provisions' => [$this->row(['PK' => 'fixture002', 'code' => self::CODE32]), $this->row(['code' => $code])]])]);
+        $this->app->instance(ControlDOnboardingStaged::class, new ControlDOnboardingStaged($transport, new ControlDProvisioning($transport)));
+        $response = $this->actingAs(User::factory()->admin()->create(['is_active' => true]))
+            ->post(route('clients.controld.intent.reconcile', [$client, $intent->id]));
+        foreach ($this->history as $exchange) {
+            $this->assertSame('GET', $exchange['request']->getMethod(), 'reconcile sent a vendor write');
+        }
+
+        return [$response, $intent->fresh(), Client::findOrFail($client->id)];
+    }
+
+    /** The two stuck intents of 12/7: an uncertain code intent whose vendor row carries a 31-character code binds. */
+    public function test_reconcile_binds_an_uncertain_intent_whose_vendor_row_carries_a_31_character_code(): void
+    {
+        [$response, $intent, $client] = $this->reconcileWith(self::CODE31);
+        $response->assertSessionHas('success');
+        $this->assertSame(['bound', null, 'fixture001'], [$intent->state, $intent->active_client_id, $intent->vendor_pk]);
+        $this->assertSame([self::CODE31, null], [$client->controld_provisioning_code, $client->controld_deactivation_pin]);
+    }
+
+    /** Control: the same reconcile with a 30-character code is refused and keeps the lock. */
+    public function test_reconcile_still_refuses_a_short_code_and_keeps_the_lock(): void
+    {
+        [$response, $intent, $client] = $this->reconcileWith(substr(self::CODE31, 0, 30));
+        $response->assertSessionHasErrors('controld_onboarding');
+        $this->assertSame(['uncertain', (int) $client->id], [$intent->state, (int) $intent->active_client_id]);
+        $this->assertNull($client->getRawOriginal('controld_provisioning_code'));
+    }
+
+    // ── redaction ─────────────────────────────────────────────────────────────────
+
+    public static function codeRuns(): array
+    {
+        return [
+            '31 letters and digits' => ['code '.self::CODE31.' exists'],
+            'prefixed 31' => ['code '.self::PREFIXED31.' exists'],
+            '31 split by a zero-width space' => ['code '.substr(self::CODE31, 0, 15)."\u{200B}".substr(self::CODE31, 15).' exists'],
+            '31 split by a space' => ['code '.substr(self::CODE31, 0, 16).' '.substr(self::CODE31, 16).' exists'],
+            '32 letters and digits' => ['code '.self::CODE32.' exists'],
+        ];
+    }
+
+    #[DataProvider('codeRuns')]
+    public function test_a_31_character_code_is_flagged_and_dropped_from_a_vendor_message(string $message): void
+    {
+        $this->assertTrue(ControlDClient::carriesCodeRun($message));
+        $transport = $this->transport([new Response(400, [], json_encode(['body' => [], 'success' => false, 'error' => ['code' => 40003, 'message' => $message]]))]);
+        try {
+            $transport->requestForOrg('POST', 'provision', self::ORG, ['parent_profile' => 'testprofile01']);
+            $this->fail('Expected a rejection.');
+        } catch (ControlDWriteRejectedException $e) {
+            $this->assertNull($e->vendorMessage);
+        }
+    }
+
+    /** Controls: ordinary text, a 30-character run and a UUID are kept, so redaction did not become "drop everything". */
+    public function test_ordinary_text_a_30_character_run_and_a_uuid_are_not_flagged(): void
+    {
+        foreach ([
+            'This read-only token does not have access to this endpoint',
+            'code '.substr(self::CODE31, 0, 30).' exists',
+            'device 123e4567-e89b-12d3-a456-426614174000 is unknown',
+            'the org-v1- prefix is expected',
+        ] as $text) {
+            $this->assertFalse(ControlDClient::carriesCodeRun($text), $text);
+        }
+    }
+
+    // ── the deploy argument screen ────────────────────────────────────────────────
+
+    public function test_the_deploy_argument_screen_refuses_a_31_character_code_shaped_run(): void
+    {
+        $p = ControlDTacticalDeploy::CODE_PLACEHOLDER;
+        $this->assertSame(2, ControlDTacticalDeploy::codeShapedArgument([$p, '-Fallback='.self::CODE31]));
+        $this->assertSame(2, ControlDTacticalDeploy::codeShapedArgument([$p, '-Fallback='.self::PREFIXED31]));
+        $this->assertSame(1, ControlDTacticalDeploy::codeShapedArgument([$p.self::CODE31]));
+        // Controls: the placeholder alone, a 30-character run and a GUID pass.
+        $this->assertNull(ControlDTacticalDeploy::codeShapedArgument([$p, '-Quiet', substr(self::CODE31, 0, 30), '{2C2D9ABB-1234-4abc-9def-0123456789AB}']));
+    }
+
+    /** The words every refusal and the tool description use name the bound the screen applies. */
+    public function test_the_shape_words_name_31(): void
+    {
+        $this->assertStringStartsWith('(31 or more letters and digits in one run', ControlDTacticalDeploy::CODE_SHAPE_WORDS);
+        $this->assertStringNotContainsString('32', ControlDTacticalDeploy::CODE_SHAPE_WORDS);
+        $description = \App\Services\Mcp\StaffControlDOnboardingToolExecutor::definitions()[0]['description'];
+        $this->assertStringContainsString('still carries 31 or more letters and digits in one run', $description);
+        $this->assertStringNotContainsString('32 or more', $description);
+    }
+}

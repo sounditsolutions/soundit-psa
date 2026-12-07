@@ -219,11 +219,9 @@ class ControlDClient
      * Control and format characters are replaced with a space, whitespace is collapsed, and the
      * result is capped at VENDOR_MESSAGE_MAX characters. A vendor message can echo a secret, so
      * the WHOLE message is dropped (null) when, before capping, it contains the API key, the
-     * deactivation PIN, the name prefix, the contact email or organization name sent, or a run
-     * of 32 or more letters and digits (the shape of a provisioning code or a key). The run is
-     * also looked for with zero-width and other non-whitespace control or format characters
-     * removed, and across whitespace between pieces that each hold a digit or are 16 or more
-     * characters long. Invalid UTF-8 and an empty result are null too.
+     * deactivation PIN, the name prefix, the contact email or organization name sent, or a
+     * code-shaped run as carriesCodeRun() defines it (the shape of a provisioning code or a key).
+     * Invalid UTF-8 and an empty result are null too.
      */
     private function vendorMessage(#[\SensitiveParameter] mixed $message, #[\SensitiveParameter] ?array $body): ?string
     {
@@ -266,22 +264,26 @@ class ControlDClient
     }
 
     /**
-     * True when the text holds a run of 32 or more letters and digits: as written, with
-     * zero-width and other non-whitespace control or format characters removed, or rejoined
-     * across whitespace between pieces that each contain a digit or are 16 or more characters
-     * long (a split code). Ordinary words (letters only, under 16) are never joined, so prose
-     * is kept.
+     * True when the text holds a code-shaped run, once zero-width and other non-whitespace
+     * control or format characters are removed. N is ControlDProvisioning::CODE_MIN_LENGTH (31,
+     * the shortest code Control D has issued). Code-shaped is: N or more letters and digits in one
+     * run; or the vendor's code prefix (org-v, digits, a hyphen; current codes start org-v1-)
+     * followed by 8 or more letters and digits; or N or more letters and digits rejoined across
+     * whitespace between pieces that each contain a digit or are 16 or more characters long (a
+     * split code). Ordinary words (letters only, under 16) are never joined, so prose is kept;
+     * a hyphenated UUID (no piece over 12) is not flagged.
      */
     public static function carriesCodeRun(#[\SensitiveParameter] string $text): bool
     {
+        $min = ControlDProvisioning::CODE_MIN_LENGTH;
         $joined = (string) preg_replace('/(?:(?!\s)\p{Cc}|\p{Cf})+/u', '', $text);
-        if (preg_match('/[A-Za-z0-9]{32,}/', $joined)) {
+        if (preg_match('/[A-Za-z0-9]{'.$min.',}/', $joined) || preg_match('/org-v[0-9]+-[A-Za-z0-9]{8,}/i', $joined)) {
             return true;
         }
         $piece = '(?:[A-Za-z0-9]*[0-9][A-Za-z0-9]*|[A-Za-z0-9]{16,})';
         preg_match_all('/(?<![A-Za-z0-9])'.$piece.'(?:[\s\p{Z}]+'.$piece.')*(?![A-Za-z0-9])/u', $joined, $chains);
         foreach ($chains[0] as $chain) {
-            if (strlen((string) preg_replace('/[^A-Za-z0-9]/', '', $chain)) >= 32) {
+            if (strlen((string) preg_replace('/[^A-Za-z0-9]/', '', $chain)) >= $min) {
                 return true;
             }
         }
