@@ -58,7 +58,7 @@ class CippRestWriteClient
      * body is captured and read by confirmMfaResetWrite(); a 200 without the
      * vendor's success line is never reported as done.
      *
-     * @return array{success: true, status: int}
+     * @return array{success: true, status: int, no_change?: true}
      */
     public function removeUserMfaMethods(string $tenantFilter, string $userPrincipalName): array
     {
@@ -99,22 +99,28 @@ class CippRestWriteClient
      *      the line does not carry the status; unknown.
      *    - :47 "Failed to get MFA methods for user <upn>. Error: …": thrown by
      *      the method listing (:43-50) before any DELETE; not applied.
-     *    - :87 "No MFA methods found for user <upn>": returned (:83-91) before
-     *      any DELETE, so nothing was written; not applied. It is not the
-     *      success line and fails closed by ruling.
+     *    - :87 "No MFA methods found for user <upn>": returned (:83-91) when
+     *      the method listing shows nothing removable (a password is never
+     *      removable, :52), before any DELETE. The end state asked for holds
+     *      by the vendor's own read and nothing was written: a confirmed
+     *      no change, returned as no_change => true, like ExecBulkLicense's
+     *      "No license changes needed" in confirmLicenseWrite(). Only the
+     *      exact line naming the UPN sent; any other form is unknown.
      *    - :85 "No removable MFA method with id …": MethodId form, never
      *      sent; unknown.
      *  - anything else (a non-array body, no Results, another count, an
      *    unknown line, or a 3xx, which send() does not treat as failed because
      *    redirects are not followed): unknown.
      *
-     * Success is matched on the whole line, anchored at both ends and naming
-     * the UPN this client sent (Invoke-ExecResetMFA.ps1:15,20 passes ID
-     * through as UserPrincipalName), never on a word such as "Successfully"
-     * or "Failed": the partial line :119 begins with the same words as :129.
+     * Success and no change are matched on the whole line, anchored at both
+     * ends and naming the UPN this client sent (Invoke-ExecResetMFA.ps1:15,20
+     * passes ID through as UserPrincipalName), never on a word such as
+     * "Successfully" or "Failed". The partial line :119 begins with the same
+     * words as :129, so any line containing "However, failed to remove" is
+     * refused as unknown before the success line is tested at all.
      *
      * @param  array{status: int, body: mixed}  $response
-     * @return array{success: true, status: int}
+     * @return array{success: true, status: int, no_change?: true}
      */
     private function confirmMfaResetWrite(array $response, string $userPrincipalName): array
     {
@@ -136,8 +142,13 @@ class CippRestWriteClient
 
         $line = trim((string) reset($results));
 
-        // Remove-CIPPUserMFA.ps1:129. The partial line :119 shares the prefix
-        // and is refused by the anchored suffix.
+        // Remove-CIPPUserMFA.ps1:119: some methods were removed, some were not.
+        // Refused first; the anchored success match below refuses it as well.
+        if (str_contains($line, 'However, failed to remove')) {
+            throw new CippWriteUnconfirmedException($endpoint, CippWriteUnconfirmedException::UNKNOWN, $line);
+        }
+
+        // Remove-CIPPUserMFA.ps1:129.
         $success = '/^Successfully removed MFA methods \([^()]+\) for user '
             .preg_quote($userPrincipalName, '/')
             .'\. User must supply MFA at next logon$/';
@@ -145,13 +156,17 @@ class CippRestWriteClient
             return ['success' => true, 'status' => $status];
         }
 
-        // :47 and :87, both before any DELETE was sent.
-        if (str_starts_with($line, 'Failed to get MFA methods for user ')
-            || str_starts_with($line, 'No MFA methods found for user ')) {
+        // :87, exact, for this user: nothing to remove, nothing written.
+        if ($line === 'No MFA methods found for user '.$userPrincipalName) {
+            return ['success' => true, 'status' => $status, 'no_change' => true];
+        }
+
+        // :47, thrown by the method listing before any DELETE was sent.
+        if (str_starts_with($line, 'Failed to get MFA methods for user ')) {
             throw new CippWriteUnconfirmedException($endpoint, CippWriteUnconfirmedException::NOT_APPLIED, $line);
         }
 
-        // :119, :121, :127, :85 and any unknown line.
+        // :121, :127, :85, an :87 line for another user, and any unknown line.
         throw new CippWriteUnconfirmedException($endpoint, CippWriteUnconfirmedException::UNKNOWN, $line);
     }
 

@@ -763,6 +763,19 @@ class CippRestWriteClientTest extends TestCase
             && $request->data() === ['tenantFilter' => 'acme.onmicrosoft.com', 'ID' => 'alex@acme.example']);
     }
 
+    public function test_reset_mfa_no_methods_line_for_this_user_is_a_no_change(): void
+    {
+        // Remove-CIPPUserMFA.ps1:87, returned before any DELETE.
+        $this->assertSame(
+            ['success' => true, 'status' => 200, 'no_change' => true],
+            $this->resetMfaAgainst(200, ['Results' => 'No MFA methods found for user alex@acme.example']),
+        );
+        $this->assertSame(
+            ['success' => true, 'status' => 200, 'no_change' => true],
+            $this->resetMfaAgainst(200, ['Results' => ['No MFA methods found for user alex@acme.example']]),
+        );
+    }
+
     /** @return array<string, array{0: mixed, 1: string}> */
     public static function resetMfaUnconfirmedAnswers(): array
     {
@@ -773,10 +786,18 @@ class CippRestWriteClientTest extends TestCase
             'all failed :121' => [['Results' => 'Failed to remove MFA methods (phoneMethod, fido2Method) for user alex@acme.example'], CippWriteUnconfirmedException::UNKNOWN],
             // :47 - the method listing failed before any DELETE.
             'listing failed :47' => [['Results' => 'Failed to get MFA methods for user alex@acme.example. Error: Forbidden'], CippWriteUnconfirmedException::NOT_APPLIED],
-            // :87 - nothing to remove, nothing written; fails closed by ruling.
-            'no methods :87' => [['Results' => 'No MFA methods found for user alex@acme.example'], CippWriteUnconfirmedException::NOT_APPLIED],
+            // :87 is a no change only as the exact line naming this user.
+            'no methods :87 for another user' => [['Results' => 'No MFA methods found for user sam@acme.example'], CippWriteUnconfirmedException::UNKNOWN],
+            'no methods :87 with a tail' => [['Results' => 'No MFA methods found for user alex@acme.example. Error: Forbidden'], CippWriteUnconfirmedException::UNKNOWN],
+            'no methods :87 after a prefix' => [['Results' => 'Failed: No MFA methods found for user alex@acme.example'], CippWriteUnconfirmedException::UNKNOWN],
             // :127 - the single-MethodId form this client never sends.
             'single method :127' => [['Results' => 'Successfully removed MFA method (phoneMethod) for user alex@acme.example'], CippWriteUnconfirmedException::UNKNOWN],
+            // :85 - the MethodId form of :87, never sent either.
+            'no method with id :85' => [['Results' => 'No removable MFA method with id 00000000-0000-0000-0000-000000000001 found for user alex@acme.example'], CippWriteUnconfirmedException::UNKNOWN],
+            // Synthetic, not a vendor line: "However, failed to remove" inside
+            // the parentheses, so the anchored :129 match alone would accept
+            // it. Only the explicit guard refuses it.
+            'failed-to-remove text the anchor misses' => [['Results' => 'Successfully removed MFA methods (phoneMethod. However, failed to remove fido2Method) for user alex@acme.example. User must supply MFA at next logon'], CippWriteUnconfirmedException::UNKNOWN],
             // Success line naming a different user than the one sent.
             'other user' => [['Results' => 'Successfully removed MFA methods (phoneMethod) for user sam@acme.example. User must supply MFA at next logon'], CippWriteUnconfirmedException::UNKNOWN],
             // Success line with text appended after it.

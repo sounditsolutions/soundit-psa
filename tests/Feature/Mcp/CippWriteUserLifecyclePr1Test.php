@@ -394,6 +394,8 @@ class CippWriteUserLifecyclePr1Test extends TestCase
         return [
             'failure line :121' => [['Results' => 'Failed to remove MFA methods (phoneMethod) for user alex@acme.example']],
             'partial line :119' => [['Results' => 'Successfully removed MFA methods (phoneMethod) for user alex@acme.example. However, failed to remove (fido2Method). User may still have MFA methods assigned.']],
+            'single-method line :127' => [['Results' => 'Successfully removed MFA method (phoneMethod) for user alex@acme.example']],
+            'no-methods line :87 for another user' => [['Results' => 'No MFA methods found for user sam@acme.example']],
             'unknown body {}' => ['{}'],
         ];
     }
@@ -468,6 +470,71 @@ class CippWriteUserLifecyclePr1Test extends TestCase
         $second = $this->callTool($token, 'cipp_remove_user_mfa_methods', $args);
         $this->assertStringNotContainsString('Already executed identical', (string) $second->json('result.content.0.text'));
         $this->assertSame(2, $this->resetMfaPosts());
+    }
+
+    private const MFA_NO_CHANGE_MESSAGE = 'CIPP found no MFA methods on this user, so nothing was removed.';
+
+    public function test_staged_remove_mfa_no_methods_line_is_a_distinct_no_change(): void
+    {
+        $this->configureCipp();
+        $actor = $this->configureAiActor();
+        $fixture = $this->cippFixture();
+        $token = $this->token(['cipp_stage_remove_user_mfa_methods']);
+        // Remove-CIPPUserMFA.ps1:87 for the UPN sent.
+        $body = ['Results' => 'No MFA methods found for user alex@acme.example'];
+        $this->fakeResetMfa(200, $body);
+        $args = [
+            'client_id' => $fixture['client']->id,
+            'person_id' => $fixture['person']->id,
+            'ticket_id' => $fixture['ticket']->id,
+            'confirm_upn' => 'alex@acme.example',
+            'reason' => 'User needs MFA reset after device replacement.',
+        ];
+
+        $run = TechnicianRun::findOrFail($this->decodedResult($this->callTool($token, 'cipp_stage_remove_user_mfa_methods', $args))['run_id']);
+
+        $approval = $this->actingAs($actor)->postJson(route('cockpit.approve', $run));
+
+        $this->assertSame(1, $this->resetMfaPosts());
+        $approval->assertJson(['ok' => true, 'status' => 'executed', 'message' => self::MFA_NO_CHANGE_MESSAGE]);
+        $this->assertSame(TechnicianRunState::Done, $run->fresh()->state);
+        $this->assertSame(0, TechnicianActionLog::where('run_id', $run->id)->whereIn('result_status', ['error', 'no_op'])->count());
+        $row = TechnicianActionLog::where('action_type', 'cipp_stage_remove_user_mfa_methods')->where('run_id', $run->id)->where('result_status', 'executed')->sole();
+        $this->assertStringContainsString('nothing was removed', (string) $row->summary);
+        $this->assertStringNotContainsString('executed.', (string) $row->summary);
+    }
+
+    public function test_direct_remove_mfa_no_methods_line_is_a_distinct_no_change(): void
+    {
+        $this->configureCipp();
+        $this->configureAiActor();
+        $fixture = $this->cippFixture();
+        $token = $this->token(['cipp_remove_user_mfa_methods']);
+        $body = ['Results' => 'No MFA methods found for user alex@acme.example'];
+        $this->fakeResetMfa(200, $body);
+        $args = [
+            'client_id' => $fixture['client']->id,
+            'person_id' => $fixture['person']->id,
+            'confirm_upn' => 'alex@acme.example',
+            'reason' => 'User needs MFA reset after device replacement.',
+        ];
+
+        $result = $this->decodedResult($this->callTool($token, 'cipp_remove_user_mfa_methods', $args));
+
+        $this->assertTrue($result['success'] ?? false, json_encode($result));
+        $this->assertTrue($result['no_change'] ?? false);
+        $this->assertSame(self::MFA_NO_CHANGE_MESSAGE, $result['message']);
+        $row = TechnicianActionLog::where('action_type', 'cipp_remove_user_mfa_methods')->sole();
+        $this->assertSame('executed', $row->result_status);
+        $this->assertStringContainsString('nothing was removed', (string) $row->summary);
+        $this->assertStringNotContainsString(' executed:', (string) $row->summary);
+        $this->assertSame(1, $this->resetMfaPosts());
+
+        // Audited executed by ruling, so the identical call within the dedup
+        // window is answered without a second upstream call.
+        $second = $this->decodedResult($this->callTool($token, 'cipp_remove_user_mfa_methods', $args));
+        $this->assertTrue($second['idempotent'] ?? false, json_encode($second));
+        $this->assertSame(1, $this->resetMfaPosts());
     }
 
     public function test_license_assign_remove_uses_resolved_sku_and_suppresses_replace_all_shapes(): void
