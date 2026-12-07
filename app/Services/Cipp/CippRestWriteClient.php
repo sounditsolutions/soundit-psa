@@ -51,13 +51,108 @@ class CippRestWriteClient
         ]);
     }
 
-    /** @return array<int|string, mixed> */
+    /**
+     * Remove every removable MFA method from one user through api/ExecResetMFA.
+     *
+     * Older CIPP builds answered HTTP 200 with failure text in Results, so the
+     * body is captured and read by confirmMfaResetWrite(); a 200 without the
+     * vendor's success line is never reported as done.
+     *
+     * @return array{success: true, status: int}
+     */
     public function removeUserMfaMethods(string $tenantFilter, string $userPrincipalName): array
     {
-        return $this->send('api/ExecResetMFA', [
+        $response = $this->send('api/ExecResetMFA', [
             'tenantFilter' => $tenantFilter,
             'ID' => $userPrincipalName,
-        ]);
+        ], captureBody: true);
+
+        return $this->confirmMfaResetWrite($response, $userPrincipalName);
+    }
+
+    /**
+     * Read an ExecResetMFA answer and fail closed on anything but the vendor's
+     * own all-methods success line.
+     *
+     * Vendor source, KelvinTegelaar/CIPP-API@4796609f:
+     *  - Modules/CIPPHTTP/Public/Entrypoints/HTTP Functions/Identity/Administration/Users/Invoke-ExecResetMFA.ps1:26-38
+     *    calls Remove-CIPPUserMFA and returns Body @{ Results = $Result }: one
+     *    string, not a list. OK on return; a throw goes through
+     *    Get-CippErrorStatusCode (400/403/404/503/500), which send() already
+     *    raises as CippWriteHttpException. Older builds returned the failure
+     *    text with a 200 (Remove-CIPPUserMFA history, f15b13d927 "Support
+     *    throw for Remove-CIPPUserMFA too"); this reader closes that path.
+     *  - Modules/CIPPCore/Public/Remove-CIPPUserMFA.ps1, line by line:
+     *    - :129 "Successfully removed MFA methods (<types>) for user <upn>.
+     *      User must supply MFA at next logon": every DELETE succeeded. The
+     *      only success.
+     *    - :127 "Successfully removed MFA method (<type>) for user <upn>": the
+     *      single-MethodId form. This client never sends MethodId
+     *      (Invoke-ExecResetMFA.ps1:17,24), so the line cannot answer this
+     *      request; read as unknown.
+     *    - :119 "Successfully removed MFA methods (…) for user <upn>. However,
+     *      failed to remove (…). User may still have MFA methods assigned.":
+     *      some DELETEs succeeded, so it is never not-applied; unknown.
+     *    - :121 "Failed to remove MFA methods (…) for user <upn>": every DELETE
+     *      threw (:107-114). New-GraphPOSTRequest throws on any non-2xx,
+     *      including a timeout or 5xx after which Graph may have deleted, and
+     *      the line does not carry the status; unknown.
+     *    - :47 "Failed to get MFA methods for user <upn>. Error: …": thrown by
+     *      the method listing (:43-50) before any DELETE; not applied.
+     *    - :87 "No MFA methods found for user <upn>": returned (:83-91) before
+     *      any DELETE, so nothing was written; not applied. It is not the
+     *      success line and fails closed by ruling.
+     *    - :85 "No removable MFA method with id …": MethodId form, never
+     *      sent; unknown.
+     *  - anything else (a non-array body, no Results, another count, an
+     *    unknown line, or a 3xx, which send() does not treat as failed because
+     *    redirects are not followed): unknown.
+     *
+     * Success is matched on the whole line, anchored at both ends and naming
+     * the UPN this client sent (Invoke-ExecResetMFA.ps1:15,20 passes ID
+     * through as UserPrincipalName), never on a word such as "Successfully"
+     * or "Failed": the partial line :119 begins with the same words as :129.
+     *
+     * @param  array{status: int, body: mixed}  $response
+     * @return array{success: true, status: int}
+     */
+    private function confirmMfaResetWrite(array $response, string $userPrincipalName): array
+    {
+        $endpoint = 'api/ExecResetMFA';
+        $status = (int) $response['status'];
+
+        if ($status < 200 || $status > 299) {
+            throw new CippWriteUnconfirmedException($endpoint, CippWriteUnconfirmedException::UNKNOWN, "HTTP {$status}");
+        }
+
+        $body = $response['body'] ?? null;
+        $results = is_array($body) ? ($body['Results'] ?? null) : null;
+        if (is_string($results)) {
+            $results = [$results];
+        }
+        if (! is_array($results) || count($results) !== 1 || ! is_string(reset($results))) {
+            throw new CippWriteUnconfirmedException($endpoint, CippWriteUnconfirmedException::UNKNOWN);
+        }
+
+        $line = trim((string) reset($results));
+
+        // Remove-CIPPUserMFA.ps1:129. The partial line :119 shares the prefix
+        // and is refused by the anchored suffix.
+        $success = '/^Successfully removed MFA methods \([^()]+\) for user '
+            .preg_quote($userPrincipalName, '/')
+            .'\. User must supply MFA at next logon$/';
+        if (preg_match($success, $line) === 1) {
+            return ['success' => true, 'status' => $status];
+        }
+
+        // :47 and :87, both before any DELETE was sent.
+        if (str_starts_with($line, 'Failed to get MFA methods for user ')
+            || str_starts_with($line, 'No MFA methods found for user ')) {
+            throw new CippWriteUnconfirmedException($endpoint, CippWriteUnconfirmedException::NOT_APPLIED, $line);
+        }
+
+        // :119, :121, :127, :85 and any unknown line.
+        throw new CippWriteUnconfirmedException($endpoint, CippWriteUnconfirmedException::UNKNOWN, $line);
     }
 
     /** @return array<int|string, mixed> */
