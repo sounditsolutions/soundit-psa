@@ -802,6 +802,8 @@ class CippRestWriteClientTest extends TestCase
             'other user' => [['Results' => 'Successfully removed MFA methods (phoneMethod) for user sam@acme.example. User must supply MFA at next logon'], CippWriteUnconfirmedException::UNKNOWN],
             // Success line with text appended after it.
             'success plus tail' => [['Results' => self::MFA_SUCCESS_LINE.'. However, failed to remove (fido2Method). User may still have MFA methods assigned.'], CippWriteUnconfirmedException::UNKNOWN],
+            // A tail without "However, failed to remove": only the end anchor refuses it.
+            'success plus other tail' => [['Results' => self::MFA_SUCCESS_LINE.'. Error: Forbidden'], CippWriteUnconfirmedException::UNKNOWN],
             'empty object {}' => ['{}', CippWriteUnconfirmedException::UNKNOWN],
             'empty array' => [[], CippWriteUnconfirmedException::UNKNOWN],
             // A JSON string body carrying the success line, not wrapped in Results.
