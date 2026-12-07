@@ -2,7 +2,13 @@
 
 namespace App\Services\Agent\Escalation;
 
-/** Verdict for the sanitizer input only, not the surrounding message or transport. */
+/**
+ * Receipt metadata for the outbound text only, not the surrounding message or
+ * transport. No output scan runs (card 2197PDm2): scan_status 'assessed' is now a
+ * fixed no-scan value kept for the receipt shape, text_withheld is always false
+ * and scan_classes is always empty. 'unassessed' (OperatorDeliveryResult) marks
+ * callers that never build this metadata.
+ */
 final class OperatorScanMetadata
 {
     /** @param list<string> $classes */

@@ -15,7 +15,11 @@ namespace App\Services\Technician;
  * regexes catch. NFKC comes from ext-intl; a host without the Normalizer
  * class degrades to the zero-width strip alone (never a fatal). Out of scope: cross-
  * script confusables (e.g. Cyrillic look-alikes), which NFKC does not fold — the
- * wrap-as-data framing + the WikiRedactor output scan remain the backstops there.
+ * wrap-as-data framing remains the backstop there. Some callers also
+ * WikiRedactor-scan the model's output, for example IntakeRouter and SpamAssessor
+ * (their reason text) and TechnicianAgent's request_tool report (RequestToolTool).
+ * TechnicianReplyDrafter no longer does (card 2197PDm2); its draft is
+ * held for operator approval (send_reply is Approve-tier) before anything is sent.
  */
 class PromptFence
 {

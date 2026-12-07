@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Asset;
 use App\Models\User;
+use App\Services\AssetSources\AssetSources;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 
@@ -53,7 +54,7 @@ class AssetService
 
     public function getAssetList(array $filters): LengthAwarePaginator
     {
-        $query = Asset::query()->with(['client', 'users' => fn ($q) => $q->wherePivot('is_primary', true)]);
+        $query = Asset::query()->with(['client', 'tags', 'users' => fn ($q) => $q->wherePivot('is_primary', true)]);
 
         // Include soft-deleted assets if requested
         if (! empty($filters['show_deleted'])) {
@@ -135,6 +136,11 @@ class AssetService
         if (($filters['health'] ?? '') === 'unhealthy') {
             $query->whereNotNull('assets.health_score')
                 ->where('assets.health_score', '<', \App\Enums\AssetHealthGrade::FAIR_THRESHOLD);
+        }
+
+        // Tags (?tag[]=): AND across the selected tags.
+        if (! empty($filters['tags'])) {
+            \App\Support\TagFilter::apply($query, $filters['tags']);
         }
 
         // User assignment
@@ -278,12 +284,46 @@ class AssetService
     }
 
     /**
+     * The merge-summary sentence for the duplicate's Tactical action log rows, or
+     * '' when there are none. Those rows are not moved (tactical_action_logs is
+     * append-only): they stay on the duplicate and the survivor reads them through
+     * Asset::tacticalHistoryAssetIds() (#8646). Used by the survivor's merge note
+     * and the web flash, so the two say the same thing.
+     *
+     * Every survivor-page reader of that history (AssetController::tacticalActionTotal,
+     * SourcePanel activity, TacticalInsightService::forAsset) shows nothing unless the
+     * survivor has a Tactical detail row (the tacticalAsset relation, which is also
+     * AssetSources::isLinked(..., 'tactical')), so the sentence says "shown" only then.
+     * The link is read here from a freshly loaded survivor row, so a caller must call
+     * this AFTER the merge has repointed the duplicate's Tactical detail row: a
+     * duplicate's link can move to the survivor in the same merge.
+     */
+    public static function tacticalLogsKeptSentence(int $count, Asset $survivor): string
+    {
+        if ($count <= 0) {
+            return '';
+        }
+
+        $fresh = Asset::withTrashed()->find($survivor->id);
+        $linked = $fresh !== null && AssetSources::isLinked($fresh, 'tactical');
+
+        return ' '.$count.' Tactical action log'.($count === 1 ? '' : 's')
+            .' stay'.($count === 1 ? 's' : '').' on the duplicate and '
+            .($linked
+                ? ($count === 1 ? 'is' : 'are').' shown in this asset\'s Tactical history.'
+                : 'will show in this asset\'s Tactical history once it is linked to a Tactical agent.');
+    }
+
+    /**
      * Merge a duplicate asset into a surviving asset within the same client (#584).
      *
      * Repoints every reference to the duplicate (ticket links, alerts, user and
-     * contract assignments, tags, Tactical detail row and action logs, ScreenConnect
-     * events), carries blank-only descriptive fields and any external vendor
-     * identity the survivor lacks (LITSRMM aside: a survivor the sync retired
+     * contract assignments, tags, Tactical detail row, ScreenConnect events)
+     * EXCEPT Tactical action logs: tactical_action_logs is append-only (DB triggers
+     * refuse an UPDATE), so those rows stay on the duplicate and are only counted
+     * (`tactical_logs` in the summary); the survivor reads them through
+     * Asset::tacticalHistoryAssetIds() (#8646). It carries blank-only
+     * descriptive fields and any external vendor identity the survivor lacks (LITSRMM aside: a survivor the sync retired
      * takes a linked duplicate's link and sync stamp in place of its own unless
      * that duplicate was retired too, gives up its own link and stamp to an
      * unlinked duplicate that is active and not soft-deleted, and a duplicate's
@@ -310,6 +350,9 @@ class AssetService
      * Moved contract assignments are stored as `manual` with no rule_id so
      * rule reconciliation never strips the consolidated link — same reasoning
      * as mergePeople.
+     *
+     * `tactical_logs` in the returned summary is the number of the duplicate's
+     * Tactical action log rows, which stay on the duplicate (not moved).
      *
      * @return array{tickets:int,tickets_folded:int,halo_link_conflicts:array<int,string>,alerts:int,users:int,contracts:int,tactical_logs:int,screenconnect_events:int,reactivated_survivor:bool,billing_warnings:array<int,string>,carried_identities:array<int,string>}
      */
@@ -421,9 +464,12 @@ class AssetService
 
             DB::table('ticket_asset')->where('asset_id', $duplicate->id)->delete();
 
-            // Alerts, Tactical action history, ScreenConnect events — plain FK repoints.
+            // Alerts, ScreenConnect events — plain FK repoints.
             $alertCount = DB::table('alerts')->where('asset_id', $duplicate->id)->update(['asset_id' => $survivor->id]);
-            $tacticalLogCount = DB::table('tactical_action_logs')->where('asset_id', $duplicate->id)->update(['asset_id' => $survivor->id]);
+            // Tactical action history is append-only (DB triggers refuse an UPDATE), so
+            // the rows stay on the duplicate; they are counted here and the survivor
+            // reads them through Asset::tacticalHistoryAssetIds() (#8646).
+            $tacticalLogCount = DB::table('tactical_action_logs')->where('asset_id', $duplicate->id)->count();
             $screenconnectCount = DB::table('screenconnect_events')->where('asset_id', $duplicate->id)->update(['asset_id' => $survivor->id]);
 
             // User assignments — move the ones the survivor lacks, preserving
@@ -561,7 +607,6 @@ class AssetService
                 [$alertCount, 'alert', 'alerts'],
                 [$movedUsers, 'user assignment', 'user assignments'],
                 [$movedContracts, 'contract', 'contracts'],
-                [$tacticalLogCount, 'Tactical action log', 'Tactical action logs'],
                 [$screenconnectCount, 'ScreenConnect event', 'ScreenConnect events'],
             ] as [$n, $one, $many]) {
                 if ($n) {
@@ -569,6 +614,9 @@ class AssetService
                 }
             }
             $movedSummary = $moved ? ' Moved: '.implode(', ', $moved).'.' : '';
+            // After the Tactical detail row repoint above, so a link carried from the
+            // duplicate counts (the helper reads the survivor row fresh).
+            $movedSummary .= self::tacticalLogsKeptSentence($tacticalLogCount, $survivor);
             $carriedSummary = $carriedIdentities ? ' Carried identities: '.implode(', ', $carriedIdentities).'.' : '';
             $foldedSummary = $foldedTicketCount
                 ? " Kept Halo/primary link data from {$foldedTicketCount} shared ticket link".($foldedTicketCount === 1 ? '' : 's').'.'

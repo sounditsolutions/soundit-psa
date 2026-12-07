@@ -4,7 +4,6 @@ namespace App\Services\Signals;
 
 use App\Jobs\RouteSignalEvent;
 use App\Models\SignalEvent;
-use App\Services\Wiki\Mining\WikiRedactor;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Log;
 
@@ -29,10 +28,6 @@ class SignalHub
         'review_url',
     ];
 
-    public function __construct(
-        private readonly WikiRedactor $redactor,
-    ) {}
-
     public function emit(
         string $typeKey,
         ?Model $entity,
@@ -51,7 +46,7 @@ class SignalHub
                 'type_key' => $typeKey,
                 'entity_type' => $entity?->getMorphClass(),
                 'entity_id' => $entity?->getKey(),
-                'summary' => $this->sanitizeSummary($summary),
+                'summary' => $this->capSummary($summary),
                 'context' => $this->sanitizeContext($context),
                 'origin_event_id' => $originEventId,
                 'occurred_at' => now(),
@@ -70,12 +65,14 @@ class SignalHub
         }
     }
 
-    private function sanitizeSummary(string $summary): string
+    /**
+     * The summary is stored as written, capped at 500 characters. There is no
+     * output scan: the operator removed the withhold-on-scan-hit from every
+     * outbound surface (card 2197PDm2), and the email and webhook sinks send
+     * this stored value.
+     */
+    private function capSummary(string $summary): string
     {
-        if ($this->redactor->scan($summary) !== []) {
-            return '[detail withheld]';
-        }
-
         return mb_substr($summary, 0, 500);
     }
 
@@ -85,12 +82,6 @@ class SignalHub
 
         foreach ($context as $key => $value) {
             if (! in_array($key, self::ALLOWED_CONTEXT_KEYS, true) || ! is_scalar($value)) {
-                continue;
-            }
-
-            if (is_string($value) && $this->redactor->scan($value) !== []) {
-                $sanitized[$key] = '[detail withheld]';
-
                 continue;
             }
 

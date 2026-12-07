@@ -19,6 +19,15 @@ class Invoice extends Model
     use SoftDeletes;
 
     /**
+     * The statuses staff may push to a billing backend by hand. The one set
+     * behind isManuallyPushable() (show-page button, bulk 'push') and
+     * hasManuallyPushableStatus() (the single push-qbo / push-stripe routes).
+     *
+     * @var list<InvoiceStatus>
+     */
+    public const MANUALLY_PUSHABLE_STATUSES = [InvoiceStatus::Draft, InvoiceStatus::PendingSync, InvoiceStatus::Posted];
+
+    /**
      * What the writer about to save this instance wants recorded about the
      * status move it is making (#1173). Set immediately before the save;
      * InvoiceObserver consumes it and clears it, so it cannot leak onto a
@@ -254,6 +263,36 @@ class Invoice extends Model
         }
 
         return true;
+    }
+
+    /**
+     * Whether staff may push this invoice to a billing backend by hand (the
+     * show-page button and the bulk 'push' action): a Draft, Pending Sync or
+     * Posted invoice that carries NO backend id. Posted covers the invoice a
+     * portal or prepay order creates as Posted and strands when its own push
+     * fails. An invoice holding either id is already linked upstream and is
+     * not offered or pushed by hand. Server-side, InvoiceController refuses
+     * either id on push-qbo and a QBO id on push-stripe; a Stripe id on
+     * push-stripe is refused by StripeSyncService::pushInvoiceToStripe(), not
+     * by the controller. Synced, Paid and Void are never offered. The
+     * per-backend conditions (mapping, configuration) are the caller's.
+     */
+    public function isManuallyPushable(): bool
+    {
+        return $this->hasManuallyPushableStatus()
+            && ! $this->qbo_invoice_id
+            && ! $this->stripe_invoice_id;
+    }
+
+    /**
+     * The status half of isManuallyPushable(), on its own: whether this
+     * invoice's status is one staff may push by hand (Draft, Pending Sync or
+     * Posted). The single push-qbo / push-stripe routes check it after their
+     * own id checks, so they and the bulk 'push' action share one set.
+     */
+    public function hasManuallyPushableStatus(): bool
+    {
+        return in_array($this->status, self::MANUALLY_PUSHABLE_STATUSES, true);
     }
 
     public function isOverdue(): bool

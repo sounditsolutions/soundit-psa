@@ -17,6 +17,7 @@ use App\Models\User;
 use App\Services\ActivityStreamService;
 use App\Services\PersonService;
 use App\Services\TicketService;
+use App\Support\TagFilter;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -34,12 +35,15 @@ class PersonController extends Controller
         $status = in_array($status, ['inactive', 'all'], true) ? $status : 'active';
 
         $query = Person::withStatus($status)
-            ->with('client')
+            ->with('client', 'tags')
             ->search($request->query('search'));
 
         if ($request->filled('client_id')) {
             $query->where('client_id', $request->query('client_id'));
         }
+
+        $tagIds = TagFilter::ids($request);
+        TagFilter::apply($query, $tagIds);
 
         if ($request->filled('person_type')) {
             $query->where('person_type', $request->query('person_type'));
@@ -60,6 +64,7 @@ class PersonController extends Controller
             'clientId' => $request->query('client_id'),
             'personType' => $request->query('person_type'),
             'status' => $status,
+            'tagIds' => $tagIds,
         ]);
     }
 
@@ -85,7 +90,7 @@ class PersonController extends Controller
 
     public function show(Person $person)
     {
-        $person->load('client', 'additionalEmailAddresses', 'assets');
+        $person->load('client', 'additionalEmailAddresses', 'assets', 'tags');
 
         $recentTickets = $person->tickets()
             ->with(['client', 'categoryNode.parent.parent'])

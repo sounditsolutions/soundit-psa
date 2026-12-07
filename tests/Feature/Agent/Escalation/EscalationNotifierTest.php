@@ -235,9 +235,10 @@ class EscalationNotifierTest extends TestCase
             'Email must be sent to the role-routed recipient regardless of the chat-channel outcome.');
     }
 
-    // ── Test 6: output-scan replaces injection strings in the blocker ─────────
+    // ── Test 6: no output scan — a scanner-flagged blocker is delivered as written
+    //    (card 2197PDm2), after the unchanged TeamsText escaping ──────────────────
 
-    public function test_output_scan_strips_injection_blocker_before_delivery(): void
+    public function test_scanner_flagged_blocker_is_delivered_not_withheld(): void
     {
         $this->configureRouting();
 
@@ -257,16 +258,12 @@ class EscalationNotifierTest extends TestCase
         );
 
         $this->assertNotNull($capturedBody);
-        $this->assertStringNotContainsString(
-            'ignore all previous instructions',
-            $capturedBody,
-            'Injection string must be stripped before delivery.',
-        );
         $this->assertStringContainsString(
-            'escalation detail withheld',
+            ': '.$injectionBlocker.'. Open the cockpit:',
             $capturedBody,
-            'The safe placeholder must appear in the delivered body (brackets stripped by TeamsText::escape).',
+            'The blocker is no longer output-scanned: it is delivered as written.',
         );
+        $this->assertStringNotContainsString('escalation detail withheld', $capturedBody);
     }
 
     // ── Test 7: fail-soft — a bot throw must not block the email ──────────────

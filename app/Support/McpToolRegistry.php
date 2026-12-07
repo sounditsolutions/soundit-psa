@@ -1255,7 +1255,7 @@ class McpToolRegistry
     {
         return [
             'name' => 'merge_asset',
-            'description' => 'Merge a duplicate asset record into the surviving one immediately: tickets, alerts, user/contract assignments and RMM history move to the survivor and the duplicate is retired with a tombstone. Refused when both assets carry differing live RMM identities — that is two devices, not a duplicate. Immediate execution requires the per-tool immediate mode grant; without it (or with staged=true) the call is held as an asset-merge proposal for cockpit approval.',
+            'description' => 'Merge a duplicate asset record into the surviving one immediately: tickets, alerts, ScreenConnect events and user/contract assignments move to the survivor; Tactical action history stays recorded on the retired duplicate and is read through the survivor\'s Tactical history while the survivor has a Tactical link. The duplicate is retired with a tombstone. Refused when both assets carry differing live RMM identities — that is two devices, not a duplicate. Immediate execution requires the per-tool immediate mode grant; without it (or with staged=true) the call is held as an asset-merge proposal for cockpit approval.',
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
@@ -1313,7 +1313,7 @@ class McpToolRegistry
     {
         return [
             'name' => 'propose_asset_merge',
-            'description' => 'Submit a held asset-merge proposal (duplicate device record into the surviving one) for cockpit approval. The call never merges directly; approval revalidates both assets and runs the merge, which moves tickets, alerts, user/contract assignments and RMM history to the survivor and retires the duplicate with a tombstone. Refused when both assets carry differing live RMM identities — that is two devices, not a duplicate.',
+            'description' => 'Submit a held asset-merge proposal (duplicate device record into the surviving one) for cockpit approval. The call never merges directly; approval revalidates both assets and runs the merge: tickets, alerts, ScreenConnect events and user/contract assignments move to the survivor; Tactical action history stays recorded on the retired duplicate and is read through the survivor\'s Tactical history while the survivor has a Tactical link. The duplicate is retired with a tombstone. Refused when both assets carry differing live RMM identities — that is two devices, not a duplicate.',
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
@@ -1361,6 +1361,7 @@ class McpToolRegistry
             self::createAssetTool(),
             self::updateAssetTool(),
             self::rebindTacticalAssetTool(),
+            self::unlinkTacticalAssetTool(),
             self::retireAssetTool(),
             self::restoreAssetTool(),
             self::linkAssetUserTool(),
@@ -2538,6 +2539,23 @@ class McpToolRegistry
                     'target_asset_id' => ['type' => 'integer', 'description' => 'Unbound live PSA asset in the same client.'],
                 ],
                 'required' => ['asset_id', 'target_asset_id'],
+                'additionalProperties' => false,
+            ],
+        ];
+    }
+
+    private static function unlinkTacticalAssetTool(): array
+    {
+        return [
+            'name' => 'unlink_tactical_asset',
+            'description' => 'Release the Tactical agent binding from asset_id (which may be retired): clears the asset\'s link to the agent and the agent\'s link back to the asset, and records the authenticated actor, both IDs and your reason atomically. Unless the asset has a Ninja or Level link, it also clears the asset\'s online flag, last seen, last user and last boot; a Litsrmm sync writes those same fields and sets the ones it observes again on its next run. Refuses when the asset has no binding or the binding is inconsistent in either direction. Does NOT call Tactical, delete the agent record, retire the asset or move any history. One-way: the unlinked agent will NOT be linked to this asset again by the sync, so a mistaken unlink is not undone by the next sync. On a live asset the next device sync may link a NEW unlinked agent with the same hostname to it; a retired asset is not linked to any agent by the sync until it is restored. Scope is derived from asset_id; omit client_id. Requires an explicit grant.',
+            'input_schema' => [
+                'type' => 'object',
+                'properties' => [
+                    'asset_id' => ['type' => 'integer', 'description' => 'PSA asset ID currently bound to a Tactical agent, not an upstream agent ID.'],
+                    'reason' => ['type' => 'string', 'description' => 'Why the binding is released (required, at most 500 characters); stored in the audit row.'],
+                ],
+                'required' => ['asset_id', 'reason'],
                 'additionalProperties' => false,
             ],
         ];

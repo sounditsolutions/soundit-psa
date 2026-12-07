@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tags: Settings > Tags, delete confirmation (Admin)</title>
+<link rel="stylesheet" href="../_tokens.css">
+<link rel="stylesheet" href="_tags.css">
+</head>
+<body>
+<div class="shell">
+<nav class="sidebar" aria-label="Main"><div class="brand">Sound PSA</div>
+<a class="side-link" href="#">Dashboard</a>
+<div class="group-label">Manage</div>
+<a class="side-link" href="#">Clients</a>
+<a class="side-link" href="#">People</a>
+<a class="side-link" href="#">Assets</a>
+<div class="group-label">Service</div>
+<a class="side-link" href="#">Tickets</a>
+<a class="side-link" href="#">Ticket Categories</a>
+<a class="side-link" href="#">Cockpit</a>
+<a class="side-link" href="#">Calls</a>
+<div class="group-label">Billing</div>
+<a class="side-link" href="#">Invoices</a>
+<a class="side-link" href="#">Contracts</a>
+<div class="group-label">Settings</div>
+<a class="side-link" href="#">General</a>
+<a class="side-link" href="#">Staff</a>
+<a class="side-link" href="#">Integrations</a>
+<a class="side-link active" href="#" aria-current="page">Tags</a>
+<a class="side-link" href="#">MCP Tokens</a>
+</nav>
+<div class="main">
+<header class="topbar"><span class="muted small">Search (Ctrl K)</span><span class="who small">Signed in as Sam Admin (Admin)</span></header>
+<main class="content">
+<div class="head"><div><h4 class="section-title">Tags</h4><div class="small muted">Tags are one shared list for people, clients and assets. Admins rename, retire and delete; Admins and Techs create and assign.</div></div></div>
+<div class="filters"><input class="field grow" placeholder="New tag name (up to 64 characters)" aria-label="New tag name">
+<select class="field" aria-label="Colour"><option>Neutral</option><option>Navy</option><option>Info</option><option>Success</option><option>Warning</option><option>Danger</option></select>
+<button class="btn btn-primary" type="button">+ Create tag</button></div>
+<div class="filters"><input class="field grow" placeholder="Find a tag" aria-label="Find a tag"><select class="field" aria-label="Status"><option>All</option><option>Active</option><option>Retired</option></select></div><div class="card"><table class="data"><thead><tr><th>Tag</th><th>Status</th><th class="num">People</th><th class="num">Clients</th><th class="num">Assets</th><th class="num">Total</th><th>Created by</th><th style="text-align:right">Actions</th></tr></thead>
+<tbody><tr><td><span class="tag t-warning">After-hours access</span></td><td><span class="badge b-success">Active</span></td><td class="num">0</td><td class="num">3</td><td class="num">0</td><td class="num"><a href="#">3</a></td><td class="small muted">Sam Admin</td><td style="text-align:right"><button class="btn">Rename</button> <button class="btn btn-grey">Retire</button> <button class="btn btn-danger">Delete</button></td></tr><tr><td><span class="tag t-success">Billing contact</span></td><td><span class="badge b-success">Active</span></td><td class="num">131</td><td class="num">0</td><td class="num">0</td><td class="num"><a href="#">131</a></td><td class="small muted">Sam Admin</td><td style="text-align:right"><button class="btn">Rename</button> <button class="btn btn-grey">Retire</button> <button class="btn btn-danger">Delete</button></td></tr><tr><td><span class="tag t-navy">Decision maker</span></td><td><span class="badge b-success">Active</span></td><td class="num">64</td><td class="num">0</td><td class="num">0</td><td class="num"><a href="#">64</a></td><td class="small muted">Alex Tech</td><td style="text-align:right"><button class="btn">Rename</button> <button class="btn btn-grey">Retire</button> <button class="btn btn-danger">Delete</button></td></tr><tr><td><span class="tag t-info">Kiosk</span></td><td><span class="badge b-success">Active</span></td><td class="num">0</td><td class="num">0</td><td class="num">9</td><td class="num"><a href="#">9</a></td><td class="small muted">Alex Tech</td><td style="text-align:right"><button class="btn">Rename</button> <button class="btn btn-grey">Retire</button> <button class="btn btn-danger">Delete</button></td></tr><tr><td><span class="tag retired" title="Retired tag">Newsletter <span class="flag">retired</span></span></td><td><span class="badge b-neutral">Retired</span></td><td class="num">40</td><td class="num">0</td><td class="num">0</td><td class="num"><a href="#">40</a></td><td class="small muted">Sam Admin</td><td style="text-align:right"><button class="btn">Rename</button> <button class="btn btn-grey">Reactivate</button> <button class="btn btn-danger">Delete</button></td></tr><tr><td><span class="tag t-navy">Purchaser</span></td><td><span class="badge b-success">Active</span></td><td class="num">212</td><td class="num">2</td><td class="num">1</td><td class="num"><a href="#">215</a></td><td class="small muted">Sam Admin</td><td style="text-align:right"><button class="btn">Rename</button> <button class="btn btn-grey">Retire</button> <button class="btn btn-danger">Delete</button></td></tr><tr><td><span class="tag t-danger">Security review</span></td><td><span class="badge b-success">Active</span></td><td class="num">0</td><td class="num">1</td><td class="num">14</td><td class="num"><a href="#">15</a></td><td class="small muted">Alex Tech</td><td style="text-align:right"><button class="btn">Rename</button> <button class="btn btn-grey">Retire</button> <button class="btn btn-danger">Delete</button></td></tr><tr><td><span class="tag retired" title="Retired tag">Spare <span class="flag">retired</span></span></td><td><span class="badge b-neutral">Retired</span></td><td class="num">0</td><td class="num">0</td><td class="num">5</td><td class="num"><a href="#">5</a></td><td class="small muted">Alex Tech</td><td style="text-align:right"><button class="btn">Rename</button> <button class="btn btn-grey">Reactivate</button> <button class="btn btn-danger">Delete</button></td></tr><tr><td><span class="tag t-info">VIP</span></td><td><span class="badge b-success">Active</span></td><td class="num">18</td><td class="num">6</td><td class="num">0</td><td class="num"><a href="#">24</a></td><td class="small muted">Sam Admin</td><td style="text-align:right"><button class="btn">Rename</button> <button class="btn btn-grey">Retire</button> <button class="btn btn-danger">Delete</button></td></tr></tbody></table></div><div class="backdrop"></div>
+<div class="modal" role="dialog" aria-modal="true" aria-labelledby="dl">
+<div class="card-h" id="dl"><span><span class="ic">&#9679;</span>Delete tag</span></div>
+<div class="modal-b">
+<p style="margin-top:0">Delete <span class="tag t-navy">Purchaser</span> for good?</p>
+<p><b>215 records will lose this tag:</b></p>
+<table class="kv"><tr><th>People</th><td>212</td></tr><tr><th>Clients</th><td>2</td></tr><tr><th>Assets</th><td>1</td></tr></table>
+<p class="small">This cannot be undone. The tag history keeps a record of each removal. To keep the tag on these records but stop new use, <a href="#">retire it instead</a>.</p>
+<label class="small" style="display:block;margin-bottom:4px;font-weight:600;color:var(--psa-colors-navy)">Type the tag name to confirm</label>
+<input class="field" style="width:100%" value="" placeholder="Purchaser" aria-label="Type the tag name to confirm">
+</div>
+<div class="modal-f"><button class="btn btn-grey">Cancel</button><button class="btn btn-grey">Retire instead</button><button class="btn btn-danger-fill" disabled>Delete tag and 215 links</button></div>
+</div>
+
+</main>
+</div>
+</div>
+</body>
+</html>

@@ -52,7 +52,7 @@ class GenerateTicketResolution implements ShouldQueue
             return;
         }
 
-        // null on junk / no-substance / budget exhausted / unsafe output — no-op.
+        // null on junk / no-substance / budget exhausted — no-op.
         $draft = $drafter->draft($ticket, 'auto');
 
         if ($draft === null) {

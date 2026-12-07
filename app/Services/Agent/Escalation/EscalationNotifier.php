@@ -37,9 +37,9 @@ use Illuminate\Support\Facades\Log;
  *      configured.
  *   3. Always also email the routed person.
  *
- * Output-scanned: the blocker text is checked with WikiRedactor::scan() before it
- * is embedded in any message. If a violation is found, the detail is withheld and
- * replaced with a safe placeholder; the escalation is NOT dropped.
+ * The blocker text is capped and Teams-escaped (OperatorDelivery::sanitizeWithMeta)
+ * before it is embedded in any message. It is not replaced by a placeholder:
+ * the outbound withhold-on-scan-hit was removed (card 2197PDm2).
  *
  * Fail-soft: delivery failures are isolated per channel. The proposed_meta write
  * can surface exceptions; callers (notify() outer catch, sweep per-run try/catch)
@@ -130,7 +130,7 @@ class EscalationNotifier
         string $blocker,
         int $step,
     ): string {
-        // ── 1. Cap → scan → Teams-escape the blocker ────────────────────────────
+        // ── 1. Cap → Teams-escape the blocker ───────────────────────────────────
         $sanitized = $this->delivery->sanitizeWithMeta($blocker, '[escalation detail withheld - open the ticket]');
         $blocker = $sanitized['text'];
 
@@ -160,7 +160,7 @@ class EscalationNotifier
         // ── 5. Record escalation state on the run (merge — no migration) ─────────
         // MERGE with existing escalation dict so that keys stamped by notify() (category)
         // and by Task 3 are preserved across re-pings. Refresh recipient, time, step
-        // and the latest delivery receipt (scan covers the blocker fragment only).
+        // and the latest delivery receipt (it describes the blocker fragment only).
         $meta = $flagRun->proposed_meta ?? [];
         $existing = $meta['escalation'] ?? [];
         $meta['escalation'] = array_merge($existing, [

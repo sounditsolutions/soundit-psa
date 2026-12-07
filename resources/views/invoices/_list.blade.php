@@ -360,7 +360,7 @@
         switch (action) {
             case 'push':
                 title = 'Push to Billing';
-                body = 'Push ' + count + ' invoice(s) to QBO/Stripe? Invoices will be routed to the appropriate billing backend based on client mapping. Only Draft/Pending Sync invoices with a mapped client will be pushed.';
+                body = 'Push ' + count + ' invoice(s) to QBO/Stripe? Invoices will be routed to the appropriate billing backend based on client mapping. Only Draft, Pending Sync or Posted invoices with a mapped client and no QBO or Stripe id will be pushed.';
                 btnClass = 'btn-primary';
                 break;
             case 'post':

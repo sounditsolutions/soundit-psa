@@ -124,6 +124,7 @@ class StaffPsaActionToolExecutor
             'merge_ticket' => $this->mergeTicketNow($arguments, $clientId, $actorLabel),
             'propose_merge' => $this->proposeMerge($arguments, $clientId, $actorLabel, $tokenLabel),
             'rebind_tactical_asset' => $this->rebindTacticalAsset($arguments, $clientId, $actorLabel),
+            'unlink_tactical_asset' => $this->unlinkTacticalAsset($arguments, $clientId, $actorLabel),
             'merge_asset' => $this->mergeAssetNow($arguments, $clientId, $actorLabel),
             'propose_asset_merge' => $this->proposeAssetMerge($arguments, $clientId, $actorLabel, $tokenLabel),
             'update_ticket' => $this->updateTicket($arguments, $clientId, $actorLabel),
@@ -1884,6 +1885,37 @@ class StaffPsaActionToolExecutor
         try {
             return app(\App\Services\Tactical\TacticalAssetRebindService::class)->rebind(
                 (int) $arguments['asset_id'], (int) $arguments['target_asset_id'], $clientId, $actorLabel,
+            );
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return ['error' => $e->validator->errors()->first()];
+        }
+    }
+
+    /**
+     * unlink_tactical_asset — asset-scoped like rebind: the controller derives
+     * scope from asset_id and forbids a stray client_id. Local only; see
+     * TacticalAssetUnlinkService.
+     *
+     * @return array<string, mixed>
+     */
+    private function unlinkTacticalAsset(array $arguments, int $clientId, string $actorLabel): array
+    {
+        // Same kill-switch gate as rebind and every other immediate asset mutator.
+        if ($error = $this->guardDirectAction()) {
+            return $error;
+        }
+
+        $validator = Validator::make($arguments, [
+            'asset_id' => ['required', 'integer', 'min:1'],
+            'reason' => ['required', 'string', 'max:'.\App\Services\Tactical\TacticalAssetUnlinkService::REASON_MAX],
+            'client_id' => ['prohibited'],
+        ]);
+        if ($validator->fails()) {
+            return ['error' => $validator->errors()->first()];
+        }
+        try {
+            return app(\App\Services\Tactical\TacticalAssetUnlinkService::class)->unlink(
+                (int) $arguments['asset_id'], $clientId, $actorLabel, (string) $arguments['reason'],
             );
         } catch (\Illuminate\Validation\ValidationException $e) {
             return ['error' => $e->validator->errors()->first()];

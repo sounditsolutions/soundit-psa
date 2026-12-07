@@ -30,6 +30,7 @@
                 @if($client->resellerChildren->isNotEmpty())
                     <a href="{{ route('clients.index', ['search' => '']) }}" class="badge bg-info text-decoration-none">Reseller ({{ $client->resellerChildren->count() }} clients)</a>
                 @endif
+                @include('tags._entity', ['entity' => $client, 'syncRoute' => 'clients.tags.sync', 'noun' => 'client'])
             </div>
         </div>
 
@@ -638,6 +639,7 @@
                         'clientId' => $peopleClientId,
                         'personType' => $peoplePersonType,
                         'status' => $peopleStatus,
+                        'tagIds' => $peopleTagIds ?? [],
                     ])
                 @endif
             </div>

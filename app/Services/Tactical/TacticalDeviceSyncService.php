@@ -1101,6 +1101,7 @@ class TacticalDeviceSyncService
 
         $asset = null;
         $created = false;
+        $barredFromAssetId = null;
 
         try {
             // ONE transaction for the create AND both back-links. A failure
@@ -1110,7 +1111,7 @@ class TacticalDeviceSyncService
             // because the link query skips linked assets while the conflict
             // query refuses creation on them. That is permanent invisibility
             // needing a manual DB repair.
-            DB::transaction(function () use ($tacticalAsset, $psaClientId, $agent, $lowerHostname, $result, &$asset, &$created) {
+            DB::transaction(function () use ($tacticalAsset, $psaClientId, $agent, $lowerHostname, $result, &$asset, &$created, &$barredFromAssetId) {
                 // The DB-level half of the guarantee. Cache::lock above is a fast
                 // path, not a promise: CACHE_STORE=file here, and FileStore's
                 // lock is a read-then-write add() with a real race window, so two
@@ -1145,6 +1146,16 @@ class TacticalDeviceSyncService
                     ->orderBy('id')
                     ->first();
 
+                // Staff unlinked THIS agent from the picked asset: do not adopt
+                // it again. Refuse outright, with no fall-through to another
+                // candidate or to a create; the rule is the helper's docblock.
+                if ($asset && TacticalAssetUnlinkService::isAgentBarredFrom($asset->id, (string) $tacticalAsset->agent_id)) {
+                    $barredFromAssetId = $asset->id;
+                    $asset = null;
+
+                    return;
+                }
+
                 if (! $asset) {
                     $asset = $this->createAssetFromAgent($psaClientId, $agent, $result);
 
@@ -1160,6 +1171,17 @@ class TacticalDeviceSyncService
             });
         } finally {
             $lock->release();
+        }
+
+        if ($barredFromAssetId !== null) {
+            // Counted after the commit, like every other counter here.
+            $this->countSkippedAsset($result, 'unlinked_by_staff');
+            Log::info('[TacticalSync] Skipped asset link — a staff unlink of this agent is recorded on this asset or on an asset merged into it', [
+                'agent_id' => $tacticalAsset->agent_id,
+                'asset_id' => $barredFromAssetId,
+            ]);
+
+            return;
         }
 
         if (! $asset) {

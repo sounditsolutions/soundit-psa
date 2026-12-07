@@ -180,9 +180,9 @@ class OperatorBridgeToolExecutor
      * (this path never calls OperatorDelivery::send(), whose trailing sendNew()
      * is the email), no category prefix and no subject, and an @mention only
      * when mention === true. What it KEEPS from postToOperator(): the persona is
-     * derived from the authenticated token label, never from input; the output
-     * scan withholds the whole body on a hit; untrusted ticket fields are
-     * escaped at their interpolation point; unverified contact intake is refused.
+     * derived from the authenticated token label, never from input; untrusted
+     * ticket fields are escaped at their interpolation point; unverified contact
+     * intake is refused. Neither path output-scans the body (card 2197PDm2).
      *
      * The target is a closed allowlist (TeamsPostTargets) and an unknown or
      * unconfigured target is refused before anything is sent. There is no
@@ -232,15 +232,11 @@ class OperatorBridgeToolExecutor
         // agent's formatting and must reach Teams intact.
         $actorName = $persona?->display_name ?? TechnicianConfig::aiActorName();
         $message = $this->stripTrailingPersonaSignatures(trim($rawBody), $actorName);
-        // The policy runs first and its output is scanned too (as $sent), so a
-        // neutralization can never assemble a string the scan did not see.
+        // The policy runs first; its output is what is sent (no output scan, card 2197PDm2).
         $policy = TeamsMarkdownPolicy::apply($message);
         $scanned = $this->delivery->scanMessageWithMeta($message, sent: $policy['text']);
         $text = $scanned['text'];
-        // Withheld: none of the body's markdown is posted, so nothing counts.
-        $neutralized = $scanned['meta']->withheld
-            ? array_fill_keys(array_keys($policy['neutralized']), 0)
-            : $policy['neutralized'];
+        $neutralized = $policy['neutralized'];
 
         if ($ticket !== null) {
             $client = TeamsText::escape($ticket->client?->name ?? '');
@@ -288,10 +284,89 @@ class OperatorBridgeToolExecutor
             return $message;
         }
 
+        // The removed tail is a line break, any whitespace, then one or more sign-offs
+        // ("--" or "—", whitespace, the name in any case, whitespace, an optional "." or
+        // "!", whitespace) running to the end. Three scans over the whole message find the
+        // whitespace runs, the dash positions and the line breaks. Then, for each dash, a
+        // \G-anchored name match is tried at each character offset from just after the
+        // dash to the end of the whitespace that follows it, stopping at the first that
+        // completes a sign-off. Its cost grows with the message length (#8625). When a
+        // match call fails, or no sign-off tail is found, the message is returned through
+        // rtrim(): whole, minus its trailing whitespace.
+        $length = strlen($message);
         $quotedActorName = preg_quote($actorName, '/');
-        $stripped = preg_replace('/(?:\R\s*)+(?:(?:--|—)\s*'.$quotedActorName.'\s*[.!]?\s*(?:\R\s*)*)+$/iu', '', $message);
+        if (preg_match_all('/\s+/u', $message, $runs, PREG_OFFSET_CAPTURE) === false
+            || preg_match_all('/(?=--|—)/u', $message, $dashes, PREG_OFFSET_CAPTURE) === false
+            || preg_match_all('/[\n\v\f\r\x{85}\x{2028}\x{2029}]/u', $message, $breaks, PREG_OFFSET_CAPTURE) === false) {
+            return rtrim($message);
+        }
 
-        return rtrim($stripped ?? $message);
+        // Whitespace runs as [start => end] in byte offsets, and their starts in order.
+        $runEnds = [];
+        foreach ($runs[0] as [$run, $start]) {
+            $runEnds[$start] = $start + strlen($run);
+        }
+        unset($runs);
+        $runStarts = array_keys($runEnds);
+        // The end of the whitespace run containing $at, or $at itself when it is not whitespace.
+        $skipSpace = function (int $at) use ($runEnds, $runStarts): int {
+            if (isset($runEnds[$at])) {
+                return $runEnds[$at];
+            }
+            [$low, $high] = [0, count($runStarts) - 1];
+            while ($low <= $high) {
+                $mid = intdiv($low + $high, 2);
+                if ($runStarts[$mid] > $at) {
+                    $high = $mid - 1;
+                } elseif ($runEnds[$runStarts[$mid]] <= $at) {
+                    $low = $mid + 1;
+                } else {
+                    return $runEnds[$runStarts[$mid]];
+                }
+            }
+
+            return $at;
+        };
+
+        // $signOffs[$at]: from $at to the end is one or more sign-offs. Decided right to
+        // left, so each sign-off only looks up positions already decided.
+        $signOffs = [];
+        $endsHere = function (int $at) use (&$signOffs, $length): bool {
+            return $at === $length || isset($signOffs[$at]);
+        };
+        foreach (array_reverse($dashes[0]) as [, $at]) {
+            $nameAt = $at + ($message[$at] === '-' ? 2 : 3);
+            $spaceEnd = $skipSpace($nameAt);
+            // The name may start anywhere in the whitespace after the dash.
+            while ($nameAt <= $spaceEnd) {
+                $matched = preg_match('/\G'.$quotedActorName.'/iu', $message, $name, 0, $nameAt);
+                if ($matched === false) {
+                    return rtrim($message);
+                }
+                if ($matched === 1) {
+                    $after = $skipSpace($nameAt + strlen($name[0]));
+                    if ($endsHere($after)
+                        || ($after < $length && ($message[$after] === '.' || $message[$after] === '!') && $endsHere($skipSpace($after + 1)))) {
+                        $signOffs[$at] = true;
+                        break;
+                    }
+                }
+                if ($nameAt === $length) {
+                    break;
+                }
+                $lead = ord($message[$nameAt]);
+                $nameAt += $lead < 0x80 ? 1 : ($lead < 0xE0 ? 2 : ($lead < 0xF0 ? 3 : 4));
+            }
+        }
+
+        // Removal starts at the first line break whose whitespace run ends at a sign-off.
+        foreach ($breaks[0] as [, $at]) {
+            if (isset($signOffs[$skipSpace($at)])) {
+                return rtrim(substr($message, 0, $at));
+            }
+        }
+
+        return rtrim($message);
     }
 
     /**

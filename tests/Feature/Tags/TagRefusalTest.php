@@ -190,7 +190,7 @@ class TagRefusalTest extends TestCase
         try {
             $this->service()->sync($person, [$retired->id], null, 'web');
             $this->fail('sync accepted a retired tag.');
-        } catch (\Throwable $e) {
+        } catch (InvalidArgumentException $e) {
             $this->assertSame('A retired tag cannot be assigned.', $e->getMessage());
             $this->assertInstanceOf(InvalidArgumentException::class, $e);
         }

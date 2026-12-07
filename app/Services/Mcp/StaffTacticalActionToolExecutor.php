@@ -407,6 +407,20 @@ class StaffTacticalActionToolExecutor
                 return new TechnicianApprovalResult('gate_declined', message: 'Tactical did not answer before the timeout after the approved action was sent; it may have run. The run is closed, not reopened for re-approval. Check the device to find out whether it ran.');
             }
 
+            // Card 6b0dadb1: no_output means the command was sent and the agent answered with
+            // no output and no numeric retcode, so it may have run. Like the #3971 arm above, the run
+            // is landed Done, never released for re-approval; the no_output audit row above
+            // records what happened.
+            if ($result->status === 'no_output') {
+                // #6197: advanceTo() refuses when another claim now holds the run. Then this
+                // request neither closed nor reopened it, and the text says only that.
+                if (! $run->advanceTo(TechnicianRunState::Done)) {
+                    return new TechnicianApprovalResult('gate_declined', message: 'The approved command was sent and the agent answered, but no output was captured (retcode unknown); the command may have run. The run was not closed: this request no longer holds it, and this request did not reopen it. Check the device to see what it did, and check the run before acting on it again.');
+                }
+
+                return new TechnicianApprovalResult('gate_declined', message: 'The approved command was sent and the agent answered, but no output was captured (retcode unknown); the command may have run. The run is closed, not reopened for re-approval. Check the device to see what it did.');
+            }
+
             if (! $result->isOk()) {
                 $run->releaseClaimTo($releaseState);
 
@@ -1811,9 +1825,11 @@ class StaffTacticalActionToolExecutor
         $since = now()->subSeconds($cooldownSeconds);
 
         if ($actionKey = $this->tacticalActionKey($tool)) {
+            // A merged duplicate is the same machine record, so its recent action
+            // counts toward the survivor's cooldown (Asset::tacticalHistoryAssetIds, #8646).
             return TacticalActionLog::query()
                 ->where('action_key', $actionKey)
-                ->where('asset_id', $asset->id)
+                ->whereIn('asset_id', $asset->tacticalHistoryAssetIds())
                 ->where('created_at', '>=', $since)
                 ->exists();
         }

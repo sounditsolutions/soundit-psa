@@ -215,6 +215,61 @@ class Asset extends Model
     }
 
     /**
+     * The asset ids whose Tactical action history (tactical_action_logs) belongs to
+     * this asset: its own id plus every asset merged into it, followed through the
+     * whole merge chain (A merged into B, then B into C: C gets A, B and C).
+     * Retired (soft-deleted) duplicates are included, as every merged duplicate
+     * is one. See tacticalHistoryAssetIdsFor() for the rule.
+     *
+     * @return list<int>
+     */
+    public function tacticalHistoryAssetIds(): array
+    {
+        return $this->id === null ? [] : self::tacticalHistoryAssetIdsFor([(int) $this->id]);
+    }
+
+    /**
+     * The one definition of the Tactical history rule (#8646). tactical_action_logs
+     * is append-only (DB triggers), so AssetService::mergeAssets leaves a duplicate's
+     * rows on the duplicate, and every asset-scoped read of that table goes through
+     * here to show them on the survivor.
+     *
+     * Returns the given ids plus every asset whose merged_into_asset_id chain leads
+     * to one of them. Breadth-first over merged_into_asset_id, soft-deleted rows
+     * included, with a visited set so a cycle cannot loop.
+     *
+     * This is an id list ONLY. It does no client check; each reader keeps its own.
+     *
+     * @param  array<int, int>  $assetIds
+     * @return list<int>
+     */
+    public static function tacticalHistoryAssetIdsFor(array $assetIds): array
+    {
+        $visited = [];
+        foreach ($assetIds as $id) {
+            $visited[(int) $id] = true;
+        }
+        $frontier = array_keys($visited);
+
+        while ($frontier !== []) {
+            $next = [];
+            foreach (array_chunk($frontier, 500) as $chunk) {
+                $children = self::withTrashed()->whereIn('merged_into_asset_id', $chunk)->pluck('id');
+                foreach ($children as $child) {
+                    $child = (int) $child;
+                    if (! isset($visited[$child])) {
+                        $visited[$child] = true;
+                        $next[] = $child;
+                    }
+                }
+            }
+            $frontier = $next;
+        }
+
+        return array_keys($visited);
+    }
+
+    /**
      * Why restore_asset would refuse this row, or null when it would restore it.
      * The single source of that rule: StaffPsaActionToolExecutor::restoreAsset
      * returns this string as its error, and the include_retired reads derive

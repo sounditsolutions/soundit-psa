@@ -151,8 +151,17 @@ class RunCommandAction implements TacticalAction
 
         // D1: the cmd endpoint returns a bare STRING as the PRIMARY shape (spec
         // §3), so a non-array result is the EXPECTED case — normalize it to stdout.
-        // An empty string is a command that printed nothing: still `ok`, never a
-        // falsy-triggered error. An object reply is the secondary/defensive case.
+        // An object reply is the secondary/defensive case.
+        //
+        // Fail closed on an empty reply that carries no numeric retcode (card 6b0dadb1,
+        // reversing D1's empty-string-is-ok rule). Inferred from code, not measured
+        // on a live agent: Tactical's posix agent replies with stdout + stderr only
+        // and drops the exit code and any start error, so a command that never
+        // started would answer exactly like one that printed nothing. With no
+        // output and no numeric retcode, nothing shows the command ran, so the result is
+        // `no_output`, never `ok`. A numeric retcode does show it ran, so an empty
+        // reply WITH a numeric retcode stays `ok`. TacticalClient::post() maps a
+        // null or empty body to [], so that shape lands in the array branch.
         if (is_array($raw)) {
             $stdout = $raw['stdout'] ?? $raw['output'] ?? $raw['results'] ?? '';
             if (! is_scalar($stdout)) {
@@ -163,10 +172,23 @@ class RunCommandAction implements TacticalAction
                 $stderr = null;
             }
 
-            return TacticalActionResult::ok((string) $stdout, $this->retcode($raw), $stderr !== null && (string) $stderr !== '' ? (string) $stderr : null);
+            $stdout = (string) $stdout;
+            $stderr = $stderr !== null && (string) $stderr !== '' ? (string) $stderr : null;
+            $retcode = $this->retcode($raw);
+
+            if ($stdout === '' && $stderr === null && $retcode === null) {
+                return TacticalActionResult::noOutput();
+            }
+
+            return TacticalActionResult::ok($stdout, $retcode, $stderr);
         }
 
-        return TacticalActionResult::ok(is_scalar($raw) ? (string) $raw : '');
+        $stdout = is_scalar($raw) ? (string) $raw : '';
+        if ($stdout === '') {
+            return TacticalActionResult::noOutput();
+        }
+
+        return TacticalActionResult::ok($stdout);
     }
 
     /** @param array<string, mixed> $payload */

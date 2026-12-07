@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tags: picker create-new on a client (Admin)</title>
+<link rel="stylesheet" href="../_tokens.css">
+<link rel="stylesheet" href="_tags.css">
+</head>
+<body>
+<div class="shell">
+<nav class="sidebar" aria-label="Main"><div class="brand">Sound PSA</div>
+<a class="side-link" href="#">Dashboard</a>
+<div class="group-label">Manage</div>
+<a class="side-link active" href="#" aria-current="page">Clients</a>
+<a class="side-link" href="#">People</a>
+<a class="side-link" href="#">Assets</a>
+<div class="group-label">Service</div>
+<a class="side-link" href="#">Tickets</a>
+<a class="side-link" href="#">Ticket Categories</a>
+<a class="side-link" href="#">Cockpit</a>
+<a class="side-link" href="#">Calls</a>
+<div class="group-label">Billing</div>
+<a class="side-link" href="#">Invoices</a>
+<a class="side-link" href="#">Contracts</a>
+<div class="group-label">Settings</div>
+<a class="side-link" href="#">General</a>
+<a class="side-link" href="#">Staff</a>
+<a class="side-link" href="#">Integrations</a>
+<a class="side-link" href="#">Tags</a>
+<a class="side-link" href="#">MCP Tokens</a>
+</nav>
+<div class="main">
+<header class="topbar"><span class="muted small">Search (Ctrl K)</span><span class="who small">Signed in as Sam Admin (Admin)</span></header>
+<main class="content">
+<a class="back" href="#">&larr; Back to Clients</a>
+<div class="head"><div class="head-left"><div class="avatar">ED</div><div>
+<h4 class="section-title">Example Dental Co.</h4>
+<div class="tag-row rel"><span class="label">Tags</span><span class="tag t-info">VIP</span><span class="tag t-warning">After-hours access</span>
+<button class="btn btn-link small" type="button" aria-haspopup="dialog">+ Edit tags</button><div class="popover" role="dialog" aria-label="Edit tags" style="left:52px; top:30px;">
+<div style="padding:10px 12px 4px;"><input class="field focus" style="width:100%" value="Board member" aria-label="Search or create a tag"></div>
+<div class="pop-sec">Matching tags</div><div class="pop-item small muted">No tag has this name.</div><div class="pop-item hl"><span class="pop-create">+ Create tag &ldquo;Board member&rdquo;</span><span class="hint">12/64</span></div><div class="pop-item small muted">New tags join the shared vocabulary for people, clients and assets. Up to 64 characters.</div>
+<div class="pop-foot"><span class="small muted">Retired tags are not offered.</span><span><button class="btn btn-grey" type="button">Cancel</button> <button class="btn btn-primary" type="button">Apply</button></span></div>
+</div></div>
+</div></div>
+<div><button class="btn btn-grey">Portal</button> <button class="btn btn-grey">Weekly report</button> <button class="btn">Edit</button> <button class="btn btn-danger">Delete</button></div></div>
+<div class="tabs"><span class="on">Overview</span><span>Activity</span><span>Tickets</span><span>People</span><span>Assets</span><span>Contracts</span><span>Notes &amp; Creds</span><span>Licenses</span><span>Integrations</span><span>Billing</span></div>
+<div class="grid2">
+<div class="card"><div class="card-h"><span><span class="ic">&#9679;</span>Details</span></div><div class="card-b"><table class="kv">
+<tr><th>Phone</th><td>(555) 010-0199</td></tr><tr><th>Email</th><td><a href="#">office@example.test</a></td></tr><tr><th>Address</th><td>100 Example Way, Example City</td></tr></table></div></div>
+<div class="card"><div class="card-h"><span><span class="ic">&#9679;</span>Open tickets</span></div><div class="card-b muted">3 open, none overdue.</div></div>
+</div>
+<div class="mock-note"><b>State:</b> an Admin types a name no tag has (ignoring case). The picker offers Create; Tech sees the same row. The counter shows the 64-character limit.</div>
+</main>
+</div>
+</div>
+</body>
+</html>
