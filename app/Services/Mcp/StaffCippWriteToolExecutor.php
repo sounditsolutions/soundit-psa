@@ -61,9 +61,11 @@ class StaffCippWriteToolExecutor
     /**
      * ExecResetMFA answered "No MFA methods found for user <upn>" (#8692): no
      * write was made. Unlike the licence no-change this is audited 'executed'
-     * (with this sentence as its summary): the end state asked for holds by
-     * CIPP's own read and a retry would do nothing, so alreadyExecuted() may
-     * refuse an identical action after it.
+     * (with this sentence as its summary), because the end state asked for
+     * held by CIPP's own read at that moment. alreadyExecuted() therefore
+     * matches it: for DIRECT_DEDUP_HOURS an identical action is answered as
+     * already executed and is not sent to CIPP, even if the user has
+     * registered MFA methods since.
      */
     private const MFA_RESET_NO_CHANGE_MESSAGE = 'CIPP found no MFA methods on this user, so nothing was removed.';
 
@@ -154,6 +156,7 @@ class StaffCippWriteToolExecutor
         'cipp_set_group_membership',
         'cipp_reassign_onedrive',
         'cipp_edit_user',
+        'cipp_remove_user_mfa_methods',
     ];
 
     /**
@@ -7646,6 +7649,7 @@ class StaffCippWriteToolExecutor
             'cipp_set_group_membership' => ['the membership change', 'the group membership'],
             'cipp_reassign_onedrive' => ['the OneDrive permission change', 'the OneDrive permissions'],
             'cipp_edit_user' => ['the user edit', "the user's current state"],
+            'cipp_remove_user_mfa_methods' => ['the MFA reset', "the user's MFA methods"],
             'cipp_reset_user_password' => ['the password reset', 'the user'],
             'cipp_create_user' => ['the account creation', 'whether the account exists'],
             default => ['the change', 'the result'],
