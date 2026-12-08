@@ -58,6 +58,17 @@ class StaffCippWriteToolExecutor
      */
     private const RESULT_NO_OP = 'no_op';
 
+    /**
+     * ExecResetMFA answered "No MFA methods found for user <upn>" (#8692): no
+     * write was made. Unlike the licence no-change this is audited 'executed'
+     * (with this sentence as its summary), because the end state asked for
+     * held by CIPP's own read at that moment. alreadyExecuted() therefore
+     * matches it: for DIRECT_DEDUP_HOURS an identical action is answered as
+     * already executed and is not sent to CIPP, even if the user has
+     * registered MFA methods since.
+     */
+    private const MFA_RESET_NO_CHANGE_MESSAGE = 'CIPP found no MFA methods on this user, so nothing was removed.';
+
     /** @var array<string, string> */
     private const STAGED_TO_DIRECT = [
         'cipp_stage_offboard_user' => 'cipp_offboard_user',
@@ -145,6 +156,7 @@ class StaffCippWriteToolExecutor
         'cipp_set_group_membership',
         'cipp_reassign_onedrive',
         'cipp_edit_user',
+        'cipp_remove_user_mfa_methods',
     ];
 
     /**
@@ -1062,6 +1074,15 @@ class StaffCippWriteToolExecutor
                 return new TechnicianApprovalResult('executed', message: self::LICENSE_NO_CHANGE_MESSAGE);
             }
 
+            if ($this->isMfaResetNoChange($directTool, $upstream)) {
+                $this->auditAttempt($run->action_type, 'executed', $client->id, $ticket, $person, $license, $run->content_hash, "Operator-approved {$run->action_type}: ".self::MFA_RESET_NO_CHANGE_MESSAGE, $this->approverLabel($approverId), $run->id, $approverId);
+                if (! $run->advanceTo(TechnicianRunState::Done)) {
+                    return self::executedNotClosed($run);
+                }
+
+                return new TechnicianApprovalResult('executed', message: self::MFA_RESET_NO_CHANGE_MESSAGE);
+            }
+
             $this->auditAttempt($run->action_type, 'executed', $client->id, $ticket, $person, $license, $run->content_hash, "Operator-approved {$run->action_type} executed.".$this->executedAuditSuffix($directTool, $mailbox), $this->approverLabel($approverId), $run->id, $approverId);
             if (! $run->advanceTo(TechnicianRunState::Done)) {
                 return self::executedNotClosed($run);
@@ -1144,6 +1165,19 @@ class StaffCippWriteToolExecutor
                 'person_id' => $person->person->id,
                 'ticket_id' => $ticket?->id,
                 'message' => self::LICENSE_NO_CHANGE_MESSAGE,
+            ];
+        }
+
+        if ($this->isMfaResetNoChange($tool, $upstream)) {
+            $this->auditAttempt($tool, 'executed', $client->id, $ticket, $person, $license, $contentHash, "{$tool}: ".self::MFA_RESET_NO_CHANGE_MESSAGE." Reason: {$reason}", $actorLabel);
+
+            return [
+                'success' => true,
+                'no_change' => true,
+                'tool' => $tool,
+                'person_id' => $person->person->id,
+                'ticket_id' => $ticket?->id,
+                'message' => self::MFA_RESET_NO_CHANGE_MESSAGE,
             ];
         }
 
@@ -5107,7 +5141,7 @@ class StaffCippWriteToolExecutor
         ];
     }
 
-    /** Returns the client's result so a caller can read a licence no_change; other tools' results are ignored. */
+    /** Returns the client's result so a caller can read a licence or MFA-reset no_change; other tools' results are ignored. */
     private function executeUpstream(string $tool, string $tenant, ResolvedCippPerson $person, ?ResolvedCippLicense $license, ?string $state, ?array $mailbox): mixed
     {
         return match ($tool) {
@@ -7615,6 +7649,7 @@ class StaffCippWriteToolExecutor
             'cipp_set_group_membership' => ['the membership change', 'the group membership'],
             'cipp_reassign_onedrive' => ['the OneDrive permission change', 'the OneDrive permissions'],
             'cipp_edit_user' => ['the user edit', "the user's current state"],
+            'cipp_remove_user_mfa_methods' => ['the MFA reset', "the user's MFA methods"],
             'cipp_reset_user_password' => ['the password reset', 'the user'],
             'cipp_create_user' => ['the account creation', 'whether the account exists'],
             default => ['the change', 'the result'],
@@ -7636,6 +7671,12 @@ class StaffCippWriteToolExecutor
     private function isLicenseNoChange(string $tool, mixed $upstream): bool
     {
         return $tool === 'cipp_remove_user_license' && is_array($upstream) && ($upstream['no_change'] ?? false) === true;
+    }
+
+    /** @param  mixed  $upstream  removeUserMfaMethods()'s return; no_change is its "No MFA methods found" answer */
+    private function isMfaResetNoChange(string $tool, mixed $upstream): bool
+    {
+        return $tool === 'cipp_remove_user_mfa_methods' && is_array($upstream) && ($upstream['no_change'] ?? false) === true;
     }
 
     /**

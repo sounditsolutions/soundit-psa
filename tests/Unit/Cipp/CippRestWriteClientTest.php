@@ -674,6 +674,9 @@ class CippRestWriteClientTest extends TestCase
                 'access_token' => 'WRITE-TOKEN',
                 'expires_in' => 3600,
             ]),
+            // ExecResetMFA now reads its answer, so it gets the vendor's own
+            // success line (Remove-CIPPUserMFA.ps1:129 at 4796609f).
+            'cipp.example.test/api/ExecResetMFA' => Http::response(['Results' => 'Successfully removed MFA methods (phoneMethod) for user alex@acme.example. User must supply MFA at next logon']),
             'cipp.example.test/api/*' => Http::response(['Results' => [['ok' => true, 'secretBody' => 'do-not-return']]]),
         ]);
 
@@ -687,7 +690,7 @@ class CippRestWriteClientTest extends TestCase
 
         $result = $client->setUserSignInState('acme.onmicrosoft.com', 'user-123', false);
         $client->revokeUserSessions('acme.onmicrosoft.com', 'user-123', 'alex@acme.example');
-        $client->removeUserMfaMethods('acme.onmicrosoft.com', 'alex@acme.example');
+        $this->assertSame(['success' => true, 'status' => 200], $client->removeUserMfaMethods('acme.onmicrosoft.com', 'alex@acme.example'));
         $client->setLegacyPerUserMfa('acme.onmicrosoft.com', 'alex@acme.example', 'user-123', 'enabled');
 
         $this->assertSame(['success' => true, 'status' => 200], $result);
@@ -727,6 +730,114 @@ class CippRestWriteClientTest extends TestCase
                 'userId' => 'user-123',
                 'State' => 'enabled',
             ]);
+    }
+
+    /**
+     * The real client against a faked ExecResetMFA answer. Lines come from
+     * KelvinTegelaar/CIPP-API@4796609f Modules/CIPPCore/Public/Remove-CIPPUserMFA.ps1,
+     * wrapped as Invoke-ExecResetMFA.ps1:35-38 does (Results = one string).
+     */
+    private function resetMfaAgainst(int $status, mixed $body): array
+    {
+        Http::preventStrayRequests();
+        Http::fake([
+            'login.microsoftonline.com/*' => Http::response(['access_token' => 'WRITE-TOKEN', 'expires_in' => 3600]),
+            'cipp.example.test/api/ExecResetMFA' => Http::response($body, $status),
+        ]);
+        $client = new CippRestWriteClient([
+            'api_url' => 'https://cipp.example.test', 'tenant_id' => 'tenant-1',
+            'client_id' => 'write-client', 'client_secret' => 'write-secret',
+        ], Cache::store(), fn (string $host): array => ['192.0.2.10']);
+
+        return $client->removeUserMfaMethods('acme.onmicrosoft.com', 'alex@acme.example');
+    }
+
+    private const MFA_SUCCESS_LINE = 'Successfully removed MFA methods (phoneMethod, microsoftAuthenticatorMethod) for user alex@acme.example. User must supply MFA at next logon';
+
+    public function test_reset_mfa_success_line_is_success_and_body_is_requested(): void
+    {
+        $this->assertSame(['success' => true, 'status' => 200], $this->resetMfaAgainst(200, ['Results' => self::MFA_SUCCESS_LINE]));
+        // The one-element list form of the same line.
+        $this->assertSame(['success' => true, 'status' => 200], $this->resetMfaAgainst(200, ['Results' => [self::MFA_SUCCESS_LINE]]));
+        Http::assertSent(fn ($request) => $request->url() === 'https://cipp.example.test/api/ExecResetMFA'
+            && $request->data() === ['tenantFilter' => 'acme.onmicrosoft.com', 'ID' => 'alex@acme.example']);
+    }
+
+    public function test_reset_mfa_no_methods_line_for_this_user_is_a_no_change(): void
+    {
+        // Remove-CIPPUserMFA.ps1:87, returned before any DELETE.
+        $this->assertSame(
+            ['success' => true, 'status' => 200, 'no_change' => true],
+            $this->resetMfaAgainst(200, ['Results' => 'No MFA methods found for user alex@acme.example']),
+        );
+        $this->assertSame(
+            ['success' => true, 'status' => 200, 'no_change' => true],
+            $this->resetMfaAgainst(200, ['Results' => ['No MFA methods found for user alex@acme.example']]),
+        );
+    }
+
+    /** @return array<string, array{0: mixed, 1: string}> */
+    public static function resetMfaUnconfirmedAnswers(): array
+    {
+        return [
+            // Remove-CIPPUserMFA.ps1:119 - some methods were removed.
+            'partial :119' => [['Results' => 'Successfully removed MFA methods (phoneMethod) for user alex@acme.example. However, failed to remove (fido2Method). User may still have MFA methods assigned.'], CippWriteUnconfirmedException::UNKNOWN],
+            // :121 - every DELETE threw; a DELETE can fail after Graph applied it.
+            'all failed :121' => [['Results' => 'Failed to remove MFA methods (phoneMethod, fido2Method) for user alex@acme.example'], CippWriteUnconfirmedException::UNKNOWN],
+            // :47 - the method listing failed before any DELETE.
+            'listing failed :47' => [['Results' => 'Failed to get MFA methods for user alex@acme.example. Error: Forbidden'], CippWriteUnconfirmedException::NOT_APPLIED],
+            // :87 is a no change only as the exact line naming this user.
+            'no methods :87 for another user' => [['Results' => 'No MFA methods found for user sam@acme.example'], CippWriteUnconfirmedException::UNKNOWN],
+            'no methods :87 with a tail' => [['Results' => 'No MFA methods found for user alex@acme.example. Error: Forbidden'], CippWriteUnconfirmedException::UNKNOWN],
+            'no methods :87 after a prefix' => [['Results' => 'Failed: No MFA methods found for user alex@acme.example'], CippWriteUnconfirmedException::UNKNOWN],
+            // :127 - the single-MethodId form this client never sends.
+            'single method :127' => [['Results' => 'Successfully removed MFA method (phoneMethod) for user alex@acme.example'], CippWriteUnconfirmedException::UNKNOWN],
+            // :85 - the MethodId form of :87, never sent either.
+            'no method with id :85' => [['Results' => 'No removable MFA method with id 00000000-0000-0000-0000-000000000001 found for user alex@acme.example'], CippWriteUnconfirmedException::UNKNOWN],
+            // Synthetic, not a vendor line: "However, failed to remove" inside
+            // the parentheses, so the anchored :129 match alone would accept
+            // it. Only the explicit guard refuses it.
+            'failed-to-remove text the anchor misses' => [['Results' => 'Successfully removed MFA methods (phoneMethod. However, failed to remove fido2Method) for user alex@acme.example. User must supply MFA at next logon'], CippWriteUnconfirmedException::UNKNOWN],
+            // Success line naming a different user than the one sent.
+            'other user' => [['Results' => 'Successfully removed MFA methods (phoneMethod) for user sam@acme.example. User must supply MFA at next logon'], CippWriteUnconfirmedException::UNKNOWN],
+            // Success line with text appended after it.
+            'success plus tail' => [['Results' => self::MFA_SUCCESS_LINE.'. However, failed to remove (fido2Method). User may still have MFA methods assigned.'], CippWriteUnconfirmedException::UNKNOWN],
+            // A tail without "However, failed to remove": only the end anchor refuses it.
+            'success plus other tail' => [['Results' => self::MFA_SUCCESS_LINE.'. Error: Forbidden'], CippWriteUnconfirmedException::UNKNOWN],
+            'empty object {}' => ['{}', CippWriteUnconfirmedException::UNKNOWN],
+            'empty array' => [[], CippWriteUnconfirmedException::UNKNOWN],
+            // A JSON string body carrying the success line, not wrapped in Results.
+            'non-array body' => [json_encode(self::MFA_SUCCESS_LINE), CippWriteUnconfirmedException::UNKNOWN],
+            'non-JSON text body' => ['OK', CippWriteUnconfirmedException::UNKNOWN],
+            'unknown string' => [['Results' => 'Request accepted'], CippWriteUnconfirmedException::UNKNOWN],
+            'Results not a string' => [['Results' => [['ok' => true]]], CippWriteUnconfirmedException::UNKNOWN],
+            'two lines' => [['Results' => [self::MFA_SUCCESS_LINE, 'Failed to remove MFA methods (fido2Method) for user alex@acme.example']], CippWriteUnconfirmedException::UNKNOWN],
+            'two success lines' => [['Results' => [self::MFA_SUCCESS_LINE, self::MFA_SUCCESS_LINE]], CippWriteUnconfirmedException::UNKNOWN],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('resetMfaUnconfirmedAnswers')]
+    public function test_reset_mfa_200_without_the_success_line_is_unconfirmed(mixed $body, string $outcome): void
+    {
+        try {
+            $this->resetMfaAgainst(200, $body);
+            $this->fail('A 200 without the vendor success line must not read as success');
+        } catch (CippWriteUnconfirmedException $e) {
+            $this->assertSame($outcome, $e->outcome);
+            $this->assertSame('api/ExecResetMFA', $e->endpoint);
+            $this->assertFalse($e->noAnswer);
+        }
+    }
+
+    public function test_reset_mfa_3xx_is_unknown(): void
+    {
+        try {
+            $this->resetMfaAgainst(302, ['Results' => self::MFA_SUCCESS_LINE]);
+            $this->fail('A redirect must not read as success');
+        } catch (CippWriteUnconfirmedException $e) {
+            $this->assertSame(CippWriteUnconfirmedException::UNKNOWN, $e->outcome);
+            $this->assertSame('HTTP 302', $e->upstreamLine);
+        }
     }
 
     public function test_exec_bulk_license_source_body_shape_is_pinned_for_single_user_assign_and_remove(): void
