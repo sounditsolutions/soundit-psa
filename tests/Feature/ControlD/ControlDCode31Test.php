@@ -379,6 +379,20 @@ class ControlDCode31Test extends TestCase
         $this->assertTrue(ControlDClient::carriesCodeRun('code org-v1-'.self::CODE32.' exists'));
     }
 
+    /**
+     * #8711: text that is not valid UTF-8 is flagged (fail closed), with or without a code in it;
+     * valid text with no code (ASCII or accented) is still not flagged. Before the fix the strip returned null,
+     * both arms ran on an empty string, and a prefixed code beside a stray byte passed. Synthetic.
+     */
+    public function test_text_that_is_not_valid_utf8_is_flagged(): void
+    {
+        $this->assertTrue(ControlDClient::carriesCodeRun("code \xC3org-v1-syn8abcdefgh exists"));
+        $this->assertTrue(ControlDClient::carriesCodeRun("code \xC3 ".self::CODE31.' exists'));
+        $this->assertTrue(ControlDClient::carriesCodeRun("plain words \xFF only"));
+        $this->assertFalse(ControlDClient::carriesCodeRun('plain words only'));
+        $this->assertFalse(ControlDClient::carriesCodeRun("plain words \u{00E9} only"));
+    }
+
     /** Near-miss control (kept from F2): a v2- run without org- is not flagged. */
     public function test_a_v2_run_without_org_is_not_flagged(): void
     {
