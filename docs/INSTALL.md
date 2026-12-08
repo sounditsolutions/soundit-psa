@@ -840,7 +840,7 @@ Optionally set a key expiry and rotate periodically (no rotation runbook is auto
 
 **Action audit trail (immutable):** every endpoint-affecting action (run-script, reboot, shutdown, ad-hoc command, agent-services recovery, and the maintenance-mode toggle) flows through one audited pipeline (`TacticalActionService`) and writes an append-only row to `tactical_action_logs` (actor, action key, agent/asset/ticket, redacted params, normalized result, retcode, redacted+truncated output, correlation id). The table is immutable: a model guard blocks `update()/delete()` everywhere, and on MariaDB `BEFORE UPDATE`/`BEFORE DELETE` triggers `SIGNAL` to block raw query-builder writes too. Scope of the guarantee: it blocks **app-tier** UPDATE/DELETE (including the raw query builder); it does **not** stop `TRUNCATE`/`DROP` or a DBA. This is also the ITIL change history for endpoint actions.
 
-> **Output-redaction caveat (important for the curated script library AND ad-hoc commands):** redaction is **best-effort, not a guarantee.** It scrubs shaped secrets — `key=value`, PEM blocks, connection strings, the argv `-Flag <secret>` form (`-Password`, `-ApiKey`, `-ServosityCredPass`, …), a few well-known command shapes (`mysql -p<secret>` / `--password=<secret>` / `net user <name> <secret>`), and bare high-entropy tokens (AWS `AKIA…` keys, `Bearer <token>`, a lone 32+ char run). This applies to **all three places a secret could surface for an ad-hoc command: the audit `params` (the typed command), the audit `output` (its stdout/stderr), and the redacted ticket note** — none persists a recognized secret verbatim. But **short, low-entropy positional secrets** (e.g. a bare `Hunter2` typed as a positional argument with no recognizable flag/shape) can still slip through. **Do not type inline credentials into an ad-hoc command, and curated library scripts must not print bare credentials** — pass secrets as flagged args and avoid echoing them.
+> **Output-redaction caveat (important for the curated script library AND ad-hoc commands):** redaction is **best-effort, not a guarantee.** It scrubs shaped secrets — `key=value`, PEM blocks, connection strings, the argv `-Flag <secret>` form (`-Password`, `-ApiKey`, `-ServosityCredPass`, …), a few well-known command shapes (`mysql -p<secret>` / `--password=<secret>` / `net user <name> <secret>`), and bare tokens (AWS `AKIA…` keys, `Bearer <token>`, a lone run of 31 or more letters and digits, and a Control D code prefix `org-v<digits>-` in any case followed by 8 or more letters and digits, redacted whole). These bare-token patterns apply to the typed command and the output, not to a script's argument list; a run of 31 or more letters and digits is redacted whatever it is, including a serial or one path segment. This applies to **all three places a secret could surface for an ad-hoc command: the audit `params` (the typed command), the audit `output` (its stdout/stderr), and the redacted ticket note** — none persists a recognized secret verbatim. But **short, low-entropy positional secrets** (e.g. a bare `Hunter2` typed as a positional argument with no recognizable flag/shape) can still slip through. **Do not type inline credentials into an ad-hoc command, and curated library scripts must not print bare credentials** — pass secrets as flagged args and avoid echoing them.
 
 > **"Audit all" honesty:** every request that *reaches* the bus is audited — including capability-denied, param-rejected, confirm-blocked, and offline outcomes. Requests rejected by Laravel's `auth` middleware (truly unauthenticated) never reach the bus; those denials live in the application log, not `tactical_action_logs`.
 
@@ -1674,11 +1674,13 @@ double quote cannot end the quote). Only a string is kept, with control and form
 characters replaced with a space, whitespace collapsed and a 200-character cap. As a
 secret guard, it is dropped (null) when it contains the API key, the PIN, the name
 prefix, the contact email or organization name sent, or a code-shaped run: 31 or more
-letters and digits, or `org-v` in any case, digits and a hyphen followed by 8 or more
-letters and digits (both also when split by a zero-width character), or 31 or more
+letters and digits, or `org-v` in any case (no letter or digit just before it), digits
+and a hyphen followed by 8 or more letters and digits (both also when split by a zero-width character), or 31 or more
 letters and digits split by whitespace into pieces that each hold a digit or are 16 or
 more characters long. 31 is the shortest provisioning code Control D has been observed
-to issue; the vendor documents 6 to 64 characters, so the floor of 31 is our
+to issue. ctrld's own `--cd-org` input check allows 6 to 64 characters
+(`provisionTokenMinLen` and `provisionTokenMaxLen` in ctrld v1.5.12 `cmd/cli/cli.go`);
+that is ctrld's check, not vendor documentation, so the floor of 31 is our
 observation, not a documented minimum. Uncertain and transport
 outcomes keep nothing and leave that column out of their write. On a rejected approval
 the log lines written are status-only and do not carry it. The message parameters of

@@ -279,15 +279,17 @@ class ControlDCode31Test extends TestCase
 
     /**
      * F1: the vendor's code prefix (org-v, digits, a hyphen, any case) followed by 8 or more letters
-     * and digits is flagged even when no run reaches 31: a short tail, a tail split by whitespace,
-     * an upper-case prefix and a version other than 1. All synthetic.
+     * and digits is flagged even when no run reaches 31: an 8-character tail, a 23-character tail,
+     * a prefix arm whose first 12 tail characters stand before a space (the arm matches on those
+     * 12; the split itself is not what flags it), an upper-case prefix and a version other than 1.
+     * All synthetic.
      */
     public static function prefixRuns(): array
     {
         return [
             'prefix and an 8-character tail' => ['code org-v1-syn8abcd exists'],
             'prefix and a 23-character tail' => ['code org-v1-'.substr(self::CODE32, 0, 23).' exists'],
-            'prefixed 31 split by a space' => ['code '.substr(self::PREFIXED31, 0, 19).' '.substr(self::PREFIXED31, 19).' exists'],
+            'prefix arm with a 12-character tail before a space' => ['code '.substr(self::PREFIXED31, 0, 19).' '.substr(self::PREFIXED31, 19).' exists'],
             'upper-case prefix' => ['code ORG-V1-'.substr(self::CODE32, 0, 24).' exists'],
             'mixed-case prefix' => ['code Org-V1-'.substr(self::CODE32, 0, 12).' exists'],
             'version 2 prefix' => ['code org-v2-'.substr(self::CODE32, 0, 24).' exists'],
@@ -308,11 +310,28 @@ class ControlDCode31Test extends TestCase
         }
     }
 
-    /** F1 control: a prefix with a 7-character tail and a 30-character tail split 7/23 by a space are kept. */
+    /**
+     * F1 control: a prefix with a 7-character tail is kept. A 30-character tail split 7/23 by a
+     * space is also kept: a known limit, not a guarantee (split-code ruling A). The 7 characters
+     * after the prefix are under the arm's 8, and the 23 alone are under 31.
+     */
     public function test_a_prefix_with_a_7_character_tail_is_not_flagged(): void
     {
         $this->assertFalse(ControlDClient::carriesCodeRun('code org-v1-syn7abc exists'));
         $this->assertFalse(ControlDClient::carriesCodeRun('code org-v1-syn7abc '.substr(self::CODE32, 0, 23).' exists'));
+    }
+
+    /** F2 near-miss controls: a v2- run without org- and a prefix glued to a letter (xorg-v1-) are not flagged. */
+    public function test_a_near_miss_of_the_prefix_is_not_flagged(): void
+    {
+        foreach ([
+            'code v2-syn8abcdefgh exists',
+            'code xorg-v1-syn8abcd exists',
+            'code xorg-v1-'.substr(self::CODE32, 0, 24).' exists',
+            'code 9org-v1-syn8abcd exists',
+        ] as $text) {
+            $this->assertFalse(ControlDClient::carriesCodeRun($text), $text);
+        }
     }
 
     /** Controls: ordinary text, a 30-character run and a UUID are kept, so redaction did not become "drop everything". */

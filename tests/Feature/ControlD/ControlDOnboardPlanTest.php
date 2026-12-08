@@ -1321,7 +1321,7 @@ class ControlDOnboardPlanTest extends TestCase
         foreach ([
             "that Tactical fills the placeholder from the client custom field named ControlDOrgCode is inferred from Tactical's source and to be verified at the production done-check",
             'it works only when the configured client custom field id is that field, which nothing checks',
-            'still carries 31 or more letters and digits in one run, or org-v in any case, digits and a hyphen followed by 8 or more letters and digits (invisible characters dropped), or 31 or more letters and digits in pieces separated only by whitespace, each holding a digit or 16 or more characters long, refuses',
+            'still carries 31 or more letters and digits in one run, or org-v in any case (no letter or digit just before it), digits and a hyphen followed by 8 or more letters and digits (invisible characters dropped), or 31 or more letters and digits in pieces separated only by whitespace, each holding a digit or 16 or more characters long, refuses',
             'the screen is per argument, so a code split across arguments or by punctuation is not caught',
         ] as $says) {
             $this->assertStringContainsString($says, $description);

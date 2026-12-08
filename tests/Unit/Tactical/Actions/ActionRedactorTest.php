@@ -278,6 +278,65 @@ class ActionRedactorTest extends TestCase
         }
     }
 
+    // ---- AT1PIEoL F2: the Control D prefix arm (org-v<digits>- + 8 or more letters and digits) ----
+
+    /** Synthetic: the org-v1- prefix and a 24-character tail, 31 characters in all. */
+    private const PREFIXED31 = 'org-v1-synth0123456789abcdefABC';
+
+    /** Synthetic: the org-v1- prefix and a 25-character tail, 32 characters in all. */
+    private const PREFIXED32 = 'org-v1-synth0123456789abcdefABCD';
+
+    public function test_the_synthetic_prefixed_codes_have_the_lengths_they_claim(): void
+    {
+        $this->assertSame([31, 32], [strlen(self::PREFIXED31), strlen(self::PREFIXED32)]);
+    }
+
+    /**
+     * The whole prefixed code is redacted, prefix included, on every entry point that applies
+     * the backstop. Pattern C alone misses it: the hyphens end the run and the tail is under 31.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('backstopEntryPoints')]
+    public function test_a_prefixed_31_or_32_character_code_is_redacted_whole(\Closure $redact): void
+    {
+        foreach ([self::PREFIXED31, self::PREFIXED32, 'ORG-V1-'.substr(self::PREFIXED32, 7), 'Org-V10-syn8abcd'] as $code) {
+            $clean = $redact($this->redactor, 'install.ps1 -Fallback '.$code.' -Quiet');
+
+            $this->assertSame('install.ps1 -Fallback [REDACTED:credential] -Quiet', $clean, $code);
+        }
+    }
+
+    /**
+     * Near-miss controls: a v2- run without org-, a prefix glued to a letter (xorg-v1-), and a
+     * prefix with a 7-character tail are left as typed.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('backstopEntryPoints')]
+    public function test_a_near_miss_of_the_prefix_is_not_redacted(\Closure $redact): void
+    {
+        foreach ([
+            'code v2-syn8abcdefgh exists',
+            'code xorg-v1-syn8abcd exists',
+            'code xorg-v1-'.substr(self::PREFIXED32, 7).' exists',
+            'code org-v1-syn7abc exists',
+        ] as $text) {
+            $this->assertSame($text, $redact($this->redactor, $text));
+        }
+    }
+
+    /** As the docblock says, pattern C is length only: one path segment of 31 letters and digits is redacted. */
+    public function test_a_31_character_path_segment_is_redacted(): void
+    {
+        $this->assertSame('C:\\x\\[REDACTED:credential]\\y.txt', $this->redactor->redactOutput('C:\\x\\'.self::RUN31.'\\y.txt'));
+        // Control: WikiRedactor alone (redactString) leaves that path as it is, so it is pattern C that redacts it.
+        $this->assertSame('C:\\x\\'.self::RUN31.'\\y.txt', $this->redactor->redactString('C:\\x\\'.self::RUN31.'\\y.txt'));
+    }
+
+    /** As the docblock says, redactArgv() and redactString() do not apply the backstop (a known limit, not a promise). */
+    public function test_redact_argv_and_redact_string_do_not_apply_the_backstop(): void
+    {
+        $this->assertSame(['-Fallback', self::PREFIXED31], $this->redactor->redactArgv(['-Fallback', self::PREFIXED31]));
+        $this->assertSame(self::RUN31, $this->redactor->redactString(self::RUN31));
+    }
+
     public function test_redacts_value_in_an_equals_joined_secret_flag_token(): void
     {
         // The `-Flag=value` single-token form (vs `-Flag value` two tokens): the

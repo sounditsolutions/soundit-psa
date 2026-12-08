@@ -266,10 +266,13 @@ class ControlDClient
     /**
      * True when the text holds a code-shaped run, once zero-width and other non-whitespace
      * control or format characters are removed. N is ControlDProvisioning::CODE_MIN_LENGTH (31,
-     * the shortest code Control D has been observed to issue; the vendor documents 6 to 64).
+     * the shortest code Control D has been observed to issue; ctrld's own --cd-org input check
+     * allows 6 to 64 characters: provisionTokenMinLen and provisionTokenMaxLen in ctrld v1.5.12
+     * cmd/cli/cli.go).
      * Code-shaped is: N or more letters and digits in one run; or the vendor's code prefix (org-v
-     * in any case, digits, a hyphen; current codes start org-v1-) followed by 8 or more letters
-     * and digits; or N or more letters and digits rejoined across whitespace between pieces that
+     * in any case, digits, a hyphen; current codes start org-v1-), not preceded by a letter or
+     * digit, followed by 8 or more letters and digits (so xorg-v1-… and a v2-… run without org-
+     * are not flagged); or N or more letters and digits rejoined across whitespace between pieces that
      * each contain a digit or are 16 or more characters long (a split code). Ordinary words (letters only, under 16) are never joined, so prose is kept;
      * a hyphenated UUID (no piece over 12) is not flagged.
      */
@@ -277,7 +280,7 @@ class ControlDClient
     {
         $min = ControlDProvisioning::CODE_MIN_LENGTH;
         $joined = (string) preg_replace('/(?:(?!\s)\p{Cc}|\p{Cf})+/u', '', $text);
-        if (preg_match('/[A-Za-z0-9]{'.$min.',}/', $joined) || preg_match('/org-v[0-9]+-[A-Za-z0-9]{8,}/i', $joined)) {
+        if (preg_match('/[A-Za-z0-9]{'.$min.',}/', $joined) || preg_match('/(?<![A-Za-z0-9])org-v[0-9]+-[A-Za-z0-9]{8,}/i', $joined)) {
             return true;
         }
         $piece = '(?:[A-Za-z0-9]*[0-9][A-Za-z0-9]*|[A-Za-z0-9]{16,})';

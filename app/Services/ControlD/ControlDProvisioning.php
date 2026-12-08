@@ -15,9 +15,11 @@ class ControlDProvisioning
     /**
      * AT1PIEoL: the shortest provisioning code the read-back accepts. Control D issues codes of
      * more than one length: active codes of 31 and of 32 characters have been observed in its
-     * read-back, so the old exact-32 rule refused valid codes. The vendor documents 6 to 64
-     * characters; 31 is the shortest length it has been observed to issue, an observation and
-     * not a documented minimum.
+     * read-back, so the old exact-32 rule refused valid codes. ctrld's own --cd-org input check
+     * allows 6 to 64 characters (provisionTokenMinLen = 6, provisionTokenMaxLen = 64 in ctrld
+     * v1.5.12 cmd/cli/cli.go); that is ctrld's check, not vendor documentation. 31 is the
+     * shortest length Control D has been observed to issue, an observation and not a documented
+     * minimum.
      */
     public const CODE_MIN_LENGTH = 31;
 
@@ -34,7 +36,10 @@ class ControlDProvisioning
      * True when $code has the shape of a Control D provisioning code: CODE_MIN_LENGTH to
      * CODE_MAX_LENGTH characters in all, an optional CODE_PREFIX, then ASCII letters and digits
      * only. Empty, short, over-long, whitespace, control, punctuation, a hyphen outside the
-     * prefix and any other character refuse. Every code this accepts is one
+     * prefix and any other character refuse. The letters-and-digits rule is ours and stricter
+     * than ctrld's by our choice: ctrld v1.5.12 (cmd/cli/cli.go, provisionTokenShapeValid)
+     * accepts any character that is not whitespace or a control character, and only warns
+     * when the org-v1- prefix is missing. Every code this accepts is one
      * ControlDClient::carriesCodeRun() flags, so redaction covers it.
      */
     public static function isCodeShaped(mixed $code): bool

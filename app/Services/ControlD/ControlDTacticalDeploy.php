@@ -63,11 +63,13 @@ use Illuminate\Support\Facades\Log;
  * it, refuses at staging, at approval and in execute() before any Tactical request.
  * ControlDClient::carriesCodeRun() decides
  * "code-shaped": 31 or more letters and digits in one run, or the vendor's code prefix (org-v
- * in any case, digits, a hyphen) followed by 8 or more letters and digits (invisible format
+ * in any case, digits, a hyphen, with no letter or digit just before it) followed by 8 or more
+ * letters and digits (invisible format
  * and control characters ignored), or pieces separated only by whitespace, each holding a
  * digit or 16 or more characters long, that together make 31 or more letters and digits
- * (AT1PIEoL: 31 is the shortest code Control D has been observed to issue; the vendor
- * documents 6 to 64). The refusal names the argument's position, never its value. The screen is per argument and joins pieces only across
+ * (AT1PIEoL: 31 is the shortest code Control D has been observed to issue; ctrld's own
+ * --cd-org input check allows 6 to 64 characters, provisionTokenMinLen and provisionTokenMaxLen
+ * in ctrld v1.5.12 cmd/cli/cli.go). The refusal names the argument's position, never its value. The screen is per argument and joins pieces only across
  * whitespace, so a code split across two arguments, or split by punctuation inside one
  * argument, is not caught (a stated limit, Jeeves r2 split-code ruling A).
  * No setting or id is hard-coded: an unset field id or script id refuses (fail closed).
