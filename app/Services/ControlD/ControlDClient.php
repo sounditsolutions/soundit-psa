@@ -266,11 +266,11 @@ class ControlDClient
     /**
      * True when the text holds a code-shaped run, once zero-width and other non-whitespace
      * control or format characters are removed. N is ControlDProvisioning::CODE_MIN_LENGTH (31,
-     * the shortest code Control D has issued). Code-shaped is: N or more letters and digits in one
-     * run; or the vendor's code prefix (org-v, digits, a hyphen; current codes start org-v1-)
-     * followed by 8 or more letters and digits; or N or more letters and digits rejoined across
-     * whitespace between pieces that each contain a digit or are 16 or more characters long (a
-     * split code). Ordinary words (letters only, under 16) are never joined, so prose is kept;
+     * the shortest code Control D has been observed to issue; the vendor documents 6 to 64).
+     * Code-shaped is: N or more letters and digits in one run; or the vendor's code prefix (org-v
+     * in any case, digits, a hyphen; current codes start org-v1-) followed by 8 or more letters
+     * and digits; or N or more letters and digits rejoined across whitespace between pieces that
+     * each contain a digit or are 16 or more characters long (a split code). Ordinary words (letters only, under 16) are never joined, so prose is kept;
      * a hyphenated UUID (no piece over 12) is not flagged.
      */
     public static function carriesCodeRun(#[\SensitiveParameter] string $text): bool

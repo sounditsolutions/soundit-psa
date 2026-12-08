@@ -156,6 +156,11 @@ class ControlDCode31Test extends TestCase
             'hyphen outside the prefix' => [substr(self::CODE32, 0, 16).'-'.substr(self::CODE32, 17)],
             'trailing hyphen' => [self::CODE31.'-'],
             'other prefix' => ['org-v2-'.substr(self::CODE32, 7)],
+            // F1 (L1): the prefix is lower case; a case-insensitive match would accept these.
+            'uppercase prefix' => ['ORG-V1-'.substr(self::CODE32, 7)],
+            'mixed-case prefix' => ['Org-v1-'.substr(self::CODE32, 7)],
+            // F1 (L2): the prefix appears at most once.
+            'doubled prefix' => ['org-v1-org-v1-'.substr(self::CODE32, 0, 24)],
             'non-ASCII letter' => [substr(self::CODE32, 0, 31).'é'],
         ];
     }
@@ -228,7 +233,7 @@ class ControlDCode31Test extends TestCase
         return [$response, $intent->fresh(), Client::findOrFail($client->id)];
     }
 
-    /** The two stuck intents of 12/7: an uncertain code intent whose vendor row carries a 31-character code binds. */
+    /** An uncertain code intent whose vendor row carries a 31-character code binds. */
     public function test_reconcile_binds_an_uncertain_intent_whose_vendor_row_carries_a_31_character_code(): void
     {
         [$response, $intent, $client] = $this->reconcileWith(self::CODE31);
@@ -270,6 +275,44 @@ class ControlDCode31Test extends TestCase
         } catch (ControlDWriteRejectedException $e) {
             $this->assertNull($e->vendorMessage);
         }
+    }
+
+    /**
+     * F1: the vendor's code prefix (org-v, digits, a hyphen, any case) followed by 8 or more letters
+     * and digits is flagged even when no run reaches 31: a short tail, a tail split by whitespace,
+     * an upper-case prefix and a version other than 1. All synthetic.
+     */
+    public static function prefixRuns(): array
+    {
+        return [
+            'prefix and an 8-character tail' => ['code org-v1-syn8abcd exists'],
+            'prefix and a 23-character tail' => ['code org-v1-'.substr(self::CODE32, 0, 23).' exists'],
+            'prefixed 31 split by a space' => ['code '.substr(self::PREFIXED31, 0, 19).' '.substr(self::PREFIXED31, 19).' exists'],
+            'upper-case prefix' => ['code ORG-V1-'.substr(self::CODE32, 0, 24).' exists'],
+            'mixed-case prefix' => ['code Org-V1-'.substr(self::CODE32, 0, 12).' exists'],
+            'version 2 prefix' => ['code org-v2-'.substr(self::CODE32, 0, 24).' exists'],
+            'version 10 prefix, short tail' => ['code org-v10-syn8abcd exists'],
+        ];
+    }
+
+    #[DataProvider('prefixRuns')]
+    public function test_a_prefixed_run_is_flagged_and_dropped_from_a_vendor_message(string $message): void
+    {
+        $this->assertTrue(ControlDClient::carriesCodeRun($message), $message);
+        $transport = $this->transport([new Response(400, [], json_encode(['body' => [], 'success' => false, 'error' => ['code' => 40003, 'message' => $message]]))]);
+        try {
+            $transport->requestForOrg('POST', 'provision', self::ORG, ['parent_profile' => 'testprofile01']);
+            $this->fail('Expected a rejection.');
+        } catch (ControlDWriteRejectedException $e) {
+            $this->assertNull($e->vendorMessage);
+        }
+    }
+
+    /** F1 control: a prefix with a 7-character tail and a 30-character tail split 7/23 by a space are kept. */
+    public function test_a_prefix_with_a_7_character_tail_is_not_flagged(): void
+    {
+        $this->assertFalse(ControlDClient::carriesCodeRun('code org-v1-syn7abc exists'));
+        $this->assertFalse(ControlDClient::carriesCodeRun('code org-v1-syn7abc '.substr(self::CODE32, 0, 23).' exists'));
     }
 
     /** Controls: ordinary text, a 30-character run and a UUID are kept, so redaction did not become "drop everything". */

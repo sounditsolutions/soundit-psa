@@ -2,6 +2,7 @@
 
 namespace App\Services\Tactical\Actions;
 
+use App\Services\ControlD\ControlDProvisioning;
 use App\Services\Wiki\Mining\WikiRedactor;
 
 /**
@@ -42,14 +43,18 @@ class ActionRedactor
      *   A. auth-scheme + space (`Bearer <tok>` / `Token <tok>` — no `=`, so the
      *      WikiRedactor keyword=value rule misses them); keep the scheme word.
      *   B. AWS access-key ids (AKIA…/ASIA… + ≥12 chars).
-     *   C. a long (≥32) contiguous high-entropy alnum run — a hex/base64url API
-     *      token standing alone. Dash-structured UUIDs split into <32 segments,
-     *      so they survive; file paths split on `/`/`.`, so they survive too.
+     *   C. a long contiguous high-entropy alnum run — a hex/base64url API token
+     *      standing alone — of ControlDProvisioning::CODE_MIN_LENGTH (31) or more
+     *      letters and digits. The floor is that constant, not 32, so a Control D
+     *      provisioning code typed or echoed in a Tactical command (31 characters
+     *      is the shortest such code the vendor has been observed to issue) is
+     *      redacted too. Dash-structured UUIDs split into short segments, so
+     *      they survive; file paths split on `/`/`.`, so they survive too.
      */
     private const OUTPUT_SECRET_PATTERNS = [
         '/\b(bearer|token|basic|negotiate)\s+[A-Za-z0-9+\/=_.\-]{12,}/i' => '$1 '.self::REDACTED,
         '/\b(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASCA)[A-Z0-9]{12,}\b/' => self::REDACTED,
-        '/(?<![A-Za-z0-9])[A-Za-z0-9]{32,}(?![A-Za-z0-9])/' => self::REDACTED,
+        '/(?<![A-Za-z0-9])[A-Za-z0-9]{'.ControlDProvisioning::CODE_MIN_LENGTH.',}(?![A-Za-z0-9])/' => self::REDACTED,
     ];
 
     public function __construct(
@@ -212,7 +217,7 @@ class ActionRedactor
      *   1. the command-line credential shapes (glued -p / net user — B2),
      *   2. WikiRedactor (inline keyword=value / connection-string / PEM / JWT),
      *   3. the bare-credential backstop (OUTPUT_SECRET_PATTERNS: auth-scheme,
-     *      AWS key ids, a lone 32+ high-entropy run).
+     *      AWS key ids, a lone run of CODE_MIN_LENGTH (31) or more letters and digits).
      *
      * Residual (documented, accepted per B2): short/low-entropy POSITIONAL
      * secrets outside the recognized command shapes (e.g. a bare `Hunter2`) may

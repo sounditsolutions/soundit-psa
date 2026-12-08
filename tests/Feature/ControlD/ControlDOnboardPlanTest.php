@@ -1217,7 +1217,7 @@ class ControlDOnboardPlanTest extends TestCase
         foreach ($cases as [$args, $position]) {
             $this->tac = [];
             $out = (new \App\Services\ControlD\ControlDTacticalDeploy(app(TacticalClient::class)))->execute($f['client'], $pins + ['script_args' => $args]);
-            $this->assertSame(['refused', "pinned script argument {$position} carries a code-shaped run (31 or more letters and digits in one run, or org-v, digits and a hyphen followed by 8 or more letters and digits, once invisible characters are dropped, or 31 or more letters and digits in pieces separated only by whitespace, each holding a digit or 16 or more characters long) besides the placeholder; no script was run"], [$out['outcome'], $out['reason']], json_encode($args));
+            $this->assertSame(['refused', "pinned script argument {$position} carries a code-shaped run (31 or more letters and digits in one run, or org-v in any case, digits and a hyphen followed by 8 or more letters and digits, once invisible characters are dropped, or 31 or more letters and digits in pieces separated only by whitespace, each holding a digit or 16 or more characters long) besides the placeholder; no script was run"], [$out['outcome'], $out['reason']], json_encode($args));
             $this->assertSame([], $this->tacticalRequests(), 'refused before any Tactical request');
             $this->assertStringNotContainsString(self::RUN, json_encode($out));
             $this->assertStringNotContainsString(self::OTHER, json_encode($out));
@@ -1321,7 +1321,7 @@ class ControlDOnboardPlanTest extends TestCase
         foreach ([
             "that Tactical fills the placeholder from the client custom field named ControlDOrgCode is inferred from Tactical's source and to be verified at the production done-check",
             'it works only when the configured client custom field id is that field, which nothing checks',
-            'still carries 31 or more letters and digits in one run, or org-v, digits and a hyphen followed by 8 or more letters and digits (invisible characters dropped), or 31 or more letters and digits in pieces separated only by whitespace, each holding a digit or 16 or more characters long, refuses',
+            'still carries 31 or more letters and digits in one run, or org-v in any case, digits and a hyphen followed by 8 or more letters and digits (invisible characters dropped), or 31 or more letters and digits in pieces separated only by whitespace, each holding a digit or 16 or more characters long, refuses',
             'the screen is per argument, so a code split across arguments or by punctuation is not caught',
         ] as $says) {
             $this->assertStringContainsString($says, $description);

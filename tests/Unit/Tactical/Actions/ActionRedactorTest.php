@@ -218,6 +218,66 @@ class ActionRedactorTest extends TestCase
         }
     }
 
+    // ---- AT1PIEoL F1: the bare-run floor is ControlDProvisioning::CODE_MIN_LENGTH (31) ----
+
+    /** Synthetic: 31 letters and digits, the shortest Control D code length observed. */
+    private const RUN31 = 'syn31abcdef0123456789ABCDEFGHIJ';
+
+    /**
+     * Every entry point that applies pattern C: redactOutput(), redactCommandString(), and
+     * redactParams() through a `cmd` value (top level and nested). redactArgv() and
+     * redactString() do not apply pattern C, before or after this change.
+     *
+     * @return array<string, \Closure(ActionRedactor, string): string>
+     */
+    public static function backstopEntryPoints(): array
+    {
+        return [
+            'redactOutput' => [fn (ActionRedactor $r, string $s): string => (string) $r->redactOutput($s)],
+            'redactCommandString' => [fn (ActionRedactor $r, string $s): string => $r->redactCommandString($s)],
+            'redactParams cmd' => [fn (ActionRedactor $r, string $s): string => $r->redactParams(['cmd' => $s])['cmd']],
+            'redactParams nested cmd' => [fn (ActionRedactor $r, string $s): string => $r->redactParams(['run' => ['cmd' => $s]])['run']['cmd']],
+        ];
+    }
+
+    public function test_the_synthetic_runs_have_the_lengths_they_claim(): void
+    {
+        $this->assertSame([31, 30], [strlen(self::RUN31), strlen(substr(self::RUN31, 0, 30))]);
+        $this->assertSame(31, \App\Services\ControlD\ControlDProvisioning::CODE_MIN_LENGTH);
+    }
+
+    /** A 31-character run (a Control D code typed or echoed in a Tactical command) is redacted. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('backstopEntryPoints')]
+    public function test_a_31_character_run_is_redacted(\Closure $redact): void
+    {
+        $clean = $redact($this->redactor, 'install.ps1 -Fallback '.self::RUN31.' -Quiet');
+
+        $this->assertStringNotContainsString(self::RUN31, $clean);
+        $this->assertStringContainsString('[REDACTED:credential]', $clean);
+    }
+
+    /** Control: a 30-character run is NOT redacted, so the floor is 31 and not lower. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('backstopEntryPoints')]
+    public function test_a_30_character_run_is_not_redacted(\Closure $redact): void
+    {
+        $text = 'install.ps1 -Fallback '.substr(self::RUN31, 0, 30).' -Quiet';
+
+        $this->assertSame($text, $redact($this->redactor, $text));
+    }
+
+    /** Controls: a dashed UUID and file paths over 31 characters whose pieces are all under 31 survive. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('backstopEntryPoints')]
+    public function test_a_uuid_and_a_file_path_survive_the_31_floor(\Closure $redact): void
+    {
+        foreach ([
+            'correlation: 550e8400-e29b-41d4-a716-446655440000',
+            'dir C:\\ProgramData\\'.substr(self::RUN31, 0, 30).'\\agent.log',
+            'cat /var/lib/controld/configuration/ctrld-service-state.json',
+        ] as $text) {
+            $this->assertSame($text, $redact($this->redactor, $text));
+        }
+    }
+
     public function test_redacts_value_in_an_equals_joined_secret_flag_token(): void
     {
         // The `-Flag=value` single-token form (vs `-Flag value` two tokens): the

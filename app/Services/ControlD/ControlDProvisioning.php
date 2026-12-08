@@ -14,9 +14,10 @@ class ControlDProvisioning
 {
     /**
      * AT1PIEoL: the shortest provisioning code the read-back accepts. Control D issues codes of
-     * more than one length: on 2026-12-07 it issued active, installable codes of 31 and of 32
-     * characters, so the old exact-32 rule refused valid codes. 31 is the shortest length the
-     * vendor has been observed to issue.
+     * more than one length: active codes of 31 and of 32 characters have been observed in its
+     * read-back, so the old exact-32 rule refused valid codes. The vendor documents 6 to 64
+     * characters; 31 is the shortest length it has been observed to issue, an observation and
+     * not a documented minimum.
      */
     public const CODE_MIN_LENGTH = 31;
 
