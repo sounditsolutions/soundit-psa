@@ -393,6 +393,24 @@ class ControlDCode31Test extends TestCase
         $this->assertFalse(ControlDClient::carriesCodeRun("plain words \u{00E9} only"));
     }
 
+    /**
+     * #8711 F1: long valid text that makes the strip hit a PCRE limit is flagged. This is the
+     * branch production can reach (callers pass valid UTF-8 only). Synthetic.
+     */
+    public function test_valid_text_that_exhausts_the_strip_is_flagged(): void
+    {
+        $this->assertTrue(ControlDClient::carriesCodeRun(str_repeat("\u{200B}", 100000).'org-v1-syn8abcdefgh'));
+    }
+
+    /**
+     * #8711 F1: long valid text that makes the split-code match hit a PCRE limit is flagged
+     * rather than read as clean. Synthetic.
+     */
+    public function test_valid_text_that_exhausts_the_split_code_match_is_flagged(): void
+    {
+        $this->assertTrue(ControlDClient::carriesCodeRun(str_repeat('1 ', 100000).'syn31abcdef01234 56789ABCDEFGHIJ'));
+    }
+
     /** Near-miss control (kept from F2): a v2- run without org- is not flagged. */
     public function test_a_v2_run_without_org_is_not_flagged(): void
     {

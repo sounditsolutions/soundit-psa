@@ -280,8 +280,11 @@ class ControlDClient
      * letters and digits rejoined across whitespace between pieces that
      * each contain a digit or are 16 or more characters long (a split code). Ordinary words (letters only, under 16) are never joined, so prose is kept;
      * a hyphenated UUID (no piece over 12) is not flagged.
-     * Text that is not valid UTF-8 cannot be stripped, so it is flagged: this is a screen for
-     * secrets, and a text it cannot read is treated as carrying one (#8711).
+     * Fail closed: the text is flagged whenever the strip or the split-code match fails (returns
+     * null or false), since this is a screen for secrets and a text it cannot read is treated as
+     * carrying one (#8711). Two causes make them fail: text that is not valid UTF-8, and a PCRE
+     * limit (JIT stack or recursion) on long valid text, such as tens of thousands of zero-width
+     * characters or of short digit pieces.
      */
     public static function carriesCodeRun(#[\SensitiveParameter] string $text): bool
     {
@@ -294,7 +297,9 @@ class ControlDClient
             return true;
         }
         $piece = '(?:[A-Za-z0-9]*[0-9][A-Za-z0-9]*|[A-Za-z0-9]{16,})';
-        preg_match_all('/(?<![A-Za-z0-9])'.$piece.'(?:[\s\p{Z}]+'.$piece.')*(?![A-Za-z0-9])/u', $joined, $chains);
+        if (preg_match_all('/(?<![A-Za-z0-9])'.$piece.'(?:[\s\p{Z}]+'.$piece.')*(?![A-Za-z0-9])/u', $joined, $chains) === false) {
+            return true;
+        }
         foreach ($chains[0] as $chain) {
             if (strlen((string) preg_replace('/[^A-Za-z0-9]/', '', $chain)) >= $min) {
                 return true;
