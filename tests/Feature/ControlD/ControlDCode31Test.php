@@ -321,17 +321,67 @@ class ControlDCode31Test extends TestCase
         $this->assertFalse(ControlDClient::carriesCodeRun('code org-v1-syn7abc '.substr(self::CODE32, 0, 23).' exists'));
     }
 
-    /** F2 near-miss controls: a v2- run without org- and a prefix glued to a letter (xorg-v1-) are not flagged. */
-    public function test_a_near_miss_of_the_prefix_is_not_flagged(): void
+    /**
+     * F3 (Jeeves 08:1xZ 12/8): the prefix arm has no left boundary, so a prefix glued to a letter
+     * or a digit (xorg-v1-, 9org-v1-) is flagged, as it was before F2. These were F2's near-miss
+     * controls ("not flagged"); F3 flips them, because an escape that ends in a letter or digit
+     * must not hide a code. All synthetic.
+     */
+    public static function gluedPrefixRuns(): array
     {
-        foreach ([
-            'code v2-syn8abcdefgh exists',
-            'code xorg-v1-syn8abcd exists',
-            'code xorg-v1-'.substr(self::CODE32, 0, 24).' exists',
-            'code 9org-v1-syn8abcd exists',
-        ] as $text) {
-            $this->assertFalse(ControlDClient::carriesCodeRun($text), $text);
+        return [
+            'xorg-v1- and an 8-character tail is flagged' => ['code xorg-v1-syn8abcd exists'],
+            'xorg-v1- and a 24-character tail is flagged' => ['code xorg-v1-'.substr(self::CODE32, 0, 24).' exists'],
+            '9org-v1- and an 8-character tail is flagged' => ['code 9org-v1-syn8abcd exists'],
+        ];
+    }
+
+    /**
+     * F3: a prefixed 31-character code directly after punctuation, a quote, a JSON \u0027 escape,
+     * a URL-encoded x%3D or an ANSI reset (ESC[0m) is flagged. The last three end in a letter or
+     * digit; with F2's left boundary they hid the code.
+     */
+    public static function prefixAfterPunctuation(): array
+    {
+        $rows = [];
+        foreach (['=' => '=', ':' => ':', '/' => '/', "'" => "'", '"' => '"', '\u0027' => '\u0027', 'x%3D' => 'x%3D', 'ESC[0m' => "\e[0m"] as $name => $before) {
+            $rows["after {$name} is flagged"] = ['code '.$before.self::PREFIXED31.' exists'];
         }
+
+        return $rows;
+    }
+
+    #[DataProvider('gluedPrefixRuns')]
+    #[DataProvider('prefixAfterPunctuation')]
+    public function test_a_prefix_after_any_character_is_flagged_and_dropped_from_a_vendor_message(string $message): void
+    {
+        $this->assertTrue(ControlDClient::carriesCodeRun($message), $message);
+        $transport = $this->transport([new Response(400, [], json_encode(['body' => [], 'success' => false, 'error' => ['code' => 40003, 'message' => $message]]))]);
+        try {
+            $transport->requestForOrg('POST', 'provision', self::ORG, ['parent_profile' => 'testprofile01']);
+            $this->fail('Expected a rejection.');
+        } catch (ControlDWriteRejectedException $e) {
+            $this->assertNull($e->vendorMessage);
+        }
+    }
+
+    /**
+     * F3 rows: the empty version org-v- is not matched by the prefix arm (it needs one or more
+     * digits), so org-v- with a tail under 31 is not flagged; with a tail of 31 or more it is
+     * flagged by the contiguous 31 rule. A 31-or-more tail after org-v1- is flagged.
+     */
+    public function test_an_empty_version_is_not_the_prefix_arm_and_a_long_tail_is_flagged(): void
+    {
+        $this->assertFalse(ControlDClient::carriesCodeRun('code org-v-syn8abcd exists'));
+        $this->assertFalse(ControlDClient::carriesCodeRun('code org-v-'.substr(self::CODE32, 0, 24).' exists'));
+        $this->assertTrue(ControlDClient::carriesCodeRun('code org-v-'.self::CODE31.' exists'));
+        $this->assertTrue(ControlDClient::carriesCodeRun('code org-v1-'.self::CODE32.' exists'));
+    }
+
+    /** Near-miss control (kept from F2): a v2- run without org- is not flagged. */
+    public function test_a_v2_run_without_org_is_not_flagged(): void
+    {
+        $this->assertFalse(ControlDClient::carriesCodeRun('code v2-syn8abcdefgh exists'));
     }
 
     /** Controls: ordinary text, a 30-character run and a UUID are kept, so redaction did not become "drop everything". */

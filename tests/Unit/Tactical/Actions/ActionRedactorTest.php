@@ -306,20 +306,72 @@ class ActionRedactorTest extends TestCase
     }
 
     /**
-     * Near-miss controls: a v2- run without org-, a prefix glued to a letter (xorg-v1-), and a
-     * prefix with a 7-character tail are left as typed.
+     * Near-miss controls: a v2- run without org-, a prefix with a 7-character tail and an empty
+     * version (org-v- has no digit; P needs one or more) with a tail under 31 are left as typed.
      */
     #[\PHPUnit\Framework\Attributes\DataProvider('backstopEntryPoints')]
     public function test_a_near_miss_of_the_prefix_is_not_redacted(\Closure $redact): void
     {
         foreach ([
             'code v2-syn8abcdefgh exists',
-            'code xorg-v1-syn8abcd exists',
-            'code xorg-v1-'.substr(self::PREFIXED32, 7).' exists',
             'code org-v1-syn7abc exists',
+            'code org-v-syn8abcd exists',
+            'code org-v-'.substr(self::PREFIXED32, 7, 24).' exists',
         ] as $text) {
             $this->assertSame($text, $redact($this->redactor, $text));
         }
+    }
+
+    /**
+     * F3 (Jeeves 08:1xZ 12/8): P has no left boundary. A prefix glued to a letter or a digit
+     * (xorg-v1-, 9org-v1-) is redacted from `org-v` on; F2 kept these as near-miss controls,
+     * and F3 flips them so an escape that ends in a letter or digit cannot hide a code.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('backstopEntryPoints')]
+    public function test_a_prefix_glued_to_a_letter_or_digit_is_redacted(\Closure $redact): void
+    {
+        $this->assertSame('code x[REDACTED:credential] exists', $redact($this->redactor, 'code xorg-v1-syn8abcd exists'));
+        $this->assertSame('code x[REDACTED:credential] exists', $redact($this->redactor, 'code xorg-v1-'.substr(self::PREFIXED32, 7).' exists'));
+        $this->assertSame('code 9[REDACTED:credential] exists', $redact($this->redactor, 'code 9org-v1-syn8abcd exists'));
+    }
+
+    /**
+     * F3: a prefixed code directly after `=`, `:`, `/`, a quote, a JSON \u0027 escape, a
+     * URL-encoded x%3D or an ANSI reset ESC[0m is redacted whole, and what stands before it is kept.
+     *
+     * @return array<string, array{string}>
+     */
+    public static function textBeforeACode(): array
+    {
+        return [
+            '=' => ['='], ':' => [':'], '/' => ['/'], 'single quote' => ["'"], 'double quote' => ['"'],
+            '\u0027' => ['\\u0027'], 'x%3D' => ['x%3D'], 'ESC[0m' => ["\e[0m"],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('textBeforeACode')]
+    public function test_a_prefixed_code_after_punctuation_or_an_escape_is_redacted_whole(string $before): void
+    {
+        foreach ([self::PREFIXED31, self::PREFIXED32] as $code) {
+            $text = 'code '.$before.$code.' exists';
+            $want = 'code '.$before.'[REDACTED:credential] exists';
+            $this->assertSame($want, $this->redactor->redactOutput($text), $text);
+            $this->assertSame($want, $this->redactor->redactCommandString($text), $text);
+            $this->assertSame($want, $this->redactor->redactParams(['cmd' => $text])['cmd'], $text);
+        }
+    }
+
+    /**
+     * F3: with a tail of 31 or more, P is applied before C, so the whole run, prefix included,
+     * is redacted (C first would leave `org-v1-` in front). An empty version (org-v-) is not
+     * P, so there C redacts the tail and `org-v-` is kept.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('backstopEntryPoints')]
+    public function test_a_31_or_longer_tail_is_redacted_with_its_prefix_by_p_before_c(\Closure $redact): void
+    {
+        $this->assertSame('code [REDACTED:credential] exists', $redact($this->redactor, 'code org-v1-'.self::RUN31.' exists'));
+        $this->assertSame('code [REDACTED:credential] exists', $redact($this->redactor, 'code ORG-V2-'.self::RUN31.'x exists'));
+        $this->assertSame('code org-v-[REDACTED:credential] exists', $redact($this->redactor, 'code org-v-'.self::RUN31.' exists'));
     }
 
     /** As the docblock says, pattern C is length only: one path segment of 31 letters and digits is redacted. */

@@ -43,13 +43,19 @@ class ActionRedactor
      *   A. auth-scheme + space (`Bearer <tok>` / `Token <tok>` — no `=`, so the
      *      WikiRedactor keyword=value rule misses them); keep the scheme word.
      *   B. AWS access-key ids (AKIA…/ASIA… + ≥12 chars).
-     *   P. Control D's code prefix arm, applied before C: `org-v`, digits and a
-     *      hyphen, in any case and not preceded by a letter or digit, followed by
-     *      8 or more letters and digits. The WHOLE run, prefix included, is
-     *      redacted. It is the same arm ControlDClient::carriesCodeRun() flags.
-     *      Without it a current code (`org-v1-` and a tail) escaped C, because the
-     *      hyphens end the run and the tail alone is under 31. `xorg-v1-…` and a
-     *      `v2-…` run without `org-` are not matched.
+     *   P. Control D's code prefix arm, applied before C: `org-v`, one or more
+     *      digits and a hyphen, in any case, followed by 8 or more letters and
+     *      digits, whatever stands before `org-v` (a code after an escape that
+     *      ends in a letter or digit, such as `\u0027` or `%3D`, is still
+     *      redacted, and so is `xorg-v1-…`, as `x[REDACTED:credential]`). The
+     *      WHOLE match, prefix included, is redacted. The regex is the one
+     *      ControlDClient::carriesCodeRun() uses, but carriesCodeRun() first
+     *      removes zero-width and other control characters and this redactor does
+     *      not, so a code split by one is flagged there and may be kept here.
+     *      Without P a current code (`org-v1-` and a tail) escaped C, because the
+     *      hyphens end the run and the tail alone is under 31. A `v2-…` run
+     *      without `org-`, and `org-v-…` with no version digit, are not matched
+     *      by P (C still redacts a tail of 31 or more).
      *   C. a run of ControlDProvisioning::CODE_MIN_LENGTH (31) or more letters and
      *      digits with no letter or digit on either side. The test is length only,
      *      with no entropy measure, so ANY such run is redacted: a hex/base64url
@@ -61,7 +67,8 @@ class ActionRedactor
      *      leaves a dashed UUID (its segments are under 31) and a path whose every
      *      segment is under 31; WikiRedactor's own rules still apply to both.
      * These patterns apply only in redactOutput(), redactCommandString() and
-     * redactParams() for a `cmd` value at any depth. redactArgv() and
+     * redactParams() for a `cmd` value at the top level or nested in associative
+     * arrays; a `cmd` inside a list goes to redactArgv() and is kept. redactArgv() and
      * redactString(), and so every other params value including a script's
      * argument list, do not apply them: a code passed as a script argument is
      * not covered by P or C.
@@ -69,7 +76,7 @@ class ActionRedactor
     private const OUTPUT_SECRET_PATTERNS = [
         '/\b(bearer|token|basic|negotiate)\s+[A-Za-z0-9+\/=_.\-]{12,}/i' => '$1 '.self::REDACTED,
         '/\b(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASCA)[A-Z0-9]{12,}\b/' => self::REDACTED,
-        '/(?<![A-Za-z0-9])org-v[0-9]+-[A-Za-z0-9]{8,}/i' => self::REDACTED,
+        '/org-v[0-9]+-[A-Za-z0-9]{8,}/i' => self::REDACTED,
         '/(?<![A-Za-z0-9])[A-Za-z0-9]{'.ControlDProvisioning::CODE_MIN_LENGTH.',}(?![A-Za-z0-9])/' => self::REDACTED,
     ];
 
@@ -234,7 +241,8 @@ class ActionRedactor
      *   2. WikiRedactor (inline keyword=value / connection-string / PEM / JWT),
      *   3. the bare-credential backstop (OUTPUT_SECRET_PATTERNS: auth-scheme,
      *      AWS key ids, the Control D prefix arm `org-v<digits>-` in any case
-     *      followed by 8 or more letters and digits, and a lone run of
+     *      followed by 8 or more letters and digits, whatever stands before it,
+     *      and a lone run of
      *      CODE_MIN_LENGTH (31) or more letters and digits).
      *
      * Residual (documented, accepted per B2): short/low-entropy POSITIONAL

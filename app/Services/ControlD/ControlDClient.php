@@ -270,9 +270,11 @@ class ControlDClient
      * allows 6 to 64 characters: provisionTokenMinLen and provisionTokenMaxLen in ctrld v1.5.12
      * cmd/cli/cli.go).
      * Code-shaped is: N or more letters and digits in one run; or the vendor's code prefix (org-v
-     * in any case, digits, a hyphen; current codes start org-v1-), not preceded by a letter or
-     * digit, followed by 8 or more letters and digits (so xorg-v1-… and a v2-… run without org-
-     * are not flagged); or N or more letters and digits rejoined across whitespace between pieces that
+     * in any case, one or more digits, a hyphen; current codes start org-v1-) followed by 8 or
+     * more letters and digits, whatever stands before it (so a code after an escape that ends in
+     * a letter or digit, such as \u0027 or %3D, is still flagged, and so is xorg-v1-…; a v2-… run
+     * without org- and org-v-… with no version digit are not matched by this arm); or N or more
+     * letters and digits rejoined across whitespace between pieces that
      * each contain a digit or are 16 or more characters long (a split code). Ordinary words (letters only, under 16) are never joined, so prose is kept;
      * a hyphenated UUID (no piece over 12) is not flagged.
      */
@@ -280,7 +282,7 @@ class ControlDClient
     {
         $min = ControlDProvisioning::CODE_MIN_LENGTH;
         $joined = (string) preg_replace('/(?:(?!\s)\p{Cc}|\p{Cf})+/u', '', $text);
-        if (preg_match('/[A-Za-z0-9]{'.$min.',}/', $joined) || preg_match('/(?<![A-Za-z0-9])org-v[0-9]+-[A-Za-z0-9]{8,}/i', $joined)) {
+        if (preg_match('/[A-Za-z0-9]{'.$min.',}/', $joined) || preg_match('/org-v[0-9]+-[A-Za-z0-9]{8,}/i', $joined)) {
             return true;
         }
         $piece = '(?:[A-Za-z0-9]*[0-9][A-Za-z0-9]*|[A-Za-z0-9]{16,})';

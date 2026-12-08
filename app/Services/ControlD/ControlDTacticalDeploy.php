@@ -63,7 +63,7 @@ use Illuminate\Support\Facades\Log;
  * it, refuses at staging, at approval and in execute() before any Tactical request.
  * ControlDClient::carriesCodeRun() decides
  * "code-shaped": 31 or more letters and digits in one run, or the vendor's code prefix (org-v
- * in any case, digits, a hyphen, with no letter or digit just before it) followed by 8 or more
+ * in any case, digits, a hyphen, whatever stands before it) followed by 8 or more
  * letters and digits (invisible format
  * and control characters ignored), or pieces separated only by whitespace, each holding a
  * digit or 16 or more characters long, that together make 31 or more letters and digits
@@ -108,8 +108,8 @@ class ControlDTacticalDeploy
      * #8466 r3: what ControlDClient::carriesCodeRun() flags, in the words every refusal uses. True
      * of every argument it can be printed for: once invisible characters are dropped, the run is
      * either contiguous (ControlDProvisioning::CODE_MIN_LENGTH, 31, or more letters and digits),
-     * or the vendor's code prefix (org-v in any case, digits, a hyphen) followed by 8 or more
-     * letters and digits, or rejoined from pieces separated only by whitespace, and pieces are
+     * or the vendor's code prefix (org-v in any case, digits, a hyphen, whatever stands before
+     * it) followed by 8 or more letters and digits, or rejoined from pieces separated only by whitespace, and pieces are
      * joined only when each holds a digit or is 16 or more characters long.
      */
     public const CODE_SHAPE_WORDS = '(31 or more letters and digits in one run, or org-v in any case, digits and a hyphen followed by 8 or more letters and digits, once invisible characters are dropped, or 31 or more letters and digits in pieces separated only by whitespace, each holding a digit or 16 or more characters long)';
