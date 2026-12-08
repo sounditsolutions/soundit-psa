@@ -218,6 +218,230 @@ class ActionRedactorTest extends TestCase
         }
     }
 
+    // ---- AT1PIEoL F1: the bare-run floor is ControlDProvisioning::CODE_MIN_LENGTH (31) ----
+
+    /** Synthetic: 31 letters and digits, the shortest Control D code length observed. */
+    private const RUN31 = 'syn31abcdef0123456789ABCDEFGHIJ';
+
+    /**
+     * Every entry point that applies pattern C: redactOutput(), redactCommandString(), and
+     * redactParams() through a `cmd` value (top level and nested). redactArgv() and
+     * redactString() do not apply pattern C, before or after this change.
+     *
+     * @return array<string, \Closure(ActionRedactor, string): string>
+     */
+    public static function backstopEntryPoints(): array
+    {
+        return [
+            'redactOutput' => [fn (ActionRedactor $r, string $s): string => (string) $r->redactOutput($s)],
+            'redactCommandString' => [fn (ActionRedactor $r, string $s): string => $r->redactCommandString($s)],
+            'redactParams cmd' => [fn (ActionRedactor $r, string $s): string => $r->redactParams(['cmd' => $s])['cmd']],
+            'redactParams nested cmd' => [fn (ActionRedactor $r, string $s): string => $r->redactParams(['run' => ['cmd' => $s]])['run']['cmd']],
+        ];
+    }
+
+    public function test_the_synthetic_runs_have_the_lengths_they_claim(): void
+    {
+        $this->assertSame([31, 30], [strlen(self::RUN31), strlen(substr(self::RUN31, 0, 30))]);
+        $this->assertSame(31, \App\Services\ControlD\ControlDProvisioning::CODE_MIN_LENGTH);
+    }
+
+    /** A 31-character run (a Control D code typed or echoed in a Tactical command) is redacted. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('backstopEntryPoints')]
+    public function test_a_31_character_run_is_redacted(\Closure $redact): void
+    {
+        $clean = $redact($this->redactor, 'install.ps1 -Fallback '.self::RUN31.' -Quiet');
+
+        $this->assertStringNotContainsString(self::RUN31, $clean);
+        $this->assertStringContainsString('[REDACTED:credential]', $clean);
+    }
+
+    /** Control: a 30-character run is NOT redacted, so the floor is 31 and not lower. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('backstopEntryPoints')]
+    public function test_a_30_character_run_is_not_redacted(\Closure $redact): void
+    {
+        $text = 'install.ps1 -Fallback '.substr(self::RUN31, 0, 30).' -Quiet';
+
+        $this->assertSame($text, $redact($this->redactor, $text));
+    }
+
+    /** Controls: a dashed UUID and file paths over 31 characters whose pieces are all under 31 survive. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('backstopEntryPoints')]
+    public function test_a_uuid_and_a_file_path_survive_the_31_floor(\Closure $redact): void
+    {
+        foreach ([
+            'correlation: 550e8400-e29b-41d4-a716-446655440000',
+            'dir C:\\ProgramData\\'.substr(self::RUN31, 0, 30).'\\agent.log',
+            'cat /var/lib/controld/configuration/ctrld-service-state.json',
+        ] as $text) {
+            $this->assertSame($text, $redact($this->redactor, $text));
+        }
+    }
+
+    // ---- AT1PIEoL F2: the Control D prefix arm (org-v<digits>- + 8 or more letters and digits) ----
+
+    /** Synthetic: the org-v1- prefix and a 24-character tail, 31 characters in all. */
+    private const PREFIXED31 = 'org-v1-synth0123456789abcdefABC';
+
+    /** Synthetic: the org-v1- prefix and a 25-character tail, 32 characters in all. */
+    private const PREFIXED32 = 'org-v1-synth0123456789abcdefABCD';
+
+    public function test_the_synthetic_prefixed_codes_have_the_lengths_they_claim(): void
+    {
+        $this->assertSame([31, 32], [strlen(self::PREFIXED31), strlen(self::PREFIXED32)]);
+    }
+
+    /**
+     * The whole prefixed code is redacted, prefix included, on every entry point that applies
+     * the backstop. Pattern C alone misses it: the hyphens end the run and the tail is under 31.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('backstopEntryPoints')]
+    public function test_a_prefixed_31_or_32_character_code_is_redacted_whole(\Closure $redact): void
+    {
+        foreach ([self::PREFIXED31, self::PREFIXED32, 'ORG-V1-'.substr(self::PREFIXED32, 7), 'Org-V10-syn8abcd'] as $code) {
+            $clean = $redact($this->redactor, 'install.ps1 -Fallback '.$code.' -Quiet');
+
+            $this->assertSame('install.ps1 -Fallback [REDACTED:credential] -Quiet', $clean, $code);
+        }
+    }
+
+    /**
+     * Near-miss controls: a v2- run without org-, a prefix with a 7-character tail and an empty
+     * version (org-v- has no digit; P needs one or more) with a tail under 31 are left as typed.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('backstopEntryPoints')]
+    public function test_a_near_miss_of_the_prefix_is_not_redacted(\Closure $redact): void
+    {
+        foreach ([
+            'code v2-syn8abcdefgh exists',
+            'code org-v1-syn7abc exists',
+            'code org-v-syn8abcd exists',
+            'code org-v-'.substr(self::PREFIXED32, 7, 24).' exists',
+        ] as $text) {
+            $this->assertSame($text, $redact($this->redactor, $text));
+        }
+    }
+
+    /**
+     * F4 (Jeeves 15:5xZ 12/8): P takes the whole run of letters and digits glued in front of
+     * `org-v` with it, so no letter or digit of a run P touches is kept. F3 kept the glued letter
+     * or digit (`x[REDACTED:credential]`, `9[REDACTED:credential]`); F4 flips these rows to fully
+     * redacted.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('backstopEntryPoints')]
+    public function test_a_run_glued_to_the_prefix_is_redacted_whole(\Closure $redact): void
+    {
+        $this->assertSame('code [REDACTED:credential] exists', $redact($this->redactor, 'code xorg-v1-syn8abcd exists'));
+        $this->assertSame('code [REDACTED:credential] exists', $redact($this->redactor, 'code xorg-v1-'.substr(self::PREFIXED32, 7).' exists'));
+        $this->assertSame('code [REDACTED:credential] exists', $redact($this->redactor, 'code 9org-v1-syn8abcd exists'));
+    }
+
+    /**
+     * F4: a run of 33, 32 or 31 letters and digits ending in `org`, then `-v<digits>-` and a tail.
+     * F3's P started at `org-v` and kept the 30, 29 or 28 characters in front (and at main the
+     * 31-character row was kept whole). Each is now redacted whole; no run character is kept.
+     * All synthetic.
+     *
+     * @return array<string, array{string, string, int}>
+     */
+    public static function gluedRunsEndingInOrg(): array
+    {
+        $glue = self::RUN31.self::RUN31;
+
+        return [
+            '33-character run ending org, -v1- and a 24-character tail' => [substr($glue, 0, 30).'org', '-v1-'.substr(self::PREFIXED31, 7), 33],
+            '32-character run ending org, -v2- and an 8-character tail' => [substr($glue, 0, 29).'org', '-v2-syn8abcd', 32],
+            '31-character run ending org, -v1- and an 8-character tail' => [substr($glue, 0, 28).'org', '-v1-syn8abcd', 31],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('gluedRunsEndingInOrg')]
+    public function test_a_long_run_ending_in_org_is_redacted_whole_with_its_code(string $run, string $rest, int $length): void
+    {
+        $this->assertSame($length, strlen($run));
+        $this->assertSame(24, strlen(substr(self::PREFIXED31, 7)));
+        $text = 'code '.$run.$rest.' exists';
+        foreach (self::backstopEntryPoints() as $entry => [$redact]) {
+            $this->assertSame('code [REDACTED:credential] exists', $redact($this->redactor, $text), $entry);
+        }
+    }
+
+    /**
+     * F4 control: on a 60,000-character run of letters and digits, alone and with a prefixed code
+     * after or before it, the patterns end without a regex error and nothing is kept
+     * (redactOutput() truncates to OUTPUT_MAX first, so this goes through redactCommandString()).
+     * This row does not pin P's left lookbehind; see the F4 mutant table.
+     */
+    public function test_a_60000_character_run_raises_no_regex_error(): void
+    {
+        $long = substr(str_repeat(self::RUN31, 1936), 0, 60000);
+        $this->assertSame(60000, strlen($long));
+        foreach ([$long, $long.'org-v1-syn8abcd', 'org-v1-syn8abcd '.$long] as $text) {
+            $clean = $this->redactor->redactCommandString($text);
+            $this->assertSame(PREG_NO_ERROR, preg_last_error(), preg_last_error_msg());
+            $this->assertStringNotContainsString('syn8abcd', $clean);
+            $this->assertStringNotContainsString(self::RUN31, $clean);
+        }
+    }
+
+    /**
+     * F3/F4: a prefixed code directly after `=`, `:`, `/`, `-`, `_`, `.`, a quote, a JSON \u0027
+     * escape, a URL-encoded x%3D or an ANSI reset ESC[0m is redacted whole. A character that is not
+     * a letter or digit before it is kept. F4 cost: the letters and digits at the end of an escape
+     * are glued to the code and are redacted with it (`\u0027` keeps `\`, `x%3D` keeps `x%`,
+     * ESC[0m keeps ESC[). The `-`, `_` and `.` rows pin that P has no hyphen guard.
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function textBeforeACode(): array
+    {
+        return [
+            '=' => ['=', '='], ':' => [':', ':'], '/' => ['/', '/'], 'single quote' => ["'", "'"], 'double quote' => ['"', '"'],
+            'hyphen' => ['-', '-'], 'underscore' => ['_', '_'], 'dot' => ['.', '.'],
+            '\u0027' => ['\\u0027', '\\'], 'x%3D' => ['x%3D', 'x%'], 'ESC[0m' => ["\e[0m", "\e["],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('textBeforeACode')]
+    public function test_a_prefixed_code_after_punctuation_or_an_escape_is_redacted_whole(string $before, string $kept): void
+    {
+        foreach ([self::PREFIXED31, self::PREFIXED32, 'org-v1-syn8abcd'] as $code) {
+            $text = 'code '.$before.$code.' exists';
+            $want = 'code '.$kept.'[REDACTED:credential] exists';
+            $this->assertSame($want, $this->redactor->redactOutput($text), $text);
+            $this->assertSame($want, $this->redactor->redactCommandString($text), $text);
+            $this->assertSame($want, $this->redactor->redactParams(['cmd' => $text])['cmd'], $text);
+        }
+    }
+
+    /**
+     * F3: with a tail of 31 or more, P is applied before C, so the whole run, prefix included,
+     * is redacted (C first would leave `org-v1-` in front). An empty version (org-v-) is not
+     * P, so there C redacts the tail and `org-v-` is kept.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('backstopEntryPoints')]
+    public function test_a_31_or_longer_tail_is_redacted_with_its_prefix_by_p_before_c(\Closure $redact): void
+    {
+        $this->assertSame('code [REDACTED:credential] exists', $redact($this->redactor, 'code org-v1-'.self::RUN31.' exists'));
+        $this->assertSame('code [REDACTED:credential] exists', $redact($this->redactor, 'code ORG-V2-'.self::RUN31.'x exists'));
+        $this->assertSame('code org-v-[REDACTED:credential] exists', $redact($this->redactor, 'code org-v-'.self::RUN31.' exists'));
+    }
+
+    /** As the docblock says, pattern C is length only: one path segment of 31 letters and digits is redacted. */
+    public function test_a_31_character_path_segment_is_redacted(): void
+    {
+        $this->assertSame('C:\\x\\[REDACTED:credential]\\y.txt', $this->redactor->redactOutput('C:\\x\\'.self::RUN31.'\\y.txt'));
+        // Control: WikiRedactor alone (redactString) leaves that path as it is, so it is pattern C that redacts it.
+        $this->assertSame('C:\\x\\'.self::RUN31.'\\y.txt', $this->redactor->redactString('C:\\x\\'.self::RUN31.'\\y.txt'));
+    }
+
+    /** As the docblock says, redactArgv() and redactString() do not apply the backstop (a known limit, not a promise). */
+    public function test_redact_argv_and_redact_string_do_not_apply_the_backstop(): void
+    {
+        $this->assertSame(['-Fallback', self::PREFIXED31], $this->redactor->redactArgv(['-Fallback', self::PREFIXED31]));
+        $this->assertSame(self::RUN31, $this->redactor->redactString(self::RUN31));
+    }
+
     public function test_redacts_value_in_an_equals_joined_secret_flag_token(): void
     {
         // The `-Flag=value` single-token form (vs `-Flag value` two tokens): the

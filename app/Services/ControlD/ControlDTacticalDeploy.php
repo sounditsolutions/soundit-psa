@@ -62,10 +62,14 @@ use Illuminate\Support\Facades\Log;
  * bound code, or that still carries a code-shaped run once every placeholder is taken out of
  * it, refuses at staging, at approval and in execute() before any Tactical request.
  * ControlDClient::carriesCodeRun() decides
- * "code-shaped": 32 or more letters and digits in one run (invisible format and control
- * characters ignored), or pieces separated only by whitespace, each holding a digit or 16 or
- * more characters long, that together make 32 or more. The refusal names the argument's
- * position, never its value. The screen is per argument and joins pieces only across
+ * "code-shaped": 31 or more letters and digits in one run, or the vendor's code prefix (org-v
+ * in any case, digits, a hyphen, whatever stands before it) followed by 8 or more
+ * letters and digits (invisible format
+ * and control characters ignored), or pieces separated only by whitespace, each holding a
+ * digit or 16 or more characters long, that together make 31 or more letters and digits
+ * (AT1PIEoL: 31 is the shortest code Control D has been observed to issue; ctrld's own
+ * --cd-org input check allows 6 to 64 characters, provisionTokenMinLen and provisionTokenMaxLen
+ * in ctrld v1.5.12 cmd/cli/cli.go). The refusal names the argument's position, never its value. The screen is per argument and joins pieces only across
  * whitespace, so a code split across two arguments, or split by punctuation inside one
  * argument, is not caught (a stated limit, Jeeves r2 split-code ruling A).
  * No setting or id is hard-coded: an unset field id or script id refuses (fail closed).
@@ -102,11 +106,13 @@ class ControlDTacticalDeploy
 
     /**
      * #8466 r3: what ControlDClient::carriesCodeRun() flags, in the words every refusal uses. True
-     * of every argument it can be printed for: the run is either contiguous (once invisible
-     * characters are dropped) or rejoined from pieces separated only by whitespace, and pieces
-     * are joined only when each holds a digit or is 16 or more characters long.
+     * of every argument it can be printed for: once invisible characters are dropped, the run is
+     * either contiguous (ControlDProvisioning::CODE_MIN_LENGTH, 31, or more letters and digits),
+     * or the vendor's code prefix (org-v in any case, digits, a hyphen, whatever stands before
+     * it) followed by 8 or more letters and digits, or rejoined from pieces separated only by whitespace, and pieces are
+     * joined only when each holds a digit or is 16 or more characters long.
      */
-    public const CODE_SHAPE_WORDS = '(32 or more letters and digits, in one run once invisible characters are dropped, or in pieces separated only by whitespace, each holding a digit or 16 or more characters long)';
+    public const CODE_SHAPE_WORDS = '(31 or more letters and digits in one run, or org-v in any case, digits and a hyphen followed by 8 or more letters and digits, once invisible characters are dropped, or 31 or more letters and digits in pieces separated only by whitespace, each holding a digit or 16 or more characters long)';
 
     public function __construct(private readonly TacticalClient $tactical) {}
 
