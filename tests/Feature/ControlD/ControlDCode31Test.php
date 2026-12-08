@@ -339,12 +339,13 @@ class ControlDCode31Test extends TestCase
     /**
      * F3: a prefixed 31-character code directly after punctuation, a quote, a JSON \u0027 escape,
      * a URL-encoded x%3D or an ANSI reset (ESC[0m) is flagged. The last three end in a letter or
-     * digit; with F2's left boundary they hid the code.
+     * digit; with F2's left boundary they hid the code. F4 (Jeeves 15:5xZ 12/8) adds `-`, `_` and
+     * `.` straight before `org-v`: they pin that the arm has no hyphen guard.
      */
     public static function prefixAfterPunctuation(): array
     {
         $rows = [];
-        foreach (['=' => '=', ':' => ':', '/' => '/', "'" => "'", '"' => '"', '\u0027' => '\u0027', 'x%3D' => 'x%3D', 'ESC[0m' => "\e[0m"] as $name => $before) {
+        foreach (['=' => '=', ':' => ':', '/' => '/', "'" => "'", '"' => '"', '-' => '-', '_' => '_', '.' => '.', '\u0027' => '\u0027', 'x%3D' => 'x%3D', 'ESC[0m' => "\e[0m"] as $name => $before) {
             $rows["after {$name} is flagged"] = ['code '.$before.self::PREFIXED31.' exists'];
         }
 
@@ -382,6 +383,29 @@ class ControlDCode31Test extends TestCase
     public function test_a_v2_run_without_org_is_not_flagged(): void
     {
         $this->assertFalse(ControlDClient::carriesCodeRun('code v2-syn8abcdefgh exists'));
+    }
+
+    /**
+     * F4: the prefix arm needs `org-v` and one or more digits. `abc-v1-` (another word before
+     * -v1-) and `org-vx-` (a letter for the version) with an 8-or-more tail are not flagged.
+     */
+    public function test_a_prefix_without_org_or_without_a_version_digit_is_not_flagged(): void
+    {
+        $this->assertFalse(ControlDClient::carriesCodeRun('code abc-v1-syn8abcdefgh exists'));
+        $this->assertFalse(ControlDClient::carriesCodeRun('code org-vx-syn8abcdefgh exists'));
+        // Control: the same tails after org-v1- are flagged.
+        $this->assertTrue(ControlDClient::carriesCodeRun('code org-v1-syn8abcdefgh exists'));
+    }
+
+    /**
+     * F4: a zero-width space inside a prefixed code (in the prefix, or in an 8-character tail) is
+     * removed before the prefix arm runs, so the code is flagged. Without the removal neither
+     * text has `org-v` with 8 letters and digits after it, and no other rule flags it.
+     */
+    public function test_a_zero_width_character_inside_a_prefixed_code_is_flagged(): void
+    {
+        $this->assertTrue(ControlDClient::carriesCodeRun("code org-v1-syn8\u{200B}abcd exists"));
+        $this->assertTrue(ControlDClient::carriesCodeRun("code or\u{200B}g-v1-syn8abcd exists"));
     }
 
     /** Controls: ordinary text, a 30-character run and a UUID are kept, so redaction did not become "drop everything". */

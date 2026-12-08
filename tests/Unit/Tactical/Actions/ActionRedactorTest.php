@@ -323,38 +323,91 @@ class ActionRedactorTest extends TestCase
     }
 
     /**
-     * F3 (Jeeves 08:1xZ 12/8): P has no left boundary. A prefix glued to a letter or a digit
-     * (xorg-v1-, 9org-v1-) is redacted from `org-v` on; F2 kept these as near-miss controls,
-     * and F3 flips them so an escape that ends in a letter or digit cannot hide a code.
+     * F4 (Jeeves 15:5xZ 12/8): P takes the whole run of letters and digits glued in front of
+     * `org-v` with it, so no letter or digit of a run P touches is kept. F3 kept the glued letter
+     * or digit (`x[REDACTED:credential]`, `9[REDACTED:credential]`); F4 flips these rows to fully
+     * redacted.
      */
     #[\PHPUnit\Framework\Attributes\DataProvider('backstopEntryPoints')]
-    public function test_a_prefix_glued_to_a_letter_or_digit_is_redacted(\Closure $redact): void
+    public function test_a_run_glued_to_the_prefix_is_redacted_whole(\Closure $redact): void
     {
-        $this->assertSame('code x[REDACTED:credential] exists', $redact($this->redactor, 'code xorg-v1-syn8abcd exists'));
-        $this->assertSame('code x[REDACTED:credential] exists', $redact($this->redactor, 'code xorg-v1-'.substr(self::PREFIXED32, 7).' exists'));
-        $this->assertSame('code 9[REDACTED:credential] exists', $redact($this->redactor, 'code 9org-v1-syn8abcd exists'));
+        $this->assertSame('code [REDACTED:credential] exists', $redact($this->redactor, 'code xorg-v1-syn8abcd exists'));
+        $this->assertSame('code [REDACTED:credential] exists', $redact($this->redactor, 'code xorg-v1-'.substr(self::PREFIXED32, 7).' exists'));
+        $this->assertSame('code [REDACTED:credential] exists', $redact($this->redactor, 'code 9org-v1-syn8abcd exists'));
     }
 
     /**
-     * F3: a prefixed code directly after `=`, `:`, `/`, a quote, a JSON \u0027 escape, a
-     * URL-encoded x%3D or an ANSI reset ESC[0m is redacted whole, and what stands before it is kept.
+     * F4: a run of 33, 32 or 31 letters and digits ending in `org`, then `-v<digits>-` and a tail.
+     * F3's P started at `org-v` and kept the 30, 29 or 28 characters in front (and at main the
+     * 31-character row was kept whole). Each is now redacted whole; no run character is kept.
+     * All synthetic.
      *
-     * @return array<string, array{string}>
+     * @return array<string, array{string, string, int}>
+     */
+    public static function gluedRunsEndingInOrg(): array
+    {
+        $glue = self::RUN31.self::RUN31;
+
+        return [
+            '33-character run ending org, -v1- and a 24-character tail' => [substr($glue, 0, 30).'org', '-v1-'.substr(self::PREFIXED31, 7), 33],
+            '32-character run ending org, -v2- and an 8-character tail' => [substr($glue, 0, 29).'org', '-v2-syn8abcd', 32],
+            '31-character run ending org, -v1- and an 8-character tail' => [substr($glue, 0, 28).'org', '-v1-syn8abcd', 31],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('gluedRunsEndingInOrg')]
+    public function test_a_long_run_ending_in_org_is_redacted_whole_with_its_code(string $run, string $rest, int $length): void
+    {
+        $this->assertSame($length, strlen($run));
+        $this->assertSame(24, strlen(substr(self::PREFIXED31, 7)));
+        $text = 'code '.$run.$rest.' exists';
+        foreach (self::backstopEntryPoints() as $entry => [$redact]) {
+            $this->assertSame('code [REDACTED:credential] exists', $redact($this->redactor, $text), $entry);
+        }
+    }
+
+    /**
+     * F4 control: on a 60,000-character run of letters and digits, alone and with a prefixed code
+     * after or before it, the patterns end without a regex error and nothing is kept
+     * (redactOutput() truncates to OUTPUT_MAX first, so this goes through redactCommandString()).
+     * This row does not pin P's left lookbehind; see the F4 mutant table.
+     */
+    public function test_a_60000_character_run_raises_no_regex_error(): void
+    {
+        $long = substr(str_repeat(self::RUN31, 1936), 0, 60000);
+        $this->assertSame(60000, strlen($long));
+        foreach ([$long, $long.'org-v1-syn8abcd', 'org-v1-syn8abcd '.$long] as $text) {
+            $clean = $this->redactor->redactCommandString($text);
+            $this->assertSame(PREG_NO_ERROR, preg_last_error(), preg_last_error_msg());
+            $this->assertStringNotContainsString('syn8abcd', $clean);
+            $this->assertStringNotContainsString(self::RUN31, $clean);
+        }
+    }
+
+    /**
+     * F3/F4: a prefixed code directly after `=`, `:`, `/`, `-`, `_`, `.`, a quote, a JSON \u0027
+     * escape, a URL-encoded x%3D or an ANSI reset ESC[0m is redacted whole. A character that is not
+     * a letter or digit before it is kept. F4 cost: the letters and digits at the end of an escape
+     * are glued to the code and are redacted with it (`\u0027` keeps `\`, `x%3D` keeps `x%`,
+     * ESC[0m keeps ESC[). The `-`, `_` and `.` rows pin that P has no hyphen guard.
+     *
+     * @return array<string, array{string, string}>
      */
     public static function textBeforeACode(): array
     {
         return [
-            '=' => ['='], ':' => [':'], '/' => ['/'], 'single quote' => ["'"], 'double quote' => ['"'],
-            '\u0027' => ['\\u0027'], 'x%3D' => ['x%3D'], 'ESC[0m' => ["\e[0m"],
+            '=' => ['=', '='], ':' => [':', ':'], '/' => ['/', '/'], 'single quote' => ["'", "'"], 'double quote' => ['"', '"'],
+            'hyphen' => ['-', '-'], 'underscore' => ['_', '_'], 'dot' => ['.', '.'],
+            '\u0027' => ['\\u0027', '\\'], 'x%3D' => ['x%3D', 'x%'], 'ESC[0m' => ["\e[0m", "\e["],
         ];
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('textBeforeACode')]
-    public function test_a_prefixed_code_after_punctuation_or_an_escape_is_redacted_whole(string $before): void
+    public function test_a_prefixed_code_after_punctuation_or_an_escape_is_redacted_whole(string $before, string $kept): void
     {
-        foreach ([self::PREFIXED31, self::PREFIXED32] as $code) {
+        foreach ([self::PREFIXED31, self::PREFIXED32, 'org-v1-syn8abcd'] as $code) {
             $text = 'code '.$before.$code.' exists';
-            $want = 'code '.$before.'[REDACTED:credential] exists';
+            $want = 'code '.$kept.'[REDACTED:credential] exists';
             $this->assertSame($want, $this->redactor->redactOutput($text), $text);
             $this->assertSame($want, $this->redactor->redactCommandString($text), $text);
             $this->assertSame($want, $this->redactor->redactParams(['cmd' => $text])['cmd'], $text);

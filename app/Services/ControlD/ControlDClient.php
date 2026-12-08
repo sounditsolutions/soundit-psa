@@ -264,8 +264,11 @@ class ControlDClient
     }
 
     /**
-     * True when the text holds a code-shaped run, once zero-width and other non-whitespace
-     * control or format characters are removed. N is ControlDProvisioning::CODE_MIN_LENGTH (31,
+     * True when the text holds a code-shaped run, once format characters (zero-width ones among
+     * them) and the control characters that are not whitespace are removed. Whitespace control
+     * characters stay: tab, LF, CR (and VT, FF and U+0085), so a code split by one of them is not
+     * flagged by the one-run rule or the prefix rule; only the split-code rule below can still
+     * flag it. N is ControlDProvisioning::CODE_MIN_LENGTH (31,
      * the shortest code Control D has been observed to issue; ctrld's own --cd-org input check
      * allows 6 to 64 characters: provisionTokenMinLen and provisionTokenMaxLen in ctrld v1.5.12
      * cmd/cli/cli.go).
