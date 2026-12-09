@@ -70,6 +70,12 @@
     font-weight: 600;
 }
 
+/* ── Purchase page price anchor ── */
+.portal-price-steps td {
+    padding: 0.125rem 1rem 0.125rem 0;
+    font-variant-numeric: tabular-nums;
+}
+
 /* ── Support Hours promo line (flat: hairline border + canvas tone) ── */
 .portal-promo-line {
     border: 1px solid #e5e7eb;
