@@ -145,4 +145,34 @@ class WikiRedactor
 
         return $violations;
     }
+
+    /**
+     * The injection and marker half of scan(), for one caller only: an inbound
+     * Teams message from a sender on the operator allowlist, which is stored and
+     * delivered as typed (card Hr8VvKkQ). It runs INJECTION_PATTERNS and
+     * MARKER_PATTERN and nothing else: SECRET_PATTERNS and the CANDIDATE check
+     * are the credential rule, and that rule is exactly what such a message is
+     * no longer subject to. Every engine error is still a violation (class
+     * engine_error), because inability to assess is never a clean result.
+     *
+     * scan() and redact() are untouched; every other caller keeps them.
+     *
+     * @return array<int, array{class: string, pattern: string}>
+     */
+    public function scanInjectionAndMarkers(string $text): array
+    {
+        $violations = [];
+        foreach (['injection' => self::INJECTION_PATTERNS, 'marker' => [self::MARKER_PATTERN]] as $class => $patterns) {
+            foreach ($patterns as $pattern) {
+                $result = preg_match($pattern, $text);
+                if ($result === false) {
+                    $violations[] = ['class' => 'engine_error', 'pattern' => $pattern];
+                } elseif ($result === 1) {
+                    $violations[] = ['class' => $class, 'pattern' => $pattern];
+                }
+            }
+        }
+
+        return $violations;
+    }
 }

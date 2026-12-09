@@ -4,6 +4,7 @@ namespace App\Services\Chet;
 
 use App\Models\OperatorInbox;
 use App\Services\Wiki\Mining\WikiRedactor;
+use App\Support\TeamsBotConfig;
 use Illuminate\Support\Facades\Log;
 
 class OperatorBridgeTextSanitizer
@@ -30,6 +31,8 @@ class OperatorBridgeTextSanitizer
      * what we store, because redaction runs after it — see
      * MAX_STORAGE_BYTES, which is the guarantee the column actually needs.
      * Teams caps messages well below this, so in practice it never bites.
+     * On the as-typed path (an allowlisted operator, no redaction) nothing
+     * expands the capped text, so the byte ceiling below is a backstop there.
      */
     public const MAX_STORAGE_CHARS = 16000;
 
@@ -50,6 +53,24 @@ class OperatorBridgeTextSanitizer
     public function __construct(
         private readonly WikiRedactor $redactor,
     ) {}
+
+    /**
+     * Card Hr8VvKkQ: inbound Teams text from a sender on the operator
+     * allowlist (the authorized_steer test, TeamsBotConfig::isAllowlistedOperator)
+     * is stored and delivered AS TYPED. It is not credential-redacted, and the
+     * withhold scan it gets is WikiRedactor::scanInjectionAndMarkers(): the
+     * injection and marker patterns, with every engine error a withhold. A
+     * credential such a sender types is therefore stored in operator_inbox.text
+     * and shown to the polling agent. Every other row (any other sender, an
+     * agent-to-agent row, a row whose sender was later removed from the
+     * allowlist) gets the full pipeline: cap, redact, scan-or-withhold.
+     */
+    public static function isAsTypedRow(?string $kind, mixed $senderUserId): bool
+    {
+        return $kind === 'human'
+            && is_numeric($senderUserId)
+            && TeamsBotConfig::isAllowlistedOperator((int) $senderUserId);
+    }
 
     public function sanitizeForPrompt(string $text, string $placeholder = self::WITHHELD_PLACEHOLDER): string
     {
@@ -102,7 +123,13 @@ class OperatorBridgeTextSanitizer
      */
     public function inboxRowPromptMeta(OperatorInbox $row): array
     {
-        $meta = $this->sanitizeForPromptWithMeta((string) $row->text);
+        // The sender test is re-run here from the row's own kind and sender,
+        // not read from a stored flag: a sender removed from the allowlist
+        // gets the full pipeline on rows stored before the removal. Both
+        // callers must load kind and sender_user_id.
+        $meta = self::isAsTypedRow($row->kind, $row->sender_user_id)
+            ? $this->asTypedWithMeta((string) $row->text, self::WITHHELD_PLACEHOLDER, self::MAX_TEXT_CHARS)
+            : $this->sanitizeForPromptWithMeta((string) $row->text);
         $meta['withheld'] = $meta['withheld'] || (bool) $row->text_withheld;
 
         return $meta;
@@ -120,8 +147,54 @@ class OperatorBridgeTextSanitizer
         string $text,
         string $placeholder = self::WITHHELD_PLACEHOLDER,
     ): array {
-        $meta = $this->sanitizeForPromptWithMeta($text, $placeholder, self::MAX_STORAGE_CHARS);
+        return $this->fitStorageBytes($this->sanitizeForPromptWithMeta($text, $placeholder, self::MAX_STORAGE_CHARS));
+    }
 
+    /**
+     * The ingest entry point for one inbound human Teams message: as typed
+     * for an allowlisted sender (see isAsTypedRow), otherwise exactly
+     * sanitizeForStorage(). Same storage caps either way.
+     *
+     * @return array{text: string, truncated: bool, total_chars: int, withheld: bool, redacted: bool}
+     */
+    public function sanitizeInboundForStorage(string $text, ?int $senderUserId): array
+    {
+        if (! self::isAsTypedRow('human', $senderUserId)) {
+            return $this->sanitizeForStorage($text);
+        }
+
+        return $this->fitStorageBytes($this->asTypedWithMeta($text, self::WITHHELD_PLACEHOLDER, self::MAX_STORAGE_CHARS));
+    }
+
+    /**
+     * Cap, then the injection/marker scan; no redaction. A violation (an
+     * injection or marker pattern, or an engine error) withholds the whole
+     * message: the placeholder is returned, so a credential typed beside an
+     * injection pattern is never stored or shown. `redacted` is false: no
+     * span was replaced. No message text is logged.
+     *
+     * @return array{text: string, truncated: bool, total_chars: int, withheld: bool, redacted: bool}
+     */
+    private function asTypedWithMeta(string $text, string $placeholder, int $maxChars): array
+    {
+        $totalChars = mb_strlen($text);
+        $capped = mb_substr($text, 0, $maxChars);
+
+        if ($this->redactor->scanInjectionAndMarkers($capped) !== []) {
+            Log::warning('[OperatorBridge] Operator message failed prompt safety scan');
+
+            return ['text' => $placeholder, 'truncated' => false, 'total_chars' => $totalChars, 'withheld' => true, 'redacted' => false];
+        }
+
+        return ['text' => $capped, 'truncated' => $totalChars > $maxChars, 'total_chars' => $totalChars, 'withheld' => false, 'redacted' => false];
+    }
+
+    /**
+     * @param  array{text: string, truncated: bool, total_chars: int, withheld: bool, redacted: bool}  $meta
+     * @return array{text: string, truncated: bool, total_chars: int, withheld: bool, redacted: bool}
+     */
+    private function fitStorageBytes(array $meta): array
+    {
         // The char cap bounded the INPUT; the column enforces BYTES on the
         // post-redaction string we are about to write, and redaction can
         // make that longer than what was capped. So measure the string that

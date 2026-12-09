@@ -193,4 +193,16 @@ class TeamsBotConfig
             ? array_values(array_map('intval', array_filter($list, 'is_numeric')))
             : [];
     }
+
+    /**
+     * The authorized_steer test: a resolved sender whose user id is on the
+     * operator allowlist. An empty allowlist admits nobody (unlike the
+     * persona auto-bind, which fails open). The inbound text pipeline uses
+     * the same test, at store time and again at poll time from the row's own
+     * sender, so a sender removed from the list gets the full pipeline back.
+     */
+    public static function isAllowlistedOperator(?int $userId): bool
+    {
+        return $userId !== null && in_array($userId, self::operatorAllowlistUserIds(), true);
+    }
 }

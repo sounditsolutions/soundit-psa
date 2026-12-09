@@ -235,8 +235,13 @@ class TeamsMessagesController extends Controller
         // Store at the STORAGE cap (16000 chars), not the prompt cap: the
         // row keeps the whole message and the poll tool's prompt cap becomes
         // presentation-only, with text_chars preserving the true original
-        // length so a capped delivery can say so.
-        $stored = $this->textSanitizer->sanitizeForStorage($this->stripMention((string) ($activity['text'] ?? '')));
+        // length so a capped delivery can say so. An allowlisted sender's
+        // text is stored as typed (card Hr8VvKkQ): no credential redaction,
+        // injection/marker withhold only; see sanitizeInboundForStorage().
+        $stored = $this->textSanitizer->sanitizeInboundForStorage(
+            $this->stripMention((string) ($activity['text'] ?? '')),
+            $senderUserId,
+        );
 
         OperatorInbox::create([
             'conversation_id' => (string) ($activity['conversation']['id'] ?? ''),
@@ -255,8 +260,7 @@ class TeamsMessagesController extends Controller
             'text_redacted' => $stored['redacted'],
             'ts' => $this->activityTimestamp($activity),
             'direct_mention' => $this->botMentioned($activity),
-            'authorized_steer' => $senderUserId !== null
-                && in_array($senderUserId, TeamsBotConfig::operatorAllowlistUserIds(), true),
+            'authorized_steer' => TeamsBotConfig::isAllowlistedOperator($senderUserId),
             'delivered_at' => null,
             // Card 2Cj3kOsy: activity.text carries no trace of a pasted image or
             // a shared file, so keep metadata refs (never URLs or bytes) and the
