@@ -32,11 +32,22 @@ class BillingApplyOnSign
 
     public const SENT = 'signing_sent';
 
-    /** Columns written to a paired line. fixed_quantity only on a fixed basis. */
-    public const WRITTEN = ['description', 'unit_price', 'pricing_tiers', 'is_taxable'];
+    /** The actions whose stream rendering is cut to STREAM_SHOWN (their records keep every column, for restore). */
+    public const STREAM_ACTIONS = [self::APPLIED, self::REFUSED, self::RESTORED];
 
     /**
-     * Called after sign()/countersign() commit. Never throws.
+     * Allow-list for the staff activity stream: the only keys shown for
+     * STREAM_ACTIONS. Anything not named here, including any column added to
+     * the profile lines later and every cost column, is hidden by default.
+     */
+    public const STREAM_SHOWN = [
+        'record' => ['document_id', 'document_version', 'client_id', 'profile_id', 'reason'],
+        'line' => ['id', 'description', 'quantity_type', 'fixed_quantity', 'unit_price', 'pricing_tiers', 'is_taxable'],
+    ];
+
+    /**
+     * Called after sign()/countersign() commit. Never throws: every failure,
+     * including a failure to log or to record the refusal, is caught here.
      *
      * @return string applied|replayed|skipped|refused:<reason>
      */
@@ -53,11 +64,44 @@ class BillingApplyOnSign
 
             return 'refused:'.$refusal->reason;
         } catch (Throwable $error) {
-            Log::warning('signing_billing_apply_failed', ['exception_class' => $error::class, 'document_id' => $document->id]);
+            self::warn('signing_billing_apply_failed', ['exception_class' => $error::class, 'document_id' => $document->id]);
             $this->recordRefusal($document, $actorUserId, 'apply_error');
 
             return 'refused:apply_error';
         }
+    }
+
+    /** Log on a catch path without letting the logger itself throw. */
+    private static function warn(string $event, array $context): void
+    {
+        try {
+            Log::warning($event, $context);
+        } catch (Throwable) {
+            // Nothing left to report to; the caller's return value stands.
+        }
+    }
+
+    /**
+     * What the staff activity stream shows of a row's changes. For
+     * STREAM_ACTIONS only the STREAM_SHOWN keys survive (an allow-list, so a
+     * later key is hidden by default); other actions are returned unchanged.
+     */
+    public static function streamChanges(string $action, mixed $changes): mixed
+    {
+        if (! in_array($action, self::STREAM_ACTIONS, true) || ! is_array($changes)) {
+            return $changes;
+        }
+        $shown = array_intersect_key($changes, array_flip(self::STREAM_SHOWN['record']));
+        foreach (['before', 'after'] as $side) {
+            if (isset($changes[$side]) && is_array($changes[$side])) {
+                $shown[$side] = array_values(array_map(
+                    fn ($row) => is_array($row) ? array_intersect_key($row, array_flip(self::STREAM_SHOWN['line'])) : [],
+                    $changes[$side],
+                ));
+            }
+        }
+
+        return $shown;
     }
 
     private function switchedOn(SignableDocument $document): bool
@@ -80,11 +124,11 @@ class BillingApplyOnSign
                 'changes' => ['document_id' => $document->id, 'reason' => $reason], 'created_at' => now(),
             ]);
         } catch (Throwable $error) {
-            Log::warning('signing_billing_refusal_unrecorded', ['exception_class' => $error::class, 'document_id' => $document->id, 'reason' => $reason]);
+            self::warn('signing_billing_refusal_unrecorded', ['exception_class' => $error::class, 'document_id' => $document->id, 'reason' => $reason]);
         }
     }
 
-    /** The signing_sent / applied rows on a contract naming this document id. */
+    /** The signing_sent / applied / restored rows on a contract naming this document id. */
     public static function rowsFor(int $contractId, string $action, int $documentId): \Illuminate\Support\Collection
     {
         return ContractActivity::query()->where('contract_id', $contractId)->where('action', $action)
@@ -97,15 +141,23 @@ class BillingApplyOnSign
     /** Runs inside the caller's transaction. Throws BillingApplyRefused to roll back. */
     private function apply(int $documentId, ?int $actorUserId): string
     {
+        // Lock order contract -> document, the order SigningService::generate() takes
+        // (it locks the contract, then the contract's documents), so the two cannot
+        // deadlock on each other. contract_id never changes after generate(); the
+        // unlocked read only names which contract to lock, and is re-checked below.
+        $contractId = SignableDocument::query()->whereKey($documentId)->value('contract_id');
+        if ($contractId === null) {
+            throw new BillingApplyRefused('document_not_final');
+        }
+        $contract = Contract::withTrashed()->lockForUpdate()->findOrFail($contractId);
         $document = SignableDocument::query()->lockForUpdate()->findOrFail($documentId);
-        if ($document->kind !== 'agreement' || ! $document->isFinal() || $document->contract_id === null) {
+        if ($document->kind !== 'agreement' || ! $document->isFinal() || (int) $document->contract_id !== (int) $contract->id) {
             throw new BillingApplyRefused('document_not_final');
         }
         // Replay is decided from the record only, never by comparing lines.
-        if (self::rowsFor($document->contract_id, self::APPLIED, $document->id)->isNotEmpty()) {
+        if (self::rowsFor($contract->id, self::APPLIED, $document->id)->isNotEmpty()) {
             return 'replayed';
         }
-        $contract = Contract::withTrashed()->lockForUpdate()->findOrFail($document->contract_id);
         if ($contract->trashed()) {
             throw new BillingApplyRefused('contract_unavailable');
         }
@@ -116,7 +168,13 @@ class BillingApplyOnSign
         if ((int) $sent->first()->changes['client_id'] !== (int) $contract->client_id) {
             throw new BillingApplyRefused('client_changed_since_send');
         }
-        // generate() stores rendered_lines_sha256 = sha256 of the stored JSON (or the accepted proposal's lines hash, which generate() checks the same way).
+        // One-step: generate() stores rendered_lines_sha256 = sha256 of the JSON it
+        // stores. Two-step: it stores the acceptance's lines_sha256 and writes
+        // rendered_lines as encode(decode(acceptance bytes)). generate() refuses unless
+        // sha256(acceptance bytes) equals that hash, and the acceptance bytes are
+        // themselves encode(decode(proposal bytes)) whose hash matched, so the
+        // re-encoding is a fixed point and the agreement's bytes hash the same.
+        // A two-step test (test_two_step_agreement_applies) proves it on the code.
         $raw = $document->getRawOriginal('rendered_lines');
         if (! is_string($raw) || ! is_string($document->rendered_lines_sha256) || ! hash_equals($document->rendered_lines_sha256, hash('sha256', $raw))) {
             throw new BillingApplyRefused('rendered_lines_hash_mismatch');
@@ -134,6 +192,24 @@ class BillingApplyOnSign
         $profile = $profiles->first();
         if (! $profile->is_active) {
             throw new BillingApplyRefused('profile_inactive');
+        }
+        // A billing run that is due (next_run_date on or before today, by today() in
+        // the app timezone, as BillingService's due() scope reads it) may already be
+        // pricing from these lines outside any lock: generateInvoice() loads them
+        // before its transaction and locks nothing. So a due profile is refused.
+        // Wider than due(): it does not look at the contract's status or billing
+        // source. What this does NOT close: a run that starts after this check and
+        // reads the lines before this transaction commits (the midnight edge, when
+        // next_run_date becomes today), and any path that generates an invoice for a
+        // profile that is not due. A manual run-now does exist: the staff "Generate"
+        // button (RecurringProfileController::generate) calls generateInvoice() for
+        // one profile, but only when next_run_date is not in the future, as the
+        // scheduled billing:generate does; staff who edit next_run_date and then
+        // press it race this check like the midnight edge. The real close is a
+        // profile lock in generateInvoice(), tracked separately. Nothing re-tries an
+        // apply refused here.
+        if ($profile->next_run_date === null || $profile->next_run_date->toDateString() <= today()->toDateString()) {
+            throw new BillingApplyRefused('billing_run_due');
         }
         if ($document->sent_at === null) {
             throw new BillingApplyRefused('sent_at_missing');
@@ -264,6 +340,8 @@ class BillingApplyOnSign
      * record, by UPDATE on each id. Refuses (writing nothing) when any id is
      * gone or any line no longer equals the recorded `after` (card change 3).
      * After a restore the document does not apply again in this version.
+     * The service checks isAdmin() on the user it is given; it does not
+     * authenticate that user (the console command takes a typed id).
      *
      * @return string restored|refused:<reason>
      */
@@ -286,6 +364,12 @@ class BillingApplyOnSign
                 }
                 $record = $records->first()->changes;
                 $profileId = (int) $record['profile_id'];
+                // The recorded profile must still be this contract's (nothing reassigns
+                // profile.contract_id today; this keeps a restore off another contract's lines).
+                $owner = RecurringInvoiceProfile::query()->whereKey($profileId)->lockForUpdate()->value('contract_id');
+                if ($owner === null || (int) $owner !== (int) $document->contract_id) {
+                    throw new BillingApplyRefused('restore_profile_moved');
+                }
                 $current = [];
                 foreach (DB::table('recurring_invoice_profile_lines')->where('profile_id', $profileId)->lockForUpdate()->get() as $row) {
                     $current[(int) $row->id] = (array) $row;

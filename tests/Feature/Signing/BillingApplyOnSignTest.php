@@ -615,4 +615,274 @@ class BillingApplyOnSignTest extends TestCase
         }
         $this->actingAs($this->admin)->get(route('clients.show', $this->contract->client_id))->assertOk();
     }
+
+    // ---- r2 (Jeeves 21:54Z 12/9) ----
+
+    private function proposalTemplate(): AgreementTemplate
+    {
+        return AgreementTemplate::create([
+            'name' => 'Example proposal', 'contract_type' => 'breakfix', 'kind' => 'proposal',
+            'body' => '<h1>DRAFT — Proposal</h1>{{lines_table}}', 'is_active' => true,
+            'requires_countersign' => false, 'signing_steps' => 1, 'apply_billing_on_sign' => true,
+        ]);
+    }
+
+    /** Sign with the switch off, then switch it on: a FINAL document to call afterFinal() on by hand. */
+    private function signedSwitchedOff(): SignableDocument
+    {
+        $document = $this->signed(fn () => $this->template->update(['apply_billing_on_sign' => false]));
+        $this->template->update(['apply_billing_on_sign' => true]);
+
+        return $document;
+    }
+
+    public function test_refuses_billing_run_due_today(): void
+    {
+        $document = $this->assertRefused('billing_run_due', fn () => $this->profile->update(['next_run_date' => '2026-12-15']));
+        $this->actingAs($this->admin)->get(route('contracts.show', $this->contract))->assertOk()
+            ->assertSee('signed, billing not applied: billing_run_due')
+            ->assertSee('Billing was not changed because a billing run was due for this profile. Nothing applies it later: update the profile lines by hand to match this agreement.');
+        $this->assertSame('signed', $document->status);
+    }
+
+    public function test_refuses_billing_run_overdue(): void
+    {
+        $this->assertRefused('billing_run_due', fn () => $this->profile->update(['next_run_date' => '2026-12-01']));
+    }
+
+    public function test_applies_when_the_billing_run_is_due_tomorrow(): void
+    {
+        $this->profile->update(['next_run_date' => '2026-12-16']);
+        $this->signed();
+        $this->assertCount(1, $this->actions(BillingApplyOnSign::APPLIED));
+        $this->assertSame('150.00', $this->fixedLine->fresh()->unit_price);
+        $this->assertNull($this->refusalReason());
+    }
+
+    public function test_never_billed_profile_applies(): void
+    {
+        $this->profile->update(['last_run_date' => null]);
+        $this->signed();
+        $this->assertCount(1, $this->actions(BillingApplyOnSign::APPLIED));
+        $this->assertNull($this->refusalReason());
+    }
+
+    public function test_paired_line_description_is_written(): void
+    {
+        $this->contract->lines()->where('source_profile_line_id', $this->fixedLine->id)->update(['description' => 'Example managed support, revised']);
+        $this->signed();
+        $this->assertSame('Example managed support, revised', $this->fixedLine->fresh()->description);
+        $this->assertSame('Example endpoint care', $this->meteredLine->fresh()->description);
+    }
+
+    public function test_refuses_contract_unavailable_when_soft_deleted_before_signing(): void
+    {
+        $this->assertRefused('contract_unavailable', fn () => DB::table('contracts')->where('id', $this->contract->id)->update(['deleted_at' => now()]));
+    }
+
+    public function test_refuses_document_not_final_when_voided_before_the_apply(): void
+    {
+        $document = $this->signedSwitchedOff();
+        $before = $this->lines();
+        DB::table('signable_documents')->where('id', $document->id)->update(['status' => 'void', 'voided_at' => now()]);
+        $this->assertSame('refused:document_not_final', app(BillingApplyOnSign::class)->afterFinal($document, null), 'The stale in-memory FINAL document is re-checked under lock');
+        $this->assertSame($before, $this->lines());
+        $this->assertSame('document_not_final', $this->refusalReason());
+    }
+
+    public function test_refuses_sent_at_missing(): void
+    {
+        $this->assertRefused('sent_at_missing', fn (SignableDocument $d) => DB::table('signable_documents')->where('id', $d->id)->update(['sent_at' => null]));
+    }
+
+    public function test_refuses_frozen_fixed_line_without_a_quantity(): void
+    {
+        $this->contract->lines()->where('source_profile_line_id', $this->fixedLine->id)->update(['fixed_quantity' => null]);
+        $this->assertRefused('frozen_lines_unrecognised', fn () => null);
+    }
+
+    public function test_refuses_ambiguous_pairing_when_two_frozen_lines_rival_for_one_profile_line(): void
+    {
+        $this->contract->lines()->create([
+            'version' => 1, 'source' => 'example', 'description' => 'Example endpoint care',
+            'quantity_type' => 'per_workstation', 'fixed_quantity' => '3.00', 'unit_price' => '11.00',
+            'is_taxable' => false, 'sort_order' => 2,
+        ]);
+        $this->assertRefused('ambiguous_pairing', fn () => null);
+    }
+
+    public function test_an_earlier_versions_sent_row_does_not_block_the_signed_version(): void
+    {
+        $this->sent();
+        $document = $this->signed();
+        $this->assertSame(2, $document->version);
+        $this->assertCount(2, $this->actions(BillingApplyOnSign::SENT));
+        $record = ContractActivity::where('action', BillingApplyOnSign::APPLIED)->sole();
+        $this->assertSame($document->id, $record->changes['document_id']);
+    }
+
+    public function test_an_applied_earlier_version_is_not_a_replay_of_a_later_one(): void
+    {
+        $first = $this->signed();
+        $this->assertCount(1, $this->actions(BillingApplyOnSign::APPLIED));
+        DB::table('signable_documents')->where('id', $first->id)->update(['status' => 'void', 'voided_at' => now()]);
+        $second = $this->signed();
+        $this->assertNotSame($first->id, $second->id);
+        $this->assertNull($this->refusalReason());
+        $records = ContractActivity::where('action', BillingApplyOnSign::APPLIED)->orderBy('id')->get();
+        $this->assertSame([$first->id, $second->id], $records->map(fn ($row) => $row->changes['document_id'])->all(), 'The later version is judged on its own record, not replayed from the earlier one');
+    }
+
+    public function test_final_proposal_beside_the_agreement_does_not_count_as_a_second_final(): void
+    {
+        $proposal = $this->sent($this->proposalTemplate());
+        $this->service()->accept($this->token, 'Alex Example', $proposal->pdf_sha256, '127.0.0.1', 'Synthetic agent');
+        $this->assertTrue($proposal->fresh()->isFinal());
+        $this->signed();
+        $this->assertCount(1, $this->actions(BillingApplyOnSign::APPLIED));
+        $this->assertNull($this->refusalReason());
+    }
+
+    public function test_two_step_agreement_applies(): void
+    {
+        $proposal = $this->sent($this->proposalTemplate());
+        $this->service()->accept($this->token, 'Alex Example', $proposal->pdf_sha256, '127.0.0.1', 'Synthetic agent');
+        $this->template->update(['signing_steps' => 2]);
+        $document = $this->signed();
+        $this->assertNotNull($document->accepted_snapshot_id, 'Generated from the acceptance');
+        $acceptance = \App\Models\SigningSnapshot::findOrFail($document->accepted_snapshot_id);
+        $this->assertSame($acceptance->lines_sha256, $document->rendered_lines_sha256);
+        $this->assertSame($acceptance->getRawOriginal('lines'), $document->getRawOriginal('rendered_lines'), 'The agreement stores the acceptance bytes unchanged');
+        $this->assertCount(1, $this->actions(BillingApplyOnSign::APPLIED));
+        $this->assertNull($this->refusalReason());
+        $this->assertSame('150.00', $this->fixedLine->fresh()->unit_price);
+    }
+
+    public function test_restore_service_refuses_a_non_admin_user(): void
+    {
+        $document = $this->signed();
+        $lines = $this->lines();
+        $tech = User::factory()->create(['role' => 'tech']);
+        $this->assertSame('refused:restore_forbidden', app(BillingApplyOnSign::class)->restore($document, $tech));
+        $this->assertSame($lines, $this->lines());
+        $this->assertSame([], $this->actions(BillingApplyOnSign::RESTORED));
+    }
+
+    public function test_restore_command_refuses_a_typed_non_admin_id_before_reading_the_document(): void
+    {
+        $tech = User::factory()->create(['role' => 'tech']);
+        $this->artisan('signing:restore-billing', ['document' => 999999, '--user' => $tech->id])
+            ->expectsOutputToContain('reason=restore_forbidden')->doesntExpectOutputToContain('document_missing')->assertFailed();
+        $this->artisan('signing:restore-billing', ['document' => 999999, '--user' => $this->admin->id])
+            ->expectsOutputToContain('reason=document_missing')->assertFailed();
+    }
+
+    public function test_restore_refuses_a_second_restore(): void
+    {
+        $document = $this->signed();
+        $this->assertSame('restored', app(BillingApplyOnSign::class)->restore($document, $this->admin));
+        $lines = $this->lines();
+        $this->assertSame('refused:restore_already_done', app(BillingApplyOnSign::class)->restore($document, $this->admin));
+        $this->assertSame($lines, $this->lines());
+        $this->assertCount(1, $this->actions(BillingApplyOnSign::RESTORED));
+    }
+
+    public function test_restore_refuses_when_the_document_has_two_apply_records(): void
+    {
+        $document = $this->signed();
+        $record = ContractActivity::where('action', BillingApplyOnSign::APPLIED)->sole();
+        ContractActivity::create(['contract_id' => $this->contract->id, 'action' => BillingApplyOnSign::APPLIED,
+            'changes' => $record->changes, 'created_at' => now()]);
+        $lines = $this->lines();
+        $this->assertSame('refused:restore_record_missing', app(BillingApplyOnSign::class)->restore($document, $this->admin));
+        $this->assertSame($lines, $this->lines());
+    }
+
+    public function test_restore_refuses_when_the_recorded_profile_left_the_contract(): void
+    {
+        $document = $this->signed();
+        $other = Contract::withoutEvents(fn () => Contract::create([
+            'client_id' => $this->contract->client_id, 'name' => 'Example other agreement',
+            'type' => 'breakfix', 'status' => 'active', 'start_date' => '2026-01-01',
+        ]));
+        DB::table('recurring_invoice_profiles')->where('id', $this->profile->id)->update(['contract_id' => $other->id]);
+        $lines = $this->lines();
+        $this->assertSame('refused:restore_profile_moved', app(BillingApplyOnSign::class)->restore($document, $this->admin));
+        $this->assertSame($lines, $this->lines());
+        $this->assertSame([], $this->actions(BillingApplyOnSign::RESTORED));
+        DB::table('recurring_invoice_profiles')->where('id', $this->profile->id)->update(['contract_id' => $this->contract->id]);
+        $this->assertSame('restored', app(BillingApplyOnSign::class)->restore($document, $this->admin), 'Back on its contract, the same record restores');
+    }
+
+    public function test_apply_locks_the_contract_before_the_document(): void
+    {
+        $document = $this->signedSwitchedOff();
+        $connection = DB::connection();
+        $original = $connection->getQueryGrammar();
+        $grammar = new class($connection) extends SQLiteGrammar
+        {
+            public array $locked = [];
+
+            public function compileSelect(Builder $query)
+            {
+                if ($query->lock) {
+                    $this->locked[] = $query->from;
+                }
+
+                return parent::compileSelect($query);
+            }
+        };
+        $connection->setQueryGrammar($grammar);
+        try {
+            $this->assertSame('applied', app(BillingApplyOnSign::class)->afterFinal($document, null));
+        } finally {
+            $connection->setQueryGrammar($original);
+        }
+        $contract = array_search('contracts', $grammar->locked, true);
+        $own = array_search('signable_documents', $grammar->locked, true);
+        $this->assertNotFalse($contract);
+        $this->assertNotFalse($own);
+        $this->assertLessThan($own, $contract, 'generate() locks contract then documents; apply follows that order');
+    }
+
+    public function test_staff_stream_shows_no_cost_value_for_the_three_billing_actions(): void
+    {
+        DB::table('recurring_invoice_profile_lines')->where('id', $this->fixedLine->id)->update(['unit_cost_override' => '8765.43']);
+        DB::table('recurring_invoice_profile_lines')->where('id', $this->meteredLine->id)->update(['unit_cost_override' => '7654.32', 'prepaid_time_override' => 4321]);
+        $document = $this->signed();
+        $this->assertSame('restored', app(BillingApplyOnSign::class)->restore($document, $this->admin));
+        $record = ContractActivity::where('action', BillingApplyOnSign::APPLIED)->sole();
+        $this->assertEquals('8765.43', $record->changes['before'][0]['unit_cost_override'], 'The record keeps the cost columns');
+        // A column added later (synthetic) is hidden by default, on every one of the three actions.
+        $later = ['document_id' => $document->id, 'reason' => 'profile_inactive', 'later_margin' => '6543.21',
+            'before' => [['id' => 1, 'description' => 'Example later', 'later_cost' => '5432.10']]];
+        ContractActivity::create(['contract_id' => $this->contract->id, 'action' => BillingApplyOnSign::REFUSED, 'changes' => $later, 'created_at' => now()]);
+        ContractActivity::where('action', BillingApplyOnSign::RESTORED)->update(['changes' => json_encode(['document_id' => $document->id, 'profile_id' => $this->profile->id] + $later)]);
+        $changes = $record->changes;
+        $changes['later_margin'] = '6543.21';
+        $changes['after'][0]['later_cost'] = '5432.10';
+        $record->update(['changes' => $changes]);
+        foreach ([BillingApplyOnSign::APPLIED, BillingApplyOnSign::REFUSED, BillingApplyOnSign::RESTORED] as $action) {
+            $html = view('dashboard._activity-item-contract', ['item' => (object) [
+                'model' => ContractActivity::where('action', $action)->orderByDesc('id')->first(),
+                'url' => '#', 'timestamp' => now(),
+            ]])->render();
+            $this->assertStringContainsString('document_id', $html, $action.' row renders its changes');
+            if ($action !== BillingApplyOnSign::RESTORED) {
+                $this->assertStringContainsString('Example', $html, $action.' row keeps its allowed line columns');
+            }
+            if ($action === BillingApplyOnSign::APPLIED) {
+                $this->assertStringContainsString('unit_price', $html);
+                $this->assertStringContainsString('Example managed support', $html);
+            }
+            foreach (['8765.43', '7654.32', '4321', '43.21', '6543.21', '5432.10', 'unit_cost_override', 'prepaid_time_override', 'later_margin', 'later_cost'] as $needle) {
+                $this->assertStringNotContainsString($needle, $html, $action.' row shows '.$needle);
+            }
+        }
+        $page = $this->actingAs($this->admin)->get(route('dashboard'))->assertOk();
+        foreach (['8765.43', '7654.32', '6543.21', '5432.10', 'unit_cost_override'] as $needle) {
+            $page->assertDontSee($needle, false);
+        }
+        $page->assertSee('Billing Applied On Sign');
+    }
 }

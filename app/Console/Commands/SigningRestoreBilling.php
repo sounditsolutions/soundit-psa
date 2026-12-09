@@ -9,14 +9,15 @@ use Illuminate\Console\Command;
 
 /**
  * Staff entry point for S3a restore: puts a profile's lines back to the
- * before-rows of one document's billing_applied_on_sign record. Admin only:
- * --user must name an admin, who is recorded on the restore row.
+ * before-rows of one document's billing_applied_on_sign record. --user names
+ * the admin recorded as the actor on the restore row; it must be an admin's
+ * id, but it is typed, not authenticated. Shell access is the gate.
  */
 class SigningRestoreBilling extends Command
 {
-    protected $signature = 'signing:restore-billing {document : signable document id} {--user= : id of the admin doing the restore}';
+    protected $signature = 'signing:restore-billing {document : signable document id} {--user= : id of the admin recorded as the actor (must be an admin)}';
 
-    protected $description = 'Restore recurring profile lines from an apply-on-sign record (admin only)';
+    protected $description = 'Restore recurring profile lines from an apply-on-sign record. --user names the admin recorded as actor; shell access is the gate';
 
     public function handle(BillingApplyOnSign $service): int
     {
