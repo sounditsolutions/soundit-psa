@@ -16,6 +16,7 @@ use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Tests\TestCase;
 
 /**
@@ -128,6 +129,31 @@ class TacticalUnlinkBarMergeChainTest extends TestCase
         $this->assertNull($this->agent->fresh()->asset_id);
         $this->assertNull($top->fresh()->tactical_asset_id);
         $this->assertSame(['unlinked_by_staff' => 1], $sync->details['assets_skipped_reasons'] ?? []);
+    }
+
+    /**
+     * #8649/#8650: the sync's skip log names the whole chain. The bar row sits
+     * on the duplicate, which reached the top asset through the middle one, so
+     * the line must say "directly or through earlier merges". Pins the exact
+     * string on its emitting path (linkOrCreateAsset's refusal).
+     */
+    public function test_the_skip_log_names_a_bar_reached_through_earlier_merges(): void
+    {
+        $middle = $this->asset('EXAMPLE-WS-01');
+        $top = $this->asset('EXAMPLE-WS-01');
+        $this->unlinkDuplicate();
+        $this->merge($middle, $this->duplicate);
+        $this->merge($top, $middle);
+
+        Log::spy();
+
+        $sync = $this->syncOldAgent();
+
+        $this->assertSame(['unlinked_by_staff' => 1], $sync->details['assets_skipped_reasons'] ?? []);
+        Log::shouldHaveReceived('info')
+            ->withArgs(fn (string $message, array $context = []) => $message === '[TacticalSync] Skipped asset link — a staff unlink of this agent is recorded on this asset or on an asset merged into it, directly or through earlier merges'
+                && $context === ['agent_id' => 'fixture-old-agent', 'asset_id' => $top->id])
+            ->once();
     }
 
     /**
