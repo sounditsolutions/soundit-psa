@@ -207,8 +207,8 @@ class BillingApplyOnSign
         // scheduled billing:generate does; staff who edit next_run_date and then
         // press it race this check like the midnight edge. The real close is a
         // profile lock in generateInvoice(), tracked separately. Nothing re-tries an
-        // apply refused here.
-        if ($profile->next_run_date === null || $profile->next_run_date->toDateString() <= today()->toDateString()) {
+        // apply refused here. next_run_date is NOT NULL in the schema.
+        if ($profile->next_run_date->toDateString() <= today()->toDateString()) {
             throw new BillingApplyRefused('billing_run_due');
         }
         if ($document->sent_at === null) {

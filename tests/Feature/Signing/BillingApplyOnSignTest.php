@@ -885,4 +885,17 @@ class BillingApplyOnSignTest extends TestCase
         }
         $page->assertSee('Billing Applied On Sign');
     }
+
+    public function test_after_final_never_throws_even_when_logging_throws(): void
+    {
+        $document = $this->signedSwitchedOff();
+        DB::listen(function ($query) {
+            if (str_starts_with(strtolower(ltrim($query->sql)), 'update "recurring_invoice_profile_lines"')) {
+                throw new RuntimeException('synthetic_apply_failure');
+            }
+        });
+        \Illuminate\Support\Facades\Log::shouldReceive('warning')->andThrow(new RuntimeException('synthetic_log_failure'));
+        $this->assertSame('refused:apply_error', app(BillingApplyOnSign::class)->afterFinal($document, null));
+        $this->assertSame('apply_error', $this->refusalReason());
+    }
 }
