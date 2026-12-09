@@ -173,7 +173,9 @@ class BillingApplyOnSign
         // rendered_lines as encode(decode(acceptance bytes)). generate() refuses unless
         // sha256(acceptance bytes) equals that hash, and the acceptance bytes are
         // themselves encode(decode(proposal bytes)) whose hash matched, so the
-        // re-encoding is a fixed point and the agreement's bytes hash the same.
+        // re-encoding is a fixed point and the agreement's bytes hash the same
+        // (this relies on the json column keeping the bytes written, as MariaDB's
+        // text-backed JSON and SQLite do).
         // A two-step test (test_two_step_agreement_applies) proves it on the code.
         $raw = $document->getRawOriginal('rendered_lines');
         if (! is_string($raw) || ! is_string($document->rendered_lines_sha256) || ! hash_equals($document->rendered_lines_sha256, hash('sha256', $raw))) {
