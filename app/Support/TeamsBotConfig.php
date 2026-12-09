@@ -193,4 +193,24 @@ class TeamsBotConfig
             ? array_values(array_map('intval', array_filter($list, 'is_numeric')))
             : [];
     }
+
+    /**
+     * The authorized_steer test: a resolved sender whose user id is on the
+     * operator allowlist. An empty allowlist admits nobody (unlike the
+     * persona auto-bind, which fails open). The inbound text pipeline uses
+     * the same test, at store time and again at poll time from the row's own
+     * sender (OperatorBridgeTextSanitizer::isAsTypedRow).
+     *
+     * Removing a sender from the list does not give their earlier rows the
+     * full pipeline. A row stored as typed keeps the typed text in
+     * operator_inbox.text; nothing re-redacts it. At poll the stored text is
+     * cut to 6,000 characters before it is redacted, so a credential that
+     * straddles the cut can surface as a short unredacted fragment.
+     * authorized_steer in the poll output keeps the value stored at ingest,
+     * so it still reads true for such a row after the removal.
+     */
+    public static function isAllowlistedOperator(?int $userId): bool
+    {
+        return $userId !== null && in_array($userId, self::operatorAllowlistUserIds(), true);
+    }
 }

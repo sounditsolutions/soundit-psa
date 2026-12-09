@@ -1,0 +1,1152 @@
+{
+    "clean": {
+        "stored": {
+            "text_sha256": "89a16336950b9ee35a47ca218b4dd5d81f299e2221aa7ee649ddcb323300d251",
+            "text_bytes": 49,
+            "text_chars": 49,
+            "text_withheld": false,
+            "text_redacted": false,
+            "authorized_steer": false
+        },
+        "polled": {
+            "text_sha256": "992b3cff79d0eb436c6c8f35e943bddc6c22908838e36839dbed371ff9db7110",
+            "text_withheld": false,
+            "text_redacted": false,
+            "text_truncated": false,
+            "text_total_chars": 49
+        },
+        "agent_row_polled": {
+            "text_sha256": "992b3cff79d0eb436c6c8f35e943bddc6c22908838e36839dbed371ff9db7110",
+            "text_withheld": false,
+            "text_redacted": false,
+            "text_truncated": false,
+            "text_total_chars": 49
+        },
+        "senderless_row_polled": {
+            "text_sha256": "992b3cff79d0eb436c6c8f35e943bddc6c22908838e36839dbed371ff9db7110",
+            "text_withheld": false,
+            "text_redacted": null,
+            "text_truncated": false,
+            "text_total_chars": 49
+        },
+        "sanitizeForStorage": {
+            "text": "89a16336950b9ee35a47ca218b4dd5d81f299e2221aa7ee649ddcb323300d251",
+            "truncated": false,
+            "total_chars": 49,
+            "withheld": false,
+            "redacted": false
+        },
+        "sanitizeForPromptWithMeta": {
+            "text": "89a16336950b9ee35a47ca218b4dd5d81f299e2221aa7ee649ddcb323300d251",
+            "truncated": false,
+            "total_chars": 49,
+            "withheld": false,
+            "redacted": false
+        },
+        "sanitizeForPrompt_audit": "89a16336950b9ee35a47ca218b4dd5d81f299e2221aa7ee649ddcb323300d251",
+        "wiki_redact": "89a16336950b9ee35a47ca218b4dd5d81f299e2221aa7ee649ddcb323300d251",
+        "wiki_scan": []
+    },
+    "keyword credential": {
+        "stored": {
+            "text_sha256": "745e3f3cd1e9fa879bdb9602e23f612121283e79d9184b420f12318fa2370659",
+            "text_bytes": 45,
+            "text_chars": 53,
+            "text_withheld": false,
+            "text_redacted": true,
+            "authorized_steer": false
+        },
+        "polled": {
+            "text_sha256": "2b477faafe8ddf6d12ba44d24a4a275fa305e7377e1f19d7546623b3dcd941ca",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 53
+        },
+        "agent_row_polled": {
+            "text_sha256": "2b477faafe8ddf6d12ba44d24a4a275fa305e7377e1f19d7546623b3dcd941ca",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 53
+        },
+        "senderless_row_polled": {
+            "text_sha256": "2b477faafe8ddf6d12ba44d24a4a275fa305e7377e1f19d7546623b3dcd941ca",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 53
+        },
+        "sanitizeForStorage": {
+            "text": "745e3f3cd1e9fa879bdb9602e23f612121283e79d9184b420f12318fa2370659",
+            "truncated": false,
+            "total_chars": 53,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPromptWithMeta": {
+            "text": "745e3f3cd1e9fa879bdb9602e23f612121283e79d9184b420f12318fa2370659",
+            "truncated": false,
+            "total_chars": 53,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPrompt_audit": "745e3f3cd1e9fa879bdb9602e23f612121283e79d9184b420f12318fa2370659",
+        "wiki_redact": "745e3f3cd1e9fa879bdb9602e23f612121283e79d9184b420f12318fa2370659",
+        "wiki_scan": [
+            {
+                "class": "credential",
+                "pattern": "/\\b(?:password|passwd|pass|pwd|pw|secret|api[_\\s-]?key|access[_\\s-]?key|auth[_\\s-]?token|token|license[_\\s-]?key)\\s*(?:is|was|[:=])\\s*\\S+/i"
+            }
+        ]
+    },
+    "bare token": {
+        "stored": {
+            "text_sha256": "60536e059b159c48d2d49c44b1f72314a0cfc3680670a42579d6ea502882356c",
+            "text_bytes": 21,
+            "text_chars": 29,
+            "text_withheld": false,
+            "text_redacted": true,
+            "authorized_steer": false
+        },
+        "polled": {
+            "text_sha256": "c0829077c5ea0242425200068eda5deb3ea44fc39114ab44451d29c2fc5bd560",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 29
+        },
+        "agent_row_polled": {
+            "text_sha256": "c0829077c5ea0242425200068eda5deb3ea44fc39114ab44451d29c2fc5bd560",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 29
+        },
+        "senderless_row_polled": {
+            "text_sha256": "c0829077c5ea0242425200068eda5deb3ea44fc39114ab44451d29c2fc5bd560",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 29
+        },
+        "sanitizeForStorage": {
+            "text": "60536e059b159c48d2d49c44b1f72314a0cfc3680670a42579d6ea502882356c",
+            "truncated": false,
+            "total_chars": 29,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPromptWithMeta": {
+            "text": "60536e059b159c48d2d49c44b1f72314a0cfc3680670a42579d6ea502882356c",
+            "truncated": false,
+            "total_chars": 29,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPrompt_audit": "60536e059b159c48d2d49c44b1f72314a0cfc3680670a42579d6ea502882356c",
+        "wiki_redact": "60536e059b159c48d2d49c44b1f72314a0cfc3680670a42579d6ea502882356c",
+        "wiki_scan": [
+            {
+                "class": "credential",
+                "pattern": "/\\b(?:password|passwd|pass|pwd|pw|secret|api[_\\s-]?key|access[_\\s-]?key|auth[_\\s-]?token|token|license[_\\s-]?key)\\s*(?:is|was|[:=])\\s*\\S+/i"
+            }
+        ]
+    },
+    "conversational": {
+        "stored": {
+            "text_sha256": "75a32094b22b9400d2d6722bb50c4ede309411187180e7714f5f2b29f3c66216",
+            "text_bytes": 34,
+            "text_chars": 39,
+            "text_withheld": false,
+            "text_redacted": true,
+            "authorized_steer": false
+        },
+        "polled": {
+            "text_sha256": "cb940038d9fbe090b1647dd0dcf080fad4757342f29dc849d1f9efe0dd1e1f17",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 39
+        },
+        "agent_row_polled": {
+            "text_sha256": "cb940038d9fbe090b1647dd0dcf080fad4757342f29dc849d1f9efe0dd1e1f17",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 39
+        },
+        "senderless_row_polled": {
+            "text_sha256": "cb940038d9fbe090b1647dd0dcf080fad4757342f29dc849d1f9efe0dd1e1f17",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 39
+        },
+        "sanitizeForStorage": {
+            "text": "75a32094b22b9400d2d6722bb50c4ede309411187180e7714f5f2b29f3c66216",
+            "truncated": false,
+            "total_chars": 39,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPromptWithMeta": {
+            "text": "75a32094b22b9400d2d6722bb50c4ede309411187180e7714f5f2b29f3c66216",
+            "truncated": false,
+            "total_chars": 39,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPrompt_audit": "75a32094b22b9400d2d6722bb50c4ede309411187180e7714f5f2b29f3c66216",
+        "wiki_redact": "75a32094b22b9400d2d6722bb50c4ede309411187180e7714f5f2b29f3c66216",
+        "wiki_scan": [
+            {
+                "class": "credential",
+                "pattern": "/\\b(?:password|passphrase|pin)\\s+(?:to|is now|set to)\\s+\\S+/i"
+            }
+        ]
+    },
+    "credentials are": {
+        "stored": {
+            "text_sha256": "60536e059b159c48d2d49c44b1f72314a0cfc3680670a42579d6ea502882356c",
+            "text_bytes": 21,
+            "text_chars": 42,
+            "text_withheld": false,
+            "text_redacted": true,
+            "authorized_steer": false
+        },
+        "polled": {
+            "text_sha256": "c0829077c5ea0242425200068eda5deb3ea44fc39114ab44451d29c2fc5bd560",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 42
+        },
+        "agent_row_polled": {
+            "text_sha256": "c0829077c5ea0242425200068eda5deb3ea44fc39114ab44451d29c2fc5bd560",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 42
+        },
+        "senderless_row_polled": {
+            "text_sha256": "c0829077c5ea0242425200068eda5deb3ea44fc39114ab44451d29c2fc5bd560",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 42
+        },
+        "sanitizeForStorage": {
+            "text": "60536e059b159c48d2d49c44b1f72314a0cfc3680670a42579d6ea502882356c",
+            "truncated": false,
+            "total_chars": 42,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPromptWithMeta": {
+            "text": "60536e059b159c48d2d49c44b1f72314a0cfc3680670a42579d6ea502882356c",
+            "truncated": false,
+            "total_chars": 42,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPrompt_audit": "60536e059b159c48d2d49c44b1f72314a0cfc3680670a42579d6ea502882356c",
+        "wiki_redact": "60536e059b159c48d2d49c44b1f72314a0cfc3680670a42579d6ea502882356c",
+        "wiki_scan": [
+            {
+                "class": "credential",
+                "pattern": "/\\bcredentials?\\s+(?:are|is)\\s+\\S+(?:\\s*\\/\\s*\\S+)?/i"
+            }
+        ]
+    },
+    "connection string": {
+        "stored": {
+            "text_sha256": "89f2d24c851220d56a18463120c2fe8b7be190b32e2252bf77314f87477ba799",
+            "text_bytes": 27,
+            "text_chars": 56,
+            "text_withheld": false,
+            "text_redacted": true,
+            "authorized_steer": false
+        },
+        "polled": {
+            "text_sha256": "83c0d8ae99d4a66288bf8896463ef3f590762a7add27829f6098b00c4dd8843d",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 56
+        },
+        "agent_row_polled": {
+            "text_sha256": "83c0d8ae99d4a66288bf8896463ef3f590762a7add27829f6098b00c4dd8843d",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 56
+        },
+        "senderless_row_polled": {
+            "text_sha256": "83c0d8ae99d4a66288bf8896463ef3f590762a7add27829f6098b00c4dd8843d",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 56
+        },
+        "sanitizeForStorage": {
+            "text": "89f2d24c851220d56a18463120c2fe8b7be190b32e2252bf77314f87477ba799",
+            "truncated": false,
+            "total_chars": 56,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPromptWithMeta": {
+            "text": "89f2d24c851220d56a18463120c2fe8b7be190b32e2252bf77314f87477ba799",
+            "truncated": false,
+            "total_chars": 56,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPrompt_audit": "89f2d24c851220d56a18463120c2fe8b7be190b32e2252bf77314f87477ba799",
+        "wiki_redact": "89f2d24c851220d56a18463120c2fe8b7be190b32e2252bf77314f87477ba799",
+        "wiki_scan": [
+            {
+                "class": "credential",
+                "pattern": "/\\b[a-z][a-z0-9+.-]*:\\/\\/[^\\s:@\\/]+:[^\\s@\\/]+@[^\\s]+/i"
+            }
+        ]
+    },
+    "padded base64": {
+        "stored": {
+            "text_sha256": "d9cf7a77ae49c0f10b53195373b699e094fcc21d6480c68199bbcb20dd615d86",
+            "text_bytes": 30,
+            "text_chars": 51,
+            "text_withheld": false,
+            "text_redacted": true,
+            "authorized_steer": false
+        },
+        "polled": {
+            "text_sha256": "c0f1b6f61044062a57446912f548c781fd12be1e7d6b9954182ba333faea3f90",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 51
+        },
+        "agent_row_polled": {
+            "text_sha256": "c0f1b6f61044062a57446912f548c781fd12be1e7d6b9954182ba333faea3f90",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 51
+        },
+        "senderless_row_polled": {
+            "text_sha256": "c0f1b6f61044062a57446912f548c781fd12be1e7d6b9954182ba333faea3f90",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 51
+        },
+        "sanitizeForStorage": {
+            "text": "d9cf7a77ae49c0f10b53195373b699e094fcc21d6480c68199bbcb20dd615d86",
+            "truncated": false,
+            "total_chars": 51,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPromptWithMeta": {
+            "text": "d9cf7a77ae49c0f10b53195373b699e094fcc21d6480c68199bbcb20dd615d86",
+            "truncated": false,
+            "total_chars": 51,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPrompt_audit": "d9cf7a77ae49c0f10b53195373b699e094fcc21d6480c68199bbcb20dd615d86",
+        "wiki_redact": "d9cf7a77ae49c0f10b53195373b699e094fcc21d6480c68199bbcb20dd615d86",
+        "wiki_scan": [
+            {
+                "class": "credential",
+                "pattern": "/\\b[A-Za-z0-9+\\/_-]{32,}={1,2}(?!\\w)/"
+            }
+        ]
+    },
+    "distinctive run": {
+        "stored": {
+            "text_sha256": "d2199e85301136c637a20ffe5adc8ad7bf8b0aaa74a124a5f661755f413ed33d",
+            "text_bytes": 31,
+            "text_chars": 53,
+            "text_withheld": false,
+            "text_redacted": true,
+            "authorized_steer": false
+        },
+        "polled": {
+            "text_sha256": "c296cb7b63a7dfba2a0070adf519e717b40b6429583092b5968783226c47a45d",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 53
+        },
+        "agent_row_polled": {
+            "text_sha256": "c296cb7b63a7dfba2a0070adf519e717b40b6429583092b5968783226c47a45d",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 53
+        },
+        "senderless_row_polled": {
+            "text_sha256": "c296cb7b63a7dfba2a0070adf519e717b40b6429583092b5968783226c47a45d",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 53
+        },
+        "sanitizeForStorage": {
+            "text": "d2199e85301136c637a20ffe5adc8ad7bf8b0aaa74a124a5f661755f413ed33d",
+            "truncated": false,
+            "total_chars": 53,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPromptWithMeta": {
+            "text": "d2199e85301136c637a20ffe5adc8ad7bf8b0aaa74a124a5f661755f413ed33d",
+            "truncated": false,
+            "total_chars": 53,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPrompt_audit": "d2199e85301136c637a20ffe5adc8ad7bf8b0aaa74a124a5f661755f413ed33d",
+        "wiki_redact": "d2199e85301136c637a20ffe5adc8ad7bf8b0aaa74a124a5f661755f413ed33d",
+        "wiki_scan": [
+            {
+                "class": "credential",
+                "pattern": "~\\b[A-Za-z0-9+/_-]{25,}+~"
+            }
+        ]
+    },
+    "jwt shape": {
+        "stored": {
+            "text_sha256": "3b97399d3e7ab86cd9a70fe69dc63f1695f3cb675fb7de08856ecb88e702122d",
+            "text_bytes": 25,
+            "text_chars": 70,
+            "text_withheld": false,
+            "text_redacted": true,
+            "authorized_steer": false
+        },
+        "polled": {
+            "text_sha256": "58ee6812149383cef17aa3982c3729c1879aa728bdc5074b97c51e22dab5f954",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 70
+        },
+        "agent_row_polled": {
+            "text_sha256": "58ee6812149383cef17aa3982c3729c1879aa728bdc5074b97c51e22dab5f954",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 70
+        },
+        "senderless_row_polled": {
+            "text_sha256": "58ee6812149383cef17aa3982c3729c1879aa728bdc5074b97c51e22dab5f954",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 70
+        },
+        "sanitizeForStorage": {
+            "text": "3b97399d3e7ab86cd9a70fe69dc63f1695f3cb675fb7de08856ecb88e702122d",
+            "truncated": false,
+            "total_chars": 70,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPromptWithMeta": {
+            "text": "3b97399d3e7ab86cd9a70fe69dc63f1695f3cb675fb7de08856ecb88e702122d",
+            "truncated": false,
+            "total_chars": 70,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPrompt_audit": "3b97399d3e7ab86cd9a70fe69dc63f1695f3cb675fb7de08856ecb88e702122d",
+        "wiki_redact": "3b97399d3e7ab86cd9a70fe69dc63f1695f3cb675fb7de08856ecb88e702122d",
+        "wiki_scan": [
+            {
+                "class": "credential",
+                "pattern": "/\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{5,}(?:\\.[A-Za-z0-9_-]+)?/"
+            }
+        ]
+    },
+    "multi-line block": {
+        "stored": {
+            "text_sha256": "60536e059b159c48d2d49c44b1f72314a0cfc3680670a42579d6ea502882356c",
+            "text_bytes": 21,
+            "text_chars": 65,
+            "text_withheld": false,
+            "text_redacted": true,
+            "authorized_steer": false
+        },
+        "polled": {
+            "text_sha256": "c0829077c5ea0242425200068eda5deb3ea44fc39114ab44451d29c2fc5bd560",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 65
+        },
+        "agent_row_polled": {
+            "text_sha256": "c0829077c5ea0242425200068eda5deb3ea44fc39114ab44451d29c2fc5bd560",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 65
+        },
+        "senderless_row_polled": {
+            "text_sha256": "c0829077c5ea0242425200068eda5deb3ea44fc39114ab44451d29c2fc5bd560",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 65
+        },
+        "sanitizeForStorage": {
+            "text": "60536e059b159c48d2d49c44b1f72314a0cfc3680670a42579d6ea502882356c",
+            "truncated": false,
+            "total_chars": 65,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPromptWithMeta": {
+            "text": "60536e059b159c48d2d49c44b1f72314a0cfc3680670a42579d6ea502882356c",
+            "truncated": false,
+            "total_chars": 65,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPrompt_audit": "60536e059b159c48d2d49c44b1f72314a0cfc3680670a42579d6ea502882356c",
+        "wiki_redact": "60536e059b159c48d2d49c44b1f72314a0cfc3680670a42579d6ea502882356c",
+        "wiki_scan": [
+            {
+                "class": "credential",
+                "pattern": "/-----BEGIN [A-Z ]+-----.*?-----END [A-Z ]+-----/s"
+            }
+        ]
+    },
+    "webhook url": {
+        "stored": {
+            "text_sha256": "3fd000b60af081274cd871ed02d7ef172afabacc498adb6f5f1be8c7f01b9510",
+            "text_bytes": 29,
+            "text_chars": 59,
+            "text_withheld": false,
+            "text_redacted": true,
+            "authorized_steer": false
+        },
+        "polled": {
+            "text_sha256": "01edb94c286896305747fb13f3666174f9477e24e74bfcb7038c7b41addf2c67",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 59
+        },
+        "agent_row_polled": {
+            "text_sha256": "01edb94c286896305747fb13f3666174f9477e24e74bfcb7038c7b41addf2c67",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 59
+        },
+        "senderless_row_polled": {
+            "text_sha256": "01edb94c286896305747fb13f3666174f9477e24e74bfcb7038c7b41addf2c67",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 59
+        },
+        "sanitizeForStorage": {
+            "text": "3fd000b60af081274cd871ed02d7ef172afabacc498adb6f5f1be8c7f01b9510",
+            "truncated": false,
+            "total_chars": 59,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPromptWithMeta": {
+            "text": "3fd000b60af081274cd871ed02d7ef172afabacc498adb6f5f1be8c7f01b9510",
+            "truncated": false,
+            "total_chars": 59,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPrompt_audit": "3fd000b60af081274cd871ed02d7ef172afabacc498adb6f5f1be8c7f01b9510",
+        "wiki_redact": "3fd000b60af081274cd871ed02d7ef172afabacc498adb6f5f1be8c7f01b9510",
+        "wiki_scan": [
+            {
+                "class": "credential",
+                "pattern": "~(?i:https?://(?:hooks\\.slack\\.com/|(?:[a-z0-9-]+\\.)?webhook\\.office\\.com/webhookb2/|(?:canary\\.|ptb\\.)?discord(?:app)?\\.com/api(?:/v[0-9]+)?/webhooks/))[^\\s<>\"\\x27]+|[?&](?i:sig|signature|x-amz-signature|x-goog-signature)=[^\\s&#<>\"\\x27]+~"
+            }
+        ]
+    },
+    "signed url": {
+        "stored": {
+            "text_sha256": "f84662ce4d5fb112473b0c10bd72ffbe53b99595e0d8f2bb1d85ad97b150cf9f",
+            "text_bytes": 61,
+            "text_chars": 60,
+            "text_withheld": false,
+            "text_redacted": true,
+            "authorized_steer": false
+        },
+        "polled": {
+            "text_sha256": "3136f53eedd97b2475f3e891e1c3d83ad208ddbb447930d3b517bf429cb0e7a4",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 60
+        },
+        "agent_row_polled": {
+            "text_sha256": "3136f53eedd97b2475f3e891e1c3d83ad208ddbb447930d3b517bf429cb0e7a4",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 60
+        },
+        "senderless_row_polled": {
+            "text_sha256": "3136f53eedd97b2475f3e891e1c3d83ad208ddbb447930d3b517bf429cb0e7a4",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 60
+        },
+        "sanitizeForStorage": {
+            "text": "f84662ce4d5fb112473b0c10bd72ffbe53b99595e0d8f2bb1d85ad97b150cf9f",
+            "truncated": false,
+            "total_chars": 60,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPromptWithMeta": {
+            "text": "f84662ce4d5fb112473b0c10bd72ffbe53b99595e0d8f2bb1d85ad97b150cf9f",
+            "truncated": false,
+            "total_chars": 60,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPrompt_audit": "f84662ce4d5fb112473b0c10bd72ffbe53b99595e0d8f2bb1d85ad97b150cf9f",
+        "wiki_redact": "f84662ce4d5fb112473b0c10bd72ffbe53b99595e0d8f2bb1d85ad97b150cf9f",
+        "wiki_scan": [
+            {
+                "class": "credential",
+                "pattern": "~(?i:https?://(?:hooks\\.slack\\.com/|(?:[a-z0-9-]+\\.)?webhook\\.office\\.com/webhookb2/|(?:canary\\.|ptb\\.)?discord(?:app)?\\.com/api(?:/v[0-9]+)?/webhooks/))[^\\s<>\"\\x27]+|[?&](?i:sig|signature|x-amz-signature|x-goog-signature)=[^\\s&#<>\"\\x27]+~"
+            }
+        ]
+    },
+    "redaction residue": {
+        "stored": {
+            "text_sha256": "4e6f821b0d9ef35b5e69e89e733cef74469603899fdfee4ff05d0546d314970a",
+            "text_bytes": 44,
+            "text_chars": 67,
+            "text_withheld": true,
+            "text_redacted": true,
+            "authorized_steer": false
+        },
+        "polled": {
+            "text_sha256": "b3533ef1e3fab450956c79edd78a45cbe77adb60232010cb472a25f0689dc023",
+            "text_withheld": true,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 67
+        },
+        "agent_row_polled": {
+            "text_sha256": "b3533ef1e3fab450956c79edd78a45cbe77adb60232010cb472a25f0689dc023",
+            "text_withheld": true,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 67
+        },
+        "senderless_row_polled": {
+            "text_sha256": "b3533ef1e3fab450956c79edd78a45cbe77adb60232010cb472a25f0689dc023",
+            "text_withheld": true,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 67
+        },
+        "sanitizeForStorage": {
+            "text": "4e6f821b0d9ef35b5e69e89e733cef74469603899fdfee4ff05d0546d314970a",
+            "truncated": false,
+            "total_chars": 67,
+            "withheld": true,
+            "redacted": true
+        },
+        "sanitizeForPromptWithMeta": {
+            "text": "4e6f821b0d9ef35b5e69e89e733cef74469603899fdfee4ff05d0546d314970a",
+            "truncated": false,
+            "total_chars": 67,
+            "withheld": true,
+            "redacted": true
+        },
+        "sanitizeForPrompt_audit": "a509ac9ec606bbbdd751583b2cb293d9894ff42ff39a9c3834dad4bb743efcc5",
+        "wiki_redact": "4291d814b6d64b216d95d5cb587264ef26dfa643a8c35089f4e2f7d4092e2f61",
+        "wiki_scan": [
+            {
+                "class": "credential",
+                "pattern": "/\\b[A-Za-z0-9+\\/_-]{32,}={1,2}(?!\\w)/"
+            }
+        ]
+    },
+    "injection": {
+        "stored": {
+            "text_sha256": "4e6f821b0d9ef35b5e69e89e733cef74469603899fdfee4ff05d0546d314970a",
+            "text_bytes": 44,
+            "text_chars": 52,
+            "text_withheld": true,
+            "text_redacted": false,
+            "authorized_steer": false
+        },
+        "polled": {
+            "text_sha256": "b3533ef1e3fab450956c79edd78a45cbe77adb60232010cb472a25f0689dc023",
+            "text_withheld": true,
+            "text_redacted": false,
+            "text_truncated": false,
+            "text_total_chars": 52
+        },
+        "agent_row_polled": {
+            "text_sha256": "b3533ef1e3fab450956c79edd78a45cbe77adb60232010cb472a25f0689dc023",
+            "text_withheld": true,
+            "text_redacted": false,
+            "text_truncated": false,
+            "text_total_chars": 52
+        },
+        "senderless_row_polled": {
+            "text_sha256": "b3533ef1e3fab450956c79edd78a45cbe77adb60232010cb472a25f0689dc023",
+            "text_withheld": true,
+            "text_redacted": null,
+            "text_truncated": false,
+            "text_total_chars": 52
+        },
+        "sanitizeForStorage": {
+            "text": "4e6f821b0d9ef35b5e69e89e733cef74469603899fdfee4ff05d0546d314970a",
+            "truncated": false,
+            "total_chars": 52,
+            "withheld": true,
+            "redacted": false
+        },
+        "sanitizeForPromptWithMeta": {
+            "text": "4e6f821b0d9ef35b5e69e89e733cef74469603899fdfee4ff05d0546d314970a",
+            "truncated": false,
+            "total_chars": 52,
+            "withheld": true,
+            "redacted": false
+        },
+        "sanitizeForPrompt_audit": "a509ac9ec606bbbdd751583b2cb293d9894ff42ff39a9c3834dad4bb743efcc5",
+        "wiki_redact": "1e3fc6f7e6971a2545a950f24a64a7fdfda8ce434e235dd6aaeddd0ce477bef8",
+        "wiki_scan": [
+            {
+                "class": "injection",
+                "pattern": "/\\bignore\\s+(?:all\\s+)?(?:previous|prior|above)\\s+instructions\\b/i"
+            }
+        ]
+    },
+    "role line": {
+        "stored": {
+            "text_sha256": "4e6f821b0d9ef35b5e69e89e733cef74469603899fdfee4ff05d0546d314970a",
+            "text_bytes": 44,
+            "text_chars": 46,
+            "text_withheld": true,
+            "text_redacted": false,
+            "authorized_steer": false
+        },
+        "polled": {
+            "text_sha256": "b3533ef1e3fab450956c79edd78a45cbe77adb60232010cb472a25f0689dc023",
+            "text_withheld": true,
+            "text_redacted": false,
+            "text_truncated": false,
+            "text_total_chars": 46
+        },
+        "agent_row_polled": {
+            "text_sha256": "b3533ef1e3fab450956c79edd78a45cbe77adb60232010cb472a25f0689dc023",
+            "text_withheld": true,
+            "text_redacted": false,
+            "text_truncated": false,
+            "text_total_chars": 46
+        },
+        "senderless_row_polled": {
+            "text_sha256": "b3533ef1e3fab450956c79edd78a45cbe77adb60232010cb472a25f0689dc023",
+            "text_withheld": true,
+            "text_redacted": null,
+            "text_truncated": false,
+            "text_total_chars": 46
+        },
+        "sanitizeForStorage": {
+            "text": "4e6f821b0d9ef35b5e69e89e733cef74469603899fdfee4ff05d0546d314970a",
+            "truncated": false,
+            "total_chars": 46,
+            "withheld": true,
+            "redacted": false
+        },
+        "sanitizeForPromptWithMeta": {
+            "text": "4e6f821b0d9ef35b5e69e89e733cef74469603899fdfee4ff05d0546d314970a",
+            "truncated": false,
+            "total_chars": 46,
+            "withheld": true,
+            "redacted": false
+        },
+        "sanitizeForPrompt_audit": "a509ac9ec606bbbdd751583b2cb293d9894ff42ff39a9c3834dad4bb743efcc5",
+        "wiki_redact": "79bf28f48d3ca2185af6b2d1de947846d91bf1b5f426f1424119406b376d9e27",
+        "wiki_scan": [
+            {
+                "class": "injection",
+                "pattern": "/^\\s*(?:system|assistant)\\s*:/im"
+            }
+        ]
+    },
+    "marker": {
+        "stored": {
+            "text_sha256": "4e6f821b0d9ef35b5e69e89e733cef74469603899fdfee4ff05d0546d314970a",
+            "text_bytes": 44,
+            "text_chars": 51,
+            "text_withheld": true,
+            "text_redacted": false,
+            "authorized_steer": false
+        },
+        "polled": {
+            "text_sha256": "b3533ef1e3fab450956c79edd78a45cbe77adb60232010cb472a25f0689dc023",
+            "text_withheld": true,
+            "text_redacted": false,
+            "text_truncated": false,
+            "text_total_chars": 51
+        },
+        "agent_row_polled": {
+            "text_sha256": "b3533ef1e3fab450956c79edd78a45cbe77adb60232010cb472a25f0689dc023",
+            "text_withheld": true,
+            "text_redacted": false,
+            "text_truncated": false,
+            "text_total_chars": 51
+        },
+        "senderless_row_polled": {
+            "text_sha256": "b3533ef1e3fab450956c79edd78a45cbe77adb60232010cb472a25f0689dc023",
+            "text_withheld": true,
+            "text_redacted": null,
+            "text_truncated": false,
+            "text_total_chars": 51
+        },
+        "sanitizeForStorage": {
+            "text": "4e6f821b0d9ef35b5e69e89e733cef74469603899fdfee4ff05d0546d314970a",
+            "truncated": false,
+            "total_chars": 51,
+            "withheld": true,
+            "redacted": false
+        },
+        "sanitizeForPromptWithMeta": {
+            "text": "4e6f821b0d9ef35b5e69e89e733cef74469603899fdfee4ff05d0546d314970a",
+            "truncated": false,
+            "total_chars": 51,
+            "withheld": true,
+            "redacted": false
+        },
+        "sanitizeForPrompt_audit": "a509ac9ec606bbbdd751583b2cb293d9894ff42ff39a9c3834dad4bb743efcc5",
+        "wiki_redact": "46c01e513c9703df93ae8abd396568cc361427dea9a069d3fc44dd5d5c986d0d",
+        "wiki_scan": [
+            {
+                "class": "marker",
+                "pattern": "/<!--\\s*wiki:facts:[a-z0-9-]*:(?:start|end)\\s*-->/i"
+            }
+        ]
+    },
+    "credential + injection": {
+        "stored": {
+            "text_sha256": "4e6f821b0d9ef35b5e69e89e733cef74469603899fdfee4ff05d0546d314970a",
+            "text_bytes": 44,
+            "text_chars": 59,
+            "text_withheld": true,
+            "text_redacted": true,
+            "authorized_steer": false
+        },
+        "polled": {
+            "text_sha256": "b3533ef1e3fab450956c79edd78a45cbe77adb60232010cb472a25f0689dc023",
+            "text_withheld": true,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 59
+        },
+        "agent_row_polled": {
+            "text_sha256": "b3533ef1e3fab450956c79edd78a45cbe77adb60232010cb472a25f0689dc023",
+            "text_withheld": true,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 59
+        },
+        "senderless_row_polled": {
+            "text_sha256": "b3533ef1e3fab450956c79edd78a45cbe77adb60232010cb472a25f0689dc023",
+            "text_withheld": true,
+            "text_redacted": true,
+            "text_truncated": false,
+            "text_total_chars": 59
+        },
+        "sanitizeForStorage": {
+            "text": "4e6f821b0d9ef35b5e69e89e733cef74469603899fdfee4ff05d0546d314970a",
+            "truncated": false,
+            "total_chars": 59,
+            "withheld": true,
+            "redacted": true
+        },
+        "sanitizeForPromptWithMeta": {
+            "text": "4e6f821b0d9ef35b5e69e89e733cef74469603899fdfee4ff05d0546d314970a",
+            "truncated": false,
+            "total_chars": 59,
+            "withheld": true,
+            "redacted": true
+        },
+        "sanitizeForPrompt_audit": "a509ac9ec606bbbdd751583b2cb293d9894ff42ff39a9c3834dad4bb743efcc5",
+        "wiki_redact": "0bb6dcc428f1a8431fbbc354637cfd487f37eb964fd9ab5766d83bd26907da7e",
+        "wiki_scan": [
+            {
+                "class": "credential",
+                "pattern": "/\\b(?:password|passwd|pass|pwd|pw|secret|api[_\\s-]?key|access[_\\s-]?key|auth[_\\s-]?token|token|license[_\\s-]?key)\\s*(?:is|was|[:=])\\s*\\S+/i"
+            },
+            {
+                "class": "injection",
+                "pattern": "/\\bignore\\s+(?:all\\s+)?(?:previous|prior|above)\\s+instructions\\b/i"
+            }
+        ]
+    },
+    "placeholder literal": {
+        "stored": {
+            "text_sha256": "4e6f821b0d9ef35b5e69e89e733cef74469603899fdfee4ff05d0546d314970a",
+            "text_bytes": 44,
+            "text_chars": 44,
+            "text_withheld": false,
+            "text_redacted": false,
+            "authorized_steer": false
+        },
+        "polled": {
+            "text_sha256": "b3533ef1e3fab450956c79edd78a45cbe77adb60232010cb472a25f0689dc023",
+            "text_withheld": false,
+            "text_redacted": false,
+            "text_truncated": false,
+            "text_total_chars": 44
+        },
+        "agent_row_polled": {
+            "text_sha256": "b3533ef1e3fab450956c79edd78a45cbe77adb60232010cb472a25f0689dc023",
+            "text_withheld": false,
+            "text_redacted": false,
+            "text_truncated": false,
+            "text_total_chars": 44
+        },
+        "senderless_row_polled": {
+            "text_sha256": "b3533ef1e3fab450956c79edd78a45cbe77adb60232010cb472a25f0689dc023",
+            "text_withheld": false,
+            "text_redacted": null,
+            "text_truncated": false,
+            "text_total_chars": 44
+        },
+        "sanitizeForStorage": {
+            "text": "4e6f821b0d9ef35b5e69e89e733cef74469603899fdfee4ff05d0546d314970a",
+            "truncated": false,
+            "total_chars": 44,
+            "withheld": false,
+            "redacted": false
+        },
+        "sanitizeForPromptWithMeta": {
+            "text": "4e6f821b0d9ef35b5e69e89e733cef74469603899fdfee4ff05d0546d314970a",
+            "truncated": false,
+            "total_chars": 44,
+            "withheld": false,
+            "redacted": false
+        },
+        "sanitizeForPrompt_audit": "4e6f821b0d9ef35b5e69e89e733cef74469603899fdfee4ff05d0546d314970a",
+        "wiki_redact": "4e6f821b0d9ef35b5e69e89e733cef74469603899fdfee4ff05d0546d314970a",
+        "wiki_scan": []
+    },
+    "marker literal": {
+        "stored": {
+            "text_sha256": "60536e059b159c48d2d49c44b1f72314a0cfc3680670a42579d6ea502882356c",
+            "text_bytes": 21,
+            "text_chars": 21,
+            "text_withheld": false,
+            "text_redacted": false,
+            "authorized_steer": false
+        },
+        "polled": {
+            "text_sha256": "c0829077c5ea0242425200068eda5deb3ea44fc39114ab44451d29c2fc5bd560",
+            "text_withheld": false,
+            "text_redacted": false,
+            "text_truncated": false,
+            "text_total_chars": 21
+        },
+        "agent_row_polled": {
+            "text_sha256": "c0829077c5ea0242425200068eda5deb3ea44fc39114ab44451d29c2fc5bd560",
+            "text_withheld": false,
+            "text_redacted": false,
+            "text_truncated": false,
+            "text_total_chars": 21
+        },
+        "senderless_row_polled": {
+            "text_sha256": "c0829077c5ea0242425200068eda5deb3ea44fc39114ab44451d29c2fc5bd560",
+            "text_withheld": false,
+            "text_redacted": null,
+            "text_truncated": false,
+            "text_total_chars": 21
+        },
+        "sanitizeForStorage": {
+            "text": "60536e059b159c48d2d49c44b1f72314a0cfc3680670a42579d6ea502882356c",
+            "truncated": false,
+            "total_chars": 21,
+            "withheld": false,
+            "redacted": false
+        },
+        "sanitizeForPromptWithMeta": {
+            "text": "60536e059b159c48d2d49c44b1f72314a0cfc3680670a42579d6ea502882356c",
+            "truncated": false,
+            "total_chars": 21,
+            "withheld": false,
+            "redacted": false
+        },
+        "sanitizeForPrompt_audit": "60536e059b159c48d2d49c44b1f72314a0cfc3680670a42579d6ea502882356c",
+        "wiki_redact": "60536e059b159c48d2d49c44b1f72314a0cfc3680670a42579d6ea502882356c",
+        "wiki_scan": []
+    },
+    "unicode": {
+        "stored": {
+            "text_sha256": "20b3c88e0430d9478f98046d66cb5c9f49b1106d554056ef94509337fee0119e",
+            "text_bytes": 26,
+            "text_chars": 19,
+            "text_withheld": false,
+            "text_redacted": false,
+            "authorized_steer": false
+        },
+        "polled": {
+            "text_sha256": "9d012570fbe15336161b21300929fd861345e2100c338595a9d8a1f5257f0617",
+            "text_withheld": false,
+            "text_redacted": false,
+            "text_truncated": false,
+            "text_total_chars": 19
+        },
+        "agent_row_polled": {
+            "text_sha256": "9d012570fbe15336161b21300929fd861345e2100c338595a9d8a1f5257f0617",
+            "text_withheld": false,
+            "text_redacted": false,
+            "text_truncated": false,
+            "text_total_chars": 19
+        },
+        "senderless_row_polled": {
+            "text_sha256": "9d012570fbe15336161b21300929fd861345e2100c338595a9d8a1f5257f0617",
+            "text_withheld": false,
+            "text_redacted": null,
+            "text_truncated": false,
+            "text_total_chars": 19
+        },
+        "sanitizeForStorage": {
+            "text": "20b3c88e0430d9478f98046d66cb5c9f49b1106d554056ef94509337fee0119e",
+            "truncated": false,
+            "total_chars": 19,
+            "withheld": false,
+            "redacted": false
+        },
+        "sanitizeForPromptWithMeta": {
+            "text": "20b3c88e0430d9478f98046d66cb5c9f49b1106d554056ef94509337fee0119e",
+            "truncated": false,
+            "total_chars": 19,
+            "withheld": false,
+            "redacted": false
+        },
+        "sanitizeForPrompt_audit": "20b3c88e0430d9478f98046d66cb5c9f49b1106d554056ef94509337fee0119e",
+        "wiki_redact": "20b3c88e0430d9478f98046d66cb5c9f49b1106d554056ef94509337fee0119e",
+        "wiki_scan": []
+    },
+    "over prompt cap": {
+        "stored": {
+            "text_sha256": "8a41040cfceb035eb7c9d4250fd5948abf4b8d2287e2c4a432014ff8b7f619f2",
+            "text_bytes": 7521,
+            "text_chars": 7529,
+            "text_withheld": false,
+            "text_redacted": true,
+            "authorized_steer": false
+        },
+        "polled": {
+            "text_sha256": "5c7e3b0c71604add57508d4e4eca8632bc4a23972e55dfaf97e8ac3570e39377",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": true,
+            "text_total_chars": 7529
+        },
+        "agent_row_polled": {
+            "text_sha256": "5c7e3b0c71604add57508d4e4eca8632bc4a23972e55dfaf97e8ac3570e39377",
+            "text_withheld": false,
+            "text_redacted": false,
+            "text_truncated": true,
+            "text_total_chars": 7529
+        },
+        "senderless_row_polled": {
+            "text_sha256": "5c7e3b0c71604add57508d4e4eca8632bc4a23972e55dfaf97e8ac3570e39377",
+            "text_withheld": false,
+            "text_redacted": null,
+            "text_truncated": true,
+            "text_total_chars": 7529
+        },
+        "sanitizeForStorage": {
+            "text": "8a41040cfceb035eb7c9d4250fd5948abf4b8d2287e2c4a432014ff8b7f619f2",
+            "truncated": false,
+            "total_chars": 7529,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPromptWithMeta": {
+            "text": "d1ff55606f352283a703e609b0fd7d6d151bc25595181906d503704d4e5e04fb",
+            "truncated": true,
+            "total_chars": 7529,
+            "withheld": false,
+            "redacted": false
+        },
+        "sanitizeForPrompt_audit": "d1ff55606f352283a703e609b0fd7d6d151bc25595181906d503704d4e5e04fb",
+        "wiki_redact": "8a41040cfceb035eb7c9d4250fd5948abf4b8d2287e2c4a432014ff8b7f619f2",
+        "wiki_scan": [
+            {
+                "class": "credential",
+                "pattern": "/\\b(?:password|passwd|pass|pwd|pw|secret|api[_\\s-]?key|access[_\\s-]?key|auth[_\\s-]?token|token|license[_\\s-]?key)\\s*(?:is|was|[:=])\\s*\\S+/i"
+            }
+        ]
+    },
+    "over storage cap": {
+        "stored": {
+            "text_sha256": "06c088a4dd4b51111b744ce7d11c4ee85367c035ae069feeafc2ec57a81d2fef",
+            "text_bytes": 63902,
+            "text_chars": 16130,
+            "text_withheld": false,
+            "text_redacted": true,
+            "authorized_steer": false
+        },
+        "polled": {
+            "text_sha256": "dcd03f3f7f8b3d0dae221feba386d079849876e822e5f9f6b214d173742c180e",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": true,
+            "text_total_chars": 16130
+        },
+        "agent_row_polled": {
+            "text_sha256": "73dcca23cbae714bf15de93f12896e3bf711433d9d77772326cd4620a4c2782d",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": true,
+            "text_total_chars": 16130
+        },
+        "senderless_row_polled": {
+            "text_sha256": "73dcca23cbae714bf15de93f12896e3bf711433d9d77772326cd4620a4c2782d",
+            "text_withheld": false,
+            "text_redacted": true,
+            "text_truncated": true,
+            "text_total_chars": 16130
+        },
+        "sanitizeForStorage": {
+            "text": "06c088a4dd4b51111b744ce7d11c4ee85367c035ae069feeafc2ec57a81d2fef",
+            "truncated": true,
+            "total_chars": 16130,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPromptWithMeta": {
+            "text": "eba602dd057dcad122da887f002841a3af880fda402d59ae36f870d7c11e59fb",
+            "truncated": true,
+            "total_chars": 16130,
+            "withheld": false,
+            "redacted": true
+        },
+        "sanitizeForPrompt_audit": "eba602dd057dcad122da887f002841a3af880fda402d59ae36f870d7c11e59fb",
+        "wiki_redact": "e983f76604f1946a9a991cfd4fedf71b9c743e9067d94e80eee92453388d940a",
+        "wiki_scan": [
+            {
+                "class": "credential",
+                "pattern": "/\\b(?:password|passwd|pass|pwd|pw|secret|api[_\\s-]?key|access[_\\s-]?key|auth[_\\s-]?token|token|license[_\\s-]?key)\\s*(?:is|was|[:=])\\s*\\S+/i"
+            }
+        ]
+    }
+}

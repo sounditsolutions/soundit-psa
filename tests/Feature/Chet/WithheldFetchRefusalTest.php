@@ -150,6 +150,39 @@ class WithheldFetchRefusalTest extends TestCase
         }
     }
 
+    /**
+     * Card Hr8VvKkQ: an allowlisted operator's row goes through the as-typed
+     * pipeline in BOTH tools, so they still agree. The residue text is the
+     * case that separates the pipelines: withheld by the full pipeline,
+     * delivered as typed for an allowlisted sender.
+     */
+    public function test_poll_and_fetcher_agree_on_an_allowlisted_operators_rows(): void
+    {
+        $operator = \App\Models\User::factory()->create(['microsoft_id' => 'aad-synthetic-operator', 'is_active' => true]);
+        Setting::setValue('teams_operator_allowlist_user_ids', json_encode([$operator->id]));
+        $cases = [
+            'as typed, residue' => ['Abcdefgh12345678Qwertyui98765432=Abcdefgh12345678Qwertyui98765432==', false],
+            'as typed, credential' => ['password: SyntheticFixture42!', false],
+            'injection' => [self::UNSAFE, true],
+            'marker' => ['<!-- wiki:facts:synthetic-page:start -->', true],
+        ];
+
+        foreach ($cases as $label => [$text, $withheld]) {
+            OperatorInbox::query()->delete();
+            $this->row(['text' => $text, 'text_withheld' => false, 'kind' => 'human', 'sender_user_id' => $operator->id]);
+
+            $polled = $this->decoded($this->mcp('poll_operator_messages', [], ['poll_operator_messages']))['messages'];
+            $this->assertCount(1, $polled, $label);
+            $this->assertSame($withheld, $polled[0]['text_withheld'], $label);
+
+            $r = $this->fetch();
+            $this->assertSame($withheld, (bool) $r->json('result.isError'), $label.': '.(string) $r->json('result.content.0.text'));
+            if (! $withheld) {
+                $this->assertImageReturned($r);
+            }
+        }
+    }
+
     // ── helpers ──
 
     private function row(array $attrs): void

@@ -65,6 +65,15 @@ class TeamsMessageAttachmentFetcher
      */
     public const UNLINKED_MARGIN_SECONDS = 60;
 
+    /**
+     * The inbox columns inboxRowPromptMeta() reads: the text, the ingest
+     * withhold fact, and kind and sender_user_id, from which it re-runs the
+     * operator allowlist test (card Hr8VvKkQ). Leaving the last two out would
+     * put an allowlisted operator's row through the other pipeline here and
+     * break the poll/fetcher agreement (#4887).
+     */
+    private const WITHHELD_COLUMNS = ['id', 'text', 'text_withheld', 'kind', 'sender_user_id'];
+
     public const WITHHELD_REFUSAL = "Refused before anything was read from Teams: an operator-inbox row in this chat that is withheld under poll_operator_messages' current rule either carries this message id or carries none and is not provably more than ".self::UNLINKED_MARGIN_SECONDS.' seconds older than this message, so its attachments are not returned. Ask the operator to resend what you need.';
 
     public function __construct(
@@ -191,7 +200,7 @@ class TeamsMessageAttachmentFetcher
         return OperatorInbox::query()
             ->where('conversation_id', $chatId)
             ->where('activity_id', $messageId)
-            ->get(['id', 'text', 'text_withheld'])
+            ->get(self::WITHHELD_COLUMNS)
             ->contains(fn (OperatorInbox $row): bool => $this->textSanitizer->inboxRowPromptMeta($row)['withheld']);
     }
 
@@ -214,7 +223,7 @@ class TeamsMessageAttachmentFetcher
             $query->where('ts', '>=', Carbon::createFromTimestampUTC($sentAt - self::UNLINKED_MARGIN_SECONDS));
         }
 
-        foreach ($query->select(['id', 'text', 'text_withheld'])->lazyById(200, 'id') as $row) {
+        foreach ($query->select(self::WITHHELD_COLUMNS)->lazyById(200, 'id') as $row) {
             if ($this->textSanitizer->inboxRowPromptMeta($row)['withheld']) {
                 return true;
             }
