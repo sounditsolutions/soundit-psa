@@ -62,7 +62,8 @@ class AutoElevateTransportRetryTest extends TestCase
 
     /**
      * $plan[slot] is a list of answers, one per request for that company, the last repeating:
-     * 'ok' (one computer named HOST-<slot>), 'empty', 'transport', or an HTTP status.
+     * 'ok' (one computer named HOST-<slot>), 'empty', 'transport', 'envelope_drift' (a 200 whose
+     * body is a bare list), 'row_drift' (a 200 envelope whose one item is a list), or an HTTP status.
      * Each client carries a synthetic name so the log can be checked for names.
      *
      * @param  array<int, list<string|int>>  $plan
@@ -96,6 +97,13 @@ class AutoElevateTransportRetryTest extends TestCase
                         'id' => self::uuid(0xE000 + $slot), 'machineName' => "HOST-{$slot}",
                         'companyId' => self::company($slot), 'elevationMode' => 'live',
                     ])]), 200);
+                }
+
+                if ($answer === 'envelope_drift') {
+                    return Http::response('[]', 200);
+                }
+                if ($answer === 'row_drift') {
+                    return Http::response(['items' => [[1]], 'totalCount' => 1], 200);
                 }
 
                 return $answer === 'empty' ? Http::response(self::envelope([]), 200) : Http::response('', $answer, $headers);
@@ -241,7 +249,114 @@ class AutoElevateTransportRetryTest extends TestCase
         $this->assertTrue($report->hasFailures());
     }
 
+    /**
+     * The cap counts `transport` failures only: two transport failures plus two http_* failures
+     * (four failed clients in all) are still within it, so both transport clients are read again.
+     */
+    public function test_the_cap_counts_only_transport_failures(): void
+    {
+        [$a, $b, $unavailable, $broken] = $this->world([1 => ['transport', 'ok'], 2 => ['transport', 'ok'], 3 => [503], 4 => [500], 5 => ['ok']]);
+
+        $report = $this->sync();
+
+        $this->assertSame([1, 2, 3, 4, 5, 1, 2], $this->requests, 'two transport failures are retried even though four clients failed');
+        $this->assertSame([$unavailable->id => 'http_503', $broken->id => 'http_500'], $report->failedClients);
+        $this->assertArrayNotHasKey($a->id, $report->failedClients);
+        $this->assertArrayNotHasKey($b->id, $report->failedClients);
+    }
+
+    /**
+     * Negative control for the reason filter: a shape failure (envelope_drift, row_drift) is
+     * neither `transport` nor `http_*`, and it is never read again, while the transport failure
+     * in the same run is.
+     */
+    public function test_a_shape_failure_is_not_retried(): void
+    {
+        [, $envelope, $row] = $this->world([1 => ['transport', 'ok'], 2 => ['envelope_drift', 'ok'], 3 => ['row_drift', 'ok'], 4 => ['ok']]);
+
+        $report = $this->sync();
+
+        $this->assertSame([1, 2, 3, 4, 1], $this->requests, 'clients 2 and 3 (shape failures) must get exactly one request each');
+        $this->assertSame([$envelope->id => 'envelope_drift', $row->id => 'row_drift'], $report->failedClients);
+    }
+
+    /** A retry that fails with another reason leaves the client failed under the SECOND reason. */
+    public function test_a_failed_retry_reports_the_second_reads_reason(): void
+    {
+        [$down] = $this->world([1 => ['transport', 503]]);
+
+        $report = $this->sync();
+
+        $this->assertSame([1, 1], $this->requests);
+        $this->assertSame([$down->id => 'http_503'], $report->failedClients);
+        $this->assertSame('http_503', AutoElevateAssetSyncService::lastClientOutcome($down->id)['reason']);
+        $this->assertSame(['http_503' => 1], $this->incompleteLines()[0]['context']['failed_by_reason']);
+    }
+
+    /** A successful retry logs one INFO line with the client id: the trace of an absorbed blip. */
+    public function test_a_successful_retry_logs_retry_read_ok_with_the_client_id(): void
+    {
+        [$blip] = $this->world([1 => ['transport', 'ok'], 2 => ['ok']]);
+
+        $this->sync();
+
+        $this->assertSame([['client_id' => $blip->id]],
+            array_column($this->logs('info', '[AutoElevateAssetSync] retry read ok'), 'context'));
+    }
+
+    /** The failed retry's `read failed` WARNING carries `retry: true`; the first read's does not. */
+    public function test_a_failed_retry_marks_its_read_failed_warning_with_retry_true(): void
+    {
+        [$down] = $this->world([1 => ['transport']]);
+
+        $this->sync();
+
+        $this->assertSame([
+            ['client_id' => $down->id, 'reason' => 'transport'],
+            ['client_id' => $down->id, 'reason' => 'transport', 'retry' => true],
+        ], array_column($this->logs('warning', '[AutoElevateAssetSync] read failed'), 'context'));
+        $this->assertSame([], $this->logs('info', '[AutoElevateAssetSync] retry read ok'));
+    }
+
     // --- when there is no retry ------------------------------------------------------------------
+
+    /**
+     * The cooldown is checked before EACH retry read, not once before the retry pass. Client 1's
+     * retry answers 429 (no Retry-After: the 60 s fallback), which starts a cooldown, so client
+     * 2, the second transport failure, gets no second read.
+     */
+    public function test_a_cooldown_started_by_a_retry_stops_the_next_retry(): void
+    {
+        [$first, $second] = $this->world([1 => ['transport', 429], 2 => ['transport', 'ok'], 3 => ['ok']]);
+
+        $report = $this->sync();
+
+        $this->assertGreaterThan(0, AutoElevateAssetSyncService::vendorCooldownRemaining(), 'precondition: the retry\'s 429 started a cooldown');
+        $this->assertSame([1, 2, 3, 1, 1, 1, 1], $this->requests, 'client 2 must not be read again once the cooldown is live');
+        $this->assertSame([$first->id => 'http_429', $second->id => 'transport'], $report->failedClients);
+    }
+
+    /**
+     * The deadline check is `>=`: with the clock exactly ON the deadline when the retry pass
+     * starts, no retry is made. One client, so the main pass has no deadline check of its own.
+     */
+    public function test_a_clock_exactly_on_the_deadline_means_no_retry(): void
+    {
+        Carbon::setTestNow('2026-09-25 12:00:00');
+        $this->world([1 => ['transport', 'ok']]);
+        Http::globalRequestMiddleware(function ($request) {
+            Carbon::setTestNow(Carbon::parse('2026-09-25 12:00:00')->addSeconds(AutoElevateAssetSyncService::MAX_RUN_SECONDS));
+
+            return $request;
+        });
+
+        $report = $this->sync();
+
+        $this->assertNull($report->stoppedEarly);
+        $this->assertSame([1], $this->requests, 'no retry with the clock exactly on the deadline');
+        $this->assertTrue($report->hasFailures());
+        Carbon::setTestNow();
+    }
 
     /**
      * Client 2's 429 (no Retry-After, so the 60 s fallback) starts the shared vendor cooldown
@@ -333,6 +448,36 @@ class AutoElevateTransportRetryTest extends TestCase
             'stopped_early' => AutoElevateAssetSyncReport::STOP_CONSECUTIVE_429,
         ], $lines[0]['context']);
         $this->assertStringNotContainsString('Synthetic Retry Client', json_encode($this->logged));
+    }
+
+    /**
+     * A run stopped by the deadline with every read OK has failedClients empty but a skipped
+     * client: it is still incomplete and still logs the WARNING. Each read takes 2,000 s of clock.
+     */
+    public function test_a_skipped_only_run_still_logs_run_incomplete(): void
+    {
+        Carbon::setTestNow('2026-09-25 12:00:00');
+        $this->world([1 => ['ok'], 2 => ['ok']]);
+        Http::globalRequestMiddleware(function ($request) {
+            Carbon::setTestNow(now()->addSeconds(2000));
+
+            return $request;
+        });
+
+        $report = $this->sync();
+
+        $this->assertSame([], $report->failedClients, 'precondition: every read was OK');
+        $this->assertSame(AutoElevateAssetSyncReport::STOP_DEADLINE, $report->stoppedEarly);
+        $this->assertSame([1], $this->requests);
+        $lines = $this->incompleteLines();
+        $this->assertCount(1, $lines);
+        $this->assertSame([
+            'clients_total' => 2,
+            'failed_by_reason' => [],
+            'skipped' => 1,
+            'stopped_early' => AutoElevateAssetSyncReport::STOP_DEADLINE,
+        ], $lines[0]['context']);
+        Carbon::setTestNow();
     }
 
     public function test_a_healthy_run_logs_no_run_incomplete_warning(): void

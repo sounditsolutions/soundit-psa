@@ -63,7 +63,11 @@ class AutoElevateAssetSyncService
     /** Run deadline, checked before each client read. */
     public const MAX_RUN_SECONDS = 1800;
 
-    /** Most clients failed with `transport` whose read is tried once more after the main pass. */
+    /**
+     * All or nothing: when more than this many clients failed with `transport`, none of them is
+     * retried. When 1 to this many failed that way, each may be read once more after the main
+     * pass, under the other conditions in retryTransportFailures().
+     */
     public const MAX_TRANSPORT_RETRIES = 3;
 
     /**
