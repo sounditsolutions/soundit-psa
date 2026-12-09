@@ -1176,7 +1176,7 @@ class TacticalDeviceSyncService
         if ($barredFromAssetId !== null) {
             // Counted after the commit, like every other counter here.
             $this->countSkippedAsset($result, 'unlinked_by_staff');
-            Log::info('[TacticalSync] Skipped asset link — a staff unlink of this agent is recorded on this asset or on an asset merged into it', [
+            Log::info('[TacticalSync] Skipped asset link — a staff unlink of this agent is recorded on this asset or on an asset merged into it, directly or through earlier merges', [
                 'agent_id' => $tacticalAsset->agent_id,
                 'asset_id' => $barredFromAssetId,
             ]);
