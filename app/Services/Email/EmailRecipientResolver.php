@@ -17,13 +17,36 @@ class EmailRecipientResolver
             strtolower(trim((string) Setting::getValue('graph_mailbox'))) ?: null,
         ]));
 
-        $clientContacts = Person::query()
+        $people = Person::query()
             ->where('client_id', $ticket->client_id)
-            ->whereNotNull('email')
             ->where('is_active', true)
-            ->get()
-            ->map(fn (Person $p) => ['person_id' => $p->id, 'email' => strtolower(trim($p->email)), 'name' => $p->fullName])
-            ->values()->all();
+            ->with('emailAddresses')
+            ->orderBy('id')
+            ->get();
+
+        // Primary addresses first, so personEmail() keeps resolving a person id to
+        // the primary. Additional addresses (person_emails) follow and
+        // resolve to the same person; an address already listed is not repeated.
+        $clientContacts = [];
+        $seen = [];
+        foreach ($people as $p) {
+            $email = strtolower(trim((string) $p->email));
+            if ($email === '' || isset($seen[$email])) {
+                continue;
+            }
+            $seen[$email] = true;
+            $clientContacts[] = ['person_id' => $p->id, 'email' => $email, 'name' => $p->fullName];
+        }
+        foreach ($people as $p) {
+            foreach ($p->emailAddresses as $pe) {
+                $email = strtolower(trim((string) $pe->email));
+                if ($email === '' || isset($seen[$email])) {
+                    continue;
+                }
+                $seen[$email] = true;
+                $clientContacts[] = ['person_id' => $p->id, 'email' => $email, 'name' => $p->fullName];
+            }
+        }
 
         $participants = [];
         foreach (Email::query()->where('ticket_id', $ticket->id)->get() as $email) {

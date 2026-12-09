@@ -247,4 +247,71 @@ class EmailRecipientResolverTest extends TestCase
         $this->assertSame([], $known->custom);
         $this->assertSame('To 1, CC 1', $known->auditDescriptor());
     }
+
+    private function addAdditionalEmail(string $primary, string $additional, bool $active = true): \App\Models\Person
+    {
+        $person = \App\Models\Person::where('email', $primary)->firstOrFail();
+        if (! $active) {
+            $person->update(['is_active' => false]);
+        }
+        \App\Models\PersonEmail::create([
+            'person_id' => $person->id, 'email' => $additional, 'is_primary' => false, 'label' => 'Work', 'source' => 'manual',
+        ]);
+
+        return $person;
+    }
+
+    public function test_staged_send_accepts_a_client_contacts_additional_email(): void
+    {
+        $ticket = $this->seedThreadTicket();
+        $bob = $this->addAdditionalEmail('bob@acme.test', 'Bob.Other@Partner.test');
+        $resolver = app(\App\Services\Email\EmailRecipientResolver::class);
+
+        $c = $resolver->candidates($ticket);
+        $this->assertContains('bob.other@partner.test', $c->allEmails());
+        $this->assertSame('Bob Boss', $c->nameFor('bob.other@partner.test'));
+        // A person id still resolves to the primary address.
+        $this->assertSame('bob@acme.test', $c->personEmail($bob->id));
+
+        $r = $resolver->resolve(
+            $ticket, ['bob.other@partner.test'], [], \App\Services\Email\RecipientContext::Staged, false, false,
+        );
+        $this->assertSame('bob.other@partner.test', $r->to);
+        $this->assertSame('Bob Boss', $r->toName);
+        $this->assertSame([], $r->custom);
+    }
+
+    public function test_additional_email_of_the_ticket_contact_is_allowed_in_cc(): void
+    {
+        $ticket = $this->seedThreadTicket();
+        $this->addAdditionalEmail('ada@acme.test', 'ada.home@acme.test');
+
+        $r = app(\App\Services\Email\EmailRecipientResolver::class)->resolve(
+            $ticket, [], ['ada.home@acme.test'], \App\Services\Email\RecipientContext::Staged, false, false,
+        );
+        $this->assertSame('ada@acme.test', $r->to);
+        $this->assertSame(['ada.home@acme.test'], $r->cc);
+    }
+
+    public function test_additional_email_of_an_inactive_contact_stays_refused(): void
+    {
+        $ticket = $this->seedThreadTicket();
+        $this->addAdditionalEmail('bob@acme.test', 'bob.other@partner.test', active: false);
+
+        $this->expectException(\App\Services\Email\RecipientValidationException::class);
+        app(\App\Services\Email\EmailRecipientResolver::class)->resolve(
+            $ticket, ['bob.other@partner.test'], [], \App\Services\Email\RecipientContext::Staged, false, false,
+        );
+    }
+
+    public function test_additional_email_off_thread_still_needs_review_on_direct_path(): void
+    {
+        $ticket = $this->seedThreadTicket();
+        $this->addAdditionalEmail('bob@acme.test', 'bob.other@partner.test');
+
+        $this->expectException(\App\Services\Email\RecipientValidationException::class);
+        app(\App\Services\Email\EmailRecipientResolver::class)->resolve(
+            $ticket, ['bob.other@partner.test'], [], \App\Services\Email\RecipientContext::Direct, false, false,
+        );
+    }
 }
