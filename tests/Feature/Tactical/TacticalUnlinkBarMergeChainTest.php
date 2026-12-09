@@ -141,13 +141,19 @@ class TacticalUnlinkBarMergeChainTest extends TestCase
 
     private const REFUSAL = '[TacticalSync] Skipped asset link — a staff unlink of this agent is recorded on this asset or on an asset merged into it, directly or through earlier merges';
 
-    /** Every level method the Log facade exposes, plus the generic calls. */
+    /**
+     * Every level method the Log facade exposes except info, plus the generic
+     * calls. The tests add info where the sentence must not appear at all.
+     */
     private const OTHER_LEVELS = ['emergency', 'alert', 'critical', 'error', 'warning', 'notice', 'debug', 'log', 'write'];
 
     private function carriesRefusal(mixed ...$args): bool
     {
         foreach ($args as $arg) {
             if (is_string($arg) && str_contains($arg, 'a staff unlink of this agent is recorded')) {
+                return true;
+            }
+            if (is_array($arg) && $this->carriesRefusal(...array_values($arg))) {
                 return true;
             }
         }
@@ -159,8 +165,11 @@ class TacticalUnlinkBarMergeChainTest extends TestCase
      * #8649/#8650: the skip log line says the bar can come through earlier
      * merges. The bar row sits on the duplicate, which reached the top asset
      * through the middle one. The line carries only agent_id and the top
-     * asset's id; it does not list the chain. Pins the exact string, at info
-     * and at no other level, on its emitting path (linkOrCreateAsset's refusal).
+     * asset's id; it does not list the chain. Pins the exact string and
+     * context once at info, exactly one info call carrying the sentence in any
+     * form, and the sentence at no other level (in the message or nested in
+     * context). Calls through Log::channel() are not seen by the spy; a sync
+     * error from such a call fails the errors assertion.
      */
     public function test_the_skip_log_says_the_bar_can_come_through_earlier_merges(): void
     {
@@ -174,10 +183,15 @@ class TacticalUnlinkBarMergeChainTest extends TestCase
 
         $sync = $this->syncOldAgent();
 
+        $this->assertSame(0, $sync->errors);
+        $this->assertNull($this->agent->fresh()->asset_id, 'the barred agent stays unlinked');
         $this->assertSame(['unlinked_by_staff' => 1], $sync->details['assets_skipped_reasons'] ?? []);
         Log::shouldHaveReceived('info')
             ->withArgs(fn (string $message, array $context = []) => $message === self::REFUSAL
                 && $context === ['agent_id' => 'fixture-old-agent', 'asset_id' => $top->id])
+            ->once();
+        Log::shouldHaveReceived('info')
+            ->withArgs(fn (mixed ...$args) => $this->carriesRefusal(...$args))
             ->once();
         foreach (self::OTHER_LEVELS as $level) {
             Log::shouldNotHaveReceived($level, fn (mixed ...$args) => $this->carriesRefusal(...$args));
@@ -187,7 +201,8 @@ class TacticalUnlinkBarMergeChainTest extends TestCase
     /**
      * Control for the line above: agents the bar does not cover link normally
      * and the refusal sentence is logged at no level. One is another agent on
-     * the same chain's hostname, the other an unrelated hostname.
+     * the same chain's hostname, one an unrelated hostname with an asset, and
+     * one a new hostname with no asset, so the create-and-link arm runs too.
      */
     public function test_agents_the_bar_does_not_cover_link_without_the_skip_log(): void
     {
@@ -203,11 +218,14 @@ class TacticalUnlinkBarMergeChainTest extends TestCase
         $sync = $this->syncAgents([
             array_merge($this->oldAgentPayload(), ['agent_id' => 'fixture-other-agent', 'status' => 'online']),
             array_merge($this->oldAgentPayload(), ['agent_id' => 'fixture-unrelated-agent', 'hostname' => 'EXAMPLE-WS-09', 'status' => 'online']),
+            array_merge($this->oldAgentPayload(), ['agent_id' => 'fixture-new-agent', 'hostname' => 'EXAMPLE-WS-77', 'status' => 'online']),
         ]);
 
         $this->assertSame(0, $sync->errors);
-        $this->assertSame(2, $sync->details['linked'] ?? 0);
+        $this->assertSame(3, $sync->details['linked'] ?? 0);
+        $this->assertSame(1, $sync->details['assets_created'] ?? 0);
         $this->assertSame([], $sync->details['assets_skipped_reasons'] ?? []);
+        $this->assertNotNull(TacticalAsset::where('agent_id', 'fixture-new-agent')->value('asset_id'));
         $this->assertSame($top->id, TacticalAsset::where('agent_id', 'fixture-other-agent')->value('asset_id'));
         $this->assertSame($unrelated->id, TacticalAsset::where('agent_id', 'fixture-unrelated-agent')->value('asset_id'));
         foreach (array_merge(['info'], self::OTHER_LEVELS) as $level) {
