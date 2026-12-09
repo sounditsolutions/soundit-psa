@@ -70,7 +70,7 @@ class FixedQuantityZeroTest extends TestCase
         return Sku::create([
             'name' => 'Prepaid block',
             'sku_code' => 'PRE-'.fake()->unique()->numerify('###'),
-            'unit_price' => '12.00',
+            'unit_price' => '40.00',
             'unit_cost' => '5.00',
             'prepaid_time_minutes' => 60,
             'default_quantity_type' => QuantityType::Fixed,
@@ -116,7 +116,7 @@ class FixedQuantityZeroTest extends TestCase
         $sku = $this->prepaidSku();
         $profile = $this->profile();
         $this->fixedLine($profile, 2, 50, 0);
-        $this->fixedLine($profile, 0, 12, 1, ['sku_id' => $sku->id]);
+        $this->fixedLine($profile, 0, 40, 1, ['sku_id' => $sku->id]);
         $this->fixedLine($profile, 1, 30, 2);
 
         $result = $this->generate($profile);
@@ -199,7 +199,7 @@ class FixedQuantityZeroTest extends TestCase
         $sku = $this->prepaidSku();
         $profile = $this->profile(skipZero: true);
         $this->fixedLine($profile, 2, 50, 0);
-        $this->fixedLine($profile, 0, 12, 1, ['sku_id' => $sku->id]);
+        $this->fixedLine($profile, 0, 40, 1, ['sku_id' => $sku->id]);
 
         $preview = app(BillingService::class)->previewInvoice($profile->fresh());
 
@@ -274,7 +274,7 @@ class FixedQuantityZeroTest extends TestCase
     {
         $profile = $this->profile();
         $this->fixedLine($profile, 2, 50, 0);
-        $this->fixedLine($profile, 0, 12, 1);
+        $this->fixedLine($profile, 0, 40, 1);
         $invoice = $this->generate($profile)['invoice'];
 
         $posts = [];
@@ -291,10 +291,10 @@ class FixedQuantityZeroTest extends TestCase
         $this->assertCount(1, $posts);
         $qboLines = $posts[0]['Line'];
         // Not dropped: both rows go, the 0 row in place, with Amount equal to
-        // Qty x UnitPrice (0 = 0 x 12), the reconciliation QBO applies.
+        // Qty x UnitPrice (0 = 0 x 40), the reconciliation QBO applies.
         $this->assertCount(2, $qboLines);
         $this->assertSame(0.0, $qboLines[1]['SalesItemLineDetail']['Qty']);
-        $this->assertSame(12.0, $qboLines[1]['SalesItemLineDetail']['UnitPrice']);
+        $this->assertSame(40.0, $qboLines[1]['SalesItemLineDetail']['UnitPrice']);
         $this->assertSame(0.0, $qboLines[1]['Amount']);
     }
 
