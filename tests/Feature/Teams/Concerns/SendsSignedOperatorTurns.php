@@ -18,10 +18,14 @@ use Illuminate\Testing\TestResponse;
  * poll of that lane, both through the real routes (card Hr8VvKkQ).
  *
  * What is and is not synthetic: the bot app and tenant ids are fixed
- * all-zero literals, the same in every test; the signing key pair is
- * generated per test; user names and AAD ids are made up by each test.
- * The service URL is NOT synthetic: it is the real public Bot Framework host
- * (smba.trafficmanager.net), because the serviceUrl pin compares against it.
+ * synthetic literals (00000000-0000-4000-8000-00000000a001 and ...a002),
+ * the same in every test; the signing key pair is generated per test; user
+ * names and AAD ids are made up by each test. The service URL is NOT
+ * synthetic: it is the real public Bot Framework host
+ * (smba.trafficmanager.net), a host that TeamsBotClient's
+ * TRUSTED_HOST_SUFFIXES check accepts. The serviceUrl pin does not need it:
+ * the pin compares the signed claim with the activity's own serviceUrl, and
+ * postTurn() supplies the same URL for both, so any URL would pass the pin.
  * Nothing reaches the network: the tests using this trait call Http::fake()
  * and Http::preventStrayRequests() in setUp().
  */

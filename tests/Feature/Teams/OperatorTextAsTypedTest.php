@@ -404,15 +404,19 @@ class OperatorTextAsTypedTest extends TestCase
         $this->assertSame(QueryException::class, $fixed[0]['context']['exception_class']);
 
         // Without the handler: the thrown exception carries no message text
-        // and chains nothing that does.
+        // and chains nothing that does. The exception is captured and asserted
+        // AFTER the try, so a swallowed insert failure fails this arm on its
+        // own (a fail() inside the try would be caught by the catch below).
         $this->withoutExceptionHandling();
+        $thrown = null;
         try {
             $this->postTurn($operator, $typed);
-            $this->fail('the insert failure must still fail the request');
         } catch (\Throwable $e) {
-            $this->assertStringNotContainsString('SyntheticInsertFail42', $this->flattenLogEvent('', ['e' => $e]), 'thrown');
-            $this->assertNull($e->getPrevious());
+            $thrown = $e;
         }
+        $this->assertInstanceOf(\Throwable::class, $thrown, 'the insert failure must still fail the request');
+        $this->assertStringNotContainsString('SyntheticInsertFail42', $this->flattenLogEvent('', ['e' => $thrown]), 'thrown');
+        $this->assertNull($thrown->getPrevious());
     }
 
     /** Every string a log event or exception chain could carry, flattened. */
@@ -441,6 +445,7 @@ class OperatorTextAsTypedTest extends TestCase
         $this->assertStringContainsString('A message stored while its sender was on the operator allowlist, from the as-typed change onward, is stored as typed', $description);
         $this->assertStringContainsString('stay credential-redacted: nothing is backfilled', $description);
         $this->assertStringContainsString('a row withheld at ingest stays withheld', $description);
+        $this->assertStringContainsString('their rows are credential-redacted again at poll, but the row is cut to 6,000 characters before redaction, so a credential across the cut can surface as a short fragment.', $description);
         $this->assertStringContainsString('A message from any other sender is credential-redacted.', $description);
     }
 }
