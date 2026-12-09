@@ -61,9 +61,19 @@ class OperatorBridgeTextSanitizer
      * withhold scan it gets is WikiRedactor::scanInjectionAndMarkers(): the
      * injection and marker patterns, with every engine error a withhold. A
      * credential such a sender types is therefore stored in operator_inbox.text
-     * and shown to the polling agent. Every other row (any other sender, an
-     * agent-to-agent row, a row whose sender was later removed from the
-     * allowlist) gets the full pipeline: cap, redact, scan-or-withhold.
+     * and shown to the polling agent. Any other sender's row and every
+     * agent-to-agent row get the full pipeline at store and at poll: cap,
+     * redact, scan-or-withhold. A human row whose sender is null or not
+     * numeric is not as typed, whatever the allowlist holds (0 included).
+     *
+     * A row stored as typed whose sender is later REMOVED from the allowlist
+     * does not get the full pipeline. Nothing re-redacts it at rest: the
+     * typed text, credentials included, stays in operator_inbox.text. Only
+     * the poll and the attachment fetcher switch back to
+     * sanitizeForPromptWithMeta(), which cuts the stored text to
+     * MAX_TEXT_CHARS (6,000 characters) BEFORE it redacts. A credential that
+     * straddles that cut can therefore reach the agent as a short unredacted
+     * fragment that no redaction pattern matches.
      */
     public static function isAsTypedRow(?string $kind, mixed $senderUserId): bool
     {
@@ -124,9 +134,12 @@ class OperatorBridgeTextSanitizer
     public function inboxRowPromptMeta(OperatorInbox $row): array
     {
         // The sender test is re-run here from the row's own kind and sender,
-        // not read from a stored flag: a sender removed from the allowlist
-        // gets the full pipeline on rows stored before the removal. Both
-        // callers must load kind and sender_user_id.
+        // not read from a stored flag: for a sender removed from the
+        // allowlist, rows stored before the removal take the cap-then-redact
+        // prompt pipeline here (see isAsTypedRow for what that does not
+        // cover). Three call sites must load kind and sender_user_id: the
+        // poll in OperatorBridgeToolExecutor and the two row queries in
+        // TeamsMessageAttachmentFetcher (linked and unlinked).
         $meta = self::isAsTypedRow($row->kind, $row->sender_user_id)
             ? $this->asTypedWithMeta((string) $row->text, self::WITHHELD_PLACEHOLDER, self::MAX_TEXT_CHARS)
             : $this->sanitizeForPromptWithMeta((string) $row->text);

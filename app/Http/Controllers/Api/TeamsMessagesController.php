@@ -243,7 +243,7 @@ class TeamsMessagesController extends Controller
             $senderUserId,
         );
 
-        OperatorInbox::create([
+        $attributes = [
             'conversation_id' => (string) ($activity['conversation']['id'] ?? ''),
             'persona' => $sender->personaKey,
             'kind' => 'human',
@@ -269,7 +269,29 @@ class TeamsMessagesController extends Controller
             'activity_id' => is_string($activity['id'] ?? null) && preg_match('/^[0-9]{1,32}$/', $activity['id'])
                 ? $activity['id']
                 : null,
-        ]);
+        ];
+
+        // A failed insert must not carry the message into the log (card
+        // Hr8VvKkQ, contract:9). QueryException's message interpolates every
+        // binding into the SQL, and for an allowlisted sender the bound text
+        // is the message as typed, credentials included. So: one fixed log
+        // line (exception class and SQLSTATE only, never getMessage(), never
+        // bindings), then a fresh exception with a fixed message and NO
+        // previous exception, because the handler would otherwise log the
+        // chained QueryException's message as well. The request still fails
+        // as it did before this catch existed.
+        try {
+            OperatorInbox::create($attributes);
+        } catch (\Throwable $e) {
+            // QueryException extends PDOException; its code is the SQLSTATE.
+            $sqlState = $e instanceof \PDOException ? (string) $e->getCode() : '';
+            Log::error('[Teams Bot] Operator inbox insert failed', [
+                'exception_class' => $e::class,
+                'sqlstate' => $sqlState !== '' && $sqlState !== '0' ? $sqlState : null,
+            ]);
+
+            throw new \RuntimeException('Operator inbox insert failed; the message text is not reproduced here.');
+        }
     }
 
     private function activityTimestamp(array $activity): Carbon

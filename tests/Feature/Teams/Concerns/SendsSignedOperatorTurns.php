@@ -11,11 +11,19 @@ use App\Support\TeamsBotConfig;
 use App\Support\TeamsPersonaConfig;
 use Firebase\JWT\JWT;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Testing\TestResponse;
 
 /**
  * A signed Bot Framework turn into the Chet operator lane, and the agent's
- * poll of that lane, both through the real routes (card Hr8VvKkQ). Every id,
- * name, host and key here is synthetic and generated per test.
+ * poll of that lane, both through the real routes (card Hr8VvKkQ).
+ *
+ * What is and is not synthetic: the bot app and tenant ids are fixed
+ * all-zero literals, the same in every test; the signing key pair is
+ * generated per test; user names and AAD ids are made up by each test.
+ * The service URL is NOT synthetic: it is the real public Bot Framework host
+ * (smba.trafficmanager.net), because the serviceUrl pin compares against it.
+ * Nothing reaches the network: the tests using this trait call Http::fake()
+ * and Http::preventStrayRequests() in setUp().
  */
 trait SendsSignedOperatorTurns
 {
@@ -69,15 +77,25 @@ trait SendsSignedOperatorTurns
     /** Send one turn as $user and return the stored inbox row. */
     protected function sendTurn(User $user, string $text): OperatorInbox
     {
-        $this->turnSeq++;
         $before = (int) OperatorInbox::max('id');
+        $this->postTurn($user, $text)->assertOk();
+
+        $row = OperatorInbox::where('id', '>', $before)->sole();
+
+        return $row->fresh();
+    }
+
+    /** Send one turn as $user and return the raw response, whatever its status. */
+    protected function postTurn(User $user, string $text): TestResponse
+    {
+        $this->turnSeq++;
         $token = JWT::encode([
             'iss' => 'https://api.botframework.com', 'aud' => $this->botAppId,
             'iat' => time(), 'nbf' => time(), 'exp' => time() + 3600,
             'serviceurl' => $this->botServiceUrl,
         ], $this->botPrivatePem, 'RS256', 'k1');
 
-        $this->withHeaders(['Authorization' => 'Bearer '.$token])->postJson('/api/teams/messages', [
+        return $this->withHeaders(['Authorization' => 'Bearer '.$token])->postJson('/api/teams/messages', [
             'type' => 'message',
             'id' => (string) (1700000000000 + $this->turnSeq),
             'text' => $text,
@@ -87,11 +105,7 @@ trait SendsSignedOperatorTurns
             'conversation' => ['id' => 'a:synthetic-operator-lane'],
             'serviceUrl' => $this->botServiceUrl,
             'timestamp' => '2026-07-01T10:00:00Z',
-        ])->assertOk();
-
-        $row = OperatorInbox::where('id', '>', $before)->sole();
-
-        return $row->fresh();
+        ]);
     }
 
     /**
