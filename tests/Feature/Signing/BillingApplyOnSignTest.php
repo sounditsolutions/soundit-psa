@@ -261,6 +261,23 @@ class BillingApplyOnSignTest extends TestCase
         $this->assertSame('skipped', app(BillingApplyOnSign::class)->afterFinal($document->fresh(), null));
         $this->assertSame($before, $this->lines());
         $this->assertSame([], $this->actions(BillingApplyOnSign::APPLIED));
+        $this->assertSame([], $this->actions(BillingApplyOnSign::REFUSED));
+    }
+
+    public function test_record_write_failure_rolls_back_every_line_update(): void
+    {
+        ContractActivity::creating(function (ContractActivity $row) {
+            if ($row->action === BillingApplyOnSign::APPLIED) {
+                throw new RuntimeException('synthetic_record_failure');
+            }
+        });
+        $before = null;
+        $document = $this->signed(function () use (&$before) {
+            $before = $this->lines();
+        });
+        $this->assertSame($before, $this->lines(), 'Line updates and the record commit together or not at all');
+        $this->assertSame('apply_error', $this->refusalReason());
+        $this->assertSame('signed', $document->status);
     }
 
     public function test_proposal_acceptance_never_applies(): void
