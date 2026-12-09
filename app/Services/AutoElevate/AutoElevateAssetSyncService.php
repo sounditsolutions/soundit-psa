@@ -5,9 +5,11 @@ namespace App\Services\AutoElevate;
 use App\Models\Asset;
 use App\Models\Client;
 use App\Services\AssetSources\SourceSyncPipeline;
+use Carbon\CarbonInterface;
 use Illuminate\Console\Scheduling\CacheEventMutex;
 use Illuminate\Console\Scheduling\Event as ScheduleEvent;
 use Illuminate\Console\Scheduling\EventMutex;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -45,6 +47,10 @@ use Illuminate\Support\Sleep;
  * progress runs to its own bound. Clients left unread are reported as SKIPPED: no read was
  * made, so exactly as for a failed read their links and recorded outcome are left unchanged,
  * and clearUnmappedClients() still treats them as mapped.
+ *
+ * ONE RETRY FOR A ONE-OFF TRANSPORT FAILURE (card JD2eDfYk): see retryTransportFailures(). A
+ * run that still ends with a failed or skipped client logs one `run incomplete` WARNING with
+ * counts only, and the command exits FAILURE exactly as before.
  */
 class AutoElevateAssetSyncService
 {
@@ -56,6 +62,13 @@ class AutoElevateAssetSyncService
 
     /** Run deadline, checked before each client read. */
     public const MAX_RUN_SECONDS = 1800;
+
+    /**
+     * All or nothing: when more than this many clients failed with `transport`, none of them is
+     * retried. When 1 to this many failed that way, each may be read once more after the main
+     * pass, under the other conditions in retryTransportFailures().
+     */
+    public const MAX_TRANSPORT_RETRIES = 3;
 
     /**
      * The hourly schedule's own withoutOverlapping mutex name (routes/console.php sets it with
@@ -230,34 +243,91 @@ class AutoElevateAssetSyncService
                 Sleep::for(self::CLIENT_SPACING_SECONDS)->seconds();
             }
 
-            $report->forClient($client->id);
-            try {
-                $computers = $this->reads->computersForCompany($client->autoelevate_company_id);
-            } catch (AutoElevateReadException $e) {
-                // Client id + fixed reason label only: no client name, no vendor text.
-                Log::warning('[AutoElevateAssetSync] read failed', ['client_id' => $client->id, 'reason' => $e->reason]);
-                $report->recordFailure($client->id, $e->reason);
-                self::recordClientOutcome($client->id, $client->autoelevate_company_id, false, $e->reason);
-                if ($e->reason === 'http_429') {
-                    // Shared budget, both ways (M1.6): a 429 that ends this read cools Sync now too.
-                    self::startVendorCooldown($e->retryAfterS ?? AutoElevateClient::COOLDOWN_FALLBACK_SECONDS);
-                }
-                $consecutive429 = $e->reason === 'http_429' ? $consecutive429 + 1 : 0;
-
-                continue;
-            }
-            $consecutive429 = 0;
-
-            $considered = DB::transaction(fn () => $this->syncClient($client, $computers, $report));
-            self::recordClientOutcome($client->id, $client->autoelevate_company_id, true, null, $considered);
+            $reason = $this->readClient($client, $report, false);
+            $consecutive429 = $reason === 'http_429' ? $consecutive429 + 1 : 0;
         }
+
+        $this->retryTransportFailures($clients, $report, $deadline);
 
         // Every MAPPED client, skipped ones included: a skipped client is still mapped, and
         // clearing its links here would turn "not read" into "links cleared".
 
         $this->clearUnmappedClients($clients->pluck('id')->all(), $report);
 
+        if ($report->hasFailures()) {
+            // Counts and fixed reason labels only: no client name, no client id, no vendor text.
+            Log::warning('[AutoElevateAssetSync] run incomplete', [
+                'clients_total' => $clients->count(),
+                'failed_by_reason' => array_count_values($report->failedClients),
+                'skipped' => count($report->skippedClients),
+                'stopped_early' => $report->stoppedEarly,
+            ]);
+        }
+
         return $report;
+    }
+
+    /**
+     * One read of one client, and on success its sync. Returns null when the client was read and
+     * synced, otherwise the read's fixed failure reason (already recorded on the report).
+     */
+    private function readClient(Client $client, AutoElevateAssetSyncReport $report, bool $retry): ?string
+    {
+        $report->forClient($client->id);
+        try {
+            $computers = $this->reads->computersForCompany($client->autoelevate_company_id);
+        } catch (AutoElevateReadException $e) {
+            // Client id + fixed reason label only: no client name, no vendor text.
+            Log::warning('[AutoElevateAssetSync] read failed', $retry
+                ? ['client_id' => $client->id, 'reason' => $e->reason, 'retry' => true]
+                : ['client_id' => $client->id, 'reason' => $e->reason]);
+            $report->recordFailure($client->id, $e->reason);
+            self::recordClientOutcome($client->id, $client->autoelevate_company_id, false, $e->reason);
+            if ($e->reason === 'http_429') {
+                // Shared budget, both ways (M1.6): a 429 that ends this read cools Sync now too.
+                self::startVendorCooldown($e->retryAfterS ?? AutoElevateClient::COOLDOWN_FALLBACK_SECONDS);
+            }
+
+            return $e->reason;
+        }
+
+        $considered = DB::transaction(fn () => $this->syncClient($client, $computers, $report));
+        self::recordClientOutcome($client->id, $client->autoelevate_company_id, true, null, $considered);
+        if ($retry) {
+            $report->clearFailure($client->id);
+            Log::info('[AutoElevateAssetSync] retry read ok', ['client_id' => $client->id]);
+        }
+
+        return null;
+    }
+
+    /**
+     * Single transport failures caused most failed runs. So after the main pass, a client
+     * whose read failed with `transport` is read ONCE more, with the normal client spacing,
+     * but only when the run did not stop early, no vendor cooldown is live, the deadline has
+     * not passed, and 1 to MAX_TRANSPORT_RETRIES clients failed that way (more points to a
+     * wider outage, and a second pass would only add load). The cooldown and the deadline
+     * are checked before each retry read. No `http_*` reason is retried here (a 429 is
+     * already retried inside AutoElevateClient::getPage()). A retry that succeeds syncs the
+     * client as usual and removes it from failedClients; one that fails leaves it failed,
+     * with the second read's reason, so the run still fails.
+     *
+     * @param  Collection<int, Client>  $clients
+     */
+    private function retryTransportFailures(Collection $clients, AutoElevateAssetSyncReport $report, CarbonInterface $deadline): void
+    {
+        $transport = array_keys(array_filter($report->failedClients, fn (string $reason) => $reason === 'transport'));
+        if ($report->stoppedEarly !== null || $transport === [] || count($transport) > self::MAX_TRANSPORT_RETRIES) {
+            return;
+        }
+
+        foreach ($clients->whereIn('id', $transport)->values() as $client) {
+            if (self::vendorCooldownRemaining() > 0 || now()->greaterThanOrEqualTo($deadline)) {
+                return;
+            }
+            Sleep::for(self::CLIENT_SPACING_SECONDS)->seconds();
+            $this->readClient($client, $report, true);
+        }
     }
 
     /**

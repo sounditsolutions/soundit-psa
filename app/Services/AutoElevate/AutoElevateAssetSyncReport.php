@@ -70,6 +70,12 @@ class AutoElevateAssetSyncReport
         $this->failedClients[$clientId] = $reason;
     }
 
+    /** A later read of this client succeeded (the one transport retry): it is no longer failed. */
+    public function clearFailure(int $clientId): void
+    {
+        unset($this->failedClients[$clientId]);
+    }
+
     public function recordSkipped(int $clientId): void
     {
         $this->skippedClients[] = $clientId;
