@@ -260,7 +260,7 @@
                                         <input type="number" class="form-control form-control-sm"
                                                name="lines[{{ $i }}][fixed_quantity]"
                                                value="{{ old("lines.{$i}.fixed_quantity", $line->fixed_quantity) }}"
-                                               step="0.01" min="0">
+                                               step="1" min="0">
                                     </div>
                                     <div class="col-md-2 license-type-col" style="{{ !in_array($line->quantity_type, [\App\Enums\QuantityType::PerLicenseType, \App\Enums\QuantityType::PerResellerLicenseType]) ? 'display:none' : '' }}">
                                         <label class="form-label small">License Type</label>
@@ -619,7 +619,7 @@ function addLine() {
                 <div class="col-md-1 fixed-qty-col">
                     <label class="form-label small">Qty</label>
                     <input type="number" class="form-control form-control-sm"
-                           name="lines[${i}][fixed_quantity]" value="1" step="0.01" min="0">
+                           name="lines[${i}][fixed_quantity]" value="1" step="1" min="0">
                 </div>
                 <div class="col-md-1 d-flex align-items-end gap-2">
                     <div class="form-check mb-2">
