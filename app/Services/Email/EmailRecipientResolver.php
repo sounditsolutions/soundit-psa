@@ -17,13 +17,43 @@ class EmailRecipientResolver
             strtolower(trim((string) Setting::getValue('graph_mailbox'))) ?: null,
         ]));
 
-        $clientContacts = Person::query()
+        $people = Person::query()
             ->where('client_id', $ticket->client_id)
-            ->whereNotNull('email')
             ->where('is_active', true)
-            ->get()
-            ->map(fn (Person $p) => ['person_id' => $p->id, 'email' => strtolower(trim($p->email)), 'name' => $p->fullName])
-            ->values()->all();
+            ->with(['additionalEmailAddresses' => fn ($q) => $q->orderBy('id')])
+            ->orderBy('id')
+            ->get();
+
+        // Every active contact's primary (people.email) is listed first, with no
+        // dedupe, so personEmail() resolves a person id to that person's primary even
+        // when another contact shares it. Additional addresses follow: only
+        // person_emails rows with is_primary = false count. People are walked in id
+        // order and each person's additional rows in id order; the first listing wins,
+        // so an additional address already listed (as any contact's primary or as an
+        // earlier additional row) is skipped. An additional address shared by two
+        // contacts, and no contact's primary, is therefore listed once, under the
+        // lower person id. A person with no primary resolves to the lowest-id one of
+        // their own additional addresses that is not already listed.
+        $clientContacts = [];
+        $seen = [];
+        foreach ($people as $p) {
+            $email = strtolower(trim((string) $p->email));
+            if ($email === '') {
+                continue;
+            }
+            $seen[$email] = true;
+            $clientContacts[] = ['person_id' => $p->id, 'email' => $email, 'name' => $p->fullName];
+        }
+        foreach ($people as $p) {
+            foreach ($p->additionalEmailAddresses as $pe) {
+                $email = strtolower(trim((string) $pe->email));
+                if ($email === '' || isset($seen[$email])) {
+                    continue;
+                }
+                $seen[$email] = true;
+                $clientContacts[] = ['person_id' => $p->id, 'email' => $email, 'name' => $p->fullName];
+            }
+        }
 
         $participants = [];
         foreach (Email::query()->where('ticket_id', $ticket->id)->get() as $email) {
