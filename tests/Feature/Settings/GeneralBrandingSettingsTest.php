@@ -91,8 +91,77 @@ class GeneralBrandingSettingsTest extends TestCase
         $this->actingAs(User::factory()->create());
         $this->get(route('settings.general'))->assertOk()
             ->assertSee('Your company name appears across the client portal and its emails, on signing pages, and in the subject line of signing emails. Your logo is used for portal branding.')
-            ->assertSee('If blank, signing emails and pages use the app name. Everywhere else (the client portal, its emails and other notices) the name is left blank.')
+            ->assertSee('If blank, signing emails and pages use the app name. The client portal, its emails and other notices also use the app name until this form is first saved. After a save with the name blank, they show no name.')
             ->assertDontSee('Defaults to the app name if blank.');
+    }
+
+    /**
+     * r1 context:2: the hint's two states, read from what the portal actually shows. Before a
+     * first save there is no settings row and the portal page and access email use the app
+     * name; after a save with the name blank they show no name.
+     */
+    public function test_portal_name_before_a_first_save_and_after_a_blank_save(): void
+    {
+        config(['app.name' => 'Synthetic App Name']);
+        Setting::setValue('portal_enabled', '1');
+        $this->assertNull(Setting::where('key', 'portal_company_name')->first(), 'no settings row before a first save');
+
+        [$subjects, $person] = $this->captureAccessMail();
+        $this->get(route('portal.login'))->assertOk()->assertSee('Synthetic App Name Portal');
+        $this->post('/portal/request-access', ['email' => $person->email])->assertRedirect();
+        $this->assertSame(['Verify your Synthetic App Name Portal access'], $subjects->all(), 'no row: the access email uses the app name');
+
+        $this->actingAs(User::factory()->create());
+        $this->get(route('settings.general'))->assertOk()->assertSee('id="portal_company_name"', false)
+            ->assertSee('The client portal, its emails and other notices also use the app name until this form is first saved. After a save with the name blank, they show no name.');
+        $this->branding(['portal_company_name' => '', 'portal_logo_url' => ''])->assertSessionHasNoErrors();
+        $this->assertSame('', Setting::getValue('portal_company_name'), 'a blank save stores an empty name');
+        auth()->logout();
+
+        $subjects->splice(0);
+        $page = $this->get(route('portal.login'))->assertOk();
+        $page->assertDontSee('Synthetic App Name')->assertSee('<h5 class="text-muted"> Portal</h5>', false);
+        $this->post('/portal/request-access', ['email' => $person->email])->assertRedirect();
+        $this->assertSame(['Verify your  Portal access'], $subjects->all(), 'after a blank save: no name in the subject');
+    }
+
+    /** @return array{0: \Illuminate\Support\Collection<int, string>, 1: \App\Models\Person} */
+    private function captureAccessMail(): array
+    {
+        $subjects = collect();
+        $this->mock(\App\Services\EmailService::class, function (\Mockery\MockInterface $m) use ($subjects): void {
+            $m->shouldReceive('sendNew')->andReturnUsing(function (string $to, string $subject) use ($subjects) {
+                $subjects->push($subject);
+
+                return new \App\Models\Email;
+            });
+        });
+        $person = \App\Models\Person::create([
+            'client_id' => \App\Models\Client::factory()->create()->id,
+            'person_type' => \App\Enums\PersonType::User,
+            'first_name' => 'Synthetic',
+            'last_name' => 'Contact',
+            'email' => 'recipient@example.test',
+            'is_active' => true,
+            'portal_enabled' => false,
+        ]);
+
+        return [$subjects, $person];
+    }
+
+    /**
+     * r1 diff:4 / context:1 / contract:3: not_regex passes when preg_match fails on invalid
+     * UTF-8, so a name that is not valid UTF-8 is refused before it, with or without CR LF.
+     */
+    public function test_company_name_that_is_not_valid_utf8_is_refused_and_nothing_is_stored(): void
+    {
+        $this->actingAs(User::factory()->create());
+        Setting::setValue('portal_company_name', 'Northwind MSP');
+        foreach (['invalid byte' => "Northwind\xffMSP", 'invalid byte with CR LF' => "\xff\r\nBcc: alex@example.test"] as $case => $name) {
+            $this->branding(['portal_company_name' => $name, 'portal_logo_url' => ''])
+                ->assertSessionHasErrors(['portal_company_name' => 'The company name contains characters that cannot be read. Type it again as plain text.']);
+            $this->assertSame('Northwind MSP', Setting::getValue('portal_company_name'), $case.': nothing stored');
+        }
     }
 
     public function test_branding_validation_refuses_and_keeps_stored_values(): void

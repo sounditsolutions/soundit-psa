@@ -143,7 +143,7 @@
                         @error('portal_company_name')
                             <div class="invalid-feedback">{{ $message }}</div>
                         @enderror
-                        <div class="form-text">If blank, signing emails and pages use the app name. Everywhere else (the client portal, its emails and other notices) the name is left blank.</div>
+                        <div class="form-text">If blank, signing emails and pages use the app name. The client portal, its emails and other notices also use the app name until this form is first saved. After a save with the name blank, they show no name.</div>
                     </div>
 
                     <div class="mb-3">
