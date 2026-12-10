@@ -901,7 +901,7 @@ class BillingApplyOnSignTest extends TestCase
 
     // ---- r3 (Jeeves 04:46Z 12/10) ----
 
-    /** Send on $sentOn (a day before the test clock), then sign today with the setup changed by $beforeSign. */
+    /** Send on $sentOn (days before the 2026-12-15 test clock), then sign today with the setup changed by $beforeSign. */
     private function signedAfterSendingOn(string $sentOn, callable $beforeSign): SignableDocument
     {
         Carbon::setTestNow(Carbon::parse($sentOn.' 18:00:00', 'UTC'));
