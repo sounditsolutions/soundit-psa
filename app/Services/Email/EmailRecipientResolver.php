@@ -27,10 +27,13 @@ class EmailRecipientResolver
         // Every active contact's primary (people.email) is listed first, with no
         // dedupe, so personEmail() resolves a person id to that person's primary even
         // when another contact shares it. Additional addresses follow: only
-        // person_emails rows with is_primary = false count, in person_emails id order,
-        // and one already listed is skipped. A person with no primary therefore
-        // resolves to the lowest-id one of their own additional addresses that is not
-        // already listed.
+        // person_emails rows with is_primary = false count. People are walked in id
+        // order and each person's additional rows in id order; the first listing wins,
+        // so an additional address already listed (as any contact's primary or as an
+        // earlier additional row) is skipped. An additional address shared by two
+        // contacts, and no contact's primary, is therefore listed once, under the
+        // lower person id. A person with no primary resolves to the lowest-id one of
+        // their own additional addresses that is not already listed.
         $clientContacts = [];
         $seen = [];
         foreach ($people as $p) {

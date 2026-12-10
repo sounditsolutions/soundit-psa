@@ -397,6 +397,47 @@ class EmailRecipientResolverTest extends TestCase
         $this->assertSame('Nell Extra', $r->toName);
     }
 
+    public function test_additional_address_shared_by_two_contacts_lists_once_under_the_lower_person_id(): void
+    {
+        // People are walked in id order, then each person's rows in id order; the first
+        // listing wins. Bob (higher person id) owns the LOWER person_emails id, so a
+        // row-id order would list the address under Bob.
+        $ticket = $this->seedThreadTicket();
+        $ada = \App\Models\Person::where('email', 'ada@acme.test')->firstOrFail();
+        $bob = \App\Models\Person::where('email', 'bob@acme.test')->firstOrFail();
+        $this->assertLessThan($bob->id, $ada->id);
+        $bobRow = $this->addRow($bob, 'shared.extra@partner.test');
+        $adaRow = $this->addRow($ada, 'Shared.Extra@partner.test');
+        $this->assertLessThan($adaRow->id, $bobRow->id);
+
+        $c = app(\App\Services\Email\EmailRecipientResolver::class)->candidates($ticket);
+        $this->assertSame([$ada->id], $this->personIdsFor($c, 'shared.extra@partner.test'));
+        $this->assertSame('Ada Contact', $c->nameFor('shared.extra@partner.test'));
+        $this->assertSame('bob@acme.test', $c->personEmail($bob->id));
+    }
+
+    public function test_contact_without_primary_whose_only_address_is_already_listed_is_refused(): void
+    {
+        // Nell has no primary and her only additional address is already listed as an
+        // additional address of Ada (lower person id). It stays with Ada, so Nell's
+        // person id resolves to nothing and is refused.
+        $ticket = $this->seedThreadTicket();
+        $ada = \App\Models\Person::where('email', 'ada@acme.test')->firstOrFail();
+        $this->addRow($ada, 'ada.extra@partner.test');
+        $nell = $this->addPerson($ticket, 'Nell', null);
+        $this->assertLessThan($nell->id, $ada->id);
+        $this->addRow($nell, 'ada.extra@partner.test');
+        $resolver = app(\App\Services\Email\EmailRecipientResolver::class);
+
+        $c = $resolver->candidates($ticket);
+        $this->assertNull($c->personEmail($nell->id));
+        $this->assertSame([$ada->id], $this->personIdsFor($c, 'ada.extra@partner.test'));
+        $this->assertRefused(
+            fn () => $resolver->resolve($ticket, [$nell->id], [], \App\Services\Email\RecipientContext::Staged, false, false),
+            'is not a contact of this client',
+        );
+    }
+
     public function test_additional_email_off_thread_is_accepted_on_direct_path_when_direct_new_on(): void
     {
         // Design B: with direct_new on, an off-thread additional address of an active
