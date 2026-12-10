@@ -29,8 +29,8 @@ class BillingService
      * A Fixed line bills its stored quantity, and a stored 0 bills 0: the line
      * stays on the invoice as a zero row and never counts towards
      * skip_zero_invoices' "something to bill". Only a missing value (null)
-     * defaults to 1. The profile form accepts whole numbers only, so the int
-     * cast truncates nothing it let through.
+     * defaults to 1. A stored fraction is rounded down by the int cast (0.5
+     * bills 0, 2.5 bills 2); none existed in production when this landed.
      */
     public function resolveQuantity(
         QuantityType $type,

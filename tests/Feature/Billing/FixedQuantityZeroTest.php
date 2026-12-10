@@ -109,6 +109,52 @@ class FixedQuantityZeroTest extends TestCase
         $this->assertSame(3, $billing->resolveQuantity(QuantityType::Fixed, $client, 3.0));
     }
 
+    public function test_a_stored_negative_quantity_bills_zero_not_a_credit(): void
+    {
+        // The form refuses a negative (min:0), but the column is a signed
+        // decimal. The 0 floor keeps such a row from billing a negative
+        // quantity, which would turn the line into a credit.
+        $billing = app(BillingService::class);
+        $client = Client::factory()->create();
+
+        $this->assertSame(0, $billing->resolveQuantity(QuantityType::Fixed, $client, -2.0));
+
+        $profile = $this->profile(skipZero: false);
+        $this->fixedLine($profile, -2, 50, 0);
+        $this->fixedLine($profile, 1, 30, 1);
+
+        $invoice = $this->generate($profile)['invoice'];
+        $lines = $invoice->lines()->orderBy('sort_order')->get();
+
+        $this->assertSame(0.0, (float) $lines[0]->quantity);
+        $this->assertSame(0.0, (float) $lines[0]->amount);
+        $this->assertSame(30.0, round((float) $invoice->subtotal, 2));
+    }
+
+    public function test_a_stored_fraction_is_rounded_down(): void
+    {
+        // Ruled behaviour: the int cast rounds a stored fraction down, so a
+        // fraction below 1 bills 0. The form no longer accepts one on a Fixed
+        // line.
+        $billing = app(BillingService::class);
+        $client = Client::factory()->create();
+
+        $this->assertSame(0, $billing->resolveQuantity(QuantityType::Fixed, $client, 0.5));
+        $this->assertSame(2, $billing->resolveQuantity(QuantityType::Fixed, $client, 2.5));
+
+        $profile = $this->profile(skipZero: false);
+        $this->fixedLine($profile, 0.5, 50, 0);
+        $this->fixedLine($profile, 2.5, 30, 1);
+
+        $invoice = $this->generate($profile)['invoice'];
+        $lines = $invoice->lines()->orderBy('sort_order')->get();
+
+        $this->assertSame(0.0, (float) $lines[0]->quantity);
+        $this->assertSame(0.0, (float) $lines[0]->amount);
+        $this->assertSame(2.0, (float) $lines[1]->quantity);
+        $this->assertSame(60.0, round((float) $invoice->subtotal, 2));
+    }
+
     // ── generateInvoice ──
 
     public function test_one_zero_line_among_billed_lines_is_a_zero_row_and_leaves_totals_alone(): void
@@ -210,6 +256,34 @@ class FixedQuantityZeroTest extends TestCase
         $this->assertNull($preview['lines'][1]['prepaid_time_minutes']);
         $this->assertNull($preview['total_prepaid_minutes']);
         $this->assertSame(100.0, round((float) $preview['subtotal'], 2));
+    }
+
+    // ── prepaid time on a one-unit line ──
+
+    public function test_a_one_unit_line_carries_its_prepaid_minutes_on_generate(): void
+    {
+        $sku = $this->prepaidSku();
+        $profile = $this->profile();
+        $this->fixedLine($profile, 1, 40, 0, ['sku_id' => $sku->id]);
+
+        $invoice = $this->generate($profile)['invoice'];
+        $line = $invoice->lines()->firstOrFail();
+
+        $this->assertSame(1.0, (float) $line->quantity);
+        $this->assertSame(60, (int) $line->prepaid_time_minutes);
+    }
+
+    public function test_a_one_unit_line_carries_its_prepaid_minutes_on_preview(): void
+    {
+        $sku = $this->prepaidSku();
+        $profile = $this->profile();
+        $this->fixedLine($profile, 1, 40, 0, ['sku_id' => $sku->id]);
+
+        $preview = app(BillingService::class)->previewInvoice($profile->fresh());
+
+        $this->assertSame(1, $preview['lines'][0]['quantity']);
+        $this->assertSame(60, $preview['lines'][0]['prepaid_time_minutes']);
+        $this->assertSame(60, $preview['total_prepaid_minutes']);
     }
 
     // ── graduated and volume pricing ──
@@ -376,6 +450,64 @@ class FixedQuantityZeroTest extends TestCase
         $this->patch(route('profiles.update', $profile), $payload('0'))
             ->assertSessionHasNoErrors();
         $this->assertSame(0.0, (float) $profile->fresh()->lines()->firstOrFail()->fixed_quantity);
+    }
+
+    private function updatePayload(RecurringInvoiceProfile $profile, RecurringInvoiceProfileLine $line, string $type, string $qty): array
+    {
+        return [
+            'name' => $profile->name,
+            'billing_period' => 'monthly',
+            'billing_day' => 1,
+            'payment_terms_days' => 30,
+            'next_run_date' => '2026-08-01',
+            'lines' => [[
+                'id' => $line->id,
+                'description' => 'Line 0',
+                'unit_price' => 10,
+                'quantity_type' => $type,
+                'fixed_quantity' => $qty,
+                'is_taxable' => 1,
+            ]],
+        ];
+    }
+
+    public function test_update_saves_a_non_fixed_line_carrying_an_old_fraction_in_its_hidden_quantity(): void
+    {
+        // A per-workstation line stored with a fraction from before the
+        // whole-number rule: the page posts that value back in the hidden
+        // Qty field, and the profile must still save.
+        $profile = $this->profile();
+        $line = $this->fixedLine($profile, 2.5, 10, 0, ['quantity_type' => 'per_workstation']);
+        $this->actingAs(User::factory()->create());
+
+        $this->patch(route('profiles.update', $profile), $this->updatePayload($profile, $line, 'per_workstation', '2.50'))
+            ->assertSessionHasNoErrors()
+            ->assertRedirect(route('profiles.show', $profile));
+
+        $saved = $profile->fresh()->lines()->firstOrFail();
+        $this->assertSame(QuantityType::PerWorkstation, $saved->quantity_type);
+        $this->assertSame(2.5, (float) $saved->fixed_quantity);
+    }
+
+    public function test_update_refuses_a_fraction_on_a_line_switched_to_fixed_in_the_same_save(): void
+    {
+        // Stored as per-workstation with an old fraction; this save switches
+        // it to Fixed, so the submitted type governs and the rule applies.
+        $profile = $this->profile();
+        $line = $this->fixedLine($profile, 2.5, 10, 0, ['quantity_type' => 'per_workstation']);
+        $this->actingAs(User::factory()->create());
+
+        $this->patch(route('profiles.update', $profile), $this->updatePayload($profile, $line, 'fixed', '2.50'))
+            ->assertSessionHasErrors('lines.0.fixed_quantity');
+
+        $kept = $profile->fresh()->lines()->firstOrFail();
+        $this->assertSame(QuantityType::PerWorkstation, $kept->quantity_type);
+
+        $this->patch(route('profiles.update', $profile), $this->updatePayload($profile, $line, 'fixed', '3'))
+            ->assertSessionHasNoErrors();
+        $saved = $profile->fresh()->lines()->firstOrFail();
+        $this->assertSame(QuantityType::Fixed, $saved->quantity_type);
+        $this->assertSame(3.0, (float) $saved->fixed_quantity);
     }
 
     public function test_the_quantity_inputs_step_in_whole_units(): void
