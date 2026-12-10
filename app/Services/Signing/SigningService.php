@@ -50,15 +50,29 @@ class SigningService
     }
 
     /**
-     * The MSP name for signing mail and pages: the Branding company name, trimmed.
-     * Empty and whitespace-only names fall back to the app name here;
-     * other PortalConfig consumers are unchanged.
+     * The MSP name for signing mail and pages: the Branding company name, trimmed of
+     * Unicode whitespace (#7783). Empty and whitespace-only names fall back to the app
+     * name here; other PortalConfig consumers are unchanged.
      */
     public static function senderName(): string
     {
-        $name = trim(PortalConfig::companyName());
+        $name = preg_replace('/^[\s\p{Z}]+|[\s\p{Z}]+$/u', '', PortalConfig::companyName()) ?? '';
 
         return $name !== '' ? $name : (string) config('app.name');
+    }
+
+    /**
+     * senderName() for the public signing pages (#7787). The neutral page is the error
+     * fallback and the confirmation pages render after the signature has committed, so
+     * a failed Setting read shows the app name instead of turning the page into an error.
+     */
+    public static function pageSenderName(): string
+    {
+        try {
+            return self::senderName();
+        } catch (Throwable) {
+            return (string) config('app.name');
+        }
     }
 
     private function liveToken(string $token): SignableDocument

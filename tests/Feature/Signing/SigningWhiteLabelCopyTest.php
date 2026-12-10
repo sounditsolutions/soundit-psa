@@ -30,6 +30,8 @@ class SigningWhiteLabelCopyTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // #7776: an explicit fake with no stubs, beside the stray guard (G-5); a stray request still throws.
+        Http::fake([]);
         Http::preventStrayRequests();
         Storage::fake('local');
         $this->app->instance(PdfRenderer::class, new class extends PdfRenderer

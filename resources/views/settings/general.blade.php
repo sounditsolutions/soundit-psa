@@ -128,7 +128,7 @@
             </div>
             <div class="card-body">
                 <p class="text-muted small mb-3">
-                    Your company name appears in signing emails and pages. Your logo is used for portal branding.
+                    Your company name appears across the client portal and its emails, on signing pages, and in the subject line of signing emails. Your logo is used for portal branding.
                 </p>
 
                 <form method="POST" action="{{ route('settings.general.update') }}">
@@ -143,7 +143,7 @@
                         @error('portal_company_name')
                             <div class="invalid-feedback">{{ $message }}</div>
                         @enderror
-                        <div class="form-text">Defaults to the app name if blank.</div>
+                        <div class="form-text">If blank, signing emails and pages use the app name. Everywhere else (the client portal, its emails and other notices) the name is left blank.</div>
                     </div>
 
                     <div class="mb-3">

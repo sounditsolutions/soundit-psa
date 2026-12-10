@@ -9,6 +9,8 @@ use App\Models\Setting;
 use App\Services\Signing\PdfRenderer;
 use App\Services\Signing\SigningService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\StrayRequestException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -21,7 +23,8 @@ class SigningPageBrandingTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        Http::fake();
+        // #7786: an empty stub list, not a catch-all fake(), so a stray request still throws.
+        Http::fake([]);
         Http::preventStrayRequests();
         Storage::fake('local');
         config(['signing.enabled' => true]);
@@ -34,9 +37,9 @@ class SigningPageBrandingTest extends TestCase
         });
     }
 
-    private function page(string $view): \Illuminate\Testing\TestResponse
+    private function page(string $view, string $tokenChar = 'B'): \Illuminate\Testing\TestResponse
     {
-        $token = str_repeat('B', 48);
+        $token = str_repeat($tokenChar, 48);
         if ($view === 'neutral') {
             return $this->get('/sign/'.$token)->assertOk()->assertViewIs('signing.neutral');
         }
@@ -86,6 +89,97 @@ class SigningPageBrandingTest extends TestCase
         $html = $this->page($view)->getContent();
         $this->assertStringContainsString('&lt;script&gt;alert(1)&lt;/script&gt;', $html);
         $this->assertStringNotContainsString('<script>alert(1)</script>', $html);
+    }
+
+    /** #7784: on every view the name element sits directly after the header and before main. */
+    private function assertNameAfterHeader(string $html, string $name): void
+    {
+        $this->assertSame(1, preg_match_all(
+            '~<body>\s*<header>Document signing</header>\s*<div class="sign-pad">'.preg_quote(e($name), '~').'</div>\s*<main>~',
+            $html,
+        ), 'name element is not the one element between header and main');
+    }
+
+    #[DataProvider('pages')]
+    public function test_name_element_sits_between_header_and_main_on_every_view(string $view): void
+    {
+        Setting::setValue('portal_company_name', 'Northwind MSP');
+        $this->assertNameAfterHeader($this->page($view)->getContent(), 'Northwind MSP');
+    }
+
+    /** #7788 and #7783: a blank, ASCII-whitespace or Unicode-whitespace name shows the app name on every page. */
+    #[DataProvider('pages')]
+    public function test_blank_or_whitespace_company_name_shows_the_app_name_on_every_view(string $view): void
+    {
+        config(['app.name' => 'Example PSA']);
+        foreach (['C' => ['blank', ''], 'D' => ['spaces', "  \t "], 'E' => ['no-break spaces', "\u{00A0}\u{00A0}"], 'F' => ['ideographic and em spaces', "\u{3000}\u{2003}\u{202F}"]] as $tokenChar => [$case, $stored]) {
+            Setting::setValue('portal_company_name', $stored);
+            $html = $this->page($view, $tokenChar)->getContent();
+            $this->assertNameAfterHeader($html, 'Example PSA');
+            $this->assertStringNotContainsString('<div class="sign-pad"></div>', $html, $case);
+        }
+    }
+
+    public function test_unicode_padded_sender_name_is_trimmed(): void
+    {
+        Setting::setValue('portal_company_name', "\u{00A0}\u{2003}Northwind MSP\u{3000}\u{00A0}");
+        $this->assertSame('Northwind MSP', SigningService::senderName());
+        Setting::setValue('portal_company_name', "\u{00A0}");
+        config(['app.name' => 'Example PSA']);
+        $this->assertSame('Example PSA', SigningService::senderName());
+    }
+
+    /** Make every read of the Branding name fail, as a lost database connection would. */
+    private function failNameReads(): void
+    {
+        DB::connection()->beforeExecuting(function (string $query, array $bindings): void {
+            if (str_contains($query, 'settings') && in_array('portal_company_name', $bindings, true)) {
+                throw new \RuntimeException('example settings read failure');
+            }
+        });
+    }
+
+    /** #7787: the neutral fallback still renders, with the app name, when the name read fails. */
+    public function test_neutral_page_fails_safe_when_the_name_read_fails(): void
+    {
+        config(['app.name' => 'Example PSA']);
+        Setting::setValue('portal_company_name', 'Northwind MSP');
+        $this->failNameReads();
+        $html = $this->get('/sign/'.str_repeat('Z', 48))->assertOk()->assertViewIs('signing.neutral')
+            ->assertSee('Link unavailable')->assertHeader('Referrer-Policy', 'no-referrer')->getContent();
+        $this->assertNameAfterHeader($html, 'Example PSA');
+        $this->assertStringNotContainsString('Northwind MSP', $html);
+    }
+
+    /** #7787: after the signature commits, a failed name read still shows the confirmation page. */
+    #[DataProvider('confirmations')]
+    public function test_confirmation_page_fails_safe_when_the_name_read_fails(string $view): void
+    {
+        config(['app.name' => 'Example PSA']);
+        Setting::setValue('portal_company_name', 'Northwind MSP');
+        $token = str_repeat('B', 48);
+        $page = $this->page($view === 'signed' ? 'public' : 'accept');
+        $document = \App\Models\SignableDocument::where('token_hash', hash('sha256', $token))->firstOrFail();
+        $this->failNameReads();
+        $html = $this->post('/sign/'.$token, ['typed_name' => 'Alex Example', 'pdf_sha256' => $document->pdf_sha256])
+            ->assertOk()->assertViewIs('signing.'.$view)->getContent();
+        $this->assertNameAfterHeader($html, 'Example PSA');
+        $this->assertStringNotContainsString('Northwind MSP', $html);
+        $this->assertStringNotContainsString('Link unavailable', $html);
+        $this->assertCount(1, $document->fresh()->snapshots, 'the signature stands');
+        $this->assertNotNull($page);
+    }
+
+    public static function confirmations(): array
+    {
+        return ['accepted' => ['accepted'], 'signed' => ['signed']];
+    }
+
+    /** #7786: positive control that the stray-request guard is live in this class. */
+    public function test_stray_request_guard_is_live(): void
+    {
+        $this->expectException(StrayRequestException::class);
+        \Illuminate\Support\Facades\Http::get('https://example.test/stray');
     }
 
     public function test_whitespace_only_sender_name_falls_back_to_app_name(): void
