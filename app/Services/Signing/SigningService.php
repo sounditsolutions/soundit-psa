@@ -40,6 +40,12 @@ class SigningService
                 throw new RuntimeException('signing_mail_failed', 0, $error);
             }
             $document->update(['status' => 'sent', 'sent_at' => now()]);
+            // Option A (card 6b18387c): the client at send, in the same transaction as status=sent.
+            \App\Models\ContractActivity::create([
+                'contract_id' => $document->contract_id, 'user_id' => auth()->id(), 'action' => BillingApplyOnSign::SENT,
+                'changes' => ['document_id' => $document->id, 'client_id' => Contract::query()->whereKey($document->contract_id)->value('client_id')],
+                'created_at' => now(),
+            ]);
         });
     }
 
@@ -95,7 +101,7 @@ class SigningService
 
     public function sign(string $token, string $typedName, string $shownHash, string $ip, string $userAgent): void
     {
-        DB::transaction(function () use ($token, $typedName, $shownHash, $ip, $userAgent): void {
+        $signed = DB::transaction(function () use ($token, $typedName, $shownHash, $ip, $userAgent): SignableDocument {
             $document = $this->liveToken($token);
             if ($document->kind !== 'agreement') {
                 throw new RuntimeException('signing_kind_mismatch');
@@ -106,7 +112,26 @@ class SigningService
             }
             $this->snapshot($document, 'client', $document->recipient_name, $document->recipient_email, $typedName, $ip, $userAgent);
             $document->update(['status' => 'signed', 'token_hash' => null, 'token_expires_at' => null]);
+
+            return $document;
         });
+        // Condition A: billing runs only after the signature has committed. A client signature acts as the system (user_id null).
+        $this->applyBilling($signed, null);
+    }
+
+    private function applyBilling(SignableDocument $document, ?int $actorUserId): void
+    {
+        try {
+            if ($document->isFinal()) {
+                app(BillingApplyOnSign::class)->afterFinal($document, $actorUserId);
+            }
+        } catch (Throwable $error) {
+            try {
+                \Illuminate\Support\Facades\Log::warning('signing_billing_apply_failed', ['exception_class' => $error::class]);
+            } catch (Throwable) {
+                // The signature has committed; a failing logger must not turn it into an error for the signer.
+            }
+        }
     }
 
     public function accept(string $token, string $typedName, string $shownHash, string $ip, string $userAgent): void
@@ -140,7 +165,7 @@ class SigningService
         if (! $user->isAdmin() || ! config('signing.enabled')) {
             throw new RuntimeException('signing_countersign_forbidden');
         }
-        DB::transaction(function () use ($document, $user, $ip, $agent): void {
+        $countersigned = DB::transaction(function () use ($document, $user, $ip, $agent): SignableDocument {
             $document = SignableDocument::query()->lockForUpdate()->findOrFail($document->id);
             if ($document->kind !== 'agreement' || $document->status !== 'signed' || ! $document->requires_countersign) {
                 throw new RuntimeException('signing_countersign_unavailable');
@@ -148,7 +173,10 @@ class SigningService
             $this->bytes($document);
             $this->snapshot($document, 'msp', $user->name, $user->email, $user->name, $ip, $agent, $user->id);
             $document->update(['status' => 'countersigned']);
+
+            return $document;
         });
+        $this->applyBilling($countersigned, $user->id);
     }
 
     public function void(SignableDocument $document): void

@@ -16,8 +16,9 @@
                 <x-client-badge :client="$activity->contract->client" :link="false" :popover="false" :size="16" />
             @endif
         </div>
-        @if($activity->changes)
-            <div class="text-muted small text-break">{{ json_encode($activity->changes) }}</div>
+        @php $shownChanges = \App\Services\Signing\BillingApplyOnSign::streamChanges((string) $activity->action, $activity->changes); @endphp
+        @if($shownChanges)
+            <div class="text-muted small text-break">{{ json_encode($shownChanges) }}</div>
         @endif
     </div>
     <div class="activity-time" title="{{ $item->timestamp->toAppTz()->format('M j, Y g:i A') }}">

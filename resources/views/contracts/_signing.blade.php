@@ -5,7 +5,7 @@
         @if(session('signing_error'))
             <div class="alert alert-danger" role="alert">{{ session('signing_error') }}</div>
         @endif
-        <p>Signatures only. No billing changes are applied.</p>
+        <p>Billing changes are applied at signing only when signing is enabled and the agreement's template is set to apply billing on sign. An administrator sets that; there is no screen for it yet.</p>
         <form method="post" action="{{ route('signing.generate', $contract) }}">
             @csrf
             <label>Template <select name="template_id" required>
@@ -26,7 +26,14 @@
                     @php($acceptedSnapshot = \App\Models\SigningSnapshot::find($document->accepted_snapshot_id))
                     <small class="d-block">From proposal v{{ \App\Models\SignableDocument::find($acceptedSnapshot->signable_document_id)->version }}</small>
                 @endif
-            </td><td>{{ $document->status }}</td><td>
+            </td><td>{{ $document->status }}
+                @if($document->isFinal() && ($billingRefusal = \App\Services\Signing\BillingApplyOnSign::refusalFor($document)) !== null)
+                    <small class="d-block text-danger">signed, billing not applied: {{ $billingRefusal }}</small>
+                    @if($billingRefusal === 'billing_run_due')
+                        <small class="d-block text-danger">Billing was not changed because a billing run was due for this profile. Nothing applies it later: update the profile lines by hand to match this agreement.</small>
+                    @endif
+                @endif
+            </td><td>
                 @if($document->isFinal())
                     <a href="{{ route('signing.download', [$contract, $document]) }}">{{ $document->kind === 'proposal' ? 'Download accepted proposal' : 'Download signed PDF' }}</a>
                 @endif
