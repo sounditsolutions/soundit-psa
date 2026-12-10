@@ -898,4 +898,222 @@ class BillingApplyOnSignTest extends TestCase
         $this->assertSame('refused:apply_error', app(BillingApplyOnSign::class)->afterFinal($document, null));
         $this->assertSame('apply_error', $this->refusalReason());
     }
+
+    // ---- r3 (Jeeves 04:46Z 12/10) ----
+
+    /** Send on $sentOn (a day before the test clock), then sign today with the setup changed by $beforeSign. */
+    private function signedAfterSendingOn(string $sentOn, callable $beforeSign): SignableDocument
+    {
+        Carbon::setTestNow(Carbon::parse($sentOn.' 18:00:00', 'UTC'));
+        $document = $this->sent();
+        Carbon::setTestNow(Carbon::parse('2026-12-15 18:00:00', 'UTC'));
+        $this->assertSame($sentOn, $document->sent_at->toDateString());
+        $beforeSign($document);
+        $this->service()->sign($this->token, 'Alex Example', $document->pdf_sha256, '127.0.0.1', 'Synthetic agent');
+
+        return $document->fresh();
+    }
+
+    public function test_refuses_invoiced_since_sent_when_a_run_fell_between_an_earlier_send_and_today(): void
+    {
+        $before = null;
+        $document = $this->signedAfterSendingOn('2026-12-10', function () use (&$before) {
+            $this->profile->update(['last_run_date' => '2026-12-12']);
+            $before = $this->lines();
+        });
+        $this->assertSame('invoiced_since_sent', $this->refusalReason(), 'A run after the send and before today refuses');
+        $this->assertSame($before, $this->lines());
+        $this->assertSame([], $this->actions(BillingApplyOnSign::APPLIED));
+        $this->assertTrue($document->isFinal(), 'The signature stands');
+    }
+
+    public function test_applies_when_the_last_run_was_before_an_earlier_send(): void
+    {
+        $this->signedAfterSendingOn('2026-12-10', fn () => $this->profile->update(['last_run_date' => '2026-12-09']));
+        $this->assertNull($this->refusalReason());
+        $this->assertCount(1, $this->actions(BillingApplyOnSign::APPLIED));
+        $this->assertSame('150.00', $this->fixedLine->fresh()->unit_price);
+    }
+
+    public function test_signer_sees_ordinary_success_when_apply_and_the_logger_both_throw(): void
+    {
+        $document = $this->sent();
+        $this->app->instance(BillingApplyOnSign::class, new class extends BillingApplyOnSign
+        {
+            public function afterFinal(SignableDocument $document, ?int $actorUserId): string
+            {
+                throw new RuntimeException('synthetic_apply_failure');
+            }
+        });
+        \Illuminate\Support\Facades\Log::shouldReceive('warning')->andThrow(new RuntimeException('synthetic_log_failure'));
+        $response = $this->post('/sign/'.$this->token, ['typed_name' => 'Alex Example', 'pdf_sha256' => $document->pdf_sha256]);
+        $response->assertOk()->assertViewIs('signing.signed');
+        $document->refresh();
+        $this->assertSame('signed', $document->status);
+        $this->assertTrue($document->isFinal());
+        $this->assertCount(1, $document->snapshots);
+    }
+
+    public function test_sign_returns_when_apply_and_the_logger_both_throw(): void
+    {
+        $document = $this->sent();
+        $this->app->instance(BillingApplyOnSign::class, new class extends BillingApplyOnSign
+        {
+            public function afterFinal(SignableDocument $document, ?int $actorUserId): string
+            {
+                throw new RuntimeException('synthetic_apply_failure');
+            }
+        });
+        \Illuminate\Support\Facades\Log::shouldReceive('warning')->once()->andThrow(new RuntimeException('synthetic_log_failure'));
+        $this->service()->sign($this->token, 'Alex Example', $document->pdf_sha256, '127.0.0.1', 'Synthetic agent');
+        $this->assertSame('signed', $document->fresh()->status);
+        $this->assertCount(1, $document->fresh()->snapshots);
+    }
+
+    public function test_a_failed_refusal_insert_still_returns_the_refusal_and_the_signature_stands(): void
+    {
+        ContractActivity::creating(function (ContractActivity $row) {
+            if ($row->action === BillingApplyOnSign::REFUSED) {
+                throw new RuntimeException('synthetic_refusal_insert_failure');
+            }
+        });
+        $this->profile->update(['is_active' => false]);
+        $document = $this->signedSwitchedOff();
+        $before = $this->lines();
+        $log = \Illuminate\Support\Facades\Log::spy();
+        $this->assertSame('refused:profile_inactive', app(BillingApplyOnSign::class)->afterFinal($document, null));
+        $log->shouldHaveReceived('warning')->with('signing_billing_refusal_unrecorded', \Mockery::on(fn ($context) => $context['reason'] === 'profile_inactive'))->once();
+        $this->assertSame([], $this->actions(BillingApplyOnSign::REFUSED));
+        $this->assertSame($before, $this->lines());
+        // The same failure through the signer's own path: sign() returns and the page is the ordinary one.
+        $second = $this->sent();
+        $response = $this->post('/sign/'.$this->token, ['typed_name' => 'Alex Example', 'pdf_sha256' => $second->pdf_sha256]);
+        $response->assertOk()->assertViewIs('signing.signed');
+        $this->assertSame('signed', $second->fresh()->status);
+        $this->assertSame([], $this->actions(BillingApplyOnSign::REFUSED));
+        $this->assertSame($before, $this->lines());
+    }
+
+    public function test_another_contracts_profile_does_not_count_and_is_not_written(): void
+    {
+        $other = Contract::withoutEvents(fn () => Contract::create([
+            'client_id' => Client::factory()->create()->id, 'name' => 'Example other agreement',
+            'type' => 'breakfix', 'status' => 'active', 'start_date' => '2026-01-01',
+        ]));
+        $otherProfile = RecurringInvoiceProfile::create([
+            'contract_id' => $other->id, 'name' => 'Example other profile', 'is_active' => true,
+            'next_run_date' => '2027-01-01', 'last_run_date' => '2026-12-01',
+            'billing_period' => 'monthly', 'billing_day' => 1, 'payment_terms_days' => 30,
+        ]);
+        $otherLine = $otherProfile->lines()->create([
+            'description' => 'Example managed support', 'unit_price' => '125.00',
+            'quantity_type' => 'fixed', 'fixed_quantity' => '1.00', 'is_taxable' => true, 'sort_order' => 0,
+        ]);
+        $otherBefore = (array) DB::table('recurring_invoice_profile_lines')->where('id', $otherLine->id)->first();
+        $this->signed();
+        $this->assertNull($this->refusalReason());
+        $record = ContractActivity::where('action', BillingApplyOnSign::APPLIED)->sole();
+        $this->assertSame($this->profile->id, $record->changes['profile_id']);
+        $this->assertSame('150.00', $this->fixedLine->fresh()->unit_price);
+        $this->assertSame($otherBefore, (array) DB::table('recurring_invoice_profile_lines')->where('id', $otherLine->id)->first(), 'Another contract\'s line is never written');
+    }
+
+    public function test_refuses_frozen_line_with_an_unknown_basis(): void
+    {
+        $this->assertRefused('frozen_lines_unrecognised', function (SignableDocument $d) {
+            $lines = $d->rendered_lines;
+            $lines[1]['quantity_type'] = 'example_unknown_basis';
+            $json = json_encode($lines);
+            // A stored line with a basis this version does not know, with its hash kept consistent.
+            DB::table('signable_documents')->where('id', $d->id)->update(['rendered_lines' => $json, 'rendered_lines_sha256' => hash('sha256', $json)]);
+        });
+    }
+
+    public function test_staff_see_the_newest_refusal_and_nothing_once_an_apply_follows(): void
+    {
+        $document = $this->signedSwitchedOff();
+        $row = fn (string $action, array $changes) => ContractActivity::create([
+            'contract_id' => $this->contract->id, 'action' => $action, 'changes' => ['document_id' => $document->id] + $changes, 'created_at' => now(),
+        ]);
+        $this->assertNull(BillingApplyOnSign::refusalFor($document));
+        $row(BillingApplyOnSign::REFUSED, ['reason' => 'profile_inactive']);
+        $row(BillingApplyOnSign::REFUSED, ['reason' => 'billing_run_due']);
+        $this->assertSame('billing_run_due', BillingApplyOnSign::refusalFor($document), 'The newer refusal is the one shown');
+        $this->actingAs($this->admin)->get(route('contracts.show', $this->contract))->assertOk()
+            ->assertSee('signed, billing not applied: billing_run_due')->assertDontSee('signed, billing not applied: profile_inactive');
+        $row(BillingApplyOnSign::APPLIED, ['profile_id' => $this->profile->id, 'before' => [], 'after' => []]);
+        $this->assertNull(BillingApplyOnSign::refusalFor($document), 'An apply after the refusals clears them');
+    }
+
+    /**
+     * Run $act and return every SELECT it compiled as [table, lock, transaction level, columns, where columns].
+     * SQLite omits FOR UPDATE, so the lock flag is read from the query at compile time.
+     */
+    private function recordReads(callable $act): array
+    {
+        $connection = DB::connection();
+        $original = $connection->getQueryGrammar();
+        $grammar = new class($connection) extends SQLiteGrammar
+        {
+            public array $reads = [];
+
+            public function compileSelect(Builder $query)
+            {
+                $this->reads[] = [$query->from, $query->lock, $query->getConnection()->transactionLevel(), $query->columns,
+                    array_values(array_filter(array_map(fn ($where) => $where['column'] ?? null, $query->wheres)))];
+
+                return parent::compileSelect($query);
+            }
+        };
+        $connection->setQueryGrammar($grammar);
+        try {
+            $act();
+        } finally {
+            $connection->setQueryGrammar($original);
+        }
+
+        return $grammar->reads;
+    }
+
+    private function readsOf(array $reads, string $table): array
+    {
+        return array_values(array_filter($reads, fn ($read) => $read[0] === $table));
+    }
+
+    public function test_apply_reads_its_records_the_document_and_the_finals_under_lock(): void
+    {
+        $document = $this->signedSwitchedOff();
+        $base = DB::connection()->transactionLevel();
+        $reads = $this->recordReads(fn () => $this->assertSame('applied', app(BillingApplyOnSign::class)->afterFinal($document, null)));
+        // rowsFor(): the applied and signing_sent records.
+        $records = $this->readsOf($reads, 'contract_activities');
+        $this->assertCount(2, $records);
+        foreach ($records as $read) {
+            $this->assertSame([true, $base + 1], [$read[1], $read[2]], 'contract_activities read without a lock or outside the apply transaction');
+        }
+        $documents = $this->readsOf($reads, 'signable_documents');
+        // The first read only names which contract to lock and is unlocked by design (it is re-checked under lock).
+        $naming = array_values(array_filter($documents, fn ($read) => $read[3] === ['contract_id']));
+        $finals = array_values(array_filter($documents, fn ($read) => in_array('kind', $read[4], true)));
+        $own = array_values(array_filter($documents, fn ($read) => $read[3] !== ['contract_id'] && ! in_array('kind', $read[4], true)));
+        $this->assertCount(1, $naming);
+        $this->assertCount(1, $finals, 'The finals query');
+        $this->assertCount(1, $own, 'The document read');
+        $this->assertSame([true, $base + 1], [$finals[0][1], $finals[0][2]], 'The finals query is read without a lock');
+        $this->assertSame([true, $base + 1], [$own[0][1], $own[0][2]], 'The document is read without a lock');
+    }
+
+    public function test_restore_reads_its_records_the_owner_and_the_lines_under_lock(): void
+    {
+        $document = $this->signed();
+        $base = DB::connection()->transactionLevel();
+        $reads = $this->recordReads(fn () => $this->assertSame('restored', app(BillingApplyOnSign::class)->restore($document, $this->admin)));
+        foreach (['contract_activities' => 2, 'recurring_invoice_profiles' => 1, 'recurring_invoice_profile_lines' => 1] as $table => $count) {
+            $tableReads = $this->readsOf($reads, $table);
+            $this->assertCount($count, $tableReads, $table);
+            foreach ($tableReads as $read) {
+                $this->assertSame([true, $base + 1], [$read[1], $read[2]], $table.' read without a lock or outside the restore transaction');
+            }
+        }
+    }
 }

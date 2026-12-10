@@ -126,7 +126,11 @@ class SigningService
                 app(BillingApplyOnSign::class)->afterFinal($document, $actorUserId);
             }
         } catch (Throwable $error) {
-            \Illuminate\Support\Facades\Log::warning('signing_billing_apply_failed', ['exception_class' => $error::class]);
+            try {
+                \Illuminate\Support\Facades\Log::warning('signing_billing_apply_failed', ['exception_class' => $error::class]);
+            } catch (Throwable) {
+                // The signature has committed; a failing logger must not turn it into an error for the signer.
+            }
         }
     }
 
