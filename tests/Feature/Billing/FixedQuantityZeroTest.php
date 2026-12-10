@@ -28,7 +28,9 @@ use Tests\TestCase;
  *    no prepaid time;
  *  - a 0 line never counts as "something to bill", so skip_zero_invoices
  *    alone decides whether an all-zero profile produces an invoice;
- *  - the profile form takes whole numbers only (0 and 3 yes, 0.5 no).
+ *  - the profile form holds a Fixed line to whole numbers (0 and 3 yes,
+ *    0.5 no); a line of any other type is not held to them, so an old
+ *    fraction in its hidden Qty field still saves.
  */
 class FixedQuantityZeroTest extends TestCase
 {
@@ -372,7 +374,7 @@ class FixedQuantityZeroTest extends TestCase
         $this->assertSame(0.0, $qboLines[1]['Amount']);
     }
 
-    // ── the form: whole numbers only ──
+    // ── the form: whole numbers on Fixed lines ──
 
     private function storePayload(mixed $qty): array
     {
@@ -526,5 +528,57 @@ class FixedQuantityZeroTest extends TestCase
                 $this->assertStringContainsString('step="1"', $input);
             }
         }
+    }
+
+    private function renderedQtyInput(string $html, int $index): string
+    {
+        $this->assertSame(1, preg_match('/<input[^>]*name="lines\['.$index.'\]\[fixed_quantity\]"[^>]*>/s', $html, $m), "line {$index} Qty input");
+
+        return $m[0];
+    }
+
+    public function test_the_profile_page_steps_a_fixed_qty_in_whole_units_and_any_other_type_freely(): void
+    {
+        // A non-Fixed line keeps its Qty input (hidden) and posts it back; at
+        // step 1 the browser would refuse an old fraction there and block the
+        // save, so only a Fixed line is stepped in whole units.
+        $profile = $this->profile();
+        $this->fixedLine($profile, 2, 10, 0);
+        $this->fixedLine($profile, 2.5, 10, 1, ['quantity_type' => 'per_workstation']);
+        $this->actingAs(User::factory()->create());
+
+        $html = $this->get(route('profiles.show', $profile))->assertOk()->getContent();
+
+        $fixed = $this->renderedQtyInput($html, 0);
+        $this->assertStringContainsString('step="1"', $fixed);
+        $this->assertStringNotContainsString('step="any"', $fixed);
+
+        $other = $this->renderedQtyInput($html, 1);
+        $this->assertStringContainsString('value="2.50"', $other);
+        $this->assertStringContainsString('step="any"', $other);
+        $this->assertStringNotContainsString('step="1"', $other);
+        $this->assertStringNotContainsString('disabled', $other);
+    }
+
+    public function test_the_type_toggle_sets_the_qty_step_both_ways(): void
+    {
+        // The page's toggleFixedQty() runs on load, on a type change and on a
+        // SKU pick: a line switched to Fixed is stepped in whole units, any
+        // other type is not.
+        $profile = $this->profile();
+        $this->fixedLine($profile, 2, 10, 0);
+        $this->actingAs(User::factory()->create());
+
+        $html = $this->get(route('profiles.show', $profile))->assertOk()->getContent();
+
+        $this->assertSame(1, preg_match('/function toggleFixedQty\(select\) \{(.*?)\n\}/s', $html, $m));
+        $this->assertStringContainsString(
+            "const fixedQtyInput = fixedCol ? fixedCol.querySelector('input[name$=\"[fixed_quantity]\"]') : null;",
+            $m[1],
+        );
+        $this->assertStringContainsString(
+            "if (fixedQtyInput) fixedQtyInput.step = select.value === 'fixed' ? '1' : 'any';",
+            $m[1],
+        );
     }
 }

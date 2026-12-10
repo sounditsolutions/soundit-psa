@@ -409,9 +409,9 @@ class RecurringProfileController extends Controller
      *
      * The whole-number rule applies only when the line is submitted as Fixed,
      * judged on the quantity_type sent in this same request: a line switched
-     * to Fixed in this save is held to it. Other quantity types never read
-     * fixed_quantity, so an old fraction left in that line's hidden field does
-     * not block the save.
+     * to Fixed in this save is held to it. Billing never reads fixed_quantity
+     * for other quantity types, so an old fraction left in that line's hidden
+     * field does not block the save.
      */
     private function fixedQuantityRules(): NestedRules
     {
