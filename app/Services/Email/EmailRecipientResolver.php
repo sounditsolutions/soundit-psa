@@ -20,25 +20,29 @@ class EmailRecipientResolver
         $people = Person::query()
             ->where('client_id', $ticket->client_id)
             ->where('is_active', true)
-            ->with('emailAddresses')
+            ->with(['additionalEmailAddresses' => fn ($q) => $q->orderBy('id')])
             ->orderBy('id')
             ->get();
 
-        // Primary addresses first, so personEmail() keeps resolving a person id to
-        // the primary. Additional addresses (person_emails) follow and
-        // resolve to the same person; an address already listed is not repeated.
+        // Every active contact's primary (people.email) is listed first, with no
+        // dedupe, so personEmail() resolves a person id to that person's primary even
+        // when another contact shares it. Additional addresses follow: only
+        // person_emails rows with is_primary = false count, in person_emails id order,
+        // and one already listed is skipped. A person with no primary therefore
+        // resolves to the lowest-id one of their own additional addresses that is not
+        // already listed.
         $clientContacts = [];
         $seen = [];
         foreach ($people as $p) {
             $email = strtolower(trim((string) $p->email));
-            if ($email === '' || isset($seen[$email])) {
+            if ($email === '') {
                 continue;
             }
             $seen[$email] = true;
             $clientContacts[] = ['person_id' => $p->id, 'email' => $email, 'name' => $p->fullName];
         }
         foreach ($people as $p) {
-            foreach ($p->emailAddresses as $pe) {
+            foreach ($p->additionalEmailAddresses as $pe) {
                 $email = strtolower(trim((string) $pe->email));
                 if ($email === '' || isset($seen[$email])) {
                     continue;
