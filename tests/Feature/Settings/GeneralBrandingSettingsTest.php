@@ -91,14 +91,15 @@ class GeneralBrandingSettingsTest extends TestCase
         $this->actingAs(User::factory()->create());
         $this->get(route('settings.general'))->assertOk()
             ->assertSee('Your company name appears across the client portal and its emails, on signing pages, and in the subject line of signing emails. Your logo is used for portal branding.')
-            ->assertSee('If blank, signing emails and pages use the app name. The client portal, its emails and other notices also use the app name until this form is first saved. After a save with the name blank, they show no name.')
+            ->assertSee('If blank, signing emails and pages use the app name. The client portal, its emails and other notices use the app name only until a blank name is first saved, on this form or on the old Client Portal tab. After that they show no name.')
             ->assertDontSee('Defaults to the app name if blank.');
     }
 
     /**
-     * r1 context:2: the hint's two states, read from what the portal actually shows. Before a
-     * first save there is no settings row and the portal page and access email use the app
-     * name; after a save with the name blank they show no name.
+     * r1 context:2 / r2 contract:1: the hint's states, read from what the portal actually shows.
+     * With no settings row the portal page and access email use the app name; after a Branding
+     * save with the name blank they show no name. The third state, a blank row written by the
+     * old Client Portal save, is test_portal_name_with_a_blank_row_and_no_branding_save.
      */
     public function test_portal_name_before_a_first_save_and_after_a_blank_save(): void
     {
@@ -113,7 +114,7 @@ class GeneralBrandingSettingsTest extends TestCase
 
         $this->actingAs(User::factory()->create());
         $this->get(route('settings.general'))->assertOk()->assertSee('id="portal_company_name"', false)
-            ->assertSee('The client portal, its emails and other notices also use the app name until this form is first saved. After a save with the name blank, they show no name.');
+            ->assertSee('The client portal, its emails and other notices use the app name only until a blank name is first saved, on this form or on the old Client Portal tab. After that they show no name.');
         $this->branding(['portal_company_name' => '', 'portal_logo_url' => ''])->assertSessionHasNoErrors();
         $this->assertSame('', Setting::getValue('portal_company_name'), 'a blank save stores an empty name');
         auth()->logout();
@@ -123,6 +124,30 @@ class GeneralBrandingSettingsTest extends TestCase
         $page->assertDontSee('Synthetic App Name')->assertSee('<h5 class="text-muted"> Portal</h5>', false);
         $this->post('/portal/request-access', ['email' => $person->email])->assertRedirect();
         $this->assertSame(['Verify your  Portal access'], $subjects->all(), 'after a blank save: no name in the subject');
+    }
+
+    /**
+     * r2 contract:1: before #7762 the Client Portal tab saved portal_company_name as '' when the
+     * name was blank, so a blank row can exist without this form ever being saved. The row is
+     * written directly here, not through updateBranding, and the portal shows no name.
+     */
+    public function test_portal_name_with_a_blank_row_and_no_branding_save(): void
+    {
+        config(['app.name' => 'Synthetic App Name']);
+        Setting::setValue('portal_enabled', '1');
+        Setting::setValue('portal_company_name', '');
+        $this->assertSame('', Setting::where('key', 'portal_company_name')->value('value'), 'a blank row exists before any Branding save');
+
+        $this->actingAs(User::factory()->create());
+        $this->get(route('settings.general'))->assertOk()
+            ->assertSee('The client portal, its emails and other notices use the app name only until a blank name is first saved, on this form or on the old Client Portal tab. After that they show no name.');
+        auth()->logout();
+
+        [$subjects, $person] = $this->captureAccessMail();
+        $page = $this->get(route('portal.login'))->assertOk();
+        $page->assertDontSee('Synthetic App Name')->assertSee('<h5 class="text-muted"> Portal</h5>', false);
+        $this->post('/portal/request-access', ['email' => $person->email])->assertRedirect();
+        $this->assertSame(['Verify your  Portal access'], $subjects->all(), 'blank row, no Branding save: no name in the subject');
     }
 
     /** @return array{0: \Illuminate\Support\Collection<int, string>, 1: \App\Models\Person} */
