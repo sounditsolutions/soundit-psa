@@ -70,12 +70,24 @@ class GeneralSettingsController extends Controller
      * Client Portal tab used to edit (portal_company_name / portal_logo_url), so no data
      * move; validation copied from IntegrationsController::updatePortal. Posted to
      * settings.general.update with section=branding, so it carries that route's permission.
+     * The name reaches the signing mail subject, so line breaks and control characters are
+     * refused (#7779); the logo is a client-facing link, so only http and https (#7780).
      */
     private function updateBranding(Request $request)
     {
         $validated = $request->validate([
-            'portal_company_name' => 'nullable|string|max:100',
-            'portal_logo_url' => 'nullable|url|max:500',
+            // not_regex passes when preg_match fails on invalid UTF-8 (it returns false, and
+            // false < 1), so a name that is not valid UTF-8 is refused first and the
+            // control-character guard cannot be skipped by adding one bad byte (r1 diff:4).
+            'portal_company_name' => ['nullable', 'string', 'max:100', function (string $attribute, mixed $value, \Closure $fail): void {
+                if (is_string($value) && ! mb_check_encoding($value, 'UTF-8')) {
+                    $fail('The company name contains characters that cannot be read. Type it again as plain text.');
+                }
+            }, 'not_regex:/[\p{Cc}\p{Zl}\p{Zp}]/u'],
+            'portal_logo_url' => 'nullable|url:http,https|max:500',
+        ], [
+            'portal_company_name.not_regex' => 'The company name cannot contain line breaks, tabs or other control characters.',
+            'portal_logo_url.url' => 'The logo URL must be a full web address starting with http:// or https://.',
         ]);
 
         Setting::setValue('portal_company_name', $validated['portal_company_name'] ?? '');
