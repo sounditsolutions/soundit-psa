@@ -30,11 +30,13 @@ use App\Support\McpToolRegistry;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Testing\TestResponse;
 use Mockery\MockInterface;
+use Tests\Support\RestatesTicketStatus;
 use Tests\TestCase;
 
 class PsaActionToolsTest extends TestCase
 {
     use RefreshDatabase;
+    use RestatesTicketStatus;
 
     private function token(array $tools, string $label = 'opsbot'): string
     {
@@ -61,7 +63,7 @@ class PsaActionToolsTest extends TestCase
                 'jsonrpc' => '2.0',
                 'id' => 1,
                 'method' => 'tools/call',
-                'params' => ['name' => $name, 'arguments' => $arguments],
+                'params' => ['name' => $name, 'arguments' => $this->withCurrentTicketStatus($name, $arguments)],
             ]);
     }
 

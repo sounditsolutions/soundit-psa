@@ -49,7 +49,7 @@ class CreateTicketReplayMovedClientTest extends TestCase
             'jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call',
             'params' => ['name' => 'create_ticket', 'arguments' => [
                 'client_id' => $this->client->id, 'subject' => 'Synthetic replay subject',
-                'description' => 'Synthetic replay description', 'reason' => 'Synthetic replay reason',
+                'description' => 'Synthetic replay description', 'reason' => 'Synthetic replay reason', 'status' => 'new',
             ]],
         ]);
         $response->assertOk();
