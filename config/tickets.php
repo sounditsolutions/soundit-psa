@@ -1,6 +1,16 @@
 <?php
 
 return [
+    /*
+     * Card lA3Go3Sb: whether a status change that rides a client communication
+     * (send_email, stage_email, write_public_note, stage_public_note, send_reply
+     * carrying status=pending_client) also sends the portal "pending client"
+     * notice. The product owner has not ruled; true keeps today's behaviour (the
+     * notice is sent). Read only by RequiredTicketStatus::portalNoticeWhenRidingClientCommunication().
+     * set_ticket_status and the web UI never read it.
+     */
+    'portal_notice_when_status_rides_client_communication' => true,
+
     'categories' => [
         'Hardware' => ['Desktop', 'Laptop', 'Printer', 'Peripheral', 'Other'],
         'Software' => ['OS', 'Application', 'Driver', 'Update', 'Other'],

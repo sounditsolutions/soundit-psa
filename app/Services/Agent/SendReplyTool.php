@@ -4,11 +4,13 @@ namespace App\Services\Agent;
 
 use App\Enums\NoteType;
 use App\Enums\TechnicianRunState;
+use App\Enums\TicketStatus;
 use App\Enums\WhoType;
 use App\Models\TechnicianRun;
 use App\Models\Ticket;
 use App\Services\Technician\TechnicianActionGate;
 use App\Services\Technician\TechnicianReplyDrafter;
+use App\Support\RequiredTicketStatus;
 use App\Support\TechnicianConfig;
 use LogicException;
 
@@ -101,7 +103,7 @@ class SendReplyTool
      * written at APPROVAL time can name the persona that drafted this (psa-u51h) —
      * $draftedBy cannot serve, being the prefixed audit label.
      */
-    public function executeHeld(Ticket $ticket, array $input, string $draftedBy, ?string $tokenLabel = null): string
+    public function executeHeld(Ticket $ticket, array $input, string $draftedBy, ?string $tokenLabel = null, ?TicketStatus $statusOnApproval = null): string
     {
         return $this->executeInternal(
             ticket: $ticket,
@@ -110,6 +112,7 @@ class SendReplyTool
             allowSuppliedBody: true,
             draftedBy: $draftedBy,
             tokenLabel: $tokenLabel,
+            statusOnApproval: $statusOnApproval,
         );
     }
 
@@ -120,6 +123,7 @@ class SendReplyTool
         bool $allowSuppliedBody,
         string $draftedBy,
         ?string $tokenLabel = null,
+        ?TicketStatus $statusOnApproval = null,
     ): string {
         $reason = trim((string) ($input['reason'] ?? ''));
 
@@ -170,6 +174,11 @@ class SendReplyTool
 
         $hash = hash('sha256', 'send_reply:'.$ticket->id.':'.$body);
         $meta = $this->draftMeta($to, $reason, $draftedBy, $correctionContext, $tokenLabel);
+        // Card lA3Go3Sb: the MCP caller's required status, applied after an approved send
+        // succeeds and re-checked against the ticket's status at approval.
+        if ($statusOnApproval !== null) {
+            $meta[RequiredTicketStatus::META_KEY] = $statusOnApproval->value;
+        }
 
         $run = TechnicianRun::firstOrCreate(
             [
@@ -192,6 +201,13 @@ class SendReplyTool
         // revived so the cockpit re-surfaces it.
         if (! $run->wasRecentlyCreated) {
             if ($run->state === TechnicianRunState::AwaitingApproval) {
+                // Same body restaged with a different status: the held run carries the newer one.
+                if ($statusOnApproval !== null && RequiredTicketStatus::fromRunMeta($run->proposed_meta) !== $statusOnApproval) {
+                    $run->update(['proposed_meta' => array_merge((array) $run->proposed_meta, [RequiredTicketStatus::META_KEY => $statusOnApproval->value])]);
+
+                    return "Already drafted a reply for ticket #{$ticket->id}; awaiting approval. The status on approval is now {$statusOnApproval->value}.";
+                }
+
                 return "Already drafted a reply for ticket #{$ticket->id}; awaiting approval.";
             }
 

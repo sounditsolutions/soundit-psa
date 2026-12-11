@@ -336,6 +336,9 @@ class McpStaffController extends Controller
         // #3982: the commit this instance serves. Takes no arguments and reads no
         // client data; explicit-grant only like every entry in this list.
         'psa_version',
+        // Card lA3Go3Sb: the ticket status catalog (value, label, definition, allowed
+        // transitions). Static, no client data; explicit-grant only like every entry here.
+        'list_ticket_statuses',
         // Card revwQxh4: BenjiPays auto-processing forecast for ONE invoice,
         // read-only and redacted (no customer, amount or payment details).
         // Explicit-grant only like every entry in this list.
@@ -1420,6 +1423,8 @@ class McpStaffController extends Controller
                 );
             } elseif ($name === \App\Services\Mcp\PsaVersionTool::NAME) {
                 $result = app(\App\Services\Mcp\PsaVersionTool::class)->execute();
+            } elseif ($name === \App\Services\Mcp\ListTicketStatusesTool::NAME) {
+                $result = app(\App\Services\Mcp\ListTicketStatusesTool::class)->execute();
             } elseif ($name === \App\Services\Mcp\BenjiPaysForecastTool::NAME) {
                 $result = app(\App\Services\Mcp\BenjiPaysForecastTool::class)->execute($arguments);
             } elseif ($name === \App\Services\Mcp\BenjiPaysSettingsTool::NAME) {
@@ -1799,6 +1804,13 @@ class McpStaffController extends Controller
             return ['error' => 'Ticket not found'];
         }
 
+        // Card lA3Go3Sb: required, validated now against the current status, carried on the
+        // held run and re-checked at approval. Refused before any draft or run is written.
+        $status = \App\Support\RequiredTicketStatus::resolveFor($ticket, $arguments[\App\Support\RequiredTicketStatus::PARAMETER] ?? null, 'send_reply');
+        if (is_array($status)) {
+            return $status;
+        }
+
         $input = [
             'reason' => $reason,
         ];
@@ -1807,12 +1819,13 @@ class McpStaffController extends Controller
             $input['body'] = $arguments['body'];
         }
 
-        $message = app(SendReplyTool::class)->executeHeld($ticket, $input, $this->actorLabel($request), $this->tokenLabel($request));
+        $message = app(SendReplyTool::class)->executeHeld($ticket, $input, $this->actorLabel($request), $this->tokenLabel($request), $status);
 
         return [
             'success' => true,
             'ticket_id' => $ticket->id,
             'ticket_display_id' => $ticket->display_id,
+            'status_on_approval' => $status->value,
             'message' => $message,
         ];
     }

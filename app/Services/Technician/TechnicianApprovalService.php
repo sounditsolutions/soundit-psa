@@ -24,7 +24,9 @@ use App\Services\Mcp\StaffMeshAdminToolExecutor;
 use App\Services\Mcp\StaffTacticalActionToolExecutor;
 use App\Services\Mcp\StaffTacticalAdminToolExecutor;
 use App\Services\TicketService;
+use App\Support\RequiredTicketStatus;
 use App\Support\TechnicianConfig;
+use App\Support\TicketStatusMoveRefused;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -146,6 +148,12 @@ class TechnicianApprovalService
 
             return new TechnicianApprovalResult('gate_declined');
         }
+        // Card lA3Go3Sb: re-check the run's status against the ticket's CURRENT status
+        // before anything is written. A run staged before this shipped carries none.
+        $statusOnApproval = RequiredTicketStatus::fromRunMeta($run->proposed_meta);
+        if ($declined = $this->declineMovedTicket($run, $ticket, $statusOnApproval, 'send_reply')) {
+            return $declined;
+        }
         try {
             $resolved = $this->resolveRecipients($ticket, $to, $cc);
         } catch (RecipientValidationException $e) {
@@ -215,9 +223,9 @@ class TechnicianApprovalService
         }
 
         // Recipients are the operator-approved, server-validated set (resolved above). Sent after the gate tx.
-        $this->sendEmail($ticket, $createdNote, $resolved);
+        $sent = $this->sendEmail($ticket, $createdNote, $resolved);
 
-        return new TechnicianApprovalResult('sent', $createdNote->id);
+        return $this->sentResult($ticket, $createdNote, $statusOnApproval, $sent, 'send_reply', 'sent');
     }
 
     /**
@@ -703,6 +711,14 @@ class TechnicianApprovalService
             return new TechnicianApprovalResult('gate_declined');
         }
 
+        // Card lA3Go3Sb: re-check the run's status against the ticket's CURRENT status
+        // before anything is written. A run staged before this shipped carries none and
+        // executes as before, with no status change.
+        $statusOnApproval = RequiredTicketStatus::fromRunMeta($run->proposed_meta);
+        if ($declined = $this->declineMovedTicket($run, $ticket, $statusOnApproval, $actionType)) {
+            return $declined;
+        }
+
         // GATE 3: for the email-sending path, re-resolve recipients at execution — fail closed.
         $resolved = null;
         if ($sendsEmail) {
@@ -743,7 +759,7 @@ class TechnicianApprovalService
                 // that included recipients outside the client's known contacts.
                 summary: $resolved !== null ? $summary.' ['.$resolved->auditDescriptor().']' : $summary,
                 runId: $run->id,
-                executor: function () use ($ticket, $actorId, $actorName, $disclosed, $noteType, $run, &$createdNote): void {
+                executor: function () use ($ticket, $actorId, $actorName, $disclosed, $noteType, $run, $sendsEmail, $statusOnApproval, $actionType, &$createdNote): void {
                     $createdNote = TicketNote::create([
                         'ticket_id' => $ticket->id,
                         'author_id' => $actorId,
@@ -755,6 +771,11 @@ class TechnicianApprovalService
                         'is_private' => false,
                         'noted_at' => now(),
                     ]);
+                    // Notes-only (stage_public_note): the note and the status commit together.
+                    // A client send applies its status only after the send succeeds (below).
+                    if (! $sendsEmail && $statusOnApproval !== null) {
+                        app(TicketService::class)->applyStatusWithinTransaction($ticket, $statusOnApproval, $actorId, RequiredTicketStatus::portalNoticeFor($actionType), $actionType);
+                    }
                     self::closeOrRollBack($run);
                 },
                 approvalToken: $token,
@@ -766,6 +787,11 @@ class TechnicianApprovalService
             );
         } catch (RunClaimLostException) {
             return self::claimLost($run);
+        } catch (TicketStatusMoveRefused $e) {
+            // The ticket moved under this approval: the note and audit rolled back with it.
+            $run->releaseClaim();
+
+            return new TechnicianApprovalResult('gate_declined', message: $e->getMessage());
         } catch (\Throwable $e) {
             $run->releaseClaim();
             throw $e;
@@ -778,7 +804,9 @@ class TechnicianApprovalService
         }
 
         if ($sendsEmail) {
-            $this->sendEmail($ticket, $createdNote, $resolved);
+            $sent = $this->sendEmail($ticket, $createdNote, $resolved);
+
+            return $this->sentResult($ticket, $createdNote, $statusOnApproval, $sent, $actionType, $successStatus);
         }
 
         return new TechnicianApprovalResult($successStatus, $createdNote->id);
@@ -815,7 +843,8 @@ class TechnicianApprovalService
         return [$primary, $secondary];
     }
 
-    private function sendEmail(\App\Models\Ticket $ticket, TicketNote $note, ResolvedRecipients $resolved): void
+    /** @return bool whether the send returned success (an Email record) */
+    private function sendEmail(\App\Models\Ticket $ticket, TicketNote $note, ResolvedRecipients $resolved): bool
     {
         // Recipients were resolved + validated at approval time (gate 3). resolve() throws
         // when there is no To and no contact, so $resolved->to is always a real address here.
@@ -823,9 +852,59 @@ class TechnicianApprovalService
             $email = $this->email->sendTicketReplyNote($ticket, $note, $resolved->to, $resolved->cc);
             if ($email) {
                 $note->update(['email_id' => $email->id]);
+
+                return true;
             }
         } catch (\Throwable $e) {
             Log::warning('[Technician] Approved reply email failed', ['ticket_id' => $ticket->id, 'error' => $e->getMessage()]);
         }
+
+        return false;
+    }
+
+    /**
+     * Card lA3Go3Sb: refuse an approval whose carried status is no longer an allowed move
+     * from the ticket's CURRENT status. Nothing has been written yet; the claim is released.
+     */
+    private function declineMovedTicket(TechnicianRun $run, Ticket $ticket, ?TicketStatus $statusOnApproval, string $verb): ?TechnicianApprovalResult
+    {
+        if ($statusOnApproval === null || RequiredTicketStatus::permits($ticket->status, $statusOnApproval)) {
+            return null;
+        }
+        $run->releaseClaim();
+
+        return new TechnicianApprovalResult('gate_declined', message: 'Not approved: the ticket moved since this was staged. '.RequiredTicketStatus::moveRefusalMessage($ticket->status, $statusOnApproval, $verb));
+    }
+
+    /**
+     * Card lA3Go3Sb, client sends: the carried status is applied only after the send
+     * returned success. A failed send keeps the note (as before) and leaves the status
+     * unchanged; a status write that fails after a good send says the email went and the
+     * status did not. Both go out on the error channel (executed_with_fault); nothing is
+     * retried. A run with no carried status (staged before this shipped) is unchanged.
+     */
+    private function sentResult(Ticket $ticket, TicketNote $note, ?TicketStatus $statusOnApproval, bool $sent, string $verb, string $successStatus): TechnicianApprovalResult
+    {
+        if ($statusOnApproval === null) {
+            return new TechnicianApprovalResult($successStatus, $note->id);
+        }
+
+        if (! $sent) {
+            $current = $ticket->fresh()?->status?->value;
+
+            return new TechnicianApprovalResult('executed_with_fault', $note->id, "The email was NOT sent. The reply note was kept on the ticket. The status was NOT changed (still {$current}); {$statusOnApproval->value} is applied only after a successful send. Do NOT re-approve; check the ticket's email thread.");
+        }
+
+        try {
+            $moved = \Illuminate\Support\Facades\DB::transaction(fn (): bool => app(TicketService::class)->applyStatusWithinTransaction(
+                $ticket, $statusOnApproval, TechnicianConfig::aiActorUserId(), RequiredTicketStatus::portalNoticeFor($verb), $verb,
+            ));
+        } catch (\Throwable $e) {
+            Log::warning('[Technician] Status write failed after a successful approved send', ['ticket_id' => $ticket->id, 'verb' => $verb, 'exception' => $e::class]);
+
+            return new TechnicianApprovalResult('executed_with_fault', $note->id, "The email was sent. The status was NOT changed to {$statusOnApproval->value}; set it on the ticket. Nothing was retried.");
+        }
+
+        return new TechnicianApprovalResult($successStatus, $note->id, $moved ? "Sent. Status set to {$statusOnApproval->value}." : "Sent. Status unchanged ({$statusOnApproval->value}).");
     }
 }

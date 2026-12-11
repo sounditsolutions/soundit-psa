@@ -225,65 +225,121 @@ class TicketService
         }
 
         return DB::transaction(function () use ($ticket, $oldStatus, $newStatus, $changedByUserId, $note, $resolution) {
-            // Track pending time
-            $this->trackPendingTime($ticket, $oldStatus, $newStatus);
-
-            // Set resolved_at on transition TO resolved
-            if ($newStatus === TicketStatus::Resolved) {
-                $ticket->resolved_at = now();
-            }
-
-            // Set closed_at on transition TO closed
-            if ($newStatus === TicketStatus::Closed) {
-                $ticket->closed_at = now();
-                if (! $ticket->resolved_at) {
-                    $ticket->resolved_at = now();
-                }
-            }
-
-            // Clear resolved_at when reopening from resolved
-            if ($oldStatus === TicketStatus::Resolved && $newStatus->isOpen()) {
-                $ticket->resolved_at = null;
-            }
-
-            // Clear closed_at when reopening from closed
-            if ($oldStatus === TicketStatus::Closed && $newStatus->isOpen()) {
-                $ticket->closed_at = null;
-                $ticket->resolved_at = null;
-            }
-
-            // Set resolution text; a human-provided resolution always clears the AI-drafted marker
-            if ($resolution) {
-                $ticket->resolution = $resolution;
-                $ticket->resolution_ai_drafted = false;
-            }
-
-            $ticket->status = $newStatus;
-            $ticket->save();
-
-            // Check SLA breach on resolve/close
-            if ($newStatus === TicketStatus::Resolved || $newStatus === TicketStatus::Closed) {
-                $this->checkSlaBreach($ticket);
-            }
-
-            // Create status_change note
-            $noteBody = $note ?? "Status changed from {$oldStatus->label()} to {$newStatus->label()}.";
-
-            TicketNote::create([
-                'ticket_id' => $ticket->id,
-                'author_id' => $changedByUserId,
-                'body' => $noteBody,
-                'note_type' => NoteType::StatusChange,
-                'is_private' => true,
-                'status_from' => $oldStatus,
-                'status_to' => $newStatus,
-                'noted_at' => now(),
-            ]);
+            $this->writeTransition($ticket, $oldStatus, $newStatus, $changedByUserId, $note, $resolution);
 
             $this->notificationService->notifyStatusChanged($ticket, $oldStatus, $newStatus, $changedByUserId);
 
             return $ticket;
         });
+    }
+
+    /**
+     * The required-status write for the staff MCP verbs (card lA3Go3Sb): changeStatus's
+     * work, done inside the CALLER's open transaction so the verb's own write (a note,
+     * a field edit, a new ticket) and the status land together or not at all.
+     *
+     * The ticket row is locked and its status re-read first, so a move checked before
+     * the transaction is checked again against the status as it is now. The same status
+     * as the current one is "no change": nothing is written, no status_change note, no
+     * notification, and false is returned. Any other target must be in
+     * allowedTransitions() (never widened here), or TicketStatusMoveRefused is thrown
+     * before this writes anything and the caller's transaction rolls back. The
+     * notification is queued for after the outermost commit, so a rolled-back write
+     * sends nothing. $portalNotice false suppresses only the portal pending-client
+     * notice (RequiredTicketStatus::portalNoticeFor()).
+     *
+     * @return bool true when the status moved, false when it was already $newStatus
+     */
+    public function applyStatusWithinTransaction(Ticket $ticket, TicketStatus $newStatus, ?int $changedByUserId, bool $portalNotice = true, string $verb = 'this call'): bool
+    {
+        if (DB::transactionLevel() < 1) {
+            throw new \LogicException('applyStatusWithinTransaction() must run inside the caller\'s transaction.');
+        }
+
+        $locked = Ticket::query()->whereKey($ticket->getKey())->lockForUpdate()->first();
+        if ($locked === null) {
+            throw new \App\Support\TicketStatusMoveRefused("The ticket no longer exists, so its status cannot be set on {$verb}. Nothing was written.");
+        }
+        if ($ticket->status !== $locked->status) {
+            $ticket->status = $locked->status;
+            $ticket->syncOriginalAttribute('status');
+        }
+
+        $oldStatus = $ticket->status;
+        if ($oldStatus === $newStatus) {
+            return false;
+        }
+
+        if (! in_array($newStatus, $oldStatus->allowedTransitions(), true)) {
+            throw new \App\Support\TicketStatusMoveRefused(\App\Support\RequiredTicketStatus::moveRefusalMessage($oldStatus, $newStatus, $verb));
+        }
+
+        $this->writeTransition($ticket, $oldStatus, $newStatus, $changedByUserId, null, null);
+
+        DB::afterCommit(function () use ($ticket, $oldStatus, $newStatus, $changedByUserId, $portalNotice): void {
+            $this->notificationService->notifyStatusChanged($ticket, $oldStatus, $newStatus, $changedByUserId, $portalNotice);
+        });
+
+        return true;
+    }
+
+    /** The status write shared by changeStatus() and applyStatusWithinTransaction(). */
+    private function writeTransition(Ticket $ticket, TicketStatus $oldStatus, TicketStatus $newStatus, ?int $changedByUserId, ?string $note, ?string $resolution): void
+    {
+        // Track pending time
+        $this->trackPendingTime($ticket, $oldStatus, $newStatus);
+
+        // Set resolved_at on transition TO resolved
+        if ($newStatus === TicketStatus::Resolved) {
+            $ticket->resolved_at = now();
+        }
+
+        // Set closed_at on transition TO closed
+        if ($newStatus === TicketStatus::Closed) {
+            $ticket->closed_at = now();
+            if (! $ticket->resolved_at) {
+                $ticket->resolved_at = now();
+            }
+        }
+
+        // Clear resolved_at when reopening from resolved
+        if ($oldStatus === TicketStatus::Resolved && $newStatus->isOpen()) {
+            $ticket->resolved_at = null;
+        }
+
+        // Clear closed_at when reopening from closed
+        if ($oldStatus === TicketStatus::Closed && $newStatus->isOpen()) {
+            $ticket->closed_at = null;
+            $ticket->resolved_at = null;
+        }
+
+        // Set resolution text; a human-provided resolution always clears the AI-drafted marker
+        if ($resolution) {
+            $ticket->resolution = $resolution;
+            $ticket->resolution_ai_drafted = false;
+        }
+
+        $ticket->status = $newStatus;
+        $ticket->save();
+
+        // Check SLA breach on resolve/close
+        if ($newStatus === TicketStatus::Resolved || $newStatus === TicketStatus::Closed) {
+            $this->checkSlaBreach($ticket);
+        }
+
+        // Create status_change note
+        $noteBody = $note ?? "Status changed from {$oldStatus->label()} to {$newStatus->label()}.";
+
+        TicketNote::create([
+            'ticket_id' => $ticket->id,
+            'author_id' => $changedByUserId,
+            'body' => $noteBody,
+            'note_type' => NoteType::StatusChange,
+            'is_private' => true,
+            'status_from' => $oldStatus,
+            'status_to' => $newStatus,
+            'noted_at' => now(),
+        ]);
     }
 
     public function addNote(Ticket $ticket, string $body, NoteType $type, bool $isPrivate, int $authorUserId, ?int $timeMinutes = null, ?int $emailId = null, ?bool $isBillable = null, ?int $contractId = null, bool $aiAuthored = false): TicketNote
