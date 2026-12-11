@@ -1821,13 +1821,19 @@ class McpStaffController extends Controller
 
         $message = app(SendReplyTool::class)->executeHeld($ticket, $input, $this->actorLabel($request), $this->tokenLabel($request), $status);
 
-        return [
+        // Report the status the held draft actually carries; a call that drafted nothing
+        // ("nothing unaddressed") carries none, and says so by omitting it.
+        $held = \App\Models\TechnicianRun::where('ticket_id', $ticket->id)->where('action_type', 'send_reply')
+            ->where('state', \App\Enums\TechnicianRunState::AwaitingApproval->value)->latest('id')->first();
+        $carried = $held !== null ? \App\Support\RequiredTicketStatus::fromRunMeta($held->proposed_meta) : null;
+
+        return array_filter([
             'success' => true,
             'ticket_id' => $ticket->id,
             'ticket_display_id' => $ticket->display_id,
-            'status_on_approval' => $status->value,
+            'status_on_approval' => $carried?->value,
             'message' => $message,
-        ];
+        ], static fn (mixed $v): bool => $v !== null);
     }
 
     /** @return array<string, mixed> */
