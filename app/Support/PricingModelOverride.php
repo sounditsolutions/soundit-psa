@@ -8,8 +8,8 @@ use App\Models\Sku;
 use Illuminate\Support\Collection;
 
 /**
- * The one place that decides whether a profile line's GRADUATED bands are
- * overriding its SKU's VOLUME rate card.
+ * The one place that decides whether a profile line's OWN tiers (graduated or
+ * volume, per its PricingMode) are overriding its SKU's VOLUME rate card.
  *
  * Those two models bill DIFFERENT MONEY from identical numbers. 300 GB over the
  * rates 1.00 / 0.80 / 0.60:
@@ -19,9 +19,10 @@ use Illuminate\Support\Collection;
  *
  * Both are legitimate, and the combination is ALLOWED. The SKU's pricing method
  * is a DEFAULT — convenience for the common case — not a constraint; a line
- * that carries its own graduated bands overrides it, exactly like every other
- * line-level override on the generation path (`unit_cost_override ??
- * sku->unit_cost`, `prepaid_time_override ?? sku->prepaid_time_minutes`).
+ * that carries its own tiers overrides it, in either PricingMode (graduated
+ * or volume), exactly like every other line-level override on the generation
+ * path (`unit_cost_override ?? sku->unit_cost`, `prepaid_time_override ??
+ * sku->prepaid_time_minutes`).
  * BillingService::priceLineSegments() encodes that precedence.
  *
  * What is NOT allowed is the override being invisible. Real money must not
@@ -35,7 +36,7 @@ use Illuminate\Support\Collection;
  *
  * The predicate is deliberately NARROW — the override needs all three facts:
  *
- *   (a) the line carries graduated bands, AND
+ *   (a) the line carries its own tiers (graduated or volume), AND
  *   (b) its SKU carries a backup-storage volume rate card, AND
  *   (c) the line's quantity type is Backup Storage (GB).
  *
@@ -73,10 +74,11 @@ class PricingModelOverride
     }
 
     /**
-     * THE predicate. Graduated bands on the line over a volume card that the
-     * line's quantity type would otherwise have used — the line's bands win.
+     * THE predicate. The line's own tiers (graduated or volume — the mode
+     * does not change who wins) over a volume card that the line's quantity
+     * type would otherwise have used — the line's tiers win.
      *
-     * @param  array<int, mixed>  $graduatedTiers  raw `pricing_tiers` (form input or stored JSON)
+     * @param  array<int, mixed>  $graduatedTiers  raw `pricing_tiers` (form input or stored JSON), read in either mode
      */
     public static function active(?QuantityType $quantityType, array $graduatedTiers, ?Sku $sku): bool
     {

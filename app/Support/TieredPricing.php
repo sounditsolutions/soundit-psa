@@ -3,7 +3,8 @@
 namespace App\Support;
 
 /**
- * Graduated ("tax-bracket") tier pricing math.
+ * Graduated ("tax-bracket") tier pricing math, plus the volume reading of the
+ * same list ({@see self::volume()}) for lines whose PricingMode is Volume.
  *
  * A tier list prices a quantity in bands: e.g. the first 10 units at $X, the
  * next 20 at $Y, and everything above at $Z. Each tier is
@@ -157,6 +158,67 @@ class TieredPricing
         }
 
         return $segments;
+    }
+
+    /**
+     * Price an integer quantity under VOLUME semantics: the whole quantity
+     * bills at the rate of the first tier whose bound covers it (`up_to` null,
+     * or quantity <= `up_to`). The same list that breakdown() splits into bands
+     * yields ONE segment here. Same rule as Sku::priceForStorageGb(), applied
+     * to a line's own list ({@see \App\Enums\PricingMode::Volume}).
+     *
+     * A zero/negative quantity yields the same zero-unit segment breakdown()
+     * does, priced at the first tier (the "record of coverage" line). Returns
+     * an empty array when there are no valid tiers; the caller decides what
+     * that means (billing never prices a volume line without tiers: the form
+     * refuses to save one).
+     *
+     * `from`/`to` name the covering tier's own range (previous bound + 1 to
+     * its bound, `to` null when unbounded). Billing does not print them: a
+     * volume line carries no band label on the invoice.
+     *
+     * @param  array<int, mixed>  $tiers
+     * @return array<int, array{quantity: int, unit_price: float, from: int, to: int|null}>
+     */
+    public static function volume(array $tiers, int $quantity): array
+    {
+        $tiers = self::normalize($tiers);
+
+        if (empty($tiers)) {
+            return [];
+        }
+
+        if ($quantity <= 0) {
+            return [[
+                'quantity' => 0,
+                'unit_price' => (float) $tiers[0]['unit_price'],
+                'from' => 0,
+                'to' => 0,
+            ]];
+        }
+
+        $from = 1;
+        foreach ($tiers as $tier) {
+            if ($tier['up_to'] === null || $quantity <= $tier['up_to']) {
+                return [[
+                    'quantity' => $quantity,
+                    'unit_price' => (float) $tier['unit_price'],
+                    'from' => $from,
+                    'to' => $tier['up_to'],
+                ]];
+            }
+            $from = $tier['up_to'] + 1;
+        }
+
+        // Unreachable: normalize() always leaves the last tier unbounded.
+        $last = $tiers[array_key_last($tiers)];
+
+        return [[
+            'quantity' => $quantity,
+            'unit_price' => (float) $last['unit_price'],
+            'from' => $from,
+            'to' => null,
+        ]];
     }
 
     /**

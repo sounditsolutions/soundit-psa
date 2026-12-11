@@ -361,7 +361,12 @@ class TieredPricingBillingTest extends TestCase
 
         $this->get(route('profiles.create', $contract))
             ->assertOk()
-            ->assertSee('Tiered pricing (graduated)');
+            // The toggle no longer names one model: the selector beside it
+            // chooses graduated or volume (peem3qD2), defaulting to graduated.
+            ->assertSee('Tiered pricing')
+            ->assertSee('name="lines[0][pricing_mode]"', false)
+            ->assertSee('<option value="graduated" selected>Graduated (each band at its own rate)</option>', false)
+            ->assertSee('Volume (all units at one tier', false);
     }
 
     public function test_show_page_renders_existing_tiers(): void
@@ -384,7 +389,9 @@ class TieredPricingBillingTest extends TestCase
 
         $this->get(route('profiles.show', $profile))
             ->assertOk()
-            ->assertSee('Tiered pricing (graduated)')
+            ->assertSee('Tiered pricing')
+            ->assertSee('name="lines[0][pricing_mode]"', false)
+            ->assertSee('<option value="graduated" selected>Graduated (each band at its own rate)</option>', false)
             ->assertSee('pricing_tiers');
     }
 

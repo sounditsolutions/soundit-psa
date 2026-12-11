@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Web;
 
 use App\Enums\BillingPeriod;
+use App\Enums\PricingMode;
 use App\Enums\QuantityType;
 use App\Http\Controllers\Controller;
 use App\Models\Client;
@@ -234,6 +235,7 @@ class RecurringProfileController extends Controller
             'lines.*.pricing_tiers' => ['nullable', 'array'],
             'lines.*.pricing_tiers.*.up_to' => ['nullable', 'integer', 'min:1'],
             'lines.*.pricing_tiers.*.unit_price' => ['nullable', 'numeric', 'min:0'],
+            'lines.*.pricing_mode' => $this->pricingModeRules(),
             'lines.*.quantity_type' => ['required', 'string'],
             'lines.*.fixed_quantity' => $this->fixedQuantityRules(),
             'lines.*.unit_cost_override' => ['nullable', 'numeric', 'min:0'],
@@ -359,6 +361,7 @@ class RecurringProfileController extends Controller
             'lines.*.pricing_tiers' => ['nullable', 'array'],
             'lines.*.pricing_tiers.*.up_to' => ['nullable', 'integer', 'min:1'],
             'lines.*.pricing_tiers.*.unit_price' => ['nullable', 'numeric', 'min:0'],
+            'lines.*.pricing_mode' => $this->pricingModeRules(),
             'lines.*.quantity_type' => ['required', 'string'],
             'lines.*.fixed_quantity' => $this->fixedQuantityRules(),
             'lines.*.unit_cost_override' => ['nullable', 'numeric', 'min:0'],
@@ -425,6 +428,35 @@ class RecurringProfileController extends Controller
     }
 
     /**
+     * Rules for one line's pricing_mode, shared by store() and update().
+     *
+     * graduated or volume; absent means graduated, so a caller that never
+     * sends the field keeps today's behaviour. Volume needs the line's own
+     * tiers: judged on the pricing_tiers sent in this same request, after
+     * TieredPricing::normalize(), the list billing will actually read. A
+     * volume line whose tiers normalize to nothing is refused, never saved as
+     * flat (it would bill a price nobody set as volume).
+     */
+    private function pricingModeRules(): NestedRules
+    {
+        return Rule::forEach(function (mixed $value, string $attribute, mixed $data, mixed $line): array {
+            $tiered = is_array($line)
+                && is_array($line['pricing_tiers'] ?? null)
+                && TieredPricing::normalize($line['pricing_tiers']) !== [];
+
+            return [
+                'nullable',
+                Rule::enum(PricingMode::class),
+                function (string $attribute, mixed $value, \Closure $fail) use ($tiered): void {
+                    if ($value === PricingMode::Volume->value && ! $tiered) {
+                        $fail('Volume pricing needs at least one tier with a price. Add a tier, or choose graduated.');
+                    }
+                },
+            ];
+        });
+    }
+
+    /**
      * Build the persisted attributes for a profile line from validated request
      * data. Shared by store() and update() so line handling — including tiered
      * pricing normalization — stays in one place.
@@ -450,6 +482,13 @@ class RecurringProfileController extends Controller
             // unit price; otherwise store the submitted flat price.
             'unit_price' => $tiered ? $pricingTiers[0]['unit_price'] : $lineData['unit_price'],
             'pricing_tiers' => $tiered ? $pricingTiers : null,
+            // Carried on every save: update() deletes and recreates each line,
+            // so a column left out here would silently reset a volume line to
+            // graduated on the next unrelated edit. An untiered line is flat
+            // whatever its mode, and stores the default.
+            'pricing_mode' => $tiered
+                ? PricingMode::fromStored($lineData['pricing_mode'] ?? null)->value
+                : PricingMode::Graduated->value,
             'unit_cost_override' => ! empty($lineData['unit_cost_override']) ? $lineData['unit_cost_override'] : null,
             'prepaid_time_override' => ! empty($lineData['prepaid_time_override']) ? $lineData['prepaid_time_override'] : null,
             'quantity_type' => $lineData['quantity_type'],

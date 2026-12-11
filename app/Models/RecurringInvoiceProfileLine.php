@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Enums\PricingMode;
 use App\Enums\QuantityType;
 use App\Support\TieredPricing;
 use Illuminate\Database\Eloquent\Model;
@@ -21,6 +22,7 @@ class RecurringInvoiceProfileLine extends Model
         'description',
         'unit_price',
         'pricing_tiers',
+        'pricing_mode',
         'unit_cost_override',
         'prepaid_time_override',
         'quantity_type',
@@ -35,6 +37,7 @@ class RecurringInvoiceProfileLine extends Model
             'quantity_type' => QuantityType::class,
             'unit_price' => 'decimal:2',
             'pricing_tiers' => 'array',
+            'pricing_mode' => PricingMode::class,
             'unit_cost_override' => 'decimal:2',
             'prepaid_time_override' => 'integer',
             'included_per_base_unit' => 'integer',
@@ -65,6 +68,19 @@ class RecurringInvoiceProfileLine extends Model
     public function isTiered(): bool
     {
         return $this->pricingTiers() !== [];
+    }
+
+    /**
+     * How this line's own tiers price a quantity. A line created in memory
+     * without the column (or a stored value this code does not know) reads as
+     * Graduated, the database default and the only model before volume mode.
+     * Meaningless on an untiered line, which bills flat whatever this says.
+     */
+    public function pricingMode(): PricingMode
+    {
+        // The raw attribute, not the enum cast: the cast throws on a value this
+        // code does not know, and billing must never fail on a stored string.
+        return PricingMode::fromStored($this->getAttributes()['pricing_mode'] ?? null);
     }
 
     // ── Relations ──

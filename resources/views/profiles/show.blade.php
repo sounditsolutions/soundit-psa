@@ -295,15 +295,27 @@
                                     // making the billing decision.
                                     $lineHasVolumeCard = \App\Support\PricingModelOverride::volumeRateCardApplies($line->quantity_type, $line->sku);
                                     $lineOverride = \App\Support\PricingModelOverride::onLine($line);
+                                    // Graduated or volume: how this line's own tiers price a quantity.
+                                    $lineMode = \App\Enums\PricingMode::fromStored(old("lines.{$i}.pricing_mode", $line->pricingMode()->value));
+                                    $lineIsVolume = $lineMode === \App\Enums\PricingMode::Volume;
                                 @endphp
                                 <div class="mt-2 d-flex align-items-center gap-2 flex-wrap">
                                     <div class="form-check form-check-inline mb-0">
                                         <input type="checkbox" class="form-check-input tiered-toggle" id="tiered-{{ $i }}" onchange="toggleTiered(this)" {{ $lineTiers ? 'checked' : '' }}>
-                                        <label class="form-check-label small" for="tiered-{{ $i }}">Tiered pricing (graduated)</label>
+                                        <label class="form-check-label small" for="tiered-{{ $i }}">Tiered pricing</label>
                                     </div>
+                                    <select class="form-select form-select-sm w-auto pricing-mode-select" name="lines[{{ $i }}][pricing_mode]"
+                                            aria-label="Tier pricing mode" onchange="onPricingModeChanged(this)" style="{{ $lineTiers ? '' : 'display:none' }}">
+                                        <option value="graduated" {{ $lineIsVolume ? '' : 'selected' }}>Graduated (each band at its own rate)</option>
+                                        <option value="volume" {{ $lineIsVolume ? 'selected' : '' }}>Volume (all units at one tier's rate)</option>
+                                    </select>
                                     @if($lineTiers)
                                         <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">
-                                            <i class="bi bi-bar-chart-steps me-1"></i>Graduated &middot; {{ count($lineTiers) }} {{ \Illuminate\Support\Str::plural('band', count($lineTiers)) }}@if($lineOverride) &middot; overrides SKU volume tiers @endif
+                                            @if($line->pricingMode() === \App\Enums\PricingMode::Volume)
+                                                <i class="bi bi-layers me-1"></i>Volume &middot; {{ count($lineTiers) }} {{ \Illuminate\Support\Str::plural('tier', count($lineTiers)) }}@if($lineOverride) &middot; overrides SKU volume tiers @endif
+                                            @else
+                                                <i class="bi bi-bar-chart-steps me-1"></i>Graduated &middot; {{ count($lineTiers) }} {{ \Illuminate\Support\Str::plural('band', count($lineTiers)) }}@if($lineOverride) &middot; overrides SKU volume tiers @endif
+                                            @endif
                                         </span>
                                     @elseif($lineHasVolumeCard)
                                         <span class="badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle">
@@ -316,18 +328,20 @@
                                     <div class="alert alert-info py-2 px-3 mt-2 mb-0 small">
                                         <i class="bi bi-info-circle-fill me-1"></i>
                                         <strong>Pricing method:</strong>
-                                        this line bills by its own graduated tiers, which override the backup storage
+                                        this line bills by its own {{ strtolower($line->pricingMode()->label()) }} tiers, which override the backup storage
                                         <span class="fw-semibold">volume tiers</span> on its SKU
                                         (<span class="fw-semibold">{{ $line->sku->name }}</span>). The SKU's method is the default;
                                         a line-level setting wins. The bands below are what the invoice will charge. To bill by the
-                                        SKU's volume tiers instead, turn graduated pricing off here.
+                                        SKU's volume tiers instead, turn tiered pricing off here.
                                     </div>
                                 @endif
                                 <div class="tier-config-panel mt-2 p-2 border rounded bg-light" data-tier-seq="{{ count($lineTiers) }}" style="{{ $lineTiers ? '' : 'display:none' }}">
                                     <div class="small text-muted mb-2">
-                                        <i class="bi bi-bar-chart-steps me-1"></i>Graduated pricing — each band prices only the units that fall in its range (first N @ $X, next M @ $Y). Leave the last "Up to" blank; it covers everything above. The Price above is taken from the first band.
+                                        <span class="tier-help-graduated" style="{{ $lineIsVolume ? 'display:none' : '' }}"><i class="bi bi-bar-chart-steps me-1"></i>Graduated pricing — each band prices only the units that fall in its range (first N @ $X, next M @ $Y).</span>
+                                        <span class="tier-help-volume" style="{{ $lineIsVolume ? '' : 'display:none' }}"><i class="bi bi-layers me-1"></i>Volume pricing — every unit bills at the rate of the one tier the total falls in (4 units in "up to 4" = 4 @ that price). A larger quantity can cost less.</span>
+                                        Leave the last "Up to" blank; it covers everything above. The Price above is taken from the first band.
                                         <br>
-                                        <i class="bi bi-info-circle me-1"></i>On a "Backup Storage (GB)" line whose SKU carries <em>volume</em> storage tiers, these graduated bands take precedence — the SKU's pricing method is a default, not a constraint.
+                                        <i class="bi bi-info-circle me-1"></i>On a "Backup Storage (GB)" line whose SKU carries <em>volume</em> storage tiers, this line's own tiers take precedence — the SKU's pricing method is a default, not a constraint.
                                     </div>
                                     <div class="tier-rows">
                                         @foreach($lineTiers as $ti => $tier)
@@ -636,13 +650,15 @@ function addLine() {
             <div class="mt-2 d-flex align-items-center gap-2 flex-wrap">
                 <div class="form-check form-check-inline mb-0">
                     <input type="checkbox" class="form-check-input tiered-toggle" id="tiered-${i}" onchange="toggleTiered(this)">
-                    <label class="form-check-label small" for="tiered-${i}">Tiered pricing (graduated)</label>
+                    <label class="form-check-label small" for="tiered-${i}">Tiered pricing</label>
                 </div>
+                ${pricingModeSelectHtml(i)}
                 <span class="pricing-method-note small text-info-emphasis" style="display:none"></span>
             </div>
             <div class="tier-config-panel mt-2 p-2 border rounded bg-light" data-tier-seq="0" style="display:none">
                 <div class="small text-muted mb-2">
-                    <i class="bi bi-bar-chart-steps me-1"></i>Graduated pricing — each band prices only the units that fall in its range (first N @ $X, next M @ $Y). Leave the last "Up to" blank; it covers everything above. The Price above is taken from the first band.
+                    ${tierHelpHtml()}
+                    Leave the last "Up to" blank; it covers everything above. The Price above is taken from the first band.
                 </div>
                 <div class="tier-rows"></div>
                 <button type="button" class="btn btn-outline-secondary btn-sm mt-1 add-tier-btn" onclick="addTier(this)">
@@ -774,7 +790,7 @@ function toggleFixedQty(select) {
 <script>
 
 document.getElementById('linesContainer').addEventListener('change', function (e) {
-    if (e.target.matches('.sku-select, .qty-type-select, .tiered-toggle')) {
+    if (e.target.matches('.sku-select, .qty-type-select, .tiered-toggle, .pricing-mode-select')) {
         updatePricingMethodNote(e.target.closest('.line-item'));
     }
 });
