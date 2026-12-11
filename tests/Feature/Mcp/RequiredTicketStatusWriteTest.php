@@ -184,4 +184,27 @@ class RequiredTicketStatusWriteTest extends TestCase
         Bus::assertNotDispatched(SendPortalNotification::class);
         $this->assertSame(TicketStatus::InProgress, $ticket->fresh()->status);
     }
+
+    public function test_the_status_is_rechecked_against_the_locked_row_not_the_callers_copy(): void
+    {
+        // The caller checked the move against its copy (in_progress); another request moved
+        // the ticket to pending_third_party before this transaction. pending_client is not
+        // allowed from there, so the write must be refused and roll back.
+        $stale = $this->ticketIn(TicketStatus::InProgress);
+        \App\Models\Ticket::whereKey($stale->id)->update(['status' => TicketStatus::PendingThirdParty->value]);
+        $notesBefore = TicketNote::withTrashed()->count();
+
+        try {
+            DB::transaction(function () use ($stale): void {
+                TicketNote::create(['ticket_id' => $stale->id, 'body' => 'Synthetic.', 'note_type' => NoteType::Note, 'is_private' => true, 'noted_at' => now()]);
+                app(TicketService::class)->applyStatusWithinTransaction($stale, TicketStatus::PendingClient, $this->actor->id, verb: 'add_ticket_note');
+            });
+            $this->fail('a move not allowed from the row\'s current status must be refused');
+        } catch (\App\Support\TicketStatusMoveRefused $e) {
+            $this->assertStringContainsString('the ticket is pending_third_party', $e->getMessage());
+        }
+
+        $this->assertSame(TicketStatus::PendingThirdParty, $stale->fresh()->status);
+        $this->assertSame($notesBefore, TicketNote::withTrashed()->count(), 'the note rolled back');
+    }
 }
