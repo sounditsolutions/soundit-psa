@@ -351,7 +351,32 @@ class PsaRecurringProfileReadToolsTest extends TestCase
         $this->assertSame(30, $line['prepaid_time_override']);
         $this->assertTrue($line['is_tiered']);
         $this->assertCount(2, $line['pricing_tiers']);
+        $this->assertSame('graduated', $line['pricing_mode']);
         $this->assertNotNull($line['updated_at']);
+    }
+
+    /** peem3qD2: the read names the mode, so a reviewer sees which model prices the tiers. */
+    public function test_get_returns_a_volume_lines_pricing_mode_and_the_description_names_it(): void
+    {
+        $profile = $this->profile($this->contract(Client::factory()->create()), [], [[
+            'description' => 'Users Gold',
+            'unit_price' => 144.00,
+            'pricing_tiers' => [['up_to' => 1, 'unit_price' => 144.00], ['up_to' => 4, 'unit_price' => 96.00], ['up_to' => null, 'unit_price' => 64.00]],
+            'pricing_mode' => 'volume',
+        ]]);
+
+        $result = $this->decodedResult($this->callTool(
+            $this->token(['get_recurring_profile']),
+            'get_recurring_profile',
+            ['profile_id' => $profile->id],
+        ));
+
+        $this->assertSame('volume', $result['lines'][0]['pricing_mode']);
+        $this->assertTrue($result['lines'][0]['is_tiered']);
+
+        $description = collect($this->tools($this->token(self::TOOLS)))->keyBy('name')['get_recurring_profile']['description'];
+        $this->assertStringContainsString('pricing_mode', $description);
+        $this->assertStringContainsString('volume: the whole quantity bills at the rate of the one tier that covers it', $description);
     }
 
     /**

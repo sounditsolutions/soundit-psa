@@ -83,7 +83,7 @@ class ContractLinesBackfillTest extends TestCase
         $this->assertSame($profileBytes, (array) DB::table('recurring_invoice_profiles')->find($profile->id));
         $this->assertSame($lineBytes, (array) DB::table('recurring_invoice_profile_lines')->find($line->id));
         $copy = (array) DB::table('contract_lines')->first();
-        foreach (['sku_id', 'description', 'quantity_type', 'fixed_quantity', 'unit_price', 'pricing_tiers', 'is_taxable', 'sort_order'] as $column) {
+        foreach (['sku_id', 'description', 'quantity_type', 'fixed_quantity', 'unit_price', 'pricing_tiers', 'pricing_mode', 'is_taxable', 'sort_order'] as $column) {
             $this->assertSame($lineBytes[$column], $copy[$column], $column);
         }
         $this->assertSame(0, $copy['version']);
@@ -103,6 +103,15 @@ class ContractLinesBackfillTest extends TestCase
         $this->assertStringContainsString('already backfilled', $output);
         $this->assertStringContainsString('lines_to_write=0', $output);
         $this->assertSame($after, $this->counts());
+    }
+
+    /** peem3qD2 (Jeeves Q4): the v0 snapshot copies the line's mode, not the column default. */
+    public function test_backfill_copies_a_volume_lines_mode(): void
+    {
+        $profile = $this->profile();
+        DB::table('recurring_invoice_profile_lines')->where('profile_id', $profile->id)->update(['pricing_mode' => 'volume']);
+        $this->assertSame(0, Artisan::call('contract-lines:backfill-v0', ['--commit' => true]));
+        $this->assertSame('volume', DB::table('contract_lines')->value('pricing_mode'));
     }
 
     public function test_ineligible_profiles_and_empty_profile_then_later_backfill(): void
