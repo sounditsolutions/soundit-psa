@@ -1,0 +1,98 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Recurring profile line: graduated / volume tier mode (staff)</title><link rel="stylesheet" href="../_tokens.css">
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--psa-colors-canvas); color: var(--psa-colors-ink); font-family: var(--psa-typography-body-font-family); font-size: 14px; line-height: var(--psa-typography-body-line-height); }
+main { padding: var(--psa-spacing-md) var(--psa-spacing-lg); max-width: 1280px; }
+.caption { font-family: var(--psa-typography-title-font-family); color: var(--psa-colors-muted-ink); margin: 0 0 var(--psa-spacing-sm); font-size: 13px; }
+h4 { font-family: var(--psa-typography-title-font-family); color: var(--psa-colors-navy); margin: var(--psa-spacing-md) 0 var(--psa-spacing-sm); }
+.card { background: var(--psa-colors-surface); border: 1px solid var(--psa-colors-border); border-radius: var(--psa-rounded-md); overflow: hidden; margin-bottom: var(--psa-spacing-md); }
+.card-header { background: var(--psa-colors-navy); color: var(--psa-colors-surface); font-family: var(--psa-typography-title-font-family); font-weight: 600; padding: var(--psa-spacing-sm) var(--psa-spacing-md); text-transform: uppercase; font-size: 13px; letter-spacing: .04em; }
+.card-body { padding: var(--psa-spacing-md); }
+.line { border: 1px solid var(--psa-colors-border); border-radius: var(--psa-rounded-sm); padding: var(--psa-spacing-sm) var(--psa-spacing-md); margin-bottom: var(--psa-spacing-md); }
+.fields { display: grid; grid-template-columns: 2fr 3fr 1fr 2fr 1fr; gap: var(--psa-spacing-sm); align-items: end; }
+label.lbl { display: block; font-size: 12px; font-weight: 600; color: var(--psa-colors-navy); margin-bottom: 2px; }
+input, select { font: inherit; font-size: 13px; width: 100%; border: 1px solid var(--psa-colors-field-border); border-radius: var(--psa-rounded-sm); padding: 4px 8px; background: var(--psa-colors-surface); color: var(--psa-colors-ink); }
+input[readonly] { background: var(--psa-colors-canvas); }
+select.mode { width: auto; }
+select.mode:focus { outline: none; border-color: var(--psa-colors-navy-light); box-shadow: 0 0 0 3px rgba(26,54,93,0.12); }
+.toggle-row { display: flex; align-items: center; gap: var(--psa-spacing-sm); flex-wrap: wrap; margin-top: var(--psa-spacing-sm); font-size: 13px; }
+.check { display: inline-flex; align-items: center; gap: 6px; }
+.box { width: 14px; height: 14px; border-radius: 3px; border: 1px solid var(--psa-colors-navy); background: var(--psa-colors-navy); display: inline-block; position: relative; }
+.box::after { content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px; border: solid var(--psa-colors-surface); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.badge { display: inline-block; border-radius: var(--psa-rounded-pill); padding: 1px 8px; font-size: 12px; font-weight: 600; border: 1px solid var(--psa-colors-info); color: var(--psa-colors-navy-deep); background: var(--psa-colors-surface); }
+.panel { margin-top: var(--psa-spacing-sm); padding: var(--psa-spacing-sm); border: 1px solid var(--psa-colors-border); border-radius: var(--psa-rounded-sm); background: var(--psa-colors-canvas); }
+.help { font-size: 12px; color: var(--psa-colors-muted-ink); margin-bottom: var(--psa-spacing-sm); }
+.tiers { display: grid; grid-template-columns: 140px 140px; gap: 4px var(--psa-spacing-sm); }
+.tiers .h { font-size: 12px; font-weight: 600; color: var(--psa-colors-navy); }
+.note { font-size: 12px; color: var(--psa-colors-muted-ink); margin-top: var(--psa-spacing-sm); }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th { text-align: left; font-size: 12px; color: var(--psa-colors-muted-ink); font-weight: 600; padding: 6px var(--psa-spacing-md); background: var(--psa-colors-canvas); border-bottom: 1px solid var(--psa-colors-border); }
+td { padding: 6px var(--psa-spacing-md); border-bottom: 1px solid var(--psa-colors-border); }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.audit { font-size: 12px; color: var(--psa-colors-muted-ink); }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--psa-spacing-md); align-items: start; }
+</style></head><body><main>
+<p class="caption">Staff &gt; Recurring profile &gt; Lines. peem3qD2 PR1: a graduated / volume selector beside the tier toggle; the badge names the mode. Sample data only (fictional "Users Gold" rate card).</p>
+<h4>Example Dental Co. &middot; Monthly Managed</h4>
+
+<div class="card"><div class="card-header">Line items</div><div class="card-body">
+
+<div class="line">
+  <div class="fields">
+    <div><label class="lbl">SKU</label><select><option>-- Manual --</option></select></div>
+    <div><label class="lbl">Description</label><input value="Users Gold"></div>
+    <div><label class="lbl">Price</label><input value="144.00" readonly></div>
+    <div><label class="lbl">Quantity Type</label><select><option>Fixed</option></select></div>
+    <div><label class="lbl">Qty</label><input value="4"></div>
+  </div>
+  <div class="toggle-row">
+    <span class="check"><span class="box"></span>Tiered pricing</span>
+    <select class="mode" aria-label="Tier pricing mode"><option>Volume (all units at one tier's rate)</option></select>
+    <span class="badge">Volume &middot; 4 tiers</span>
+  </div>
+  <div class="panel">
+    <div class="help">Volume pricing — every unit bills at the rate of the one tier the total falls in (4 units in "up to 4" = 4 @ that price). A larger quantity can cost less. Leave the last "Up to" blank; it covers everything above. The Price above is taken from the first band.</div>
+    <div class="tiers">
+      <span class="h">Up to (qty)</span><span class="h">Unit price</span>
+      <input value="1"><input value="144.00">
+      <input value="4"><input value="96.00">
+      <input value="9"><input value="80.00">
+      <input value="" placeholder="unlimited"><input value="64.00">
+    </div>
+  </div>
+</div>
+
+<div class="line">
+  <div class="fields">
+    <div><label class="lbl">SKU</label><select><option>-- Manual --</option></select></div>
+    <div><label class="lbl">Description</label><input value="Users Gold"></div>
+    <div><label class="lbl">Price</label><input value="144.00" readonly></div>
+    <div><label class="lbl">Quantity Type</label><select><option>Fixed</option></select></div>
+    <div><label class="lbl">Qty</label><input value="4"></div>
+  </div>
+  <div class="toggle-row">
+    <span class="check"><span class="box"></span>Tiered pricing</span>
+    <select class="mode" aria-label="Tier pricing mode"><option>Graduated (each band at its own rate)</option></select>
+    <span class="badge">Graduated &middot; 4 bands</span>
+  </div>
+  <div class="note">Same tiers, graduated (the default; every existing tiered line): each band prices only the units in its range.</div>
+</div>
+
+</div></div>
+
+<div class="grid2">
+<div class="card"><div class="card-header">Invoice preview: volume line, qty 4</div>
+<table><thead><tr><th>Description</th><th class="num">Qty</th><th class="num">Unit</th><th class="num">Amount</th></tr></thead>
+<tbody><tr><td>Users Gold<div class="audit">[volume: 4 tiers, $96.00/unit] (staff only)</div></td><td class="num">4</td><td class="num">$96.00</td><td class="num">$384.00</td></tr></tbody></table>
+<div class="card-body note">The client's line reads "Users Gold", 4 x 96.00: no tier note (Q3 plain).</div></div>
+
+<div class="card"><div class="card-header">Invoice preview: graduated line, qty 4</div>
+<table><thead><tr><th>Description</th><th class="num">Qty</th><th class="num">Unit</th><th class="num">Amount</th></tr></thead>
+<tbody>
+<tr><td>Users Gold (1–1 units @ $144.00)<div class="audit">[graduated: 4 bands]</div></td><td class="num">1</td><td class="num">$144.00</td><td class="num">$144.00</td></tr>
+<tr><td>Users Gold (2–4 units @ $96.00)</td><td class="num">3</td><td class="num">$96.00</td><td class="num">$288.00</td></tr>
+</tbody></table>
+<div class="card-body note">Unchanged from today: $432.00.</div></div>
+</div>
+
+</main></body></html>
