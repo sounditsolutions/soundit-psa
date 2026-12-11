@@ -29,8 +29,11 @@
     help text, .tier-help-graduated / .tier-help-volume).
 
     peem3qD2: the mode selector (graduated | volume) is posted as
-    lines[N][pricing_mode]. It is shown only while the line is tiered; an
-    untiered line is flat whatever it says, and the server stores graduated.
+    lines[N][pricing_mode]. It is shown and enabled only while the line is
+    tiered. Unticking resets it to graduated and disables it, so an untiered
+    line posts no pricing_mode and the server stores graduated (a hidden
+    'volume' with no tiers would be refused). Both pages render it disabled
+    wherever they render it hidden.
 --}}
 <script>
 // The graduated/volume selector for a line added client-side. Server-rendered
@@ -38,7 +41,7 @@
 function pricingModeSelectHtml(lineIdx) {
     return `
         <select class="form-select form-select-sm w-auto pricing-mode-select" name="lines[${lineIdx}][pricing_mode]"
-                aria-label="Tier pricing mode" onchange="onPricingModeChanged(this)" style="display:none">
+                aria-label="Tier pricing mode" onchange="onPricingModeChanged(this)" style="display:none" disabled>
             <option value="graduated" selected>Graduated (each band at its own rate)</option>
             <option value="volume">Volume (all units at one tier's rate)</option>
         </select>`;
@@ -100,7 +103,18 @@ function toggleTiered(checkbox) {
     const panel = lineItem.querySelector('.tier-config-panel');
     const priceInput = lineItem.querySelector('.price-input');
     const modeSelect = lineItem.querySelector('.pricing-mode-select');
-    if (modeSelect) modeSelect.style.display = checkbox.checked ? '' : 'none';
+    if (modeSelect) {
+        modeSelect.style.display = checkbox.checked ? '' : 'none';
+        if (checkbox.checked) {
+            modeSelect.disabled = false;
+        } else {
+            // An untiered line is flat: reset to graduated and post nothing,
+            // so a hidden 'volume' cannot make the save be refused.
+            modeSelect.value = 'graduated';
+            modeSelect.disabled = true;
+            onPricingModeChanged(modeSelect);
+        }
+    }
 
     if (checkbox.checked) {
         panel.style.display = '';

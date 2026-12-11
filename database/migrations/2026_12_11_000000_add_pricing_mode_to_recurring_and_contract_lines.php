@@ -16,7 +16,9 @@ use Illuminate\Support\Facades\Schema;
  * of mode shows as contract drift.
  *
  * Rollback: down() drops both columns, and every line prices graduated again.
- * Check for lines set to 'volume' before rolling back: they would bill more.
+ * Check for lines set to 'volume' before rolling back: they would bill the
+ * graduated total instead, which can be higher or lower than the volume
+ * total depending on the tier rates.
  */
 return new class extends Migration
 {

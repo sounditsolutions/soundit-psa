@@ -305,7 +305,7 @@
                                         <label class="form-check-label small" for="tiered-{{ $i }}">Tiered pricing</label>
                                     </div>
                                     <select class="form-select form-select-sm w-auto pricing-mode-select" name="lines[{{ $i }}][pricing_mode]"
-                                            aria-label="Tier pricing mode" onchange="onPricingModeChanged(this)" style="{{ $lineTiers ? '' : 'display:none' }}">
+                                            aria-label="Tier pricing mode" onchange="onPricingModeChanged(this)" style="{{ $lineTiers ? '' : 'display:none' }}" {{ $lineTiers ? '' : 'disabled' }}>
                                         <option value="graduated" {{ $lineIsVolume ? '' : 'selected' }}>Graduated (each band at its own rate)</option>
                                         <option value="volume" {{ $lineIsVolume ? 'selected' : '' }}>Volume (all units at one tier's rate)</option>
                                     </select>
@@ -331,7 +331,13 @@
                                         this line bills by its own {{ strtolower($line->pricingMode()->label()) }} tiers, which override the backup storage
                                         <span class="fw-semibold">volume tiers</span> on its SKU
                                         (<span class="fw-semibold">{{ $line->sku->name }}</span>). The SKU's method is the default;
-                                        a line-level setting wins. The bands below are what the invoice will charge. To bill by the
+                                        a line-level setting wins.
+                                        @if($line->pricingMode() === \App\Enums\PricingMode::Volume)
+                                            The tier below that covers the quantity sets one rate for the whole quantity, and the invoice charges that rate on every unit.
+                                        @else
+                                            The bands below are what the invoice will charge.
+                                        @endif
+                                        To bill by the
                                         SKU's volume tiers instead, turn tiered pricing off here.
                                     </div>
                                 @endif

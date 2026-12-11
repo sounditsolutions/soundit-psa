@@ -224,7 +224,7 @@
                                     <label class="form-check-label small" for="tiered-0">Tiered pricing</label>
                                 </div>
                                 <select class="form-select form-select-sm w-auto pricing-mode-select" name="lines[0][pricing_mode]"
-                                        aria-label="Tier pricing mode" onchange="onPricingModeChanged(this)" style="display:none">
+                                        aria-label="Tier pricing mode" onchange="onPricingModeChanged(this)" style="display:none" disabled>
                                     <option value="graduated" selected>Graduated (each band at its own rate)</option>
                                     <option value="volume">Volume (all units at one tier's rate)</option>
                                 </select>

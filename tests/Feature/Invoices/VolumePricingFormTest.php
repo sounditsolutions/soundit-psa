@@ -154,6 +154,70 @@ class VolumePricingFormTest extends TestCase
         $this->assertSame(432.00, round((float) $preview['subtotal'], 2));
     }
 
+    // ── MF1: turning tiers off on a volume line saves graduated ──
+
+    /**
+     * After "Tiered pricing" is unticked the page posts no tiers and either no
+     * pricing_mode (the select is disabled) or 'graduated'. Both must save, and
+     * the line that was volume comes back graduated and flat.
+     */
+    public function test_update_turning_tiers_off_on_a_volume_line_saves_graduated(): void
+    {
+        foreach (['absent' => [], 'graduated' => ['pricing_mode' => 'graduated']] as $case => $mode) {
+            $profile = $this->profileWithLine(['pricing_mode' => 'volume']);
+
+            $this->patch(route('profiles.update', $profile), $this->payload($mode))
+                ->assertSessionHasNoErrors()->assertRedirect();
+
+            $line = $profile->fresh()->lines()->sole();
+            $this->assertFalse($line->isTiered(), "{$case}: tiers must be gone");
+            $this->assertSame(PricingMode::Graduated, $line->pricingMode(), "{$case}: mode must be graduated");
+        }
+    }
+
+    /**
+     * The same flow through the rendered page: an untiered line whose stored
+     * mode is volume must not post that volume back (its hidden select is
+     * disabled), so saving the page unchanged is not refused.
+     */
+    public function test_saving_the_show_form_unchanged_on_an_untiered_volume_line_saves_graduated(): void
+    {
+        $profile = $this->profileWithLine(['pricing_mode' => 'volume', 'pricing_tiers' => null]);
+
+        $data = $this->submittedForm($this->get(route('profiles.show', $profile))->assertOk()->getContent());
+        $this->assertNotSame('volume', $data['lines'][0]['pricing_mode'] ?? null, 'a hidden select must not post volume');
+
+        $this->patch(route('profiles.update', $profile), $data)->assertSessionHasNoErrors()->assertRedirect();
+        $this->assertSame(PricingMode::Graduated, $profile->fresh()->lines()->sole()->pricingMode());
+    }
+
+    /**
+     * The browser half of MF1 is JavaScript, so pin it by source text: the
+     * select starts disabled wherever it starts hidden, and unticking resets it
+     * to graduated and disables it (ticking re-enables it).
+     */
+    public function test_both_screens_disable_the_mode_select_while_untiered(): void
+    {
+        $contract = $this->contract();
+        $profile = $this->profileWithLine(['pricing_tiers' => null]);
+
+        foreach ([route('profiles.create', $contract), route('profiles.show', $profile)] as $url) {
+            $html = $this->get($url)->assertOk()->getContent();
+            foreach (["modeSelect.value = 'graduated';", 'modeSelect.disabled = true;', 'modeSelect.disabled = false;'] as $needle) {
+                $this->assertStringContainsString($needle, $html, "{$needle} missing on {$url}");
+            }
+            // pricingModeSelectHtml() (lines added client-side) starts disabled.
+            $this->assertMatchesRegularExpression('/name="lines\[\$\{lineIdx\}\]\[pricing_mode\]"[^>]*\bdisabled\b/s', $html, "client-side select not disabled on {$url}");
+            // The server-rendered first line is untiered on both pages: its select is disabled.
+            $this->assertMatchesRegularExpression('/name="lines\[0\]\[pricing_mode\]"[^>]*\bdisabled\b/s', $html, "line 0 select not disabled on {$url}");
+        }
+
+        // A tiered line's select is live.
+        $tiered = $this->profileWithLine([]);
+        $html = $this->get(route('profiles.show', $tiered))->getContent();
+        $this->assertDoesNotMatchRegularExpression('/name="lines\[0\]\[pricing_mode\]"[^>]*\bdisabled\b/s', $html);
+    }
+
     // ── store/update carry and validate the mode ──
 
     private function payload(array $line): array

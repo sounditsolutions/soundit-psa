@@ -523,6 +523,31 @@ class TieredPricingOverrideTest extends TestCase
             ->assertSee('a line-level setting wins');      // ...and stated outright in the notice
     }
 
+    /**
+     * peem3qD2 diff:5: the override notice says what the invoice charges in
+     * each mode. Graduated bills the bands; volume bills the whole quantity at
+     * the one rate of the tier that covers it, so "the bands below" is false.
+     */
+    public function test_profile_show_override_notice_states_what_the_invoice_charges_per_mode(): void
+    {
+        $this->actingAs($this->actor());
+
+        $graduated = $this->profile($this->contract($this->client()));
+        $this->overridingLine($graduated, $this->backupSku());
+        $this->get(route('profiles.show', $graduated))
+            ->assertOk()
+            ->assertSee('The bands below are what the invoice will charge.')
+            ->assertDontSee('sets one rate for the whole quantity');
+
+        $volume = $this->profile($this->contract($this->client()));
+        $this->overridingLine($volume, $this->backupSku())->update(['pricing_mode' => 'volume']);
+        $this->get(route('profiles.show', $volume))
+            ->assertOk()
+            ->assertSee('a line-level setting wins')
+            ->assertSee('The tier below that covers the quantity sets one rate for the whole quantity, and the invoice charges that rate on every unit.')
+            ->assertDontSee('The bands below are what the invoice will charge.');
+    }
+
     /** No volume card on the SKU → nothing is overridden → no override notice. */
     public function test_profile_show_shows_no_override_notice_when_the_sku_has_no_volume_card(): void
     {
@@ -706,6 +731,28 @@ class TieredPricingOverrideTest extends TestCase
             ->assertOk()
             ->assertSee('override these volume tiers')
             ->assertSee($profile->name);
+    }
+
+    /**
+     * peem3qD2 MF2: an overriding line may be volume, so the SKU page must not
+     * say that every overriding line uses graduated tiers.
+     */
+    public function test_sku_edit_page_does_not_call_a_volume_overriding_line_graduated(): void
+    {
+        $sku = $this->backupSku();
+        $profile = $this->profile($this->contract());
+        $this->overridingLine($profile, $sku)->update(['pricing_mode' => 'volume']);
+
+        $this->actingAs($this->actor());
+
+        $html = $this->get(route('skus.edit', $sku))
+            ->assertOk()
+            ->assertSee('override these volume tiers')
+            ->assertSee($profile->name)
+            ->getContent();
+
+        $this->assertStringNotContainsString('their own graduated tiers', $html);
+        $this->assertStringNotContainsString('carries its own <em>graduated</em> tiers', $html);
     }
 
     public function test_sku_edit_page_shows_no_override_note_without_graduated_backup_lines(): void
