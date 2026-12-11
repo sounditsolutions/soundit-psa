@@ -17,6 +17,8 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\NestedRules;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Enum;
 
 class RecurringProfileController extends Controller
@@ -233,7 +235,7 @@ class RecurringProfileController extends Controller
             'lines.*.pricing_tiers.*.up_to' => ['nullable', 'integer', 'min:1'],
             'lines.*.pricing_tiers.*.unit_price' => ['nullable', 'numeric', 'min:0'],
             'lines.*.quantity_type' => ['required', 'string'],
-            'lines.*.fixed_quantity' => ['nullable', 'numeric', 'min:0'],
+            'lines.*.fixed_quantity' => $this->fixedQuantityRules(),
             'lines.*.unit_cost_override' => ['nullable', 'numeric', 'min:0'],
             'lines.*.prepaid_time_override' => ['nullable', 'integer', 'min:0'],
             'lines.*.is_taxable' => ['boolean'],
@@ -358,7 +360,7 @@ class RecurringProfileController extends Controller
             'lines.*.pricing_tiers.*.up_to' => ['nullable', 'integer', 'min:1'],
             'lines.*.pricing_tiers.*.unit_price' => ['nullable', 'numeric', 'min:0'],
             'lines.*.quantity_type' => ['required', 'string'],
-            'lines.*.fixed_quantity' => ['nullable', 'numeric', 'min:0'],
+            'lines.*.fixed_quantity' => $this->fixedQuantityRules(),
             'lines.*.unit_cost_override' => ['nullable', 'numeric', 'min:0'],
             'lines.*.prepaid_time_override' => ['nullable', 'integer', 'min:0'],
             'lines.*.is_taxable' => ['boolean'],
@@ -400,6 +402,26 @@ class RecurringProfileController extends Controller
 
         return redirect()->route('profiles.show', $profile)
             ->with('success', 'Profile updated.');
+    }
+
+    /**
+     * Rules for one line's fixed_quantity, shared by store() and update().
+     *
+     * The whole-number rule applies only when the line is submitted as Fixed,
+     * judged on the quantity_type sent in this same request: a line switched
+     * to Fixed in this save is held to it. Billing never reads fixed_quantity
+     * for other quantity types, so an old fraction left in that line's hidden
+     * field does not block the save.
+     */
+    private function fixedQuantityRules(): NestedRules
+    {
+        return Rule::forEach(function (mixed $value, string $attribute, mixed $data, mixed $line): array {
+            $isFixed = is_array($line) && ($line['quantity_type'] ?? null) === QuantityType::Fixed->value;
+
+            return $isFixed
+                ? ['nullable', 'numeric', 'min:0', 'multiple_of:1']
+                : ['nullable', 'numeric', 'min:0'];
+        });
     }
 
     /**

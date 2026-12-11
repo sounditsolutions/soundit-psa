@@ -260,7 +260,7 @@
                                         <input type="number" class="form-control form-control-sm"
                                                name="lines[{{ $i }}][fixed_quantity]"
                                                value="{{ old("lines.{$i}.fixed_quantity", $line->fixed_quantity) }}"
-                                               step="0.01" min="0">
+                                               step="{{ old("lines.{$i}.quantity_type", $line->quantity_type->value) === \App\Enums\QuantityType::Fixed->value ? '1' : 'any' }}" min="0">
                                     </div>
                                     <div class="col-md-2 license-type-col" style="{{ !in_array($line->quantity_type, [\App\Enums\QuantityType::PerLicenseType, \App\Enums\QuantityType::PerResellerLicenseType]) ? 'display:none' : '' }}">
                                         <label class="form-label small">License Type</label>
@@ -619,7 +619,7 @@ function addLine() {
                 <div class="col-md-1 fixed-qty-col">
                     <label class="form-label small">Qty</label>
                     <input type="number" class="form-control form-control-sm"
-                           name="lines[${i}][fixed_quantity]" value="1" step="0.01" min="0">
+                           name="lines[${i}][fixed_quantity]" value="1" step="1" min="0">
                 </div>
                 <div class="col-md-1 d-flex align-items-end gap-2">
                     <div class="form-check mb-2">
@@ -757,6 +757,10 @@ function toggleFixedQty(select) {
     const overagePanel = lineItem.querySelector('.overage-config-panel');
 
     if (fixedCol) fixedCol.style.display = select.value === 'fixed' ? '' : 'none';
+    // Whole numbers only while the line is Fixed; a hidden Qty on any other
+    // type may still carry an old fraction and must not block the save.
+    const fixedQtyInput = fixedCol ? fixedCol.querySelector('input[name$="[fixed_quantity]"]') : null;
+    if (fixedQtyInput) fixedQtyInput.step = select.value === 'fixed' ? '1' : 'any';
     if (licenseCol) licenseCol.style.display = (select.value === 'per_license_type' || select.value === 'per_reseller_license_type') ? '' : 'none';
     if (overagePanel) overagePanel.style.display = select.value === 'overage' ? '' : 'none';
 }

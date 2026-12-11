@@ -25,6 +25,12 @@ class BillingService
      * Resolve the quantity for a profile line.
      * When a contract has assignments, counts are contract-scoped.
      * Falls back to client-wide for contracts with no assignments.
+     *
+     * A Fixed line bills its stored quantity, and a stored 0 bills 0: the line
+     * stays on the invoice as a zero row and never counts towards
+     * skip_zero_invoices' "something to bill". Only a missing value (null)
+     * defaults to 1. A stored fraction is rounded down by the int cast (0.5
+     * bills 0, 2.5 bills 2); none existed in production when this landed.
      */
     public function resolveQuantity(
         QuantityType $type,
@@ -38,7 +44,7 @@ class BillingService
         int $overageDivisor = 1,
     ): int {
         if ($type === QuantityType::Fixed) {
-            return max(1, (int) ($fixedQuantity ?? 1));
+            return $fixedQuantity === null ? 1 : max(0, (int) $fixedQuantity);
         }
 
         return match ($type) {
@@ -462,7 +468,8 @@ class BillingService
                     $costAmount = round($segQty * $unitCost, 2);
                     $totalCost += $costAmount;
 
-                    $prepaidTimeMinutes = $prepaidMinutesPerUnit ? (int) ($segQty * $prepaidMinutesPerUnit) : null;
+                    // A zero row carries no prepaid time (null), never "0 minutes".
+                    $prepaidTimeMinutes = $segQty > 0 && $prepaidMinutesPerUnit ? (int) ($segQty * $prepaidMinutesPerUnit) : null;
 
                     $description = $segment['label'] !== null
                         ? $line->description." ({$segment['label']})"
@@ -599,7 +606,7 @@ class BillingService
                 $amount = $segment['amount'];
                 $subtotal += $amount;
 
-                $prepaidTimeMinutes = $prepaidMinutesPerUnit ? (int) ($segQty * $prepaidMinutesPerUnit) : null;
+                $prepaidTimeMinutes = $segQty > 0 && $prepaidMinutesPerUnit ? (int) ($segQty * $prepaidMinutesPerUnit) : null;
                 if ($prepaidTimeMinutes) {
                     $totalPrepaidMinutes += $prepaidTimeMinutes;
                 }

@@ -198,7 +198,7 @@
                                 <div class="col-md-1 fixed-qty-col">
                                     <label class="form-label small">Qty</label>
                                     <input type="number" class="form-control form-control-sm"
-                                           name="lines[0][fixed_quantity]" value="1" step="0.01" min="0">
+                                           name="lines[0][fixed_quantity]" value="1" step="1" min="0">
                                 </div>
                                 <div class="col-md-2 license-type-col" style="display:none">
                                     <label class="form-label small">License Type</label>
@@ -397,7 +397,7 @@ function addLine() {
                 <div class="col-md-1 fixed-qty-col">
                     <label class="form-label small">Qty</label>
                     <input type="number" class="form-control form-control-sm"
-                           name="lines[${i}][fixed_quantity]" value="1" step="0.01" min="0">
+                           name="lines[${i}][fixed_quantity]" value="1" step="1" min="0">
                 </div>
                 <div class="col-md-2 license-type-col" style="display:none">
                     <label class="form-label small">License Type</label>
