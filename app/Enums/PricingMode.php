@@ -11,8 +11,9 @@ namespace App\Enums;
  *   Volume:    the whole quantity bills at the rate of the first tier that
  *              covers it (TieredPricing::volume). 4 units = 4 x 96 = 384.
  *
- * Only meaningful on a line that has tiers; an untiered line is flat whatever
- * its mode. Graduated is the default and the only model before this enum.
+ * Only meaningful on a line that has tiers. An untiered line ignores its mode:
+ * it bills at the flat unit price, or by its SKU's volume rate card when it is
+ * a Backup Storage (GB) line on a SKU that has one. Graduated is the default and the only model before this enum.
  */
 enum PricingMode: string
 {

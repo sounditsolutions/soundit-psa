@@ -74,7 +74,8 @@ class RecurringInvoiceProfileLine extends Model
      * How this line's own tiers price a quantity. A line created in memory
      * without the column (or a stored value this code does not know) reads as
      * Graduated, the database default and the only model before volume mode.
-     * Meaningless on an untiered line, which bills flat whatever this says.
+     * Ignored on an untiered line, which bills at the flat unit price (or by
+     * its SKU's volume rate card for a Backup Storage line) whatever this says.
      */
     public function pricingMode(): PricingMode
     {

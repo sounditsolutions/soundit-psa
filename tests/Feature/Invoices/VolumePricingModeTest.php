@@ -273,6 +273,42 @@ class VolumePricingModeTest extends TestCase
         $this->assertNull($invoice->lines->first()->quantity_source);
     }
 
+    /**
+     * "Untiered ignores the mode" does not mean "untiered is flat": an untiered
+     * Backup Storage (GB) line still bills by its SKU's volume rate card, in
+     * either mode. 300 GB on a 100@1.00 / 500@0.80 / unbounded@0.60 card is
+     * 300 x 0.80 = 240, not 300 x the line's 9.99.
+     */
+    public function test_an_untiered_backup_line_bills_by_the_skus_card_whatever_its_mode(): void
+    {
+        $sku = Sku::create([
+            'name' => 'Cloud Backup Storage', 'sku_code' => 'BKP-GB-UNT',
+            'unit_price' => '0.00', 'unit_cost' => '0.00',
+            'default_quantity_type' => QuantityType::PerBackupStorageGb,
+            'is_taxable' => true, 'is_active' => true,
+        ]);
+        foreach ([[100, '1.00'], [500, '0.80'], [null, '0.60']] as $i => [$upTo, $price]) {
+            BackupStorageTier::create(['sku_id' => $sku->id, 'up_to_gb' => $upTo, 'unit_price' => $price, 'sort_order' => $i]);
+        }
+        $client = Client::factory()->create();
+        Asset::factory()->create(['client_id' => $client->id, 'backup_cloud_bytes' => 300 * self::GB]);
+
+        foreach (['volume', 'graduated'] as $mode) {
+            $profile = $this->profile($this->contract($client));
+            RecurringInvoiceProfileLine::create([
+                'profile_id' => $profile->id, 'sku_id' => $sku->id, 'description' => 'Cloud backup storage',
+                'unit_price' => '9.99', 'pricing_mode' => $mode,
+                'quantity_type' => QuantityType::PerBackupStorageGb, 'is_taxable' => true, 'sort_order' => 0,
+            ]);
+
+            $invoice = app(BillingService::class)->generateInvoice($profile->fresh())['invoice'];
+
+            $this->assertSame([
+                ['description' => 'Cloud backup storage', 'quantity' => 300.0, 'unit_price' => 0.8, 'amount' => 240.0],
+            ], $this->rows($invoice), "mode {$mode}");
+        }
+    }
+
     public function test_a_zero_quantity_volume_line_emits_one_zero_row(): void
     {
         $profile = $this->profile();

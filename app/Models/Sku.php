@@ -300,8 +300,8 @@ class Sku extends Model
      * NOT graduated pricing — the whole quantity bills at ONE rate here, it is
      * not split into per-band brackets. For that, see the profile line's
      * `pricing_tiers` and {@see \App\Support\TieredPricing}, which uses a
-     * near-identical tier shape with the opposite meaning. A profile line's own
-     * graduated tiers take precedence over this SKU-level card; see
+     * near-identical tier shape. A profile line's own tiers (graduated or
+     * volume) take precedence over this SKU-level card; see
      * BillingService::priceLineSegments().
      */
     public function priceForStorageGb(int $gb): ?float

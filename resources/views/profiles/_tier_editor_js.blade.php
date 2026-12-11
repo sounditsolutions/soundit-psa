@@ -108,7 +108,7 @@ function toggleTiered(checkbox) {
         if (checkbox.checked) {
             modeSelect.disabled = false;
         } else {
-            // An untiered line is flat: reset to graduated and post nothing,
+            // An untiered line ignores the mode: reset to graduated and post nothing,
             // so a hidden 'volume' cannot make the save be refused.
             modeSelect.value = 'graduated';
             modeSelect.disabled = true;
@@ -143,7 +143,7 @@ function syncTierBasePriceFromLine(lineItem) {
 }
 
 // The applied pricing method must be visible where it is CHOSEN, not only after
-// saving: the moment this line's graduated bands would override volume storage
+// saving: the moment this line's own tiers (either mode) would override volume storage
 // tiers carried by its SKU, say so beside the toggle that does it. (On the profile
 // detail screen the badges above reflect the SAVED state; this note tracks the
 // UNSAVED form state.)

@@ -334,7 +334,7 @@ class BillingService
     {
         $tiers = $line->pricingTiers();
 
-        // Not graduated: one segment, priced by the volume rate card or flat.
+        // Untiered: one segment, priced by the SKU's volume rate card or flat.
         if ($tiers === []) {
             $unitPrice = $this->resolveUnitPrice($line, $quantity);
 
@@ -829,8 +829,8 @@ class BillingService
         }
 
         // Backup storage records the measured GB. The rate that priced it is
-        // appended by describePricing() — volume tiers only apply when the line
-        // has no graduated bands of its own.
+        // appended by describePricing() — the SKU's volume card only applies
+        // when the line has no tiers of its own (graduated or volume).
         if ($type === QuantityType::PerBackupStorageGb) {
             return "{$quantity} GB backup storage ({$scope}-scoped) as of {$dateStr}";
         }

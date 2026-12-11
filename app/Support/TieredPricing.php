@@ -22,9 +22,11 @@ namespace App\Support;
  * near-identical shape (both are ascending `up_to` + `unit_price` lists ending
  * in an unbounded band). That one is a VOLUME rate card: it picks the single
  * tier covering the measured quantity and bills the *whole* quantity at that
- * one rate. This one is GRADUATED: every band bills at its own rate. Same
- * numbers, different money. The two are deliberately kept apart — see
- * BillingService::priceLineSegments() for which wins when a line has both.
+ * one rate. breakdown() here is GRADUATED: every band bills at its own rate.
+ * Same numbers, different money. volume() here applies the SKU card's rule to
+ * a line's own tiers, for a line whose pricing_mode is volume. A line's own
+ * tiers (either mode) beat the SKU card — see
+ * BillingService::priceLineSegments().
  * ────────────────────────────────────────────────────────────────────────────
  */
 class TieredPricing

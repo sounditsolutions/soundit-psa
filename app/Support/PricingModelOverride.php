@@ -98,8 +98,8 @@ class PricingModelOverride
 
     /**
      * Persisted lines that override (or would override) this SKU's volume rate
-     * card: they price it with graduated bands AND their quantity type reads
-     * the card. The SKU tiers form names them, so the operator configuring the
+     * card: they price it with their own tiers (graduated or volume) AND their
+     * quantity type reads the card. The SKU tiers form names them, so the operator configuring the
      * product's default sees exactly which lines will not follow it.
      *
      * Not scoped to active profiles. An inactive profile can be reactivated in
@@ -117,7 +117,7 @@ class PricingModelOverride
             ->whereNotNull('pricing_tiers')
             ->get()
             // whereNotNull is only a coarse filter — isTiered() is the real one
-            // (a stored list that normalizes away to nothing is not graduated).
+            // (a stored list that normalizes away to nothing is not tiered).
             ->filter(fn (RecurringInvoiceProfileLine $line) => $line->isTiered())
             ->values();
     }

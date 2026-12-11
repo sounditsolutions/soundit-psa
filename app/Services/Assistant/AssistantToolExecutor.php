@@ -3007,7 +3007,8 @@ class AssistantToolExecutor
                 'is_tiered' => $line->isTiered(),
                 // How the tiers price a quantity: graduated (each band at its
                 // own rate) or volume (the whole quantity at the covering
-                // tier's rate). Untiered lines bill flat whatever this says.
+                // tier's rate). Ignored on untiered lines, which bill flat (or
+                // by the SKU's volume card for backup storage) whatever this says.
                 'pricing_mode' => $line->pricingMode()->value,
                 // Internal — never client-visible. Named in the tool description.
                 'unit_cost_override' => $line->unit_cost_override,

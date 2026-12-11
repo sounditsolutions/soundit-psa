@@ -289,7 +289,7 @@
                                 @php
                                     $lineTiers = $line->pricingTiers();
                                     // Which rate card will actually price this line — and whether the
-                                    // line's graduated bands are overriding the SKU's volume card.
+                                    // line's own tiers (either mode) are overriding the SKU's volume card.
                                     // Reviewing a profile before you press Generate is exactly when
                                     // you need to know this; a server log is no use to the person
                                     // making the billing decision.

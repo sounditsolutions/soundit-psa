@@ -484,8 +484,9 @@ class RecurringProfileController extends Controller
             'pricing_tiers' => $tiered ? $pricingTiers : null,
             // Carried on every save: update() deletes and recreates each line,
             // so a column left out here would silently reset a volume line to
-            // graduated on the next unrelated edit. An untiered line is flat
-            // whatever its mode, and stores the default.
+            // graduated on the next unrelated edit. An untiered line ignores
+            // its mode (flat, or its SKU's volume card for backup storage),
+            // and stores the default.
             'pricing_mode' => $tiered
                 ? PricingMode::fromStored($lineData['pricing_mode'] ?? null)->value
                 : PricingMode::Graduated->value,
