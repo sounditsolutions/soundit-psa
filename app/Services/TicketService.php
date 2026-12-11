@@ -241,8 +241,9 @@ class TicketService
      * The ticket row is locked and its status re-read first, so a move checked before
      * the transaction is checked again against the status as it is now. The same status
      * as the current one is "no change": nothing is written, no status_change note, no
-     * notification, and false is returned. Any other target must be in
-     * allowedTransitions() (never widened here), or TicketStatusMoveRefused is thrown
+     * notification, and false is returned. Any other target must be a working status in
+     * allowedTransitions() (never widened here; resolved/closed are never a target), or
+     * TicketStatusMoveRefused is thrown
      * before this writes anything and the caller's transaction rolls back. The
      * notification is queued for after the outermost commit, so a rolled-back write
      * sends nothing. $portalNotice false suppresses only the portal pending-client
@@ -270,7 +271,8 @@ class TicketService
             return false;
         }
 
-        if (! in_array($newStatus, $oldStatus->allowedTransitions(), true)) {
+        // Never a move to resolved/closed: those stay with close_ticket (RequiredTicketStatus::permits()).
+        if (! \App\Support\RequiredTicketStatus::permits($oldStatus, $newStatus)) {
             throw new \App\Support\TicketStatusMoveRefused(\App\Support\RequiredTicketStatus::moveRefusalMessage($oldStatus, $newStatus, $verb));
         }
 

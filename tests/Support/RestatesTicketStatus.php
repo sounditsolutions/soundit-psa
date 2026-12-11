@@ -8,11 +8,9 @@ use App\Support\RequiredTicketStatus;
 /**
  * Card lA3Go3Sb: the staff write verbs require a ticket `status`. Tests written before
  * that requirement, and not about status, call through this so their calls take the new
- * shape without changing what they assert: an existing open ticket's CURRENT status is
- * restated ("no change"), and a ticket-creating verb passes `new` (born new, no move).
- * A resolved or closed ticket (the factory default) cannot restate its status, which is
- * set only by close_ticket, so it passes in_progress: the only status the brief allows
- * there, which reopens the ticket.
+ * shape without changing what they assert: an existing ticket's CURRENT status is restated
+ * ("no change"; on a resolved or closed ticket too, as ruled on the card), and a
+ * ticket-creating verb passes `new` (born new, no move).
  * An explicit `status` in the arguments is never overridden. The required-status tests
  * themselves never use this.
  */
@@ -40,6 +38,6 @@ trait RestatesTicketStatus
             return $arguments;
         }
 
-        return $arguments + [RequiredTicketStatus::PARAMETER => in_array($value, RequiredTicketStatus::values(), true) ? $value : 'in_progress'];
+        return $arguments + [RequiredTicketStatus::PARAMETER => $value];
     }
 }

@@ -69,7 +69,14 @@ class RequiredTicketStatusSurfaceTest extends TestCase
         foreach ($defs as $key => $tool) {
             $schema = $tool['input_schema'];
             $this->assertContains('status', $schema['required'], "{$key} must require status");
-            $this->assertSame(['new', 'in_progress', 'pending_client', 'pending_third_party'], $schema['properties']['status']['enum'], $key);
+            // The creating verbs take the four working statuses only; the others also accept
+            // resolved/closed, which the server admits only as "no change" on a ticket already in them.
+            $creates = in_array($tool['name'], RequiredTicketStatus::CREATING_VERBS, true);
+            $this->assertSame(
+                $creates ? ['new', 'in_progress', 'pending_client', 'pending_third_party'] : ['new', 'in_progress', 'pending_client', 'pending_third_party', 'resolved', 'closed'],
+                $schema['properties']['status']['enum'],
+                $key,
+            );
         }
     }
 
@@ -112,8 +119,12 @@ class RequiredTicketStatusSurfaceTest extends TestCase
         $this->assertStringContainsString('waiting on someone on our side', $definition);
         $this->assertStringContainsString('use in_progress and assign_ticket to them', $definition);
         $this->assertStringContainsString('in_progress plus assign_ticket', ListTicketStatusesTool::definition()['description']);
+        // The terminal rule is one sentence, from one source, in both places.
+        $this->assertStringContainsString(RequiredTicketStatus::TERMINAL_SENTENCE, ListTicketStatusesTool::definition()['description']);
+        $this->assertSame(RequiredTicketStatus::TERMINAL_SENTENCE, (new ListTicketStatusesTool)->execute()['terminal_rule']);
         foreach ($this->definitionsWithStatus() as $key => $tool) {
             $this->assertStringContainsString('use in_progress and assign_ticket to them', $tool['input_schema']['properties']['status']['description'], $key);
+            $this->assertStringContainsString(RequiredTicketStatus::TERMINAL_SENTENCE, $tool['input_schema']['properties']['status']['description'], $key);
         }
     }
 

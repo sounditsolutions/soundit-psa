@@ -223,4 +223,19 @@ class RequiredTicketStatusStagedTest extends TestCase
         $this->assertArrayNotHasKey('status_on_approval', $result);
         $this->assertSame(0, TechnicianRun::where('ticket_id', $ticket->id)->where('state', TechnicianRunState::AwaitingApproval->value)->count());
     }
+
+    #[DataProvider('stagedVerbs')]
+    public function test_a_ticket_closed_after_staging_is_declined_with_no_note(string $verb): void
+    {
+        $ticket = $this->ticketIn(TicketStatus::InProgress);
+        $run = $this->stage($verb, $ticket, 'pending_client');
+        Ticket::whereKey($ticket->id)->update(['status' => TicketStatus::Closed->value, 'closed_at' => now()]);
+
+        $result = $this->approve($run->fresh());
+
+        $this->assertSame('gate_declined', $result->status);
+        $this->assertStringContainsString('the ticket is closed', (string) $result->message);
+        $this->assertSame(0, $this->agentNotes($ticket));
+        $this->assertSame(TicketStatus::Closed, $ticket->fresh()->status);
+    }
 }

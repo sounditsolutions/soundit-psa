@@ -19,6 +19,11 @@ use App\Models\Ticket;
  * Refusals happen before anything is written. A missing or unknown status is never
  * defaulted to the current one; a move that is not the current status and not in
  * TicketStatus::allowedTransitions() refuses the whole call.
+ *
+ * Terminal tickets (ruled on the card 22:13Z 12/11): on a resolved or closed ticket the
+ * ticket's OWN current status is accepted as "no change"; resolved or closed is refused as a
+ * target anywhere else (closing and resolving stay with close_ticket). The creating verbs
+ * take the four working statuses only.
  */
 final class RequiredTicketStatus
 {
@@ -79,6 +84,9 @@ final class RequiredTicketStatus
         ], TicketStatus::cases());
     }
 
+    /** The one sentence on resolved/closed, shared by the parameter description and list_ticket_statuses. */
+    public const TERMINAL_SENTENCE = 'resolved and closed are set only by close_ticket; on a ticket that is already resolved or closed, pass that same status to leave it unchanged, or in_progress to reopen it.';
+
     /** The `status` parameter description, built from the one definitions source. */
     public static function parameterDescription(): string
     {
@@ -89,18 +97,28 @@ final class RequiredTicketStatus
 
         return 'Required. The status the ticket should be in after this write. Pass the ticket\'s current status to leave it unchanged. '
             .implode(' ', $lines)
-            .' resolved and closed are set only by close_ticket. A move that is not allowed from the current status refuses the whole call and nothing is written. list_ticket_statuses returns these definitions and the allowed moves.';
+            .' '.self::TERMINAL_SENTENCE
+            .' A move that is not allowed from the current status refuses the whole call and nothing is written. list_ticket_statuses returns these definitions and the allowed moves.';
     }
 
-    /** @return array{type: string, enum: list<string>, description: string} */
-    public static function property(): array
+    /**
+     * The schema accepts the four working statuses plus resolved and closed, because those
+     * two are valid as "no change" on a ticket already in them; the server refuses them
+     * everywhere else (parse()/refuseMove()). The creating verbs take the four only.
+     *
+     * @return array{type: string, enum: list<string>, description: string}
+     */
+    public static function property(bool $creates = false): array
     {
         return [
             'type' => 'string',
-            'enum' => self::values(),
+            'enum' => $creates ? self::values() : array_map(static fn (TicketStatus $s): string => $s->value, TicketStatus::cases()),
             'description' => self::parameterDescription(),
         ];
     }
+
+    /** The verbs that create a ticket (born new): the four working statuses only. */
+    public const CREATING_VERBS = ['create_ticket', 'create_ticket_from_email', 'create_ticket_from_call'];
 
     /**
      * Add the required `status` parameter to a tool definition.
@@ -112,7 +130,7 @@ final class RequiredTicketStatus
     {
         $schema = $tool['input_schema'];
         $properties = (array) ($schema['properties'] ?? []);
-        $properties[self::PARAMETER] = self::property();
+        $properties[self::PARAMETER] = self::property(in_array($tool['name'] ?? null, self::CREATING_VERBS, true));
         $schema['properties'] = $properties;
         $required = (array) ($schema['required'] ?? []);
         if (! in_array(self::PARAMETER, $required, true)) {
@@ -129,7 +147,7 @@ final class RequiredTicketStatus
      *
      * @return TicketStatus|array{error: string, error_code: string, allowed_statuses: list<string>}
      */
-    public static function parse(mixed $raw, string $verb): TicketStatus|array
+    public static function parse(mixed $raw, string $verb, ?TicketStatus $current = null): TicketStatus|array
     {
         $allowed = implode(', ', self::values());
         if ($raw === null || (is_string($raw) && trim($raw) === '')) {
@@ -141,23 +159,24 @@ final class RequiredTicketStatus
         }
 
         $status = is_string($raw) ? TicketStatus::tryFrom(trim($raw)) : null;
-        if ($status === null || $status->isTerminal()) {
+        if ($status === null || ($status->isTerminal() && $status !== $current)) {
             $shown = is_scalar($raw) ? mb_substr((string) $raw, 0, 40) : gettype($raw);
+            $forThis = $current !== null ? self::allowedFrom($current) : self::values();
 
             return [
-                'error' => "status '{$shown}' is not allowed on {$verb}: use one of {$allowed}. resolved and closed are set only by close_ticket. Nothing was written.",
+                'error' => "status '{$shown}' is not allowed on {$verb}: use one of ".implode(', ', $forThis).'. resolved and closed are set only by close_ticket (pass them only to leave a ticket that is already resolved or closed unchanged). Nothing was written.',
                 'error_code' => 'status_invalid',
-                'allowed_statuses' => self::values(),
+                'allowed_statuses' => $forThis,
             ];
         }
 
         return $status;
     }
 
-    /** The choosable moves from $current, the current status first when it is choosable (no change). @return list<string> */
+    /** The statuses allowed for a ticket in $current: its own status first (no change), then the working moves. @return list<string> */
     public static function allowedFrom(TicketStatus $current): array
     {
-        $out = $current->isTerminal() ? [] : [$current->value];
+        $out = [$current->value];
         foreach ($current->allowedTransitions() as $next) {
             if (! $next->isTerminal()) {
                 $out[] = $next->value;
@@ -170,7 +189,8 @@ final class RequiredTicketStatus
     /** Whether $to is the current status (no change) or an allowed move from it. */
     public static function permits(TicketStatus $current, TicketStatus $to): bool
     {
-        return $to === $current || in_array($to, $current->allowedTransitions(), true);
+        // resolved/closed are never a target here, only "no change" on a ticket already in them.
+        return $to === $current || (! $to->isTerminal() && in_array($to, $current->allowedTransitions(), true));
     }
 
     /**
@@ -195,7 +215,7 @@ final class RequiredTicketStatus
     public static function moveRefusalMessage(TicketStatus $current, TicketStatus $to, string $verb): string
     {
         $allowed = self::allowedFrom($current);
-        $sameNote = $current->isTerminal() ? '' : " ({$current->value} = no change)";
+        $sameNote = " ({$current->value} = no change)";
 
         return "status {$to->value} is not allowed on {$verb}: the ticket is {$current->value}, and from there the allowed statuses are "
             .implode(', ', $allowed).$sameNote.'. Nothing was written.';
@@ -208,7 +228,7 @@ final class RequiredTicketStatus
      */
     public static function resolveFor(Ticket $ticket, mixed $raw, string $verb): TicketStatus|array
     {
-        $status = self::parse($raw, $verb);
+        $status = self::parse($raw, $verb, $ticket->status);
         if (is_array($status)) {
             return $status;
         }
