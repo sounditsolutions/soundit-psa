@@ -3003,6 +3003,9 @@ class StaffPsaActionToolExecutor
         $contentHash = $this->contentHash($actionType, $ticket->id, $body);
         $meta = [
             RequiredTicketStatus::META_KEY => $status->value,
+            // r4: the status this staging call read. At approval a carried status equal to it
+            // is a restatement and yields to any move made since; one that differs is a move.
+            RequiredTicketStatus::SEEN_META_KEY => $ticket->status->value,
             'reasons' => [$reason],
             'drafted_by' => $actorLabel,
             // The BARE label too: this run's disclosure is written at APPROVAL time, by
@@ -3066,12 +3069,18 @@ class StaffPsaActionToolExecutor
 
         if (! $run->wasRecentlyCreated) {
             if ($run->state === TechnicianRunState::AwaitingApproval) {
-                // Same body restaged with a different status: the held run carries the newer one.
+                // Same body restaged: the held run carries this call's status AND the status
+                // the ticket has at this call (r4, bar 4), so a restatement is judged against
+                // what this call read, not what the first staging read.
                 $message = 'Already staged; awaiting approval.';
                 if (RequiredTicketStatus::fromRunMeta($run->proposed_meta) !== $status) {
-                    $run->update(['proposed_meta' => array_merge((array) $run->proposed_meta, [RequiredTicketStatus::META_KEY => $status->value])]);
                     $message = "Already staged; awaiting approval. The status on approval is now {$status->value}.";
                 }
+                $run->update(['proposed_meta' => array_merge((array) $run->proposed_meta, [
+                    RequiredTicketStatus::META_KEY => $status->value,
+                    RequiredTicketStatus::SEEN_META_KEY => $ticket->status->value,
+                ])]);
+                $message .= " The ticket's status as of this call ({$ticket->status->value}) is recorded as the status this was staged against.";
 
                 return [
                     'success' => true,
@@ -3118,7 +3127,9 @@ class StaffPsaActionToolExecutor
             'ticket_display_id' => $ticket->display_id,
             'run_id' => $run->id,
             'status_on_approval' => $status->value,
-            'message' => "Staged for cockpit approval. On approval the ticket status is set to {$status->value} (re-checked against the ticket's status then).",
+            'message' => $status === $ticket->status
+                ? "Staged for cockpit approval. {$status->value} restates the ticket's current status: on approval the status is left as it is then, including any move someone else makes meanwhile."
+                : "Staged for cockpit approval. On approval the ticket status is set to {$status->value} (re-checked against the ticket's status then).",
         ];
     }
 

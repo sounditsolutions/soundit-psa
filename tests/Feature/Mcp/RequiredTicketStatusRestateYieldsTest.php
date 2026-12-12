@@ -137,7 +137,7 @@ class RequiredTicketStatusRestateYieldsTest extends TestCase
             'ticket_id' => $ticket->id, 'client_id' => $ticket->client_id, 'action_type' => $actionType,
             'content_hash' => hash('sha256', 'yield-'.$actionType), 'state' => TechnicianRunState::AwaitingApproval,
             'proposed_content' => 'Synthetic staged body.',
-            'proposed_meta' => ['reasons' => ['Synthetic'], 'drafted_by' => 'mcp-staff:synthetic-bot', RequiredTicketStatus::META_KEY => 'in_progress'],
+            'proposed_meta' => ['reasons' => ['Synthetic'], 'drafted_by' => 'mcp-staff:synthetic-bot', RequiredTicketStatus::META_KEY => 'in_progress', RequiredTicketStatus::SEEN_META_KEY => 'in_progress'],
         ]);
         $sends = 0;
         $this->sendsSucceed(function (Ticket $t) use (&$sends): void {
@@ -163,7 +163,7 @@ class RequiredTicketStatusRestateYieldsTest extends TestCase
             'ticket_id' => $ticket->id, 'client_id' => $ticket->client_id, 'action_type' => 'stage_public_note',
             'content_hash' => hash('sha256', 'yield-public'), 'state' => TechnicianRunState::AwaitingApproval,
             'proposed_content' => 'Synthetic staged body.',
-            'proposed_meta' => ['reasons' => ['Synthetic'], 'drafted_by' => 'mcp-staff:synthetic-bot', RequiredTicketStatus::META_KEY => 'in_progress'],
+            'proposed_meta' => ['reasons' => ['Synthetic'], 'drafted_by' => 'mcp-staff:synthetic-bot', RequiredTicketStatus::META_KEY => 'in_progress', RequiredTicketStatus::SEEN_META_KEY => 'in_progress'],
         ]);
         $this->personClosesWhenTheNoteIsWritten($ticket);
 

@@ -32,6 +32,14 @@ final class RequiredTicketStatus
     /** The proposed_meta key a staged run (stage_email, stage_public_note, send_reply) carries its status in. */
     public const META_KEY = 'status_on_approval';
 
+    /**
+     * The proposed_meta key a staged run keeps, beside META_KEY, the status the ticket had
+     * when the staging call read it (refreshed when the same content is staged again). At
+     * approval it is the status the caller saw: a carried status equal to it is a
+     * restatement and yields to any move made since; one that differs is a move.
+     */
+    public const SEEN_META_KEY = 'status_seen_at_staging';
+
     /** The staff verbs that require a status (the web Assistant shares add_ticket_note and create_ticket). */
     public const VERBS = [
         'add_ticket_note',
@@ -99,7 +107,7 @@ final class RequiredTicketStatus
             .implode(' ', $lines)
             .' '.self::TERMINAL_SENTENCE
             .' A move that is not allowed from the current status refuses the whole call and nothing is written; on send_email, and on an approved stage_email or send_reply, the status is applied only after the email has gone, so if the ticket moved during the send the email stays sent and only the status is refused.'
-            .' If you pass the status you last saw and someone else moved the ticket meanwhile, your call leaves their status in place and says so.'
+            .' If you pass the status the ticket had when your call read it (for a staged call: when the staging call read it) and someone else moves the ticket after that read, your call leaves their status in place and says so. A move made before your call read the ticket is not detected, so the status you pass is then applied as a move.'
             .' list_ticket_statuses returns these definitions and the allowed moves.';
     }
 
@@ -239,12 +247,30 @@ final class RequiredTicketStatus
 
     /**
      * The true account of a restatement that yielded (TicketService: StatusApplyOutcome::Yielded):
-     * the caller passed the status it saw, someone else moved the ticket meanwhile, and the
-     * call left that move in place. Never "unchanged (X)" when the ticket is not X.
+     * the caller passed the status its call read, someone else moved the ticket after that
+     * read, and the call left that move in place. Never "unchanged (X)" when the ticket is not X.
      */
     public static function yieldedSentence(string $lead, TicketStatus $restated, TicketStatus $now): string
     {
         return trim($lead." The status was NOT set to {$restated->value}: someone else moved the ticket to {$now->value} while this call ran, and your status only restated the one you had seen, so their change stands. The ticket is {$now->value}.");
+    }
+
+    /**
+     * The approver's line when a staged restatement yielded (bar 6, ruled 05:33Z 12/12): the
+     * ticket stayed in its current status. It never says the status was set.
+     */
+    public static function yieldedAtApprovalSentence(string $lead, TicketStatus $restated, TicketStatus $now): string
+    {
+        return trim($lead." The ticket stayed in its current status, {$now->value}: someone else moved the ticket to {$now->value} after this was staged, and the staged status ({$restated->value}) only restated the status the ticket had at staging, so the status was not changed. The ticket is {$now->value}.");
+    }
+
+    /**
+     * The decline for a run that carries a status but no stored stage-time status (bar 5):
+     * whether its status restates or moves cannot be told, so it is never treated as a move.
+     */
+    public static function unknownSeenMessage(TicketStatus $carried): string
+    {
+        return "Not approved: this run carries the status {$carried->value} but no record of the ticket's status when it was staged, so it cannot be told whether {$carried->value} restates that status or moves the ticket. Stage it again. ".self::NOTHING_WRITTEN;
     }
 
     /** Said only where the whole call was refused or rolled back before anything was kept. */
@@ -290,6 +316,14 @@ final class RequiredTicketStatus
     public static function fromRunMeta(mixed $meta): ?TicketStatus
     {
         $raw = is_array($meta) ? ($meta[self::META_KEY] ?? null) : null;
+
+        return is_string($raw) ? TicketStatus::tryFrom($raw) : null;
+    }
+
+    /** The status the ticket had when the run was staged (SEEN_META_KEY), or null when the run has none. */
+    public static function seenFromRunMeta(mixed $meta): ?TicketStatus
+    {
+        $raw = is_array($meta) ? ($meta[self::SEEN_META_KEY] ?? null) : null;
 
         return is_string($raw) ? TicketStatus::tryFrom($raw) : null;
     }

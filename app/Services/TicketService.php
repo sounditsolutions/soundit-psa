@@ -248,7 +248,9 @@ class TicketService
      * in) and the locked row now holds another status, someone else moved the ticket in
      * between. The caller chose no change, so nothing is written and no notice goes
      * (Yielded); the model then holds the row's real status for the caller to report.
-     * A status different from $seen is a move, checked against the locked row.
+     * A status different from $seen is a move, checked against the locked row. The approved
+     * staged verbs pass as $seen the status stored when the run was staged (round 4), so a
+     * staged restatement yields to a move made at any point between staging and approval.
      *
      * Any other target must be a working status in allowedTransitions() (never widened
      * here; resolved/closed are never a target), or TicketStatusMoveRefused is thrown

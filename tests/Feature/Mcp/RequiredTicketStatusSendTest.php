@@ -106,12 +106,13 @@ class RequiredTicketStatusSendTest extends TestCase
         $this->assertSame(TicketStatus::InProgress, $ticket->fresh()->status);
     }
 
-    /** A held run as the staging verbs now record it (status in proposed_meta). */
+    /** A held run as the staging verbs now record it (status and the stage-time status in proposed_meta). */
     private function heldRun(Ticket $ticket, string $actionType, ?string $status): TechnicianRun
     {
         $meta = ['reasons' => ['Synthetic'], 'drafted_by' => 'mcp-staff:synthetic-bot'];
         if ($status !== null) {
             $meta[RequiredTicketStatus::META_KEY] = $status;
+            $meta[RequiredTicketStatus::SEEN_META_KEY] = $ticket->status->value;
         }
 
         return TechnicianRun::create([

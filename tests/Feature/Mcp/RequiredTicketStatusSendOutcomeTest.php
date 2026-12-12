@@ -113,7 +113,7 @@ class RequiredTicketStatusSendOutcomeTest extends TestCase
             'ticket_id' => $ticket->id, 'client_id' => $ticket->client_id, 'action_type' => $surface,
             'content_hash' => hash('sha256', 'outcome-'.$surface.$ticket->id), 'state' => TechnicianRunState::AwaitingApproval,
             'proposed_content' => 'Synthetic staged body.',
-            'proposed_meta' => ['reasons' => ['Synthetic'], 'drafted_by' => 'mcp-staff:synthetic-bot', RequiredTicketStatus::META_KEY => $status],
+            'proposed_meta' => ['reasons' => ['Synthetic'], 'drafted_by' => 'mcp-staff:synthetic-bot', RequiredTicketStatus::META_KEY => $status, RequiredTicketStatus::SEEN_META_KEY => $ticket->status->value],
         ]);
         $service = app(TechnicianApprovalService::class);
         $result = $surface === 'stage_email'

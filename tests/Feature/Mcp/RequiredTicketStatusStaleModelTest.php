@@ -137,7 +137,7 @@ class RequiredTicketStatusStaleModelTest extends TestCase
             'ticket_id' => $ticket->id, 'client_id' => $ticket->client_id, 'action_type' => $actionType,
             'content_hash' => hash('sha256', 'stale-'.$actionType), 'state' => TechnicianRunState::AwaitingApproval,
             'proposed_content' => 'Synthetic staged body.',
-            'proposed_meta' => ['reasons' => ['Synthetic'], 'drafted_by' => 'mcp-staff:synthetic-bot', RequiredTicketStatus::META_KEY => 'in_progress'],
+            'proposed_meta' => ['reasons' => ['Synthetic'], 'drafted_by' => 'mcp-staff:synthetic-bot', RequiredTicketStatus::META_KEY => 'in_progress', RequiredTicketStatus::SEEN_META_KEY => 'pending_client'],
         ]);
         $this->sendsSucceed(function (Ticket $t): void {
             Ticket::whereKey($t->id)->update(['status' => TicketStatus::Closed->value, 'closed_at' => '2026-01-02 10:00:00', 'resolved_at' => '2026-01-02 10:00:00']);

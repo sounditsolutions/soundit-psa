@@ -186,6 +186,9 @@ class SendReplyTool
         // succeeds and re-checked against the ticket's status at approval.
         if ($statusOnApproval !== null) {
             $meta[RequiredTicketStatus::META_KEY] = $statusOnApproval->value;
+            // r4: the status this call read. At approval a carried status equal to it is a
+            // restatement and yields to any move made since; one that differs is a move.
+            $meta[RequiredTicketStatus::SEEN_META_KEY] = $ticket->status->value;
         }
 
         $run = TechnicianRun::firstOrCreate(
@@ -211,11 +214,20 @@ class SendReplyTool
         // revived so the cockpit re-surfaces it.
         if (! $run->wasRecentlyCreated) {
             if ($run->state === TechnicianRunState::AwaitingApproval) {
-                // Same body restaged with a different status: the held run carries the newer one.
-                if ($statusOnApproval !== null && RequiredTicketStatus::fromRunMeta($run->proposed_meta) !== $statusOnApproval) {
-                    $run->update(['proposed_meta' => array_merge((array) $run->proposed_meta, [RequiredTicketStatus::META_KEY => $statusOnApproval->value])]);
+                // Same body restaged: the held run carries this call's status AND the status the
+                // ticket has at this call (r4, bar 4), so a restatement is judged against what
+                // this call read, not what the first staging read.
+                if ($statusOnApproval !== null) {
+                    $changed = RequiredTicketStatus::fromRunMeta($run->proposed_meta) !== $statusOnApproval;
+                    $run->update(['proposed_meta' => array_merge((array) $run->proposed_meta, [
+                        RequiredTicketStatus::META_KEY => $statusOnApproval->value,
+                        RequiredTicketStatus::SEEN_META_KEY => $ticket->status->value,
+                    ])]);
+                    $seenNote = " The ticket's status as of this call ({$ticket->status->value}) is recorded as the status this was staged against.";
 
-                    return "Already drafted a reply for ticket #{$ticket->id}; awaiting approval. The status on approval is now {$statusOnApproval->value}.";
+                    return $changed
+                        ? "Already drafted a reply for ticket #{$ticket->id}; awaiting approval. The status on approval is now {$statusOnApproval->value}.".$seenNote
+                        : "Already drafted a reply for ticket #{$ticket->id}; awaiting approval.".$seenNote;
                 }
 
                 return "Already drafted a reply for ticket #{$ticket->id}; awaiting approval.";
