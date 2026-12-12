@@ -13,6 +13,7 @@ use App\Support\McpConfig;
 use App\Support\McpToolRegistry;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Testing\TestResponse;
+use Tests\Support\RestatesTicketStatus;
 use Tests\TestCase;
 
 /**
@@ -25,6 +26,7 @@ use Tests\TestCase;
 class WithdrawStagedActionMcpTest extends TestCase
 {
     use RefreshDatabase;
+    use RestatesTicketStatus;
 
     protected function setUp(): void
     {
@@ -41,7 +43,7 @@ class WithdrawStagedActionMcpTest extends TestCase
 
     private function callTool(string $token, string $name, array $arguments): TestResponse
     {
-        return $this->rpc($token, 'tools/call', ['name' => $name, 'arguments' => $arguments]);
+        return $this->rpc($token, 'tools/call', ['name' => $name, 'arguments' => $this->withCurrentTicketStatus($name, $arguments)]);
     }
 
     /** @return array<int, string> */

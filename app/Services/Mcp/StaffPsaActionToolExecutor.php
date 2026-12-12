@@ -28,6 +28,7 @@ use App\Services\ContractResolver;
 use App\Services\Email\EmailRecipientResolver;
 use App\Services\Email\RecipientContext;
 use App\Services\Email\RecipientValidationException;
+use App\Services\Email\ResolvedRecipients;
 use App\Services\EmailService;
 use App\Services\PersonService;
 use App\Services\PhoneCallActionService;
@@ -35,8 +36,12 @@ use App\Services\PhoneCallService;
 use App\Services\Technician\TechnicianActionGate;
 use App\Services\Technician\TechnicianDisclosure;
 use App\Services\TicketService;
+use App\Support\ClientSendOutcome;
 use App\Support\EmailRedactor;
+use App\Support\RequiredTicketStatus;
+use App\Support\StatusApplyOutcome;
 use App\Support\TechnicianConfig;
+use App\Support\TicketStatusMoveRefused;
 use App\Support\UnlinkedTicketScope;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -237,6 +242,13 @@ class StaffPsaActionToolExecutor
             return ['error' => 'reason is required'];
         }
 
+        // Card lA3Go3Sb: the ticket is born new; the required status is refused before any
+        // write, and any other status is a new -> X move inside the creation transaction.
+        $status = $this->requiredStatusForNewTicket($arguments, 'create_ticket');
+        if (is_array($status)) {
+            return $status;
+        }
+
         // ITIL taxonomy node (so-0ftg, psa-begf3.2): validate before building the
         // payload so a bad node fails fast with actionable recovery copy.
         $categoryId = $this->validateCreateCategoryId($arguments);
@@ -269,13 +281,14 @@ class StaffPsaActionToolExecutor
         $contentHash = $this->ticketCreator->contentHashFromPayload($payload);
         $existing = $this->alreadyCreatedTicketLog($clientId, $contentHash);
         if ($existing !== null) {
-            return $this->idempotentCreateTicketResult($existing, $clientId);
+            return $this->idempotentCreateTicketResult($existing, $clientId, $status);
         }
 
         try {
-            $ticket = DB::transaction(function () use ($payload, $actorLabel, $contentHash, $reason): Ticket {
+            $ticket = DB::transaction(function () use ($payload, $actorLabel, $contentHash, $reason, $status): Ticket {
                 $actorId = TechnicianConfig::requiredAiActorUserId();
                 $ticket = $this->ticketCreator->createFromPayload($payload, $actorId);
+                $this->ticketService->applyStatusWithinTransaction($ticket, $status, $actorId, RequiredTicketStatus::portalNoticeFor('create_ticket'), 'create_ticket');
                 $this->auditDirectExecution(
                     'create_ticket',
                     $ticket,
@@ -289,6 +302,8 @@ class StaffPsaActionToolExecutor
             });
         } catch (\App\Services\ContractNotAllowedException $e) {
             return $e->toolRefusal();
+        } catch (TicketStatusMoveRefused $e) {
+            return $this->statusMoveRefusal($e);
         }
 
         return [
@@ -296,6 +311,7 @@ class StaffPsaActionToolExecutor
             'ticket_id' => $ticket->id,
             'ticket_display_id' => $ticket->display_id,
             'display_id' => $ticket->display_id,
+            'status' => $ticket->status->value,
             'url' => route('tickets.show', $ticket),
             'message' => 'Ticket created.',
         ] + $this->createdContractBlock($ticket);
@@ -372,6 +388,13 @@ class StaffPsaActionToolExecutor
             return $ticket;
         }
 
+        // Card lA3Go3Sb: required, and refused before any write; never defaulted.
+        $status = RequiredTicketStatus::resolveFor($ticket, $arguments[RequiredTicketStatus::PARAMETER] ?? null, 'update_ticket');
+        if (is_array($status)) {
+            return $status;
+        }
+        unset($arguments[RequiredTicketStatus::PARAMETER]);
+
         $reason = $this->optionalString($arguments, 'reason');
         $validated = $this->validateTicketUpdatePayload($arguments);
         if (is_array($validated) && isset($validated['error'])) {
@@ -400,39 +423,56 @@ class StaffPsaActionToolExecutor
             'contract_id' => $ticket->contract_id,
         ];
 
-        $updated = DB::transaction(function () use ($ticket, $validated, $actorLabel, $reason, $before): Ticket {
-            // "No time moved" (below) holds for held entries too.
-            $updated = \App\Observers\TicketObserver::withoutHeldRelease(fn () => $this->ticketService->updateTicket($ticket, $validated));
-            $after = [
-                'subject' => $updated->subject,
-                'description' => $updated->description,
-                'priority' => $updated->priority?->value,
-                'type' => $updated->type?->value,
-                'contract_id' => $updated->contract_id,
-            ];
-            $diff = $this->fieldDiff($before, $after);
-            $summary = 'Ticket updated'.($reason ? ': '.$reason : '.');
-            if ($diff !== []) {
-                $summary .= ' Changes: '.$this->stringifyDiff($diff).'.';
-            }
+        // The status the caller's ticket had when its status was checked (updateTicket() below
+        // returns a fresh model, which may already show someone else's move).
+        $seen = $ticket->status;
+        $applied = null;
+        try {
+            $updated = DB::transaction(function () use ($ticket, $validated, $actorLabel, $reason, $before, $status, $seen, &$applied): Ticket {
+                // "No time moved" (below) holds for held entries too.
+                $updated = \App\Observers\TicketObserver::withoutHeldRelease(fn () => $this->ticketService->updateTicket($ticket, $validated));
+                $applied = $this->ticketService->applyStatusWithinTransaction($updated, $status, TechnicianConfig::requiredAiActorUserId(), RequiredTicketStatus::portalNoticeFor('update_ticket'), 'update_ticket', $seen);
+                $after = [
+                    'subject' => $updated->subject,
+                    'description' => $updated->description,
+                    'priority' => $updated->priority?->value,
+                    'type' => $updated->type?->value,
+                    'contract_id' => $updated->contract_id,
+                ];
+                $diff = $this->fieldDiff($before, $after);
+                $summary = 'Ticket updated'.($reason ? ': '.$reason : '.');
+                if ($diff !== []) {
+                    $summary .= ' Changes: '.$this->stringifyDiff($diff).'.';
+                }
+                $summary .= match ($applied) {
+                    StatusApplyOutcome::Moved => " Status set to {$status->value}.",
+                    StatusApplyOutcome::Unchanged => " Status unchanged ({$status->value}).",
+                    StatusApplyOutcome::Yielded => " Status left at {$updated->status->value}: moved by someone else while this call ran; {$status->value} only restated the status seen.",
+                };
 
-            $this->auditDirectExecution(
-                'update_ticket',
-                $updated,
-                $actorLabel,
-                $this->mutationContentHash('update_ticket', $updated->id, $validated, $reason),
-                $summary,
-                TechnicianConfig::requiredAiActorUserId(),
-            );
+                $this->auditDirectExecution(
+                    'update_ticket',
+                    $updated,
+                    $actorLabel,
+                    $this->mutationContentHash('update_ticket', $updated->id, $validated + ['status' => $status->value], $reason),
+                    $summary,
+                    TechnicianConfig::requiredAiActorUserId(),
+                );
 
-            return $updated;
-        });
+                return $updated;
+            });
+        } catch (TicketStatusMoveRefused $e) {
+            return $this->statusMoveRefusal($e);
+        }
 
         $response = [
             'success' => true,
             'ticket_id' => $updated->id,
             'ticket_display_id' => $updated->display_id,
-            'message' => 'Ticket updated.',
+            'status' => $updated->status->value,
+            'message' => $applied === StatusApplyOutcome::Yielded
+                ? RequiredTicketStatus::yieldedSentence('Ticket updated.', $status, $updated->status)
+                : 'Ticket updated.',
         ];
         if (array_key_exists('contract_id', $validated)) {
             $response['contract_id'] = $updated->contract_id;
@@ -2324,6 +2364,14 @@ class StaffPsaActionToolExecutor
             return ['error' => 'reason is required'];
         }
 
+        // Card lA3Go3Sb: refused before any write. A new ticket is born new; an email linked
+        // to an existing ticket (a vendor burst) takes the status as a move from that ticket's
+        // status, checked inside the same transaction.
+        $status = RequiredTicketStatus::parse($arguments[RequiredTicketStatus::PARAMETER] ?? null, 'create_ticket_from_email');
+        if (is_array($status)) {
+            return $status;
+        }
+
         $email = Email::find((int) ($arguments['email_id'] ?? 0));
         if (! $email) {
             return ['error' => 'Email item not found'];
@@ -2331,12 +2379,19 @@ class StaffPsaActionToolExecutor
         $contractId = $arguments['contract_id'] ?? null;
 
         try {
-            $ticket = DB::transaction(function () use ($email, $actorLabel, $reason, $contractId): Ticket|array {
-                return $this->createTicketFromEmailLocked($email, $actorLabel, $reason, $contractId);
+            $ticket = DB::transaction(function () use ($email, $actorLabel, $reason, $contractId, $status): Ticket|array {
+                $ticket = $this->createTicketFromEmailLocked($email, $actorLabel, $reason, $contractId);
+                if ($ticket instanceof Ticket) {
+                    $this->ticketService->applyStatusWithinTransaction($ticket, $status, TechnicianConfig::requiredAiActorUserId(), RequiredTicketStatus::portalNoticeFor('create_ticket_from_email'), 'create_ticket_from_email');
+                }
+
+                return $ticket;
             });
         } catch (\App\Services\ContractNotAllowedException $e) {
             // Thrown by TicketService::contractForNewTicket before any write; nothing to keep.
             return $e->toolRefusal();
+        } catch (TicketStatusMoveRefused $e) {
+            return $this->statusMoveRefusal($e);
         }
 
         if (is_array($ticket)) {
@@ -2349,6 +2404,7 @@ class StaffPsaActionToolExecutor
             'ticket_id' => $ticket->id,
             'ticket_display_id' => $ticket->display_id,
             'linked_existing' => ! $ticket->wasRecentlyCreated,
+            'status' => $ticket->status->value,
             'message' => 'Ticket created or linked from email.',
         ] + $this->createdContractBlock($ticket);
     }
@@ -2544,6 +2600,12 @@ class StaffPsaActionToolExecutor
             return $error;
         }
 
+        // Card lA3Go3Sb: the ticket is born new; refused before any write.
+        $status = $this->requiredStatusForNewTicket($arguments, 'create_ticket_from_call');
+        if (is_array($status)) {
+            return $status;
+        }
+
         $call = PhoneCall::find((int) ($arguments['phone_call_id'] ?? 0));
         if (! $call) {
             return ['error' => 'Phone call not found'];
@@ -2576,9 +2638,10 @@ class StaffPsaActionToolExecutor
 
         $refusal = null;
         try {
-            $ticket = DB::transaction(function () use ($call, $actorLabel, $reason, $contractId, $billable, &$refusal): Ticket {
+            $ticket = DB::transaction(function () use ($call, $actorLabel, $reason, $contractId, $billable, $status, &$refusal): Ticket {
                 $this->holdBackLinkDebit($call, $billable);
                 $ticket = $this->phoneCallService->createTicketFromCall($call, $contractId);
+                $this->ticketService->applyStatusWithinTransaction($ticket, $status, TechnicianConfig::requiredAiActorUserId(), RequiredTicketStatus::portalNoticeFor('create_ticket_from_call'), 'create_ticket_from_call');
                 $this->releaseHeldBackBillable($call, $billable);
                 $refusal = $this->applyLinkedCallBillable($call, $billable, $reason, $actorLabel);
                 if ($refusal !== null) {
@@ -2599,6 +2662,8 @@ class StaffPsaActionToolExecutor
             });
         } catch (\App\Services\ContractNotAllowedException $e) {
             return $e->toolRefusal();
+        } catch (TicketStatusMoveRefused $e) {
+            return $this->statusMoveRefusal($e);
         } catch (\RuntimeException $e) {
             if ($refusal === null) {
                 throw $e;
@@ -2614,6 +2679,7 @@ class StaffPsaActionToolExecutor
             'ticket_display_id' => $ticket->display_id,
             'is_billable' => (bool) PhoneCall::whereKey($call->id)->value('is_billable'),
             'call_contract_id' => PhoneCall::whereKey($call->id)->value('contract_id'),
+            'status' => $ticket->status->value,
             'message' => 'Ticket created from phone call.',
         ] + $this->createdContractBlock($ticket);
     }
@@ -2712,6 +2778,14 @@ class StaffPsaActionToolExecutor
             return ['error' => 'send_email refused: this ticket is an unverified web-form intake; staff must verify it before any email is sent.'];
         }
 
+        // Card lA3Go3Sb: required, refused before the note or the send. Applied only after
+        // the send returns success (a ticket never reads pending_client for an email that
+        // did not go).
+        $status = RequiredTicketStatus::resolveFor($ticket, $arguments[RequiredTicketStatus::PARAMETER] ?? null, 'send_email');
+        if (is_array($status)) {
+            return $status;
+        }
+
         try {
             $resolved = $this->recipients->resolve(
                 $ticket,
@@ -2729,11 +2803,19 @@ class StaffPsaActionToolExecutor
         // resolved To/CC set — the same body to a different audience is a new send.
         $contentHash = $this->contentHash('send_email', $ticket->id, $resolved->hashPayload($body));
         if ($this->alreadyExecuted('send_email', $ticket->id, $contentHash)) {
-            return $this->idempotentResult('send_email', $ticket);
+            // Card lA3Go3Sb (r1 diff:5, r2 diff:5): the email is never sent again to change a
+            // status. The requested status alone is applied, and only when a send of THIS body
+            // to THIS resolved audience is recorded as delivered (see deliveredToSameAudience);
+            // the result reports it. Otherwise it says delivery could not be confirmed, which is
+            // all this path can know.
+            $delivered = $this->deliveredToSameAudience($ticket, $body, $resolved);
+
+            return $this->idempotentResult('send_email', $ticket)
+                + $this->statusOnReplay($ticket, $status, 'send_email', $delivered ? null : 'delivery of the earlier identical email to these recipients could not be confirmed, and a status rides only a confirmed send');
         }
 
         if ($this->rateLimited('send_email', $ticket->id, $this->cooldownSeconds('mcp_direct_send_email_cooldown_seconds', 300))) {
-            return ['error' => 'send_email rate limit: direct email already sent for this ticket recently'];
+            return ['error' => 'send_email rate limit: direct email already sent for this ticket recently. Nothing was written and the status was NOT changed (still '.$ticket->status->value.').'];
         }
 
         $note = DB::transaction(function () use ($ticket, $body, $actorLabel, $tokenLabel, $contentHash, $reason, $resolved): TicketNote {
@@ -2745,26 +2827,85 @@ class StaffPsaActionToolExecutor
             return $note;
         });
 
-        try {
-            $email = $this->email->sendTicketReplyNote($ticket, $note, $resolved->to, $resolved->cc);
-            if ($email !== null) {
-                $note->update(['email_id' => $email->id]);
-            }
-        } catch (\Throwable $e) {
-            Log::warning('[MCP] Direct send_email email delivery failed after audited note write', [
+        // Card lA3Go3Sb (r2 diff:6): "NOT sent" only where nothing went (the null return, or
+        // the refusal before the Graph call); a throw from the send or from recording it may
+        // follow a send that went. See ClientSendOutcome.
+        [$outcome, $email] = ClientSendOutcome::attempt(
+            fn (): ?Email => $this->email->sendTicketReplyNote($ticket, $note, $resolved->to, $resolved->cc),
+            fn (Email $email) => $note->update(['email_id' => $email->id]),
+            fn (\Throwable $e, ClientSendOutcome $o) => Log::warning('[MCP] Direct send_email delivery not confirmed after audited note write', [
                 'ticket_id' => $ticket->id,
+                'outcome' => $o->name,
                 'error' => $e->getMessage(),
-            ]);
-            $email = null;
-        }
+            ]),
+        );
 
-        return [
+        return array_merge([
             'success' => true,
             'ticket_id' => $ticket->id,
             'ticket_display_id' => $ticket->display_id,
             'note_id' => $note->id,
             'email_id' => $email?->id,
             'message' => 'Email sent.',
+        ], $this->statusAfterClientSend($ticket, $status, $outcome, 'send_email'));
+    }
+
+    /**
+     * Card lA3Go3Sb, client sends (send_email): the required status is applied only after
+     * the send returned success. A failed send leaves the status unchanged; a status write
+     * that fails after a good send says the email went and the status did not. No retry.
+     *
+     * @return array<string, mixed>
+     */
+    private function statusAfterClientSend(Ticket $ticket, TicketStatus $status, ClientSendOutcome $outcome, string $verb): array
+    {
+        // The status the caller saw when it chose $status (the model is not refreshed by the send).
+        $seen = $ticket->status;
+
+        if ($outcome !== ClientSendOutcome::Sent) {
+            $current = $ticket->fresh()?->status?->value ?? $seen->value;
+
+            return [
+                'email_sent' => $outcome->emailSent(),
+                'send_outcome' => strtolower($outcome->name),
+                'status_changed' => false,
+                'status' => $current,
+                'message' => $outcome->faultSentence($current, $status->value),
+            ];
+        }
+
+        try {
+            $applied = DB::transaction(fn (): StatusApplyOutcome => $this->ticketService->applyStatusWithinTransaction(
+                $ticket, $status, TechnicianConfig::requiredAiActorUserId(), RequiredTicketStatus::portalNoticeFor($verb), $verb, $seen,
+            ));
+        } catch (\Throwable $e) {
+            Log::warning('[MCP] Status write failed after a successful client send', [
+                'ticket_id' => $ticket->id,
+                'verb' => $verb,
+                'exception' => $e::class,
+            ]);
+
+            // r2 diff:7: the email, the reply note and the audit row are written; only the
+            // status was refused, so this never says that nothing was written.
+            return [
+                'email_sent' => true,
+                'status_changed' => false,
+                'status' => $ticket->fresh()?->status?->value,
+                'status_error' => ($e instanceof TicketStatusMoveRefused ? $e->getMessage() : 'The status write failed.')
+                    .' The email was sent and the reply note was kept; only the status was not changed.',
+                'message' => "The email was sent. The status was NOT changed to {$status->value}; set it with set_ticket_status. Nothing was retried.",
+            ];
+        }
+
+        return [
+            'email_sent' => true,
+            'status_changed' => $applied->moved(),
+            'status' => $ticket->status->value,
+            'message' => match ($applied) {
+                StatusApplyOutcome::Moved => "Email sent. Status set to {$status->value}.",
+                StatusApplyOutcome::Unchanged => "Email sent. Status unchanged ({$status->value}).",
+                StatusApplyOutcome::Yielded => RequiredTicketStatus::yieldedSentence('Email sent.', $status, $ticket->status),
+            },
         ];
     }
 
@@ -2790,28 +2931,47 @@ class StaffPsaActionToolExecutor
             return $ticket;
         }
 
+        // Card lA3Go3Sb: required, refused before any write; note and status commit together.
+        $status = RequiredTicketStatus::resolveFor($ticket, $arguments[RequiredTicketStatus::PARAMETER] ?? null, 'write_public_note');
+        if (is_array($status)) {
+            return $status;
+        }
+
         $contentHash = $this->contentHash('write_public_note', $ticket->id, $body);
         if ($this->alreadyExecuted('write_public_note', $ticket->id, $contentHash)) {
-            return $this->idempotentResult('write_public_note', $ticket);
+            // Card lA3Go3Sb (r1 diff:5): the note is never posted again to change a status;
+            // the requested status alone is applied (same rules) and reported.
+            return $this->idempotentResult('write_public_note', $ticket)
+                + $this->statusOnReplay($ticket, $status, 'write_public_note');
         }
 
         if ($this->rateLimited('write_public_note', $ticket->id, $this->cooldownSeconds('mcp_direct_write_public_note_cooldown_seconds', 60))) {
-            return ['error' => 'write_public_note rate limit: direct public note already written for this ticket recently'];
+            return ['error' => 'write_public_note rate limit: direct public note already written for this ticket recently. Nothing was written and the status was NOT changed (still '.$ticket->status->value.').'];
         }
 
-        $note = DB::transaction(function () use ($ticket, $body, $actorLabel, $tokenLabel, $contentHash, $reason): TicketNote {
-            $note = $this->createAiNote($ticket, $this->disclosedBody($body, $tokenLabel), NoteType::Note, $tokenLabel);
-            $this->auditDirectExecution('write_public_note', $ticket, $actorLabel, $contentHash, 'Direct MCP public note written: '.$reason);
+        $seen = $ticket->status;
+        $applied = null;
+        try {
+            $note = DB::transaction(function () use ($ticket, $body, $actorLabel, $tokenLabel, $contentHash, $reason, $status, $seen, &$applied): TicketNote {
+                $note = $this->createAiNote($ticket, $this->disclosedBody($body, $tokenLabel), NoteType::Note, $tokenLabel);
+                $applied = $this->ticketService->applyStatusWithinTransaction($ticket, $status, TechnicianConfig::requiredAiActorUserId(), RequiredTicketStatus::portalNoticeFor('write_public_note'), 'write_public_note', $seen);
+                $this->auditDirectExecution('write_public_note', $ticket, $actorLabel, $contentHash, 'Direct MCP public note written: '.$reason);
 
-            return $note;
-        });
+                return $note;
+            });
+        } catch (TicketStatusMoveRefused $e) {
+            return $this->statusMoveRefusal($e);
+        }
 
         return [
             'success' => true,
             'ticket_id' => $ticket->id,
             'ticket_display_id' => $ticket->display_id,
             'note_id' => $note->id,
-            'message' => 'Public note written.',
+            'status' => $ticket->status->value,
+            'message' => $applied === StatusApplyOutcome::Yielded
+                ? RequiredTicketStatus::yieldedSentence('Public note written.', $status, $ticket->status)
+                : 'Public note written.',
         ];
     }
 
@@ -2833,8 +2993,19 @@ class StaffPsaActionToolExecutor
             return $ticket;
         }
 
+        // Card lA3Go3Sb: validated now against the current status and carried in
+        // proposed_meta; re-checked against the ticket's status at approval.
+        $status = RequiredTicketStatus::resolveFor($ticket, $arguments[RequiredTicketStatus::PARAMETER] ?? null, $actionType);
+        if (is_array($status)) {
+            return $status;
+        }
+
         $contentHash = $this->contentHash($actionType, $ticket->id, $body);
         $meta = [
+            RequiredTicketStatus::META_KEY => $status->value,
+            // r4: the status this staging call read. At approval a carried status equal to it
+            // is a restatement and yields to any move made since; one that differs is a move.
+            RequiredTicketStatus::SEEN_META_KEY => $ticket->status->value,
             'reasons' => [$reason],
             'drafted_by' => $actorLabel,
             // The BARE label too: this run's disclosure is written at APPROVAL time, by
@@ -2898,12 +3069,26 @@ class StaffPsaActionToolExecutor
 
         if (! $run->wasRecentlyCreated) {
             if ($run->state === TechnicianRunState::AwaitingApproval) {
+                // Same body restaged: the held run carries this call's status AND the status
+                // the ticket has at this call (r4, bar 4), so a restatement is judged against
+                // what this call read, not what the first staging read.
+                $message = 'Already staged; awaiting approval.';
+                if (RequiredTicketStatus::fromRunMeta($run->proposed_meta) !== $status) {
+                    $message = "Already staged; awaiting approval. The status on approval is now {$status->value}.";
+                }
+                $run->update(['proposed_meta' => array_merge((array) $run->proposed_meta, [
+                    RequiredTicketStatus::META_KEY => $status->value,
+                    RequiredTicketStatus::SEEN_META_KEY => $ticket->status->value,
+                ])]);
+                $message .= " The ticket's status as of this call ({$ticket->status->value}) is recorded as the status this was staged against.";
+
                 return [
                     'success' => true,
                     'ticket_id' => $ticket->id,
                     'ticket_display_id' => $ticket->display_id,
                     'run_id' => $run->id,
-                    'message' => 'Already staged; awaiting approval.',
+                    'status_on_approval' => $status->value,
+                    'message' => $message,
                 ];
             }
 
@@ -2941,7 +3126,10 @@ class StaffPsaActionToolExecutor
             'ticket_id' => $ticket->id,
             'ticket_display_id' => $ticket->display_id,
             'run_id' => $run->id,
-            'message' => 'Staged for cockpit approval.',
+            'status_on_approval' => $status->value,
+            'message' => $status === $ticket->status
+                ? "Staged for cockpit approval. {$status->value} restates the ticket's current status: on approval the status is left as it is then, including any move someone else makes meanwhile."
+                : "Staged for cockpit approval. On approval the ticket status is set to {$status->value} (re-checked against the ticket's status then).",
         ];
     }
 
@@ -3870,7 +4058,7 @@ class StaffPsaActionToolExecutor
     }
 
     /** @return array<string, mixed> */
-    private function idempotentCreateTicketResult(TechnicianActionLog $log, int $clientId): array
+    private function idempotentCreateTicketResult(TechnicianActionLog $log, int $clientId, TicketStatus $status): array
     {
         $ticket = $log->ticket_id ? Ticket::withTrashed()->find($log->ticket_id) : null;
 
@@ -3881,6 +4069,18 @@ class StaffPsaActionToolExecutor
             ];
         }
 
+        // Card lA3Go3Sb (r1 diff:5): no second ticket is created to carry a status. The
+        // requested status is applied to the earlier ticket as a move from its CURRENT status
+        // (same rules) and reported. A replay never reopens a resolved, closed or deleted ticket.
+        $notApplied = match (true) {
+            $ticket === null || $ticket->trashed() => 'the earlier ticket no longer exists',
+            $ticket->status->isTerminal() && $status !== $ticket->status => "the earlier ticket is {$ticket->status->value}, and a create_ticket replay never reopens a ticket",
+            default => null,
+        };
+        $statusBlock = $ticket !== null
+            ? $this->statusOnReplay($ticket, $status, 'create_ticket', $notApplied)
+            : ['status_changed' => false, 'status_message' => "The status {$status->value} was NOT applied: {$notApplied}."];
+
         return [
             'success' => true,
             'idempotent' => true,
@@ -3889,10 +4089,133 @@ class StaffPsaActionToolExecutor
             'display_id' => $ticket?->display_id,
             'url' => $ticket !== null && ! $ticket->trashed() ? route('tickets.show', $ticket) : null,
             'message' => 'Already created identical create_ticket recently; no new ticket was created.',
-        ] + $this->existingTicketContractBlock($ticket);
+        ] + $statusBlock + $this->existingTicketContractBlock($ticket);
+    }
+
+    /**
+     * Card lA3Go3Sb (r1 diff:5): the required status on an idempotent replay. Nothing
+     * client-facing is produced again; the status alone is applied under the same rules as
+     * the first call (applyStatusWithinTransaction: locked re-read, permits(), the ticket's
+     * own status = no change), unless $notApplied names why it must not be. The block always
+     * reports the status in effect after the call, so a replay never drops a status silently.
+     *
+     * @return array{status: ?string, status_changed: bool, status_message: string, status_error?: string}
+     */
+    private function statusOnReplay(Ticket $ticket, TicketStatus $status, string $verb, ?string $notApplied = null): array
+    {
+        if ($notApplied !== null) {
+            $current = $ticket->fresh()?->status?->value ?? $ticket->status->value;
+
+            return [
+                'status' => $current,
+                'status_changed' => false,
+                'status_message' => "The status {$status->value} was NOT applied: {$notApplied}. The status is still {$current}.",
+            ];
+        }
+
+        try {
+            $applied = DB::transaction(fn (): StatusApplyOutcome => $this->ticketService->applyStatusWithinTransaction(
+                $ticket, $status, TechnicianConfig::requiredAiActorUserId(), RequiredTicketStatus::portalNoticeFor($verb), $verb,
+            ));
+        } catch (TicketStatusMoveRefused $e) {
+            $current = $ticket->fresh()?->status?->value;
+
+            return [
+                'status' => $current,
+                'status_changed' => false,
+                'status_error' => $e->getMessage(),
+                'status_message' => "The status {$status->value} was NOT applied; the status is still {$current}.",
+            ];
+        }
+
+        return [
+            'status' => $ticket->status->value,
+            'status_changed' => $applied->moved(),
+            'status_message' => match ($applied) {
+                StatusApplyOutcome::Moved => "Nothing was sent or written again; the status was set to {$status->value}.",
+                StatusApplyOutcome::Unchanged => "Nothing was sent or written again; the status is unchanged ({$status->value}).",
+                StatusApplyOutcome::Yielded => RequiredTicketStatus::yieldedSentence('Nothing was sent or written again.', $status, $ticket->status),
+            },
+        ];
+    }
+
+    /**
+     * Card lA3Go3Sb (r2 diff:5): the delivery proof for a send_email replay, bound to the
+     * send the replay matched: the same ticket, the same canonical body and the same resolved
+     * To/CC (the three inputs of the idempotency hash), within the same dedup window.
+     *
+     * - Body: the note's body must be exactly what disclosedBody() wrote for $body under the
+     *   note's OWN author_name (createAiNote stores the persona it disclosed with), so the
+     *   replaying token's persona plays no part.
+     * - Audience: the note's sent Email row must record exactly the resolved To and the
+     *   ordered CC (EmailService::sendTicketReplyNote writes both from the same lists), so a
+     *   delivered send of the same body to another audience never satisfies it.
+     * - Delivered: only a note carrying the sent email (email_id) counts; a failed send's note
+     *   has none and has no Email row to match.
+     */
+    private function deliveredToSameAudience(Ticket $ticket, string $body, ResolvedRecipients $resolved): bool
+    {
+        $notes = TicketNote::query()
+            ->with('email')
+            ->where('ticket_id', $ticket->id)
+            ->where('note_type', NoteType::Reply->value)
+            ->where('ai_authored', true)
+            ->whereNotNull('email_id')
+            ->where('created_at', '>=', now()->subHours(self::DIRECT_DEDUP_HOURS))
+            ->get();
+
+        foreach ($notes as $note) {
+            $email = $note->email;
+            if ($email === null || (int) $email->ticket_id !== (int) $ticket->id) {
+                continue;
+            }
+            if ($note->body !== $this->disclosure->withDisclosure($body, (string) $note->author_name)) {
+                continue;
+            }
+            if ($this->recordedAddresses($email->to_recipients) === [$resolved->to]
+                && $this->recordedAddresses($email->cc_recipients) === array_values($resolved->cc)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** @return list<string> the addresses of an Email recipients column, in order */
+    private function recordedAddresses(mixed $recipients): array
+    {
+        $addresses = [];
+        foreach ((array) ($recipients ?? []) as $recipient) {
+            $addresses[] = is_array($recipient) ? strtolower(trim((string) ($recipient['address'] ?? ''))) : '';
+        }
+
+        return $addresses;
     }
 
     /** @return array<string, mixed> */
+    /**
+     * Card lA3Go3Sb: the required status on a verb that creates a ticket. The ticket is born
+     * new, so the status is refused unless it is new or an allowed move from new.
+     *
+     * @return TicketStatus|array<string, mixed>
+     */
+    private function requiredStatusForNewTicket(array $arguments, string $verb): TicketStatus|array
+    {
+        $status = RequiredTicketStatus::parse($arguments[RequiredTicketStatus::PARAMETER] ?? null, $verb);
+        if (is_array($status)) {
+            return $status;
+        }
+
+        return RequiredTicketStatus::refuseMove(TicketStatus::New, $status, $verb) ?? $status;
+    }
+
+    /** @return array<string, mixed> */
+    private function statusMoveRefusal(TicketStatusMoveRefused $e): array
+    {
+        // Every caller catches this outside its transaction, which rolled back: nothing was written.
+        return ['error' => $e->getMessage().' '.RequiredTicketStatus::NOTHING_WRITTEN, 'error_code' => 'status_transition_not_allowed'];
+    }
+
     private function idempotentResult(string $actionType, Ticket $ticket): array
     {
         return [

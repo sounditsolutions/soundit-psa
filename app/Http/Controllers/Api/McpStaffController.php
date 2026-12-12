@@ -336,6 +336,9 @@ class McpStaffController extends Controller
         // #3982: the commit this instance serves. Takes no arguments and reads no
         // client data; explicit-grant only like every entry in this list.
         'psa_version',
+        // Card lA3Go3Sb: the ticket status catalog (value, label, definition, allowed
+        // transitions). Static, no client data; explicit-grant only like every entry here.
+        'list_ticket_statuses',
         // Card revwQxh4: BenjiPays auto-processing forecast for ONE invoice,
         // read-only and redacted (no customer, amount or payment details).
         // Explicit-grant only like every entry in this list.
@@ -1420,6 +1423,8 @@ class McpStaffController extends Controller
                 );
             } elseif ($name === \App\Services\Mcp\PsaVersionTool::NAME) {
                 $result = app(\App\Services\Mcp\PsaVersionTool::class)->execute();
+            } elseif ($name === \App\Services\Mcp\ListTicketStatusesTool::NAME) {
+                $result = app(\App\Services\Mcp\ListTicketStatusesTool::class)->execute();
             } elseif ($name === \App\Services\Mcp\BenjiPaysForecastTool::NAME) {
                 $result = app(\App\Services\Mcp\BenjiPaysForecastTool::class)->execute($arguments);
             } elseif ($name === \App\Services\Mcp\BenjiPaysSettingsTool::NAME) {
@@ -1799,6 +1804,13 @@ class McpStaffController extends Controller
             return ['error' => 'Ticket not found'];
         }
 
+        // Card lA3Go3Sb: required, validated now against the current status, carried on the
+        // held run and re-checked at approval. Refused before any draft or run is written.
+        $status = \App\Support\RequiredTicketStatus::resolveFor($ticket, $arguments[\App\Support\RequiredTicketStatus::PARAMETER] ?? null, 'send_reply');
+        if (is_array($status)) {
+            return $status;
+        }
+
         $input = [
             'reason' => $reason,
         ];
@@ -1807,14 +1819,27 @@ class McpStaffController extends Controller
             $input['body'] = $arguments['body'];
         }
 
-        $message = app(SendReplyTool::class)->executeHeld($ticket, $input, $this->actorLabel($request), $this->tokenLabel($request));
+        $runId = null;
+        $message = app(SendReplyTool::class)->executeHeld($ticket, $input, $this->actorLabel($request), $this->tokenLabel($request), $status, $runId);
 
-        return [
+        // Report the status carried by the run THIS call created, revived or restaged (its
+        // id comes back from executeHeld), never another run's. A call that drafted nothing
+        // has no run, so status_on_approval is omitted; if another reply is already held,
+        // the message says plainly that this call's status was not carried onto it.
+        $run = $runId !== null ? \App\Models\TechnicianRun::find($runId) : null;
+        $carried = $run !== null ? \App\Support\RequiredTicketStatus::fromRunMeta($run->proposed_meta) : null;
+        if ($run === null && \App\Models\TechnicianRun::where('ticket_id', $ticket->id)->where('action_type', 'send_reply')
+            ->where('state', \App\Enums\TechnicianRunState::AwaitingApproval->value)->exists()) {
+            $message .= " Another reply is already held for approval on this ticket; this call drafted nothing, so your status ({$status->value}) was NOT carried onto it, and that held reply keeps the status it was staged with.";
+        }
+
+        return array_filter([
             'success' => true,
             'ticket_id' => $ticket->id,
             'ticket_display_id' => $ticket->display_id,
+            'status_on_approval' => $carried?->value,
             'message' => $message,
-        ];
+        ], static fn (mixed $v): bool => $v !== null);
     }
 
     /** @return array<string, mixed> */

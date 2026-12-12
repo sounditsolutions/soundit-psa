@@ -21,6 +21,7 @@ use App\Support\McpToolRegistry;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Http;
+use Tests\Support\RestatesTicketStatus;
 use Tests\TestCase;
 
 /**
@@ -31,6 +32,7 @@ use Tests\TestCase;
 class ContractAtCreationToolsTest extends TestCase
 {
     use RefreshDatabase;
+    use RestatesTicketStatus;
 
     private const LINE = 'Optional. Must be an active contract of this ticket\'s client. For a new ticket, omit it to use the client\'s active default contract, else its only active contract; with no active contracts the ticket gets none, and with several and no active default the outcome is ambiguous. An ambiguous outcome returns contract: null plus candidate_contracts. When the call returns an existing ticket (an idempotent replay or a linked email), contract_id is not applied: contract and contract_rule report where new time resolves, and ticket_contract_id reports the stored contract when it differs from the resolved contract. Rule ticket identifies the ticket contract. On create_ticket, a replay of a soft-deleted ticket still under this client instead reports its stored contract (rule ticket, or none if unset), ticket_contract_id and ticket_deleted: true.';
 
@@ -66,7 +68,7 @@ class ContractAtCreationToolsTest extends TestCase
     {
         $token = McpConfig::rotateStaffToken(allowedTools: $tools, label: 'chet');
         $r = $this->withHeaders(['Authorization' => 'Bearer '.$token])->postJson('/api/mcp/staff', [
-            'jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => ['name' => $name, 'arguments' => $args],
+            'jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => ['name' => $name, 'arguments' => $this->withCurrentTicketStatus($name, $args)],
         ]);
         $r->assertOk();
 
@@ -106,7 +108,7 @@ class ContractAtCreationToolsTest extends TestCase
     private function assistant(array $input): array
     {
         return (new AssistantToolExecutor(clientId: $this->client->id, userId: User::factory()->create()->id))
-            ->execute('create_ticket', $input);
+            ->execute('create_ticket', $this->withCurrentTicketStatus('create_ticket', $input));
     }
 
     private function assertRefused(array $r, Contract|int $contract): void

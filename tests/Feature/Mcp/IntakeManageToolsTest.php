@@ -19,6 +19,7 @@ use App\Support\McpConfig;
 use App\Support\McpToolRegistry;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Testing\TestResponse;
+use Tests\Support\RestatesTicketStatus;
 use Tests\TestCase;
 
 /**
@@ -34,6 +35,7 @@ use Tests\TestCase;
 class IntakeManageToolsTest extends TestCase
 {
     use RefreshDatabase;
+    use RestatesTicketStatus;
 
     private const ALL_TOOLS = [
         'link_email_to_ticket',
@@ -69,7 +71,7 @@ class IntakeManageToolsTest extends TestCase
                 'jsonrpc' => '2.0',
                 'id' => 1,
                 'method' => 'tools/call',
-                'params' => ['name' => $name, 'arguments' => $arguments],
+                'params' => ['name' => $name, 'arguments' => $this->withCurrentTicketStatus($name, $arguments)],
             ]);
     }
 

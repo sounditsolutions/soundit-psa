@@ -28,6 +28,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
+use Tests\Support\RestatesTicketStatus;
 use Tests\TestCase;
 
 /**
@@ -58,6 +59,7 @@ use Tests\TestCase;
 class EmailRetryLockProofTest extends TestCase
 {
     use RefreshDatabase;
+    use RestatesTicketStatus;
 
     private const MAILBOX = 'support@example.test';
 
@@ -356,7 +358,7 @@ class EmailRetryLockProofTest extends TestCase
 
         $response = $this->withHeaders(['Authorization' => 'Bearer '.$token])->postJson('/api/mcp/staff', [
             'jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call',
-            'params' => ['name' => 'create_ticket_from_email', 'arguments' => ['email_id' => $email->id, 'reason' => 'synthetic']],
+            'params' => ['name' => 'create_ticket_from_email', 'arguments' => $this->withCurrentTicketStatus('create_ticket_from_email', ['email_id' => $email->id, 'reason' => 'synthetic'])],
         ]);
 
         $response->assertOk();

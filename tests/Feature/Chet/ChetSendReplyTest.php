@@ -21,11 +21,13 @@ use App\Support\McpConfig;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Testing\TestResponse;
 use Mockery\MockInterface;
+use Tests\Support\RestatesTicketStatus;
 use Tests\TestCase;
 
 class ChetSendReplyTest extends TestCase
 {
     use RefreshDatabase;
+    use RestatesTicketStatus;
 
     private function chetToken(array $tools = ['send_reply']): string
     {
@@ -44,7 +46,7 @@ class ChetSendReplyTest extends TestCase
                 'jsonrpc' => '2.0',
                 'id' => 1,
                 'method' => 'tools/call',
-                'params' => ['name' => $name, 'arguments' => $arguments],
+                'params' => ['name' => $name, 'arguments' => $this->withCurrentTicketStatus($name, $arguments)],
             ]);
     }
 
@@ -97,7 +99,8 @@ class ChetSendReplyTest extends TestCase
         $tool = collect($this->tools($this->chetToken()))->firstWhere('name', 'send_reply');
 
         $this->assertNotNull($tool);
-        $this->assertSame(['ticket_id', 'reason'], $tool['inputSchema']['required']);
+        // Card lA3Go3Sb: status joined the required list (the change is the point of that card).
+        $this->assertSame(['ticket_id', 'reason', 'status'], $tool['inputSchema']['required']);
         $this->assertArrayHasKey('body', $tool['inputSchema']['properties']);
         $this->assertArrayNotHasKey('to', $tool['inputSchema']['properties']);
     }

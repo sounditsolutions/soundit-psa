@@ -7,6 +7,7 @@ use App\Enums\ContractStatus;
 use App\Enums\EmailDirection;
 use App\Enums\InvoiceStatus;
 use App\Enums\NoteType;
+use App\Enums\TicketStatus;
 use App\Enums\ToolEffect;
 use App\Enums\TranscriptionStatus;
 use App\Models\Asset;
@@ -46,6 +47,8 @@ use App\Services\Wiki\WikiAddFactTool;
 use App\Services\Wiki\WikiPageAuthoringTool;
 use App\Support\CippConfig;
 use App\Support\PaginatesTicketLists;
+use App\Support\RequiredTicketStatus;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 
@@ -1202,8 +1205,23 @@ class AssistantToolExecutor
 
     private function createTicket(array $input): array
     {
+        // Card lA3Go3Sb: the status is required and refused before anything is written.
+        // The ticket is born new; any other status is a new -> X move in the same transaction.
+        $status = RequiredTicketStatus::parse($input[RequiredTicketStatus::PARAMETER] ?? null, 'create_ticket');
+        if (is_array($status)) {
+            return $status;
+        }
+        if ($refusal = RequiredTicketStatus::refuseMove(TicketStatus::New, $status, 'create_ticket')) {
+            return $refusal;
+        }
+
         try {
-            $ticket = app(AssistantTicketCreator::class)->create($this->clientId, $input, $this->userId);
+            $ticket = DB::transaction(function () use ($input, $status): Ticket {
+                $ticket = app(AssistantTicketCreator::class)->create($this->clientId, $input, $this->userId);
+                app(TicketService::class)->applyStatusWithinTransaction($ticket, $status, $this->userId, verb: 'create_ticket');
+
+                return $ticket;
+            });
 
             Log::info('[Assistant] AI created ticket', [
                 'ticket_id' => $ticket->id,
@@ -1215,11 +1233,15 @@ class AssistantToolExecutor
                 'success' => true,
                 'ticket_id' => $ticket->id,
                 'display_id' => $ticket->display_id,
+                'status' => $ticket->status->value,
                 'url' => route('tickets.show', $ticket),
             ] + (\App\Services\TicketService::contractOutcomeOf($ticket)?->toArray() ?? []);
         } catch (\App\Services\ContractNotAllowedException $e) {
             // Card I3EvQKUV PR 3: TicketService refused the contract before writing anything.
             return $e->toolRefusal();
+        } catch (\App\Support\TicketStatusMoveRefused $e) {
+            // The transaction rolled back: no ticket was created.
+            return ['error' => $e->getMessage().' '.RequiredTicketStatus::NOTHING_WRITTEN, 'error_code' => 'status_transition_not_allowed'];
         } catch (\InvalidArgumentException $e) {
             return ['error' => $e->getMessage()];
         } catch (\Throwable $e) {
@@ -1255,23 +1277,44 @@ class AssistantToolExecutor
             return ['error' => 'No user context — cannot attribute note'];
         }
 
+        // Card lA3Go3Sb: refused before anything is written; never defaulted to the current status.
+        $status = RequiredTicketStatus::resolveFor($ticket, $input[RequiredTicketStatus::PARAMETER] ?? null, 'add_ticket_note');
+        if (is_array($status)) {
+            return $status;
+        }
+
         try {
             // aiAuthored keeps Technician human-touch signals from treating
-            // assistant-originated notes as human engagement.
-            $note = app(TicketService::class)->addNote(
-                $ticket, $body, NoteType::Note, true, $this->userId, aiAuthored: true
-            );
+            // assistant-originated notes as human engagement. The note and the status
+            // commit together or not at all.
+            $seen = $ticket->status;
+            $applied = null;
+            $note = DB::transaction(function () use ($ticket, $body, $status, $seen, &$applied): TicketNote {
+                $note = app(TicketService::class)->addNote(
+                    $ticket, $body, NoteType::Note, true, $this->userId, aiAuthored: true
+                );
+                $applied = app(TicketService::class)->applyStatusWithinTransaction($ticket, $status, $this->userId, verb: 'add_ticket_note', seen: $seen);
+
+                return $note;
+            });
 
             Log::info('[Assistant] AI added note to ticket', [
                 'ticket_id' => $ticket->id,
                 'note_id' => $note->id,
             ]);
 
-            return [
+            return array_filter([
                 'success' => true,
                 'note_id' => $note->id,
                 'ticket_display_id' => $ticket->display_id,
-            ];
+                'status' => $ticket->status->value,
+                'message' => $applied === \App\Support\StatusApplyOutcome::Yielded
+                    ? RequiredTicketStatus::yieldedSentence('Note added.', $status, $ticket->status)
+                    : null,
+            ], static fn (mixed $v): bool => $v !== null);
+        } catch (\App\Support\TicketStatusMoveRefused $e) {
+            // The transaction rolled back: the note was not kept.
+            return ['error' => $e->getMessage().' '.RequiredTicketStatus::NOTHING_WRITTEN, 'error_code' => 'status_transition_not_allowed'];
         } catch (\Throwable $e) {
             Log::warning('[Assistant] Note creation failed', ['exception' => $e::class]);
 

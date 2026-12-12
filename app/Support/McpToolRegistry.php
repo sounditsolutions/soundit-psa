@@ -648,7 +648,7 @@ class McpToolRegistry
     /** @return array<string, mixed> */
     public static function sendReplyTool(): array
     {
-        return [
+        return RequiredTicketStatus::withParameter([
             'name' => 'send_reply',
             'description' => 'Submit a held client-facing reply draft for a ticket. The call does not send the reply directly; it records a draft for cockpit approval. Provide body to hold supplied reply text verbatim, or omit body to have the PSA drafter compose it.',
             'input_schema' => [
@@ -669,7 +669,7 @@ class McpToolRegistry
                 ],
                 'required' => ['ticket_id', 'reason'],
             ],
-        ];
+        ]);
     }
 
     /** @return array<string, mixed> */
@@ -737,7 +737,7 @@ class McpToolRegistry
     /** @return array<string, mixed> */
     public static function createTicketTool(): array
     {
-        return [
+        return RequiredTicketStatus::withParameter([
             'name' => 'create_ticket',
             'description' => 'Create a new client ticket immediately. The server fixes ticket source/type through the Assistant ticket creator, requires a concrete reason, deduplicates identical subject and description for the same client, and writes an action audit row. Requires an explicit token grant.',
             'input_schema' => [
@@ -768,13 +768,13 @@ class McpToolRegistry
                 ],
                 'required' => ['subject', 'description', 'reason'],
             ],
-        ];
+        ]);
     }
 
     /** @return array<string, mixed> */
     public static function updateTicketTool(): array
     {
-        return [
+        return RequiredTicketStatus::withParameter([
             'name' => 'update_ticket',
             'description' => 'Update the current ticket subject, description, priority, type, ITIL taxonomy category, or contract immediately. Changing contract_id changes the ticket only and moves no money: time already logged stays on the contract it was logged against, and the response lists entries_on_other_contracts (move each with move_time_entry_contract if it belongs on the new contract). The server derives the ticket client from ticket_id, validates the same ticket edit rules as the web form, and writes an action audit row. Requires an explicit token grant.',
             'input_schema' => [
@@ -817,7 +817,7 @@ class McpToolRegistry
                 ],
                 'required' => ['ticket_id'],
             ],
-        ];
+        ]);
     }
 
     /** @return array<string, mixed> */
@@ -1098,7 +1098,7 @@ class McpToolRegistry
     /** @return array<string, mixed> */
     public static function sendEmailTool(): array
     {
-        return [
+        return RequiredTicketStatus::withParameter([
             'name' => 'send_email',
             'description' => 'Send a client-facing ticket email immediately. The server defaults the recipient to the ticket contact and derives the subject from ticket metadata, appends the configured AI disclosure, records a public reply note, sends the email, and writes an action audit row. Optional to/cc are validated server-side against the ticket contact, the client\'s known contacts, and addresses already on this ticket\'s email thread — arbitrary addresses are rejected. Requires an explicit token grant.',
             'input_schema' => [
@@ -1129,13 +1129,13 @@ class McpToolRegistry
                 ],
                 'required' => ['ticket_id', 'reason', 'body'],
             ],
-        ];
+        ]);
     }
 
     /** @return array<string, mixed> */
     public static function stageEmailTool(): array
     {
-        return [
+        return RequiredTicketStatus::withParameter([
             'name' => 'stage_email',
             'description' => 'Stage a proactive client-facing ticket email draft in the cockpit for human approval. The call does not send email directly. The server derives the subject from the ticket and defaults the recipient to the ticket contact; the supplied body is held verbatim for review. Optional to/cc may propose recipients — PSA person_ids, known contact/thread addresses, or (only when the operator has enabled staged custom recipients) other syntactically valid addresses. The approver sees the full proposed To/CC list, with anything outside the client\'s known contacts highlighted, before the email can send.',
             'input_schema' => [
@@ -1166,13 +1166,13 @@ class McpToolRegistry
                 ],
                 'required' => ['ticket_id', 'reason', 'body'],
             ],
-        ];
+        ]);
     }
 
     /** @return array<string, mixed> */
     public static function writePublicNoteTool(): array
     {
-        return [
+        return RequiredTicketStatus::withParameter([
             'name' => 'write_public_note',
             'description' => 'Write a public client-visible note to a ticket immediately. The server fixes the note visibility to public, appends the configured AI disclosure, and writes an action audit row. It does not send email. Requires an explicit token grant.',
             'input_schema' => [
@@ -1193,13 +1193,13 @@ class McpToolRegistry
                 ],
                 'required' => ['ticket_id', 'reason', 'body'],
             ],
-        ];
+        ]);
     }
 
     /** @return array<string, mixed> */
     public static function stagePublicNoteTool(): array
     {
-        return [
+        return RequiredTicketStatus::withParameter([
             'name' => 'stage_public_note',
             'description' => 'Stage a public client-visible ticket note in the cockpit for human approval. The call does not publish the note directly. The server fixes visibility to public; the supplied body is held verbatim for review.',
             'input_schema' => [
@@ -1220,7 +1220,7 @@ class McpToolRegistry
                 ],
                 'required' => ['ticket_id', 'reason', 'body'],
             ],
-        ];
+        ]);
     }
 
     /** @return array<string, mixed> */
@@ -1434,6 +1434,8 @@ class McpToolRegistry
             self::getStagedActionStatusTool(),
             self::listMislinkedAssetsTool(),
             \App\Services\Mcp\PsaVersionTool::definition(),
+            // Card lA3Go3Sb: the ticket status definitions the write verbs' status parameter carries.
+            \App\Services\Mcp\ListTicketStatusesTool::definition(),
             \App\Services\Mcp\BenjiPaysForecastTool::definition(),
             \App\Services\Mcp\BenjiPaysTransactionsTool::definition(),
             \App\Services\Mcp\BenjiPaysInvoiceTool::definition(),
@@ -2106,7 +2108,7 @@ class McpToolRegistry
     /** @return array<string, mixed> */
     public static function createTicketFromEmailTool(): array
     {
-        return [
+        return RequiredTicketStatus::withParameter([
             'name' => 'create_ticket_from_email',
             'description' => 'Create a new ticket from an unresolved inbound email item immediately, reusing the native auto-create-from-email path. The email must already be resolved to a client. Audited by ids and reason only — the email body is never logged. Requires an explicit token grant.',
             'input_schema' => [
@@ -2118,7 +2120,7 @@ class McpToolRegistry
                 ],
                 'required' => ['email_id', 'reason'],
             ],
-        ];
+        ]);
     }
 
     /** @return array<string, mixed> */
@@ -2160,7 +2162,7 @@ class McpToolRegistry
     /** @return array<string, mixed> */
     public static function createTicketFromCallTool(): array
     {
-        return [
+        return RequiredTicketStatus::withParameter([
             'name' => 'create_ticket_from_call',
             'description' => 'Create a new ticket from an unresolved phone call immediately, reusing the native call-to-ticket creation path. The call must already be resolved to a client. Audited by ids and reason only — the call transcript is never logged. Requires an explicit token grant. billable (required) is your billing decision for this call. It sets is_billable through the same path as set_call_billable, which re-evaluates this call\'s prepay debit when the stored value changes. With billable=false the link takes no prepay debit for this call. The billable value you set here is an explicit decision. Automatic or re-run triage of the ticket does not change it.',
             'input_schema' => [
@@ -2173,7 +2175,7 @@ class McpToolRegistry
                 ],
                 'required' => ['phone_call_id', 'reason', 'billable'],
             ],
-        ];
+        ]);
     }
 
     /** @return array<string, mixed> */

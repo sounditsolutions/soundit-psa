@@ -15,6 +15,7 @@ use App\Support\McpToolModes;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Testing\TestResponse;
+use Tests\Support\RestatesTicketStatus;
 use Tests\TestCase;
 
 /**
@@ -26,6 +27,7 @@ use Tests\TestCase;
 class MoveTimeEntryContractToolTest extends TestCase
 {
     use RefreshDatabase;
+    use RestatesTicketStatus;
 
     private Ticket $ticket;
 
@@ -62,7 +64,7 @@ class MoveTimeEntryContractToolTest extends TestCase
     private function callTool(string $token, string $name, array $args): TestResponse
     {
         return $this->withHeaders(['Authorization' => 'Bearer '.$token])->postJson('/api/mcp/staff', [
-            'jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => ['name' => $name, 'arguments' => $args],
+            'jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => ['name' => $name, 'arguments' => $this->withCurrentTicketStatus($name, $args)],
         ]);
     }
 
