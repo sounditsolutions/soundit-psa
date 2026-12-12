@@ -158,7 +158,7 @@ class PsaRecurringLinePricingToolTest extends TestCase
             'profile_id' => $line->profile_id,
             'line_id' => $line->id,
             'expected_updated_at' => $line->updated_at->toIso8601String(),
-            'reason' => 'T-12345 contract rate card',
+            'reason' => 'contract rate card update',
         ], $extra);
     }
 
@@ -366,7 +366,7 @@ class PsaRecurringLinePricingToolTest extends TestCase
         foreach ([
             'unknown top-level key' => [['pricing_mode' => 'volume', 'license_type_ids' => [1]], 'license_type_ids'],
             'staged is not a lane here' => [['pricing_mode' => 'volume', 'staged' => true], 'staged'],
-            'unknown key inside a tier' => [['pricing_tiers' => [['up_to' => null, 'unit_price' => 50, 'label' => 'x']]], 'label'],
+            'unknown key inside a tier' => [['pricing_tiers' => [['up_to' => null, 'unit_price' => 96, 'label' => 'x']]], 'label'],
         ] as $label => [$extra, $needle]) {
             $response = $this->callTool($token, self::TOOL, $this->args($client, $line, $extra));
             $this->assertRefusedAndUntouched($response, $storedBefore, $line, $needle);
@@ -393,7 +393,7 @@ class PsaRecurringLinePricingToolTest extends TestCase
 
     /**
      * BAR. A repeated up_to bound is refused. normalize() would keep both
-     * tiers and the second could never bill (4@96 then 4@90: the 90 never
+     * tiers and the second could never bill (4@96 then 4@80: the 80 never
      * applies), so the tool refuses rather than store a price nobody can pay.
      */
     public function test_a_tier_list_with_a_repeated_bound_is_refused_not_normalised(): void
@@ -407,7 +407,7 @@ class PsaRecurringLinePricingToolTest extends TestCase
             $extra = ['pricing_tiers' => [
                 ['up_to' => 1, 'unit_price' => 144],
                 ['up_to' => 4, 'unit_price' => 96],
-                ['up_to' => 4, 'unit_price' => 90],
+                ['up_to' => 4, 'unit_price' => 80],
                 ['up_to' => null, 'unit_price' => 64],
             ]];
             if ($mode !== null) {
@@ -422,15 +422,15 @@ class PsaRecurringLinePricingToolTest extends TestCase
      * The web form still stores a repeated bound (ticket #8840). A mode-only
      * call on such a line would reprice a list nobody can bill as written, so
      * it is refused until the caller sends the whole list.
-     * Stored 4@96 then 4@90: under volume, 5 units bill 5 x 80 = 400.00 and
-     * the 90 never applies.
+     * Stored 4@96 then 4@80: the second tier can never bill. After the
+     * caller sends a clean list, volume 5 units bill 5 x 80 = 400.00.
      */
     public function test_a_mode_change_on_a_stored_list_with_a_repeated_bound_is_refused(): void
     {
         $client = Client::factory()->create();
         $line = $this->line($client, ['fixed_quantity' => 5, 'unit_price' => 96.00, 'pricing_tiers' => [
             ['up_to' => 4, 'unit_price' => 96.0],
-            ['up_to' => 4, 'unit_price' => 90.0],
+            ['up_to' => 4, 'unit_price' => 80.0],
             ['up_to' => null, 'unit_price' => 80.0],
         ]]);
         $storedBefore = $this->stored($line);
@@ -498,7 +498,7 @@ class PsaRecurringLinePricingToolTest extends TestCase
     public function test_volume_with_no_tiers_is_refused(): void
     {
         $client = Client::factory()->create();
-        $flat = $this->line($client, ['pricing_tiers' => null, 'unit_price' => 50.00]);
+        $flat = $this->line($client, ['pricing_tiers' => null, 'unit_price' => 80.00]);
         $storedBefore = $this->stored($flat);
         $token = $this->token();
 
@@ -511,7 +511,7 @@ class PsaRecurringLinePricingToolTest extends TestCase
         $tiered = $this->line($client);
         $tieredBefore = $this->stored($tiered);
         $this->assertRefusedAndUntouched(
-            $this->callTool($token, self::TOOL, $this->args($client, $tiered, ['pricing_mode' => 'volume', 'pricing_tiers' => [], 'unit_price' => 50])),
+            $this->callTool($token, self::TOOL, $this->args($client, $tiered, ['pricing_mode' => 'volume', 'pricing_tiers' => [], 'unit_price' => 96])),
             $tieredBefore, $tiered, 'Volume pricing needs at least one tier',
         );
     }
@@ -525,11 +525,11 @@ class PsaRecurringLinePricingToolTest extends TestCase
 
         // Sent with new tiers, and sent alone on a line that already has tiers.
         $this->assertRefusedAndUntouched(
-            $this->callTool($token, self::TOOL, $this->args($client, $line, ['pricing_tiers' => self::USERS_GOLD, 'unit_price' => 50])),
+            $this->callTool($token, self::TOOL, $this->args($client, $line, ['pricing_tiers' => self::USERS_GOLD, 'unit_price' => 96])),
             $storedBefore, $line, 'unit_price is refused on a tiered line',
         );
         $this->assertRefusedAndUntouched(
-            $this->callTool($token, self::TOOL, $this->args($client, $line, ['unit_price' => 50])),
+            $this->callTool($token, self::TOOL, $this->args($client, $line, ['unit_price' => 96])),
             $storedBefore, $line, 'unit_price is refused on a tiered line',
         );
     }
@@ -546,34 +546,34 @@ class PsaRecurringLinePricingToolTest extends TestCase
             $storedBefore, $line, 'needs unit_price in the same call',
         );
 
-        $result = $this->decoded($this->callTool($token, self::TOOL, $this->args($client, $line, ['pricing_tiers' => [], 'unit_price' => 64])));
+        $result = $this->decoded($this->callTool($token, self::TOOL, $this->args($client, $line, ['pricing_tiers' => [], 'unit_price' => 96])));
 
-        $this->assertSame(['pricing_mode' => 'graduated', 'pricing_tiers' => [], 'unit_price' => '64.00'], $result['after']);
+        $this->assertSame(['pricing_mode' => 'graduated', 'pricing_tiers' => [], 'unit_price' => '96.00'], $result['after']);
         $this->assertSame('432.00', $result['preview_line_total_before']);
-        $this->assertSame('256.00', $result['preview_line_total_after']);
+        $this->assertSame('384.00', $result['preview_line_total_after']);
         $stored = $this->stored($line);
         $this->assertNull($stored['pricing_tiers']);
-        $this->assertSame('64.00', number_format((float) $stored['unit_price'], 2, '.', ''));
+        $this->assertSame('96.00', number_format((float) $stored['unit_price'], 2, '.', ''));
         $this->assertSame('graduated', $stored['pricing_mode']);
     }
 
-    /** A volume line made flat must say graduated in the same call: an untiered line stores graduated. */
+    /** A volume line made flat must say graduated in the same call: an untiered line stores graduated. 5 users: volume 400.00, flat 5 x 96 = 480.00. */
     public function test_a_volume_line_made_flat_without_naming_the_mode_is_refused(): void
     {
         $client = Client::factory()->create();
-        $line = $this->line($client, ['pricing_mode' => 'volume']);
+        $line = $this->line($client, ['pricing_mode' => 'volume', 'fixed_quantity' => 5]);
         $storedBefore = $this->stored($line);
         $token = $this->token();
 
         $this->assertRefusedAndUntouched(
-            $this->callTool($token, self::TOOL, $this->args($client, $line, ['pricing_tiers' => [], 'unit_price' => 64])),
+            $this->callTool($token, self::TOOL, $this->args($client, $line, ['pricing_tiers' => [], 'unit_price' => 96])),
             $storedBefore, $line, 'needs pricing_mode graduated in the same call',
         );
 
-        $result = $this->decoded($this->callTool($token, self::TOOL, $this->args($client, $line, ['pricing_tiers' => [], 'unit_price' => 64, 'pricing_mode' => 'graduated'])));
-        $this->assertSame(['pricing_mode' => 'graduated', 'pricing_tiers' => [], 'unit_price' => '64.00'], $result['after']);
-        $this->assertSame('384.00', $result['preview_line_total_before']);
-        $this->assertSame('256.00', $result['preview_line_total_after']);
+        $result = $this->decoded($this->callTool($token, self::TOOL, $this->args($client, $line, ['pricing_tiers' => [], 'unit_price' => 96, 'pricing_mode' => 'graduated'])));
+        $this->assertSame(['pricing_mode' => 'graduated', 'pricing_tiers' => [], 'unit_price' => '96.00'], $result['after']);
+        $this->assertSame('400.00', $result['preview_line_total_before']);
+        $this->assertSame('480.00', $result['preview_line_total_after']);
     }
 
     // ── absent pricing_mode keeps the stored mode (bar: Forge 00:35Z, kept) ─────────────────
@@ -637,7 +637,7 @@ class PsaRecurringLinePricingToolTest extends TestCase
             RecurringInvoiceProfileLine::create([
                 'profile_id' => $line->profile_id,
                 'description' => 'Managed Workstation',
-                'unit_price' => 95.00,
+                'unit_price' => 80.00,
                 'quantity_type' => 'fixed',
                 'fixed_quantity' => 3,
                 'sort_order' => 1,
@@ -663,21 +663,21 @@ class PsaRecurringLinePricingToolTest extends TestCase
     public function test_a_flat_line_unit_price_change_is_priced_before_and_after(): void
     {
         $client = Client::factory()->create();
-        $line = $this->line($client, ['pricing_tiers' => null, 'unit_price' => 50.00]);
+        $line = $this->line($client, ['pricing_tiers' => null, 'unit_price' => 80.00]);
 
-        $result = $this->decoded($this->callTool($this->token(), self::TOOL, $this->args($client, $line, ['unit_price' => 64])));
+        $result = $this->decoded($this->callTool($this->token(), self::TOOL, $this->args($client, $line, ['unit_price' => 96])));
 
-        $this->assertSame(['pricing_mode' => 'graduated', 'pricing_tiers' => [], 'unit_price' => '64.00'], $result['after']);
+        $this->assertSame(['pricing_mode' => 'graduated', 'pricing_tiers' => [], 'unit_price' => '96.00'], $result['after']);
         $this->assertSame(['unit_price'], $result['changed']);
-        $this->assertSame('200.00', $result['preview_line_total_before']);
-        $this->assertSame('256.00', $result['preview_line_total_after']);
+        $this->assertSame('320.00', $result['preview_line_total_before']);
+        $this->assertSame('384.00', $result['preview_line_total_after']);
     }
 
     /** A tiered line's unit price is its first tier's price, as the web form stores it. */
     public function test_new_tiers_set_the_unit_price_to_the_first_tier_price(): void
     {
         $client = Client::factory()->create();
-        $line = $this->line($client, ['pricing_tiers' => null, 'unit_price' => 50.00]);
+        $line = $this->line($client, ['pricing_tiers' => null, 'unit_price' => 80.00]);
 
         $result = $this->decoded($this->callTool($this->token(), self::TOOL, $this->args($client, $line, [
             'pricing_tiers' => self::USERS_GOLD,
@@ -686,7 +686,7 @@ class PsaRecurringLinePricingToolTest extends TestCase
 
         $this->assertSame(['pricing_mode' => 'volume', 'pricing_tiers' => self::USERS_GOLD_WIRE, 'unit_price' => '144.00'], $result['after']);
         $this->assertSame(['pricing_mode', 'pricing_tiers', 'unit_price'], $result['changed']);
-        $this->assertSame('200.00', $result['preview_line_total_before']);
+        $this->assertSame('320.00', $result['preview_line_total_before']);
         $this->assertSame('384.00', $result['preview_line_total_after']);
     }
 
@@ -706,7 +706,7 @@ class PsaRecurringLinePricingToolTest extends TestCase
         $this->assertSame('executed', $row->result_status);
         $this->assertMatchesRegularExpression('/^[0-9a-f]{64}$/', (string) $row->content_hash);
         $this->assertSame(
-            '[recurring_profile_line#'.$line->id.'] profile '.$line->profile_id.'. Reason: T-12345 contract rate card. Changes: pricing_mode: "graduated" -> "volume"',
+            '[recurring_profile_line#'.$line->id.'] profile '.$line->profile_id.'. Reason: contract rate card update. Changes: pricing_mode: "graduated" -> "volume"',
             $row->summary,
         );
 
@@ -723,7 +723,7 @@ class PsaRecurringLinePricingToolTest extends TestCase
         $mcp = McpAuditLog::query()->where('tool_name', self::TOOL)->latest('id')->first();
         $this->assertSame($client->id, $mcp->arguments['client_id']);
         $this->assertSame(2, $mcp->arguments['pricing_tiers_count']);
-        $this->assertSame(mb_strlen('T-12345 contract rate card'), $mcp->arguments['reason_length']);
+        $this->assertSame(mb_strlen('contract rate card update'), $mcp->arguments['reason_length']);
         $this->assertArrayNotHasKey('reason', $mcp->arguments);
         $this->assertArrayNotHasKey('pricing_tiers', $mcp->arguments);
     }
