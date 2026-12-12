@@ -261,10 +261,17 @@ class TicketService
         if ($locked === null) {
             throw new \App\Support\TicketStatusMoveRefused("The ticket no longer exists, so its status cannot be set on {$verb}. Nothing was written.");
         }
-        if ($ticket->status !== $locked->status) {
-            $ticket->status = $locked->status;
-            $ticket->syncOriginalAttribute('status');
-        }
+        // The caller's model can be stale (loaded before a send or before approval, while a
+        // person moved the ticket). writeTransition() and trackPendingTime() read and write
+        // status, resolved_at, closed_at, pending_since, total_pending_minutes and the SLA
+        // fields, and save() writes only attributes that differ from the model's originals.
+        // So the WHOLE locked row becomes the model's attributes and originals: a reopen
+        // then clears the stamps the row really has, and pending time is counted from the
+        // row's own pending_since. An unsaved non-status edit on the caller's model is laid
+        // back on top (still dirty), so save() writes it rather than dropping it.
+        $unsaved = \Illuminate\Support\Arr::except($ticket->getDirty(), ['status']);
+        $ticket->setRawAttributes($locked->getAttributes(), true);
+        $ticket->setRawAttributes(array_merge($ticket->getAttributes(), $unsaved));
 
         $oldStatus = $ticket->status;
         if ($oldStatus === $newStatus) {

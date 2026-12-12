@@ -278,7 +278,7 @@ class StaffPsaActionToolExecutor
         $contentHash = $this->ticketCreator->contentHashFromPayload($payload);
         $existing = $this->alreadyCreatedTicketLog($clientId, $contentHash);
         if ($existing !== null) {
-            return $this->idempotentCreateTicketResult($existing, $clientId);
+            return $this->idempotentCreateTicketResult($existing, $clientId, $status);
         }
 
         try {
@@ -2790,11 +2790,17 @@ class StaffPsaActionToolExecutor
         // resolved To/CC set — the same body to a different audience is a new send.
         $contentHash = $this->contentHash('send_email', $ticket->id, $resolved->hashPayload($body));
         if ($this->alreadyExecuted('send_email', $ticket->id, $contentHash)) {
-            return $this->idempotentResult('send_email', $ticket);
+            // Card lA3Go3Sb (r1 diff:5): the email is never sent again to change a status. The
+            // requested status alone is applied, and only when the earlier send is known to
+            // have gone (its reply note carries the sent email); the result reports it.
+            $delivered = $this->earlierReplyNoteDelivered($ticket, $this->disclosedBody($body, $tokenLabel));
+
+            return $this->idempotentResult('send_email', $ticket)
+                + $this->statusOnReplay($ticket, $status, 'send_email', $delivered ? null : 'the earlier identical email is not recorded as sent, and a status rides only a successful send');
         }
 
         if ($this->rateLimited('send_email', $ticket->id, $this->cooldownSeconds('mcp_direct_send_email_cooldown_seconds', 300))) {
-            return ['error' => 'send_email rate limit: direct email already sent for this ticket recently'];
+            return ['error' => 'send_email rate limit: direct email already sent for this ticket recently. Nothing was written and the status was NOT changed (still '.$ticket->status->value.').'];
         }
 
         $note = DB::transaction(function () use ($ticket, $body, $actorLabel, $tokenLabel, $contentHash, $reason, $resolved): TicketNote {
@@ -2907,11 +2913,14 @@ class StaffPsaActionToolExecutor
 
         $contentHash = $this->contentHash('write_public_note', $ticket->id, $body);
         if ($this->alreadyExecuted('write_public_note', $ticket->id, $contentHash)) {
-            return $this->idempotentResult('write_public_note', $ticket);
+            // Card lA3Go3Sb (r1 diff:5): the note is never posted again to change a status;
+            // the requested status alone is applied (same rules) and reported.
+            return $this->idempotentResult('write_public_note', $ticket)
+                + $this->statusOnReplay($ticket, $status, 'write_public_note');
         }
 
         if ($this->rateLimited('write_public_note', $ticket->id, $this->cooldownSeconds('mcp_direct_write_public_note_cooldown_seconds', 60))) {
-            return ['error' => 'write_public_note rate limit: direct public note already written for this ticket recently'];
+            return ['error' => 'write_public_note rate limit: direct public note already written for this ticket recently. Nothing was written and the status was NOT changed (still '.$ticket->status->value.').'];
         }
 
         try {
@@ -4008,7 +4017,7 @@ class StaffPsaActionToolExecutor
     }
 
     /** @return array<string, mixed> */
-    private function idempotentCreateTicketResult(TechnicianActionLog $log, int $clientId): array
+    private function idempotentCreateTicketResult(TechnicianActionLog $log, int $clientId, TicketStatus $status): array
     {
         $ticket = $log->ticket_id ? Ticket::withTrashed()->find($log->ticket_id) : null;
 
@@ -4019,6 +4028,18 @@ class StaffPsaActionToolExecutor
             ];
         }
 
+        // Card lA3Go3Sb (r1 diff:5): no second ticket is created to carry a status. The
+        // requested status is applied to the earlier ticket as a move from its CURRENT status
+        // (same rules) and reported. A replay never reopens a resolved, closed or deleted ticket.
+        $notApplied = match (true) {
+            $ticket === null || $ticket->trashed() => 'the earlier ticket no longer exists',
+            $ticket->status->isTerminal() && $status !== $ticket->status => "the earlier ticket is {$ticket->status->value}, and a create_ticket replay never reopens a ticket",
+            default => null,
+        };
+        $statusBlock = $ticket !== null
+            ? $this->statusOnReplay($ticket, $status, 'create_ticket', $notApplied)
+            : ['status_changed' => false, 'status_message' => "The status {$status->value} was NOT applied: {$notApplied}."];
+
         return [
             'success' => true,
             'idempotent' => true,
@@ -4027,7 +4048,64 @@ class StaffPsaActionToolExecutor
             'display_id' => $ticket?->display_id,
             'url' => $ticket !== null && ! $ticket->trashed() ? route('tickets.show', $ticket) : null,
             'message' => 'Already created identical create_ticket recently; no new ticket was created.',
-        ] + $this->existingTicketContractBlock($ticket);
+        ] + $statusBlock + $this->existingTicketContractBlock($ticket);
+    }
+
+    /**
+     * Card lA3Go3Sb (r1 diff:5): the required status on an idempotent replay. Nothing
+     * client-facing is produced again; the status alone is applied under the same rules as
+     * the first call (applyStatusWithinTransaction: locked re-read, permits(), the ticket's
+     * own status = no change), unless $notApplied names why it must not be. The block always
+     * reports the status in effect after the call, so a replay never drops a status silently.
+     *
+     * @return array{status: ?string, status_changed: bool, status_message: string, status_error?: string}
+     */
+    private function statusOnReplay(Ticket $ticket, TicketStatus $status, string $verb, ?string $notApplied = null): array
+    {
+        if ($notApplied !== null) {
+            $current = $ticket->fresh()?->status?->value ?? $ticket->status->value;
+
+            return [
+                'status' => $current,
+                'status_changed' => false,
+                'status_message' => "The status {$status->value} was NOT applied: {$notApplied}. The status is still {$current}.",
+            ];
+        }
+
+        try {
+            $moved = DB::transaction(fn (): bool => $this->ticketService->applyStatusWithinTransaction(
+                $ticket, $status, TechnicianConfig::requiredAiActorUserId(), RequiredTicketStatus::portalNoticeFor($verb), $verb,
+            ));
+        } catch (TicketStatusMoveRefused $e) {
+            $current = $ticket->fresh()?->status?->value;
+
+            return [
+                'status' => $current,
+                'status_changed' => false,
+                'status_error' => $e->getMessage(),
+                'status_message' => "The status {$status->value} was NOT applied; the status is still {$current}.",
+            ];
+        }
+
+        return [
+            'status' => $ticket->status->value,
+            'status_changed' => $moved,
+            'status_message' => $moved ? "Nothing was sent or written again; the status was set to {$status->value}." : "Nothing was sent or written again; the status is unchanged ({$status->value}).",
+        ];
+    }
+
+    /** Whether the latest identical AI reply note on the ticket records a sent email. */
+    private function earlierReplyNoteDelivered(Ticket $ticket, string $disclosedBody): bool
+    {
+        $note = TicketNote::query()
+            ->where('ticket_id', $ticket->id)
+            ->where('note_type', NoteType::Reply->value)
+            ->where('ai_authored', true)
+            ->where('body', $disclosedBody)
+            ->latest('id')
+            ->first();
+
+        return $note !== null && $note->email_id !== null;
     }
 
     /** @return array<string, mixed> */

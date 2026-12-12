@@ -1819,13 +1819,19 @@ class McpStaffController extends Controller
             $input['body'] = $arguments['body'];
         }
 
-        $message = app(SendReplyTool::class)->executeHeld($ticket, $input, $this->actorLabel($request), $this->tokenLabel($request), $status);
+        $runId = null;
+        $message = app(SendReplyTool::class)->executeHeld($ticket, $input, $this->actorLabel($request), $this->tokenLabel($request), $status, $runId);
 
-        // Report the status the held draft actually carries; a call that drafted nothing
-        // ("nothing unaddressed") carries none, and says so by omitting it.
-        $held = \App\Models\TechnicianRun::where('ticket_id', $ticket->id)->where('action_type', 'send_reply')
-            ->where('state', \App\Enums\TechnicianRunState::AwaitingApproval->value)->latest('id')->first();
-        $carried = $held !== null ? \App\Support\RequiredTicketStatus::fromRunMeta($held->proposed_meta) : null;
+        // Report the status carried by the run THIS call created, revived or restaged (its
+        // id comes back from executeHeld), never another run's. A call that drafted nothing
+        // has no run, so status_on_approval is omitted; if another reply is already held,
+        // the message says plainly that this call's status was not carried onto it.
+        $run = $runId !== null ? \App\Models\TechnicianRun::find($runId) : null;
+        $carried = $run !== null ? \App\Support\RequiredTicketStatus::fromRunMeta($run->proposed_meta) : null;
+        if ($run === null && \App\Models\TechnicianRun::where('ticket_id', $ticket->id)->where('action_type', 'send_reply')
+            ->where('state', \App\Enums\TechnicianRunState::AwaitingApproval->value)->exists()) {
+            $message .= " Another reply is already held for approval on this ticket; this call drafted nothing, so your status ({$status->value}) was NOT carried onto it, and that held reply keeps the status it was staged with.";
+        }
 
         return array_filter([
             'success' => true,

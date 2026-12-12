@@ -102,8 +102,13 @@ class SendReplyTool
      * $tokenLabel is the caller's BARE McpToken.label, recorded so the disclosure
      * written at APPROVAL time can name the persona that drafted this (psa-u51h) —
      * $draftedBy cannot serve, being the prefixed audit label.
+     *
+     * @param  int|null  $runId  Set to the id of the held run THIS call created, revived or
+     *                           restaged (card lA3Go3Sb r1 diff:7), so the caller reports that
+     *                           run's carried status and no other's. Left null when this call
+     *                           drafted nothing.
      */
-    public function executeHeld(Ticket $ticket, array $input, string $draftedBy, ?string $tokenLabel = null, ?TicketStatus $statusOnApproval = null): string
+    public function executeHeld(Ticket $ticket, array $input, string $draftedBy, ?string $tokenLabel = null, ?TicketStatus $statusOnApproval = null, ?int &$runId = null): string
     {
         return $this->executeInternal(
             ticket: $ticket,
@@ -113,6 +118,7 @@ class SendReplyTool
             draftedBy: $draftedBy,
             tokenLabel: $tokenLabel,
             statusOnApproval: $statusOnApproval,
+            runId: $runId,
         );
     }
 
@@ -124,7 +130,9 @@ class SendReplyTool
         string $draftedBy,
         ?string $tokenLabel = null,
         ?TicketStatus $statusOnApproval = null,
+        ?int &$runId = null,
     ): string {
+        $runId = null;
         $reason = trim((string) ($input['reason'] ?? ''));
 
         // A held form ticket is contained as a whole: nothing is drafted or recorded on it, or
@@ -195,6 +203,8 @@ class SendReplyTool
                 'tokens_used' => $tokensUsed,
             ],
         );
+
+        $runId = $run->id;
 
         // Idempotency (mirrors ProposeCloseTool/recordHeld): an identical held draft is
         // not re-dispatched; a stale (Superseded/Done/Denied) run with the same body is
