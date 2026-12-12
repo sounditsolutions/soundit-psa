@@ -2,6 +2,9 @@
 
 namespace Tests\Feature\Mcp;
 
+use App\Enums\QuantityType;
+use App\Models\Asset;
+use App\Models\BackupStorageTier;
 use App\Models\Client;
 use App\Models\Contract;
 use App\Models\Invoice;
@@ -10,11 +13,13 @@ use App\Models\McpAuditLog;
 use App\Models\RecurringInvoiceProfile;
 use App\Models\RecurringInvoiceProfileLine;
 use App\Models\Setting;
+use App\Models\Sku;
 use App\Models\TechnicianActionLog;
 use App\Models\User;
 use App\Services\BillingService;
 use App\Support\McpConfig;
 use App\Support\McpToolRegistry;
+use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
@@ -807,5 +812,371 @@ class PsaRecurringLinePricingToolTest extends TestCase
         $this->assertSame(0, InvoiceLine::query()->count());
         $this->assertSame($profileRowBefore, (array) DB::table('recurring_invoice_profiles')->where('id', $profile->id)->first());
         $this->assertSame(1, RecurringInvoiceProfileLine::query()->count());
+    }
+
+    // ── r2: no read after commit (Jeeves 08:36Z 12/12, diff:1 + diff:2) ─────────────────
+
+    /** The returned stamp is the stored one, to the second, and the next write accepts it. */
+    public function test_the_returned_updated_at_is_the_stored_one_and_is_accepted_next(): void
+    {
+        $client = Client::factory()->create();
+        $line = $this->line($client);
+        $token = $this->token();
+
+        $first = $this->decoded($this->callTool($token, self::TOOL, $this->args($client, $line, ['pricing_mode' => 'volume'])));
+        $this->assertTrue($first['success'] ?? false);
+
+        $stored = Carbon::parse($this->stored($line)['updated_at']);
+        $this->assertTrue(Carbon::parse($first['updated_at'])->equalTo($stored), 'returned '.$first['updated_at'].' vs stored '.$stored->toIso8601String());
+        $this->assertSame($line->fresh()->updated_at->toIso8601String(), $first['updated_at']);
+
+        $second = $this->decoded($this->callTool($token, self::TOOL, $this->args($client, $line, [
+            'expected_updated_at' => $first['updated_at'],
+            'pricing_mode' => 'graduated',
+        ])));
+        $this->assertTrue($second['success'] ?? false);
+        $this->assertSame('graduated', $this->stored($line)['pricing_mode']);
+    }
+
+    /**
+     * diff:1. A web-form save queued on the row lock deletes and recreates
+     * every line the moment the tool commits. The committed write is still
+     * reported as committed, with its own values and its own totals.
+     */
+    public function test_a_line_deleted_right_after_commit_still_returns_the_committed_write(): void
+    {
+        $client = Client::factory()->create();
+        $line = $this->line($client);
+        RecurringInvoiceProfileLine::saved(function (RecurringInvoiceProfileLine $saved): void {
+            DB::afterCommit(fn () => DB::table('recurring_invoice_profile_lines')->where('id', $saved->id)->delete());
+        });
+
+        $response = $this->callTool($this->token(), self::TOOL, $this->args($client, $line, ['pricing_mode' => 'volume']));
+
+        $this->assertFalse((bool) $response->json('result.isError'), (string) $response->json('result.content.0.text'));
+        $result = $this->decoded($response);
+        $this->assertTrue($result['success'] ?? false);
+        $this->assertSame(['pricing_mode' => 'volume', 'pricing_tiers' => self::USERS_GOLD_WIRE, 'unit_price' => '144.00'], $result['after']);
+        $this->assertSame(['pricing_mode'], $result['changed']);
+        $this->assertSame('432.00', $result['preview_line_total_before']);
+        $this->assertSame('384.00', $result['preview_line_total_after']);
+        $this->assertSame('Line pricing updated. It applies from the next invoice run.', $result['message']);
+        $this->assertSame([], $this->stored($line), 'the hook really deleted the line after commit');
+        $this->assertSame(1, TechnicianActionLog::query()->where('action_type', 'set_recurring_line_pricing')->count());
+    }
+
+    /**
+     * diff:2. Another writer lands in place right after commit. The response
+     * still carries this write's after, total and stamp, never the other's.
+     */
+    public function test_a_change_landing_right_after_commit_does_not_leak_into_the_response(): void
+    {
+        $client = Client::factory()->create();
+        $line = $this->line($client);
+        $laterStamp = $line->updated_at->copy()->addMinutes(5);
+        RecurringInvoiceProfileLine::saved(function (RecurringInvoiceProfileLine $saved) use ($laterStamp): void {
+            DB::afterCommit(fn () => DB::table('recurring_invoice_profile_lines')->where('id', $saved->id)->update([
+                'pricing_tiers' => json_encode([['up_to' => 4, 'unit_price' => 96.0], ['up_to' => null, 'unit_price' => 80.0]]),
+                'unit_price' => 96.00,
+                'updated_at' => $laterStamp,
+            ]));
+        });
+
+        $result = $this->decoded($this->callTool($this->token(), self::TOOL, $this->args($client, $line, ['pricing_mode' => 'volume'])));
+
+        $this->assertTrue($result['success'] ?? false);
+        $this->assertSame(['pricing_mode' => 'volume', 'pricing_tiers' => self::USERS_GOLD_WIRE, 'unit_price' => '144.00'], $result['after']);
+        $this->assertSame('384.00', $result['preview_line_total_after']);
+        $this->assertFalse(Carbon::parse($result['updated_at'])->equalTo($laterStamp), 'the returned stamp is this write\'s, not the later writer\'s');
+        $this->assertSame('96.00', number_format((float) $this->stored($line)['unit_price'], 2, '.', ''), 'the hook really wrote after commit');
+    }
+
+    // ── r2: the audit summary is stored whole (diff:3) ───────────────────────────────
+
+    public function test_a_fifty_tier_replace_with_a_long_reason_keeps_the_whole_after_card(): void
+    {
+        $card = function (int $base, array $prices): array {
+            $tiers = [];
+            for ($i = 0; $i < 49; $i++) {
+                $tiers[] = ['up_to' => $base + $i, 'unit_price' => $prices[$i % 2]];
+            }
+            $tiers[] = ['up_to' => null, 'unit_price' => $prices[0]];
+
+            return $tiers;
+        };
+        $before = $card(10000001, [144.0, 96.0]);
+        $after = $card(20000001, [80.0, 64.0]);
+        $client = Client::factory()->create();
+        $line = $this->line($client, ['pricing_tiers' => $before, 'fixed_quantity' => 4]);
+        $reason = str_repeat('r', 500);
+
+        $result = $this->decoded($this->callTool($this->token(), self::TOOL, $this->args($client, $line, ['pricing_tiers' => $after, 'reason' => $reason])));
+        $this->assertTrue($result['success'] ?? false);
+
+        $row = TechnicianActionLog::query()->where('action_type', 'set_recurring_line_pricing')->sole();
+        $this->assertGreaterThan(4000, mb_strlen($row->summary), 'the case must exceed the old 4000 cut to test it');
+        $this->assertStringContainsString('Reason: '.$reason.'.', $row->summary);
+        $this->assertStringContainsString('pricing_tiers: '.json_encode($before).' -> '.json_encode($after), $row->summary);
+        $this->assertStringEndsWith('unit_price: "144.00" -> "80.00"', $row->summary);
+    }
+
+    // ── r2: a backup line its SKU's storage card bills (context:1) ──────────────────────
+
+    /**
+     * A Backup Storage (GB) line on a SKU with a backup-storage rate card, the
+     * client measuring $gb GB. Fictional card from the note's numbers: up to
+     * 9 GB @ 80.00, above that 64.00 (or, with $unbounded false, only the
+     * bounded tier). The line stores unit_price 144.00 and the tiers given.
+     */
+    private function backupLine(Client $client, int $gb, ?array $tiers = null, bool $unbounded = true, bool $card = true): RecurringInvoiceProfileLine
+    {
+        $sku = Sku::create([
+            'name' => 'Cloud Backup Storage',
+            'sku_code' => 'BKP-GB-'.$client->id,
+            'unit_price' => '0',
+            'unit_cost' => '0',
+            'default_quantity_type' => QuantityType::PerBackupStorageGb,
+            'is_taxable' => true,
+            'is_active' => true,
+        ]);
+        if ($card) {
+            BackupStorageTier::create(['sku_id' => $sku->id, 'up_to_gb' => 9, 'unit_price' => '80.00', 'sort_order' => 0]);
+            if ($unbounded) {
+                BackupStorageTier::create(['sku_id' => $sku->id, 'up_to_gb' => null, 'unit_price' => '64.00', 'sort_order' => 1]);
+            }
+        }
+        if ($gb > 0) {
+            Asset::factory()->for($client)->create(['backup_cloud_bytes' => $gb * 1024 ** 3]);
+        }
+
+        return $this->line($client, [
+            'description' => 'Cloud Backup Storage',
+            'sku_id' => $sku->id,
+            'quantity_type' => QuantityType::PerBackupStorageGb->value,
+            'unit_price' => 144.00,
+            'pricing_tiers' => $tiers,
+            'pricing_mode' => 'graduated',
+        ]);
+    }
+
+    /** Refused: unit_price alone, and pricing_tiers [] with unit_price. Nothing written, no audit row; the message names the SKU card. */
+    public function test_a_write_leaving_a_carded_backup_line_untiered_is_refused(): void
+    {
+        $client = Client::factory()->create();
+        $token = $this->token();
+
+        $flat = $this->backupLine($client, 4);
+        $before = $this->stored($flat);
+        $this->assertSame('320.00', number_format((float) app(BillingService::class)->previewInvoice(RecurringInvoiceProfile::query()->findOrFail($flat->profile_id))['subtotal'], 2, '.', ''), 'the SKU card bills 4 GB x 80.00, not unit_price 144.00');
+        $response = $this->callTool($token, self::TOOL, $this->args($client, $flat, ['unit_price' => 96]));
+        $this->assertRefusedAndUntouched($response, $before, $flat, 'billed by its SKU\'s backup-storage rate card (SKU #'.$flat->sku_id.' Cloud Backup Storage)');
+        $this->assertStringContainsString('send pricing_tiers: line tiers win over the SKU card', (string) $response->json('result.content.0.text'));
+
+        // A tiered line made flat would fall back to the card: refused the same way.
+        $tieredClient = Client::factory()->create();
+        $tiered = $this->backupLine($tieredClient, 4, self::USERS_GOLD);
+        $before = $this->stored($tiered);
+        foreach ([['pricing_tiers' => [], 'unit_price' => 96], ['pricing_tiers' => []]] as $extra) {
+            $this->assertRefusedAndUntouched($this->callTool($token, self::TOOL, $this->args($tieredClient, $tiered, $extra)), $before, $tiered, 'billed by its SKU\'s backup-storage rate card');
+        }
+    }
+
+    /**
+     * The refusal keys on the SKU HAVING a card, never on today's quantity:
+     * the same refusal at 0 GB, and at 50 GB on a card whose only tier is
+     * bounded at 9 GB (resolveUnitPrice still bills that card's rate).
+     */
+    public function test_the_backup_card_refusal_does_not_depend_on_the_measured_quantity(): void
+    {
+        $token = $this->token();
+        foreach (['0 GB' => [0, true], '50 GB past a bounded-only card' => [50, false]] as $label => [$gb, $unbounded]) {
+            $client = Client::factory()->create();
+            $line = $this->backupLine($client, $gb, null, $unbounded);
+            $before = $this->stored($line);
+            $this->assertRefusedAndUntouched(
+                $this->callTool($token, self::TOOL, $this->args($client, $line, ['unit_price' => 96])),
+                $before, $line, 'billed by its SKU\'s backup-storage rate card',
+            );
+        }
+        $this->assertSame('4000.00', number_format((float) app(BillingService::class)->previewInvoice(RecurringInvoiceProfile::query()->findOrFail($line->profile_id))['subtotal'], 2, '.', ''), 'the bounded-only card bills 50 GB x 80.00');
+    }
+
+    /** Positive control on the same population: a backup line with no SKU card, or no SKU, is billed flat and stays writable flat. */
+    public function test_a_backup_line_without_a_sku_card_is_still_writable_flat(): void
+    {
+        $token = $this->token();
+
+        $client = Client::factory()->create();
+        $noCard = $this->backupLine($client, 4, null, true, false);
+        $result = $this->decoded($this->callTool($token, self::TOOL, $this->args($client, $noCard, ['unit_price' => 96])));
+        $this->assertTrue($result['success'] ?? false);
+        $this->assertSame('576.00', $result['preview_line_total_before']);
+        $this->assertSame('384.00', $result['preview_line_total_after']);
+        $this->assertSame('Line pricing updated. It applies from the next invoice run.', $result['message']);
+
+        $client = Client::factory()->create();
+        $noSku = $this->backupLine($client, 4);
+        DB::table('recurring_invoice_profile_lines')->where('id', $noSku->id)->update(['sku_id' => null]);
+        $noSku = $noSku->fresh();
+        $result = $this->decoded($this->callTool($token, self::TOOL, $this->args($client, $noSku, ['unit_price' => 96])));
+        $this->assertSame('384.00', $result['preview_line_total_after'] ?? null);
+    }
+
+    /** Line tiers on a carded backup line are allowed: they win over the SKU card. 4 GB: card 4 x 80.00 = 320.00; Users Gold graduated 432.00, volume 384.00. */
+    public function test_tiers_on_a_carded_backup_line_are_accepted_with_exact_totals(): void
+    {
+        $token = $this->token();
+        $client = Client::factory()->create();
+        $line = $this->backupLine($client, 4);
+
+        $result = $this->decoded($this->callTool($token, self::TOOL, $this->args($client, $line, ['pricing_tiers' => self::USERS_GOLD])));
+        $this->assertTrue($result['success'] ?? false);
+        $this->assertSame('320.00', $result['preview_line_total_before']);
+        $this->assertSame('432.00', $result['preview_line_total_after']);
+        $this->assertSame('Line pricing updated. It applies from the next invoice run.', $result['message']);
+
+        $again = $this->decoded($this->callTool($token, self::TOOL, $this->args($client, $line, ['pricing_mode' => 'volume', 'expected_updated_at' => $result['updated_at']])));
+        $this->assertSame('432.00', $again['preview_line_total_before']);
+        $this->assertSame('384.00', $again['preview_line_total_after']);
+        $this->assertSame(2, TechnicianActionLog::query()->where('action_type', 'set_recurring_line_pricing')->count());
+    }
+
+    /**
+     * "Applies from the next invoice run" only where the change can bill. An
+     * untiered line stored as volume (the form never writes one; older data
+     * can hold one) set to graduated changes nothing billing reads.
+     */
+    public function test_a_mode_change_on_an_untiered_line_does_not_say_it_applies(): void
+    {
+        $client = Client::factory()->create();
+        $line = $this->line($client, ['pricing_tiers' => null, 'unit_price' => 96.00, 'pricing_mode' => 'volume']);
+
+        $result = $this->decoded($this->callTool($this->token(), self::TOOL, $this->args($client, $line, ['pricing_mode' => 'graduated'])));
+
+        $this->assertTrue($result['success'] ?? false);
+        $this->assertSame(['pricing_mode'], $result['changed']);
+        $this->assertSame('384.00', $result['preview_line_total_before']);
+        $this->assertSame('384.00', $result['preview_line_total_after']);
+        $this->assertSame('The stored pricing_mode was set to graduated. The line has no tiers, so billing does not read its mode and what it bills does not change.', $result['message']);
+        $this->assertStringNotContainsString('applies from the next invoice run', $result['message']);
+    }
+
+    // ── r2: the loosening survivors (A2, A3, A4, A5, A7) and the free tier (A10) ──────────
+
+    /** A2: the stamp must match exactly. A later stamp is refused as surely as an earlier one. */
+    public function test_a_future_and_a_past_stamp_are_both_refused(): void
+    {
+        $client = Client::factory()->create();
+        $line = $this->line($client);
+        $before = $this->stored($line);
+        $token = $this->token();
+
+        foreach (['future' => $line->updated_at->copy()->addSecond(), 'past' => $line->updated_at->copy()->subSecond()] as $label => $stamp) {
+            $this->assertRefusedAndUntouched(
+                $this->callTool($token, self::TOOL, $this->args($client, $line, ['expected_updated_at' => $stamp->toIso8601String(), 'pricing_mode' => 'volume'])),
+                $before, $line, 'changed since you read it',
+            );
+        }
+    }
+
+    /** A3: at most 50 tiers. 51 is refused; 50 is written. */
+    public function test_fifty_one_tiers_are_refused_and_fifty_are_accepted(): void
+    {
+        $tiers = function (int $count): array {
+            $list = [];
+            for ($i = 1; $i < $count; $i++) {
+                $list[] = ['up_to' => $i, 'unit_price' => 144];
+            }
+            $list[] = ['up_to' => null, 'unit_price' => 96];
+
+            return $list;
+        };
+        $client = Client::factory()->create();
+        $line = $this->line($client);
+        $before = $this->stored($line);
+        $token = $this->token();
+
+        $this->assertRefusedAndUntouched(
+            $this->callTool($token, self::TOOL, $this->args($client, $line, ['pricing_tiers' => $tiers(51)])),
+            $before, $line, 'pricing_tiers may hold at most 50 tiers.',
+        );
+
+        $result = $this->decoded($this->callTool($token, self::TOOL, $this->args($client, $line, ['pricing_tiers' => $tiers(50)])));
+        $this->assertTrue($result['success'] ?? false);
+        $this->assertCount(50, $result['after']['pricing_tiers']);
+        $this->assertCount(50, json_decode((string) $this->stored($line)['pricing_tiers'], true));
+    }
+
+    /** A4: the reason is at most 500 characters. 501 is refused; 500 is written whole. */
+    public function test_a_reason_of_501_characters_is_refused_and_500_is_accepted(): void
+    {
+        $client = Client::factory()->create();
+        $line = $this->line($client);
+        $before = $this->stored($line);
+        $token = $this->token();
+
+        $this->assertRefusedAndUntouched(
+            $this->callTool($token, self::TOOL, $this->args($client, $line, ['pricing_mode' => 'volume', 'reason' => str_repeat('r', 501)])),
+            $before, $line, 'reason must not exceed 500 characters.',
+        );
+
+        $this->assertTrue($this->decoded($this->callTool($token, self::TOOL, $this->args($client, $line, ['pricing_mode' => 'volume', 'reason' => str_repeat('r', 500)])))['success'] ?? false);
+    }
+
+    /** A5: a price that does not fit the unit_price column (decimal 10,2) is refused, flat or in a tier. */
+    public function test_a_price_above_the_column_cap_is_refused(): void
+    {
+        $client = Client::factory()->create();
+        $flat = $this->line($client, ['pricing_tiers' => null, 'unit_price' => 96.00]);
+        $before = $this->stored($flat);
+        $token = $this->token();
+
+        $this->assertRefusedAndUntouched(
+            $this->callTool($token, self::TOOL, $this->args($client, $flat, ['unit_price' => 100000000.00])),
+            $before, $flat, 'unit_price must be a number >= 0 with at most two decimals.',
+        );
+        $this->assertRefusedAndUntouched(
+            $this->callTool($token, self::TOOL, $this->args($client, $flat, ['pricing_tiers' => [['up_to' => 4, 'unit_price' => 96], ['up_to' => null, 'unit_price' => '100000000.00']]])),
+            $before, $flat, 'pricing_tiers[1].unit_price must be a number >= 0 with at most two decimals.',
+        );
+
+        // The cap itself is accepted.
+        $this->assertSame('99999999.99', $this->decoded($this->callTool($token, self::TOOL, $this->args($client, $flat, ['unit_price' => 99999999.99])))['after']['unit_price'] ?? null);
+    }
+
+    /** A7: true and false are not prices, at the line or inside a tier. */
+    public function test_a_boolean_price_is_refused_at_the_line_and_in_a_tier(): void
+    {
+        $client = Client::factory()->create();
+        $flat = $this->line($client, ['pricing_tiers' => null, 'unit_price' => 96.00]);
+        $before = $this->stored($flat);
+        $token = $this->token();
+
+        foreach ([true, false] as $bool) {
+            $this->assertRefusedAndUntouched(
+                $this->callTool($token, self::TOOL, $this->args($client, $flat, ['unit_price' => $bool])),
+                $before, $flat, 'unit_price must be a number >= 0 with at most two decimals.',
+            );
+            $this->assertRefusedAndUntouched(
+                $this->callTool($token, self::TOOL, $this->args($client, $flat, ['pricing_tiers' => [['up_to' => 4, 'unit_price' => 96], ['up_to' => null, 'unit_price' => $bool]]])),
+                $before, $flat, 'pricing_tiers[1].unit_price must be a number >= 0 with at most two decimals.',
+            );
+        }
+    }
+
+    /** A10: a free tier and a free flat price are real prices and are written. */
+    public function test_a_zero_tier_and_a_zero_flat_price_are_accepted(): void
+    {
+        $client = Client::factory()->create();
+        $line = $this->line($client);
+        $token = $this->token();
+
+        $tiered = $this->decoded($this->callTool($token, self::TOOL, $this->args($client, $line, ['pricing_tiers' => [['up_to' => 1, 'unit_price' => 0], ['up_to' => null, 'unit_price' => 96]]])));
+        $this->assertTrue($tiered['success'] ?? false);
+        $this->assertSame('288.00', $tiered['preview_line_total_after']);
+
+        $flat = $this->decoded($this->callTool($token, self::TOOL, $this->args($client, $line, ['pricing_tiers' => [], 'unit_price' => 0, 'expected_updated_at' => $tiered['updated_at']])));
+        $this->assertSame(['pricing_mode' => 'graduated', 'pricing_tiers' => [], 'unit_price' => '0.00'], $flat['after'] ?? null);
+        $this->assertSame('0.00', $flat['preview_line_total_after']);
     }
 }

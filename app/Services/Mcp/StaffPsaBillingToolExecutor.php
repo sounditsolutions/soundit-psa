@@ -8,6 +8,7 @@ use App\Models\RecurringInvoiceProfile;
 use App\Models\RecurringInvoiceProfileLine;
 use App\Models\TechnicianActionLog;
 use App\Services\BillingService;
+use App\Support\PricingModelOverride;
 use App\Support\TechnicianConfig;
 use App\Support\TieredPricing;
 use Carbon\Carbon;
@@ -33,11 +34,17 @@ use Illuminate\Support\Str;
  *  - a tier list that TieredPricing::normalize() would change is refused
  *    (repeated bound, more than one unbounded tier, last tier bounded, out of
  *    order, more than two decimals), never silently rewritten;
- *  - a call that does not name pricing_mode leaves the stored mode alone.
+ *  - a call that does not name pricing_mode leaves the stored mode alone;
+ *  - a Backup Storage (GB) line whose SKU has a backup-storage rate card bills
+ *    by that card whenever the line has no tiers of its own
+ *    (BillingService::resolveUnitPrice()), so a write that would leave such a
+ *    line untiered is refused: its unit_price would never reach a bill.
  *
  * Every write is one transaction with its TechnicianActionLog row (client_id
  * set, field diff and reason in the summary). The before/after line totals
- * come from BillingService::previewInvoice(), the read-only preview.
+ * come from BillingService::previewInvoice(), the read-only preview. The
+ * response is built only from what that transaction read and wrote: nothing
+ * is read after commit, so a committed write never comes back as an error.
  */
 class StaffPsaBillingToolExecutor
 {
@@ -72,6 +79,7 @@ class StaffPsaBillingToolExecutor
                 .'expected_updated_at is REQUIRED: pass the line\'s updated_at from get_recurring_profile. Any web-form save recreates every line with new ids, so re-read before writing; a stale value is refused and nothing is written. '
                 .'Omitting pricing_mode leaves the stored mode unchanged, even when the tiers change. pricing_tiers replaces the whole list and must be exactly what billing will store: ascending up_to bounds, no repeated bound, exactly one unbounded tier (up_to null) and it last, prices with at most two decimals; anything that would be reordered, merged or rounded is refused, never rewritten. '
                 .'pricing_tiers [] makes the line flat and then requires unit_price; a tiered line takes its unit_price from its first tier, so unit_price is refused beside tiers. Volume needs tiers. '
+                .'A Backup Storage (GB) line whose SKU has a backup-storage rate card is billed by that SKU card whenever the line has no tiers of its own, so on such a line a write that leaves it without tiers (unit_price alone, or pricing_tiers []) is refused and only pricing_tiers, which win over the SKU card, can change its price. '
                 .'Returns before/after (mode, normalized tiers, unit price), the changed fields, and the line\'s total from the read-only invoice preview before and after the write. '
                 .'Writes an action-log row carrying client_id, the field diff (rate cards included) and the reason. Refused while the technician kill switch is engaged. Requires an explicit token grant.',
             'input_schema' => [
@@ -207,6 +215,16 @@ class StaffPsaBillingToolExecutor
                 return ['error' => 'The line\'s stored tiers are not a list this tool would accept ('.$storedProblem.') Send the complete pricing_tiers in this call. Nothing was written.'];
             }
 
+            // context:1 (Jeeves 08:36Z 12/12). A Backup Storage (GB) line whose
+            // SKU HAS a storage rate card bills by that card whenever the line
+            // has no tiers of its own (BillingService::resolveUnitPrice()), at
+            // every quantity, so its unit_price never reaches a bill. Keyed on
+            // the card existing, never on today's quantity. Line tiers win over
+            // the card, so a write that leaves the line tiered is allowed.
+            if ($newTiers === [] && PricingModelOverride::volumeRateCardApplies($line->quantity_type, $line->sku)) {
+                return ['error' => 'This Backup Storage (GB) line is billed by its SKU\'s backup-storage rate card (SKU #'.$line->sku->id.' '.$line->sku->name.') whenever the line has no tiers of its own; its unit_price is never billed. A write that leaves the line without tiers (unit_price alone, or pricing_tiers []) would not change the bill, so it is refused. To change this line\'s price, send pricing_tiers: line tiers win over the SKU card. Nothing was written.'];
+            }
+
             if ($newTiers !== [] && $priceGiven) {
                 return ['error' => 'unit_price is refused on a tiered line: its unit price is its first tier\'s price. Send pricing_tiers [] with unit_price to make it flat. Nothing was written.'];
             }
@@ -244,7 +262,15 @@ class StaffPsaBillingToolExecutor
                     : $before['unit_price'],
             ];
             if ($intended === $before) {
-                return ['unchanged' => true, 'line' => $line, 'profile' => $profile, 'before' => $before, 'total_before' => $totalBefore];
+                return [
+                    'unchanged' => true,
+                    'before' => $before,
+                    'after' => $before,
+                    'diff' => [],
+                    'total_before' => $totalBefore,
+                    'total_after' => $totalBefore,
+                    'updated_at' => $line->updated_at->toIso8601String(),
+                ];
             }
 
             $line->fill($attributes);
@@ -278,39 +304,62 @@ class StaffPsaBillingToolExecutor
                 'profile '.$profile->id.'. Reason: '.$reason.'. Changes: '.$this->stringifyDiff($diff),
             );
 
-            return ['unchanged' => false, 'line' => $line, 'profile' => $profile, 'before' => $before, 'after' => $after, 'diff' => $diff, 'total_before' => $totalBefore];
+            // The response is built here, from the row this transaction locked,
+            // wrote and refreshed: the stamp, the after snapshot and the after
+            // total are this write's own, never a later writer's.
+            return [
+                'unchanged' => false,
+                'before' => $before,
+                'after' => $after,
+                'diff' => $diff,
+                'total_before' => $totalBefore,
+                'total_after' => $this->previewLineTotal($profile, $line),
+                'updated_at' => $line->updated_at->toIso8601String(),
+            ];
         });
 
         if (isset($outcome['error'])) {
             return ['error' => $outcome['error']];
         }
 
-        /** @var RecurringInvoiceProfileLine $line */
-        $line = $outcome['line'];
-        /** @var RecurringInvoiceProfile $profile */
-        $profile = $outcome['profile'];
+        // Nothing is read after commit (diff:1, diff:2): a committed write is
+        // reported as committed even if another writer changes or deletes the
+        // line a moment later.
         $unchanged = $outcome['unchanged'];
-
-        // After commit: a fresh read of the stored line, priced by the same
-        // read-only preview the before total came from.
-        $line = RecurringInvoiceProfileLine::query()->findOrFail($line->id);
-        $after = $unchanged ? $outcome['before'] : $this->snapshot($line);
 
         return [
             'success' => true,
-            'line_id' => $line->id,
-            'profile_id' => $profile->id,
+            'line_id' => $lineId,
+            'profile_id' => $profileId,
             'client_id' => $clientId,
             'before' => $outcome['before'],
-            'after' => $after,
-            'changed' => $unchanged ? [] : array_keys($outcome['diff']),
+            'after' => $outcome['after'],
+            'changed' => array_keys($outcome['diff']),
             'preview_line_total_before' => $outcome['total_before'],
-            'preview_line_total_after' => $this->previewLineTotal(RecurringInvoiceProfile::query()->findOrFail($profile->id), $line),
-            'updated_at' => $line->updated_at?->toIso8601String(),
+            'preview_line_total_after' => $outcome['total_after'],
+            'updated_at' => $outcome['updated_at'],
             'message' => $unchanged
                 ? 'The line already had this pricing. Nothing was written.'
-                : 'Line pricing updated. It applies from the next invoice run.',
+                : $this->writtenMessage($outcome['diff'], $outcome['after']),
         ];
+    }
+
+    /**
+     * "Applies from the next invoice run" only where the stored change can
+     * reach a bill. On a line with no tiers before or after, billing never
+     * reads pricing_mode, so a mode-only change there is stored but bills
+     * nothing different, and the message says exactly that.
+     *
+     * @param  array<string, array{before: mixed, after: mixed}>  $diff
+     * @param  array<string, mixed>  $after
+     */
+    private function writtenMessage(array $diff, array $after): string
+    {
+        if (array_keys($diff) === ['pricing_mode'] && $after['pricing_tiers'] === []) {
+            return 'The stored pricing_mode was set to '.$after['pricing_mode'].'. The line has no tiers, so billing does not read its mode and what it bills does not change.';
+        }
+
+        return 'Line pricing updated. It applies from the next invoice run.';
     }
 
     // ── guards ──────────────────────────────────────────────────────────────
@@ -549,7 +598,10 @@ class StaffPsaBillingToolExecutor
             'client_id' => $clientId,
             'run_id' => null,
             'content_hash' => $contentHash,
-            'summary' => mb_substr('[recurring_profile_line#'.$line->id.'] '.$summary, 0, 4000),
+            // Stored whole, never cut (diff:3): the column is TEXT and the
+            // summary is bounded by MAX_REASON plus two MAX_TIERS rate cards,
+            // a few KB at most.
+            'summary' => '[recurring_profile_line#'.$line->id.'] '.$summary,
             'correlation_id' => (string) Str::uuid(),
         ]);
     }
