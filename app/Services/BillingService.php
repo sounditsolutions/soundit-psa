@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Enums\InvoiceStatus;
 use App\Enums\PersonType;
+use App\Enums\PricingMode;
 use App\Enums\QuantityType;
 use App\Models\Client;
 use App\Models\Contract;
@@ -286,18 +287,24 @@ class BillingService
      * Two *different* pricing models can apply to a line, and both are
      * legitimate. They are resolved here, in this order:
      *
-     *   1. GRADUATED — `pricing_tiers` on the profile line, valid with any
-     *      quantity type. Tax-bracket pricing: the quantity is split into bands
-     *      and each band bills at its own rate. Yields one segment per consumed
-     *      band. {@see \App\Support\TieredPricing}
-     *   2. VOLUME — `backup_storage_tiers` on the line's SKU, backup-storage
+     *   1. LINE TIERS — `pricing_tiers` on the profile line, valid with any
+     *      quantity type, read under the line's `pricing_mode`
+     *      ({@see \App\Enums\PricingMode}):
+     *      a. GRADUATED (the default) — tax-bracket pricing: the quantity is
+     *         split into bands and each band bills at its own rate. Yields one
+     *         segment per consumed band. {@see \App\Support\TieredPricing::breakdown()}
+     *      b. VOLUME — the whole quantity bills at the rate of the one tier
+     *         that covers it. Yields one segment, with no band label: the
+     *         client reads "Users Gold, 4 x 96.00" (Charlie, Q3 "plain").
+     *         {@see \App\Support\TieredPricing::volume()}
+     *   2. SKU VOLUME — `backup_storage_tiers` on the line's SKU, backup-storage
      *      lines only. The whole quantity bills at the single rate whose bound
      *      covers it. Yields one segment. {@see \App\Models\Sku::priceForStorageGb()}
      *   3. FLAT — the line's `unit_price`. Yields one segment.
      *
-     * Graduated wins over volume because it is the more specific configuration:
-     * it is set on *this line*, while the volume card is inherited from the
-     * product. The SKU's pricing method is a DEFAULT, not a constraint — the
+     * The line's own tiers win over the SKU card, in either mode, because they
+     * are the more specific configuration: they are set on *this line*, while
+     * the SKU's volume card is inherited from the product. The SKU's pricing method is a DEFAULT, not a constraint — the
      * same precedence every other override on the line-generation path follows
      * (`unit_cost_override ?? sku->unit_cost`, `prepaid_time_override ??
      * sku->prepaid_time_minutes`). The alternative fails worse: a SKU rate card
@@ -327,7 +334,7 @@ class BillingService
     {
         $tiers = $line->pricingTiers();
 
-        // Not graduated: one segment, priced by the volume rate card or flat.
+        // Untiered: one segment, priced by the SKU's volume rate card or flat.
         if ($tiers === []) {
             $unitPrice = $this->resolveUnitPrice($line, $quantity);
 
@@ -339,15 +346,31 @@ class BillingService
             ]];
         }
 
-        // Both cards in play: the line's graduated bands override the SKU's
-        // volume card. A supported, operator-visible configuration — info, not
-        // a warning — but the runtime still records which card won.
+        $mode = $line->pricingMode();
+
+        // Both cards in play: the line's own tiers (graduated or volume)
+        // override the SKU's volume card. A supported, operator-visible
+        // configuration — info, not a warning — but the runtime still records
+        // which card won.
         if (PricingModelOverride::onLine($line)) {
-            Log::info('[Billing] Profile line {line} prices with its own graduated tiers, overriding its SKU\'s volume rate card (line pricing wins over the SKU default).', [
+            Log::info('[Billing] Profile line {line} prices with its own {mode} tiers, overriding its SKU\'s volume rate card (line pricing wins over the SKU default).', [
                 'line' => $line->id,
+                'mode' => $mode->value,
                 'profile_id' => $line->profile_id,
                 'sku_id' => $line->sku_id,
             ]);
+        }
+
+        // Volume: one segment, the whole quantity at the covering tier's rate.
+        // No band label — the client-facing description stays the line's own
+        // (Charlie, Q3 "plain"); the staff-only audit text names the tier.
+        if ($mode === PricingMode::Volume) {
+            return array_map(fn (array $segment) => [
+                'quantity' => $segment['quantity'],
+                'unit_price' => $segment['unit_price'],
+                'amount' => round($segment['quantity'] * $segment['unit_price'], 2),
+                'label' => null,
+            ], TieredPricing::volume($tiers, $quantity));
         }
 
         // The client reads these band labels on the invoice, so name what is
@@ -703,7 +726,8 @@ class BillingService
      * record can never claim a rate that was not applied. Empty for plain flat
      * pricing. Mirrors the precedence in priceLineSegments() — if it did not,
      * a graduated backup-storage line would be annotated with the volume tier
-     * rate its own bands overrode.
+     * rate its own bands overrode, or a volume-mode line with bands it never
+     * used. Staff-only: this text is the audit record, never the client's line.
      */
     private function describePricing(?RecurringInvoiceProfileLine $line, int $quantity): string
     {
@@ -712,6 +736,13 @@ class BillingService
         }
 
         $tiers = $line->pricingTiers();
+        if ($tiers !== [] && $line->pricingMode() === PricingMode::Volume) {
+            // Staff-only audit text: which model, how many tiers, and the one
+            // rate the whole quantity billed at. Never on the client's line.
+            $rate = TieredPricing::volume($tiers, $quantity)[0]['unit_price'];
+
+            return sprintf(' [volume: %d %s, $%.2f/unit]', count($tiers), count($tiers) === 1 ? 'tier' : 'tiers', $rate);
+        }
         if ($tiers !== []) {
             return ' [graduated: '.count($tiers).' bands]';
         }
@@ -798,8 +829,8 @@ class BillingService
         }
 
         // Backup storage records the measured GB. The rate that priced it is
-        // appended by describePricing() — volume tiers only apply when the line
-        // has no graduated bands of its own.
+        // appended by describePricing() — the SKU's volume card only applies
+        // when the line has no tiers of its own (graduated or volume).
         if ($type === QuantityType::PerBackupStorageGb) {
             return "{$quantity} GB backup storage ({$scope}-scoped) as of {$dateStr}";
         }

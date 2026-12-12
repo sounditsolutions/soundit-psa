@@ -24,10 +24,44 @@
 
     REQUIRES of the including page: a .line-item wrapper per line carrying
     data-index, and within it .sku-select, .qty-type-select, .tiered-toggle,
-    .price-input, .pricing-method-note and a .tier-config-panel holding .tier-rows
-    plus an .add-tier-btn.
+    .pricing-mode-select, .price-input, .pricing-method-note and a
+    .tier-config-panel holding .tier-rows plus an .add-tier-btn (and, for the
+    help text, .tier-help-graduated / .tier-help-volume).
+
+    peem3qD2: the mode selector (graduated | volume) is posted as
+    lines[N][pricing_mode]. It is shown and enabled only while the line is
+    tiered. Unticking resets it to graduated and disables it, so an untiered
+    line posts no pricing_mode and the server stores graduated (a hidden
+    'volume' with no tiers would be refused). Both pages render it disabled
+    wherever they render it hidden.
 --}}
 <script>
+// The graduated/volume selector for a line added client-side. Server-rendered
+// lines build the same control in Blade.
+function pricingModeSelectHtml(lineIdx) {
+    return `
+        <select class="form-select form-select-sm w-auto pricing-mode-select" name="lines[${lineIdx}][pricing_mode]"
+                aria-label="Tier pricing mode" onchange="onPricingModeChanged(this)" style="display:none" disabled>
+            <option value="graduated" selected>Graduated (each band at its own rate)</option>
+            <option value="volume">Volume (all units at one tier's rate)</option>
+        </select>`;
+}
+
+function tierHelpHtml() {
+    return `<span class="tier-help-graduated"><i class="bi bi-bar-chart-steps me-1"></i>Graduated pricing — each band prices only the units that fall in its range (first N @ $X, next M @ $Y).</span>
+        <span class="tier-help-volume" style="display:none"><i class="bi bi-layers me-1"></i>Volume pricing — every unit bills at the rate of the one tier the total falls in (4 units in "up to 4" = 4 @ that price). A larger quantity can cost less.</span>`;
+}
+
+// Swap the help text to the chosen mode, so the operator reads what the
+// tiers will do before saving.
+function onPricingModeChanged(select) {
+    const lineItem = select.closest('.line-item');
+    const volume = select.value === 'volume';
+    lineItem.querySelectorAll('.tier-help-graduated').forEach(el => { el.style.display = volume ? 'none' : ''; });
+    lineItem.querySelectorAll('.tier-help-volume').forEach(el => { el.style.display = volume ? '' : 'none'; });
+    updatePricingMethodNote(lineItem);
+}
+
 function tierRowHtml(lineIdx, tierIdx) {
     return `
         <div class="row g-2 tier-row mb-1 align-items-end">
@@ -68,6 +102,19 @@ function toggleTiered(checkbox) {
     const lineItem = checkbox.closest('.line-item');
     const panel = lineItem.querySelector('.tier-config-panel');
     const priceInput = lineItem.querySelector('.price-input');
+    const modeSelect = lineItem.querySelector('.pricing-mode-select');
+    if (modeSelect) {
+        modeSelect.style.display = checkbox.checked ? '' : 'none';
+        if (checkbox.checked) {
+            modeSelect.disabled = false;
+        } else {
+            // An untiered line ignores the mode: reset to graduated and post nothing,
+            // so a hidden 'volume' cannot make the save be refused.
+            modeSelect.value = 'graduated';
+            modeSelect.disabled = true;
+            onPricingModeChanged(modeSelect);
+        }
+    }
 
     if (checkbox.checked) {
         panel.style.display = '';
@@ -96,7 +143,7 @@ function syncTierBasePriceFromLine(lineItem) {
 }
 
 // The applied pricing method must be visible where it is CHOSEN, not only after
-// saving: the moment this line's graduated bands would override volume storage
+// saving: the moment this line's own tiers (either mode) would override volume storage
 // tiers carried by its SKU, say so beside the toggle that does it. (On the profile
 // detail screen the badges above reflect the SAVED state; this note tracks the
 // UNSAVED form state.)
@@ -112,7 +159,9 @@ function updatePricingMethodNote(lineItem) {
         && !!lineItem.querySelector('.tiered-toggle')?.checked;
 
     if (overrides) {
-        note.innerHTML = '<i class="bi bi-info-circle me-1"></i>Overrides the SKU\'s volume storage tiers — this line will bill by its graduated bands.';
+        const volume = lineItem.querySelector('.pricing-mode-select')?.value === 'volume';
+        note.innerHTML = '<i class="bi bi-info-circle me-1"></i>Overrides the SKU\'s volume storage tiers — this line will bill by its '
+            + (volume ? 'own volume tiers.' : 'graduated bands.');
     }
     note.style.display = overrides ? '' : 'none';
 }

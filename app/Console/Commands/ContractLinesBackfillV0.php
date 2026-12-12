@@ -15,7 +15,7 @@ class ContractLinesBackfillV0 extends Command
 
     private const COLUMNS = [
         'sku_id', 'description', 'quantity_type', 'fixed_quantity', 'unit_price',
-        'pricing_tiers', 'is_taxable', 'sort_order',
+        'pricing_tiers', 'pricing_mode', 'is_taxable', 'sort_order',
     ];
 
     public function handle(): int

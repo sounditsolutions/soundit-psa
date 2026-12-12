@@ -183,7 +183,7 @@ class SkuController extends Controller
             ->with(['profile.contract.client'])
             ->get();
 
-        // Lines that price this SKU with their own graduated bands override the
+        // Lines that price this SKU with their own tiers (either mode) override the
         // volume rate card configured below — the tiers editor names them, so
         // the operator setting the product's default sees who will not follow it.
         $overridingProfileNames = PricingModelOverride::profileNames(

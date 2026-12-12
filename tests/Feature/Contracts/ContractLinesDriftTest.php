@@ -116,6 +116,26 @@ class ContractLinesDriftTest extends TestCase
         $this->assertStringContainsString('drift=0', $this->report());
     }
 
+    /** peem3qD2 (Jeeves Q4): a graduated/volume change on the profile line is drift. */
+    public function test_a_pricing_mode_change_is_drift(): void
+    {
+        $line = $this->line(['pricing_tiers' => [['up_to' => 4, 'unit_price' => '96.00'], ['up_to' => null, 'unit_price' => '64.00']]]);
+        Artisan::call('contract-lines:backfill-v0', ['--commit' => true]);
+        $this->assertSame('graduated', ContractLine::sole()->pricing_mode->value);
+        $this->assertStringContainsString('drift=0', $this->report());
+
+        $line->update(['pricing_mode' => 'volume']);
+        $output = $this->report();
+        $this->assertStringContainsString('changed: pricing_mode', $output);
+        $this->assertStringContainsString('drift=1', $output);
+
+        // And back: the snapshot taken at volume sees graduated as drift too.
+        DB::table('contract_lines')->update(['pricing_mode' => 'volume']);
+        $this->assertStringContainsString('drift=0', $this->report());
+        $line->update(['pricing_mode' => 'graduated']);
+        $this->assertStringContainsString('changed: pricing_mode', $this->report());
+    }
+
     public function test_contract_with_multiple_active_profiles_is_skipped_not_compared(): void
     {
         $this->line();

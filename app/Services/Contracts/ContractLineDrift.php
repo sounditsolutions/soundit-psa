@@ -2,13 +2,14 @@
 
 namespace App\Services\Contracts;
 
+use App\Enums\PricingMode;
 use App\Support\TieredPricing;
 
 class ContractLineDrift
 {
     public const COLUMNS = [
         'sku_id', 'description', 'quantity_type', 'fixed_quantity',
-        'unit_price', 'pricing_tiers', 'is_taxable',
+        'unit_price', 'pricing_tiers', 'pricing_mode', 'is_taxable',
     ];
 
     /**
@@ -85,6 +86,8 @@ class ContractLineDrift
             'sku_id' => $value === null ? null : (int) $value,
             'fixed_quantity', 'unit_price' => $value === null ? null : number_format((float) $value, 2, '.', ''),
             'is_taxable' => (bool) $value,
+            // A row from before the column existed is graduated, the only model then.
+            'pricing_mode' => PricingMode::fromStored($value)->value,
             'pricing_tiers' => TieredPricing::normalize(is_string($value) ? json_decode($value, true, 512, JSON_THROW_ON_ERROR) : ($value ?? [])),
             default => $value,
         };

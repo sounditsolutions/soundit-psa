@@ -51,6 +51,31 @@ class AcceptanceDiffTest extends TestCase
         $this->assertSame([], (new AcceptanceDiff)->compare([$line], [$line]));
     }
 
+    /**
+     * peem3qD2: an acceptance snapshot frozen before pricing_mode existed has
+     * no key; its lines were graduated, so a current graduated line is not a
+     * change, and a current volume line is.
+     */
+    public function test_a_snapshot_without_pricing_mode_reads_as_graduated(): void
+    {
+        $old = $this->line();
+        $this->assertArrayNotHasKey('pricing_mode', $old);
+        $this->assertSame([], (new AcceptanceDiff)->compare([$old], [array_replace($old, ['pricing_mode' => 'graduated'])]));
+        $this->assertSame(
+            [['line' => 1, 'field' => 'pricing_mode', 'accepted' => 'graduated', 'current' => 'volume']],
+            (new AcceptanceDiff)->compare([$old], [array_replace($old, ['pricing_mode' => 'volume'])]),
+        );
+        $graduated = array_replace($old, ['pricing_mode' => 'graduated']);
+        $this->assertSame(
+            [['line' => 1, 'field' => 'pricing_mode', 'accepted' => 'graduated', 'current' => 'volume']],
+            (new AcceptanceDiff)->compare([$graduated], [array_replace($old, ['pricing_mode' => 'volume'])]),
+        );
+        $this->assertSame(
+            [['line' => 1, 'field' => 'pricing_mode', 'accepted' => 'volume', 'current' => 'graduated']],
+            (new AcceptanceDiff)->compare([array_replace($old, ['pricing_mode' => 'volume'])], [$graduated]),
+        );
+    }
+
     public function test_identity_version_source_and_timestamps_are_not_content(): void
     {
         $line = $this->line();

@@ -221,15 +221,22 @@
                             <div class="mt-2 d-flex align-items-center gap-2 flex-wrap">
                                 <div class="form-check form-check-inline mb-0">
                                     <input type="checkbox" class="form-check-input tiered-toggle" id="tiered-0" onchange="toggleTiered(this)">
-                                    <label class="form-check-label small" for="tiered-0">Tiered pricing (graduated)</label>
+                                    <label class="form-check-label small" for="tiered-0">Tiered pricing</label>
                                 </div>
+                                <select class="form-select form-select-sm w-auto pricing-mode-select" name="lines[0][pricing_mode]"
+                                        aria-label="Tier pricing mode" onchange="onPricingModeChanged(this)" style="display:none" disabled>
+                                    <option value="graduated" selected>Graduated (each band at its own rate)</option>
+                                    <option value="volume">Volume (all units at one tier's rate)</option>
+                                </select>
                                 <span class="pricing-method-note small text-info-emphasis" style="display:none"></span>
                             </div>
                             <div class="tier-config-panel mt-2 p-2 border rounded bg-light" data-tier-seq="0" style="display:none">
                                 <div class="small text-muted mb-2">
-                                    <i class="bi bi-bar-chart-steps me-1"></i>Graduated pricing — each band prices only the units that fall in its range (first N @ $X, next M @ $Y). Leave the last "Up to" blank; it covers everything above. The unit price above is taken from the first band.
+                                    <span class="tier-help-graduated"><i class="bi bi-bar-chart-steps me-1"></i>Graduated pricing — each band prices only the units that fall in its range (first N @ $X, next M @ $Y).</span>
+                                    <span class="tier-help-volume" style="display:none"><i class="bi bi-layers me-1"></i>Volume pricing — every unit bills at the rate of the one tier the total falls in (4 units in "up to 4" = 4 @ that price). A larger quantity can cost less.</span>
+                                    Leave the last "Up to" blank; it covers everything above. The unit price above is taken from the first band.
                                     <br>
-                                    <i class="bi bi-info-circle me-1"></i>On a "Backup Storage (GB)" line whose SKU carries <em>volume</em> storage tiers, these graduated bands take precedence — the SKU's pricing method is a default, not a constraint.
+                                    <i class="bi bi-info-circle me-1"></i>On a "Backup Storage (GB)" line whose SKU carries <em>volume</em> storage tiers, this line's own tiers take precedence — the SKU's pricing method is a default, not a constraint.
                                 </div>
                                 <div class="tier-rows"></div>
                                 <button type="button" class="btn btn-outline-secondary btn-sm mt-1 add-tier-btn" onclick="addTier(this)">
@@ -420,13 +427,15 @@ function addLine() {
             <div class="mt-2 d-flex align-items-center gap-2 flex-wrap">
                 <div class="form-check form-check-inline mb-0">
                     <input type="checkbox" class="form-check-input tiered-toggle" id="tiered-${i}" onchange="toggleTiered(this)">
-                    <label class="form-check-label small" for="tiered-${i}">Tiered pricing (graduated)</label>
+                    <label class="form-check-label small" for="tiered-${i}">Tiered pricing</label>
                 </div>
+                ${pricingModeSelectHtml(i)}
                 <span class="pricing-method-note small text-info-emphasis" style="display:none"></span>
             </div>
             <div class="tier-config-panel mt-2 p-2 border rounded bg-light" data-tier-seq="0" style="display:none">
                 <div class="small text-muted mb-2">
-                    <i class="bi bi-bar-chart-steps me-1"></i>Graduated pricing — each band prices only the units that fall in its range (first N @ $X, next M @ $Y). Leave the last "Up to" blank; it covers everything above. The unit price above is taken from the first band.
+                    ${tierHelpHtml()}
+                    Leave the last "Up to" blank; it covers everything above. The unit price above is taken from the first band.
                 </div>
                 <div class="tier-rows"></div>
                 <button type="button" class="btn btn-outline-secondary btn-sm mt-1 add-tier-btn" onclick="addTier(this)">
@@ -555,7 +564,7 @@ function toggleConditionalFields(select) {
 <script>
 
 document.getElementById('linesContainer').addEventListener('change', function (e) {
-    if (e.target.matches('.sku-select, .qty-type-select, .tiered-toggle')) {
+    if (e.target.matches('.sku-select, .qty-type-select, .tiered-toggle, .pricing-mode-select')) {
         updatePricingMethodNote(e.target.closest('.line-item'));
     }
 });
