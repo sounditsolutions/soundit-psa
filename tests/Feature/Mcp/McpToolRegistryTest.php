@@ -26,7 +26,7 @@ class McpToolRegistryTest extends TestCase
     {
         $groups = McpToolRegistry::groups();
 
-        $this->assertSame(['general', 'client', 'integration', 'cipp_write', 'cipp_admin', 'carbon_write', 'tactical_action', 'tactical_admin', 'huntress_action', 'mesh_read', 'mesh_admin', 'controld_onboarding', 'wiki_write', 'psa_action', 'psa_records', 'psa_read', 'psa_raw_file', 'intake_manage', 'taxonomy', 'calendar', 'calendar_write', 'bridge', 'asset_watch'], array_keys($groups));
+        $this->assertSame(['general', 'client', 'integration', 'cipp_write', 'cipp_admin', 'carbon_write', 'tactical_action', 'tactical_admin', 'huntress_action', 'mesh_read', 'mesh_admin', 'controld_onboarding', 'wiki_write', 'psa_action', 'psa_records', 'psa_read', 'psa_raw_file', 'intake_manage', 'taxonomy', 'billing_write', 'calendar', 'calendar_write', 'bridge', 'asset_watch'], array_keys($groups));
 
         $names = fn (string $group): array => array_column($groups[$group]['tools'], 'name');
 
@@ -101,6 +101,8 @@ class McpToolRegistryTest extends TestCase
         $this->assertTrue($groups['psa_raw_file']['sensitive']);
         $this->assertTrue($groups['intake_manage']['sensitive']);
         $this->assertTrue($groups['taxonomy']['sensitive']);
+        $this->assertSame(['set_recurring_profile_line_pricing'], $names('billing_write'));
+        $this->assertTrue($groups['billing_write']['sensitive']);
         $this->assertTrue($groups['calendar']['sensitive']);
         $this->assertTrue($groups['bridge']['sensitive']);
         $this->assertTrue($groups['cipp_write']['sensitive']);
@@ -477,7 +479,7 @@ class McpToolRegistryTest extends TestCase
             $this->assertCount(1, $cards, "{$name} must render exactly once on the page, got: ".implode(',', $cards));
         }
 
-        $psaGroups = ['psa_action', 'psa_records', 'psa_read', 'psa_raw_file', 'intake_manage', 'taxonomy'];
+        $psaGroups = ['psa_action', 'psa_records', 'psa_read', 'psa_raw_file', 'intake_manage', 'taxonomy', 'billing_write'];
         $offCore = [];
         foreach ($psaGroups as $key) {
             foreach (McpToolRegistry::groups()[$key]['tools'] ?? [] as $tool) {
