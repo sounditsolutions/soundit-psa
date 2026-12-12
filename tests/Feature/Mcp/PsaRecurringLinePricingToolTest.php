@@ -539,6 +539,28 @@ class PsaRecurringLinePricingToolTest extends TestCase
         );
     }
 
+    /** contract:2: on a line with no SKU card the refusal keeps its exact sentence, flat route included. */
+    public function test_unit_price_on_a_tiered_line_without_a_card_keeps_the_flat_advice(): void
+    {
+        $token = $this->token();
+        $sentence = 'unit_price is refused on a tiered line: its unit price is its first tier\'s price. Send pricing_tiers [] with unit_price to make it flat. Nothing was written.';
+
+        $client = Client::factory()->create();
+        $line = $this->line($client);
+        $before = $this->stored($line);
+        $response = $this->callTool($token, self::TOOL, $this->args($client, $line, ['unit_price' => 96]));
+        $this->assertRefusedAndUntouched($response, $before, $line, $sentence);
+        $this->assertSame(['error' => $sentence], json_decode((string) $response->json('result.content.0.text'), true));
+
+        // Same population as the carded case: a tiered Backup Storage (GB) line whose SKU has no card.
+        $noCardClient = Client::factory()->create();
+        $noCard = $this->backupLine($noCardClient, 4, self::USERS_GOLD, true, false);
+        $before = $this->stored($noCard);
+        $response = $this->callTool($token, self::TOOL, $this->args($noCardClient, $noCard, ['unit_price' => 96]));
+        $this->assertRefusedAndUntouched($response, $before, $noCard, $sentence);
+        $this->assertSame(['error' => $sentence], json_decode((string) $response->json('result.content.0.text'), true));
+    }
+
     public function test_empty_tiers_need_a_unit_price_and_then_make_the_line_flat_graduated(): void
     {
         $client = Client::factory()->create();
@@ -979,6 +1001,31 @@ class PsaRecurringLinePricingToolTest extends TestCase
         foreach ([['pricing_tiers' => [], 'unit_price' => 96], ['pricing_tiers' => []]] as $extra) {
             $this->assertRefusedAndUntouched($this->callTool($token, self::TOOL, $this->args($tieredClient, $tiered, $extra)), $before, $tiered, 'billed by its SKU\'s backup-storage rate card');
         }
+    }
+
+    /**
+     * contract:2 (Jeeves 11:35Z 12/12): a TIERED carded backup line sent
+     * unit_price (alone, or beside tiers) is refused with the card named and
+     * pricing_tiers as the only route; it never advises pricing_tiers [] or a
+     * flat line, which the card check would refuse.
+     */
+    public function test_unit_price_on_a_tiered_carded_backup_line_names_the_card_and_never_advises_flat(): void
+    {
+        $token = $this->token();
+        $client = Client::factory()->create();
+        $line = $this->backupLine($client, 4, self::USERS_GOLD);
+        $before = $this->stored($line);
+
+        foreach ([['unit_price' => 96], ['pricing_tiers' => self::USERS_GOLD, 'unit_price' => 96]] as $extra) {
+            $response = $this->callTool($token, self::TOOL, $this->args($client, $line, $extra));
+            $this->assertRefusedAndUntouched($response, $before, $line, 'backup-storage rate card (SKU #'.$line->sku_id.' Cloud Backup Storage)');
+            $text = (string) $response->json('result.content.0.text');
+            $this->assertStringContainsString('Only pricing_tiers changes this line\'s price.', $text);
+            $this->assertStringNotContainsString('pricing_tiers []', $text);
+            $this->assertStringNotContainsString('[]', $text);
+            $this->assertStringNotContainsStringIgnoringCase('flat', $text);
+        }
+        $this->assertSame(0, TechnicianActionLog::query()->where('result_status', 'executed')->count(), 'no executed row for a refused call');
     }
 
     /**

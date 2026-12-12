@@ -78,7 +78,7 @@ class StaffPsaBillingToolExecutor
                 .'Fenced to client_id: a line that is not on that client\'s profile, not on profile_id, or does not exist gets the same "Recurring profile line not found". '
                 .'expected_updated_at is REQUIRED: pass the line\'s updated_at from get_recurring_profile. Any web-form save recreates every line with new ids, so re-read before writing; a stale value is refused and nothing is written. '
                 .'Omitting pricing_mode leaves the stored mode unchanged, even when the tiers change. pricing_tiers replaces the whole list and must be exactly what billing will store: ascending up_to bounds, no repeated bound, exactly one unbounded tier (up_to null) and it last, prices with at most two decimals; anything that would be reordered, merged or rounded is refused, never rewritten. '
-                .'pricing_tiers [] makes the line flat and then requires unit_price; a tiered line takes its unit_price from its first tier, so unit_price is refused beside tiers. Volume needs tiers. '
+                .'pricing_tiers [] makes the line flat and then requires unit_price, except on a Backup Storage (GB) line whose SKU has a backup-storage rate card (below); a tiered line takes its unit_price from its first tier, so unit_price is refused beside tiers. Volume needs tiers. '
                 .'A Backup Storage (GB) line whose SKU has a backup-storage rate card is billed by that SKU card whenever the line has no tiers of its own, so on such a line a write that leaves it without tiers (unit_price alone, or pricing_tiers []) is refused and only pricing_tiers, which win over the SKU card, can change its price. '
                 .'Returns before/after (mode, normalized tiers, unit price), the changed fields, and the line\'s total from the read-only invoice preview before and after the write. '
                 .'Writes an action-log row carrying client_id, the field diff (rate cards included) and the reason. Refused while the technician kill switch is engaged. Requires an explicit token grant.',
@@ -92,7 +92,7 @@ class StaffPsaBillingToolExecutor
                     'pricing_mode' => ['type' => 'string', 'enum' => [PricingMode::Graduated->value, PricingMode::Volume->value], 'description' => 'Optional. graduated or volume. Omitted = the stored mode is kept.'],
                     'pricing_tiers' => [
                         'type' => 'array',
-                        'description' => 'Optional. The complete new tier list, or [] to make the line flat (then unit_price is required). up_to is the cumulative upper bound of the tier; the last tier has up_to null.',
+                        'description' => 'Optional. The complete new tier list, or [] to make the line flat (then unit_price is required; refused on a Backup Storage (GB) line whose SKU has a backup-storage rate card). up_to is the cumulative upper bound of the tier; the last tier has up_to null.',
                         'items' => [
                             'type' => 'object',
                             'properties' => [
@@ -102,7 +102,7 @@ class StaffPsaBillingToolExecutor
                             'required' => ['up_to', 'unit_price'],
                         ],
                     ],
-                    'unit_price' => ['type' => 'number', 'description' => 'Optional. Flat price per unit, >= 0, at most two decimals. Only for a line with no tiers (or with pricing_tiers []).'],
+                    'unit_price' => ['type' => 'number', 'description' => 'Optional. Flat price per unit, >= 0, at most two decimals. Only for a line with no tiers (or with pricing_tiers []). Refused on a Backup Storage (GB) line whose SKU has a backup-storage rate card: only pricing_tiers changes that line\'s price.'],
                     'reason' => ['type' => 'string', 'description' => 'Why (e.g. the ticket number). Recorded in the action log.'],
                 ],
                 'required' => ['client_id', 'profile_id', 'line_id', 'expected_updated_at', 'reason'],
@@ -226,6 +226,13 @@ class StaffPsaBillingToolExecutor
             }
 
             if ($newTiers !== [] && $priceGiven) {
+                // contract:2 (Jeeves 11:35Z 12/12). On a carded backup line the
+                // flat route below is refused at the card check above, so this
+                // refusal must not advise it.
+                if (PricingModelOverride::volumeRateCardApplies($line->quantity_type, $line->sku)) {
+                    return ['error' => 'unit_price is refused on this Backup Storage (GB) line: it is billed by its own tiers, and without them by its SKU\'s backup-storage rate card (SKU #'.$line->sku->id.' '.$line->sku->name.'), so its unit_price is never billed. Only pricing_tiers changes this line\'s price. Nothing was written.'];
+                }
+
                 return ['error' => 'unit_price is refused on a tiered line: its unit price is its first tier\'s price. Send pricing_tiers [] with unit_price to make it flat. Nothing was written.'];
             }
             if ($tiersGiven && $newTiers === [] && ! $priceGiven) {
@@ -409,7 +416,7 @@ class StaffPsaBillingToolExecutor
     private function validatedTiers(mixed $raw): array|string
     {
         if (! is_array($raw) || ! array_is_list($raw)) {
-            return 'pricing_tiers must be a list of {up_to, unit_price} tiers, or [] for a flat line.';
+            return 'pricing_tiers must be a list of {up_to, unit_price} tiers, or [] for a flat line (refused on a Backup Storage (GB) line whose SKU has a backup-storage rate card).';
         }
         if (count($raw) > self::MAX_TIERS) {
             return 'pricing_tiers may hold at most '.self::MAX_TIERS.' tiers.';
