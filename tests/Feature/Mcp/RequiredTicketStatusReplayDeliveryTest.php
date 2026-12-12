@@ -139,7 +139,8 @@ class RequiredTicketStatusReplayDeliveryTest extends TestCase
     {
         $ticket = $this->ticket();
         $toA = $this->send($ticket, self::ADDRESS_A, 'in_progress', graphSucceeds: false);
-        $this->assertFalse($toA['email_sent'] ?? null, json_encode($toA));
+        $this->assertArrayHasKey('email_sent', $toA, json_encode($toA));
+        $this->assertNull($toA['email_sent'], json_encode($toA)); // r3 part B: a Graph failure is unconfirmed (null), never "sent" or "NOT sent"
         $toB = $this->send($ticket, self::ADDRESS_B, 'in_progress');
         $this->assertTrue($toB['email_sent'] ?? null, json_encode($toB));
         $requestsBefore = count($this->sendMails);
@@ -164,7 +165,8 @@ class RequiredTicketStatusReplayDeliveryTest extends TestCase
         $toA = $this->send($ticket, self::ADDRESS_A, 'in_progress');
         $this->assertTrue($toA['email_sent'] ?? null, json_encode($toA));
         $toB = $this->send($ticket, self::ADDRESS_B, 'in_progress', graphSucceeds: false);
-        $this->assertFalse($toB['email_sent'] ?? null, json_encode($toB));
+        $this->assertArrayHasKey('email_sent', $toB, json_encode($toB));
+        $this->assertNull($toB['email_sent'], json_encode($toB)); // r3 part B: a Graph failure is unconfirmed (null), never "sent" or "NOT sent"
         $repliesBefore = $this->replySendMails();
 
         $replay = $this->send($ticket, self::ADDRESS_A, 'pending_client');

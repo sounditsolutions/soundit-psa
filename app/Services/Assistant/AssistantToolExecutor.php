@@ -1240,7 +1240,8 @@ class AssistantToolExecutor
             // Card I3EvQKUV PR 3: TicketService refused the contract before writing anything.
             return $e->toolRefusal();
         } catch (\App\Support\TicketStatusMoveRefused $e) {
-            return ['error' => $e->getMessage(), 'error_code' => 'status_transition_not_allowed'];
+            // The transaction rolled back: no ticket was created.
+            return ['error' => $e->getMessage().' '.RequiredTicketStatus::NOTHING_WRITTEN, 'error_code' => 'status_transition_not_allowed'];
         } catch (\InvalidArgumentException $e) {
             return ['error' => $e->getMessage()];
         } catch (\Throwable $e) {
@@ -1286,11 +1287,13 @@ class AssistantToolExecutor
             // aiAuthored keeps Technician human-touch signals from treating
             // assistant-originated notes as human engagement. The note and the status
             // commit together or not at all.
-            $note = DB::transaction(function () use ($ticket, $body, $status): TicketNote {
+            $seen = $ticket->status;
+            $applied = null;
+            $note = DB::transaction(function () use ($ticket, $body, $status, $seen, &$applied): TicketNote {
                 $note = app(TicketService::class)->addNote(
                     $ticket, $body, NoteType::Note, true, $this->userId, aiAuthored: true
                 );
-                app(TicketService::class)->applyStatusWithinTransaction($ticket, $status, $this->userId, verb: 'add_ticket_note');
+                $applied = app(TicketService::class)->applyStatusWithinTransaction($ticket, $status, $this->userId, verb: 'add_ticket_note', seen: $seen);
 
                 return $note;
             });
@@ -1300,14 +1303,18 @@ class AssistantToolExecutor
                 'note_id' => $note->id,
             ]);
 
-            return [
+            return array_filter([
                 'success' => true,
                 'note_id' => $note->id,
                 'ticket_display_id' => $ticket->display_id,
                 'status' => $ticket->status->value,
-            ];
+                'message' => $applied === \App\Support\StatusApplyOutcome::Yielded
+                    ? RequiredTicketStatus::yieldedSentence('Note added.', $status, $ticket->status)
+                    : null,
+            ], static fn (mixed $v): bool => $v !== null);
         } catch (\App\Support\TicketStatusMoveRefused $e) {
-            return ['error' => $e->getMessage(), 'error_code' => 'status_transition_not_allowed'];
+            // The transaction rolled back: the note was not kept.
+            return ['error' => $e->getMessage().' '.RequiredTicketStatus::NOTHING_WRITTEN, 'error_code' => 'status_transition_not_allowed'];
         } catch (\Throwable $e) {
             Log::warning('[Assistant] Note creation failed', ['exception' => $e::class]);
 

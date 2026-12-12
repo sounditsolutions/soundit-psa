@@ -22,7 +22,14 @@ use Tests\TestCase;
  * flight. The locked re-read must bring every field the transition reads or writes up to
  * date, or a reopen leaves closed_at/resolved_at on an open ticket and pending time is
  * counted from stale fields. The "person" here is a direct row update inside the send.
- * Synthetic.
+ *
+ * r3 part B (ruled 02:46Z 12/12, "a restatement yields"): these tests used to restate the
+ * status the caller saw (in_progress on an in_progress ticket) and pinned that the restatement
+ * reopened a ticket a person closed during the send. That is no longer the bar: a restatement
+ * now yields (RequiredTicketStatusRestateYieldsTest). So each caller here sees a DIFFERENT
+ * status (pending_client, or pending_third_party for the unsaved-edit case) and passes
+ * in_progress: a real move, checked against the locked row, which is where the stale-model
+ * defect lives. Synthetic.
  */
 class RequiredTicketStatusStaleModelTest extends TestCase
 {
@@ -54,7 +61,8 @@ class RequiredTicketStatusStaleModelTest extends TestCase
     #[DataProvider('personMovesWhileSending')]
     public function test_send_email_reopen_on_a_stale_model_clears_the_terminal_stamps(array $personWrites): void
     {
-        $ticket = $this->ticketIn(TicketStatus::InProgress);
+        // The caller saw pending_client and moves to in_progress (not a restatement).
+        $ticket = $this->ticketIn(TicketStatus::PendingClient);
         $this->sendsSucceed(function (Ticket $t) use ($personWrites): void {
             Ticket::whereKey($t->id)->update($personWrites);
         });
@@ -74,7 +82,9 @@ class RequiredTicketStatusStaleModelTest extends TestCase
 
     public function test_send_email_leaving_a_pend_counts_pending_time_from_the_row(): void
     {
-        $ticket = $this->ticketIn(TicketStatus::InProgress);
+        // The caller saw pending_client and moves to in_progress; a person re-pends it to
+        // pending_third_party during the send (in_progress is allowed from there).
+        $ticket = $this->ticketIn(TicketStatus::PendingClient);
         $pendingSince = now()->subMinutes(120)->startOfMinute();
         $this->sendsSucceed(function (Ticket $t) use ($pendingSince): void {
             Ticket::whereKey($t->id)->update([
@@ -97,14 +107,14 @@ class RequiredTicketStatusStaleModelTest extends TestCase
 
     public function test_an_unsaved_edit_on_the_callers_model_is_still_saved_after_the_locked_reread(): void
     {
-        $ticket = $this->ticketIn(TicketStatus::InProgress);
+        $ticket = $this->ticketIn(TicketStatus::PendingThirdParty);
         Ticket::whereKey($ticket->id)->update(['status' => TicketStatus::Closed->value, 'closed_at' => '2026-01-02 10:00:00', 'resolved_at' => '2026-01-02 10:00:00']);
         $ticket->subject = 'Synthetic unsaved subject';
 
-        $moved = \Illuminate\Support\Facades\DB::transaction(fn (): bool => app(\App\Services\TicketService::class)
+        \Illuminate\Support\Facades\DB::transaction(fn () => app(\App\Services\TicketService::class)
             ->applyStatusWithinTransaction($ticket, TicketStatus::InProgress, $this->actor->id, verb: 'synthetic'));
 
-        $this->assertTrue($moved);
+        $this->assertSame(1, $this->statusMoves($ticket), 'the move from the row\'s closed to in_progress is written');
         $row = Ticket::whereKey($ticket->id)->first();
         $this->assertSame('Synthetic unsaved subject', $row->subject);
         $this->assertSame(TicketStatus::InProgress, $row->status);
@@ -121,7 +131,8 @@ class RequiredTicketStatusStaleModelTest extends TestCase
     #[DataProvider('clientSendRuns')]
     public function test_an_approved_send_reopen_on_a_stale_model_clears_the_terminal_stamps(string $actionType): void
     {
-        $ticket = $this->ticketIn(TicketStatus::InProgress);
+        // Staged and approved on a pending_client ticket, carrying in_progress: a real move.
+        $ticket = $this->ticketIn(TicketStatus::PendingClient);
         $run = TechnicianRun::create([
             'ticket_id' => $ticket->id, 'client_id' => $ticket->client_id, 'action_type' => $actionType,
             'content_hash' => hash('sha256', 'stale-'.$actionType), 'state' => TechnicianRunState::AwaitingApproval,

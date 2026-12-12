@@ -241,25 +241,35 @@ class TicketService
      * The ticket row is locked and its status re-read first, so a move checked before
      * the transaction is checked again against the status as it is now. The same status
      * as the current one is "no change": nothing is written, no status_change note, no
-     * notification, and false is returned. Any other target must be a working status in
-     * allowedTransitions() (never widened here; resolved/closed are never a target), or
-     * TicketStatusMoveRefused is thrown
-     * before this writes anything and the caller's transaction rolls back. The
-     * notification is queued for after the outermost commit, so a rolled-back write
-     * sends nothing. $portalNotice false suppresses only the portal pending-client
-     * notice (RequiredTicketStatus::portalNoticeFor()).
+     * notification (Unchanged).
      *
-     * @return bool true when the status moved, false when it was already $newStatus
+     * A restatement yields (ruled 02:46Z 12/12): when $newStatus equals the status the
+     * caller's ticket had BEFORE the lock ($seen, by default the caller's model as passed
+     * in) and the locked row now holds another status, someone else moved the ticket in
+     * between. The caller chose no change, so nothing is written and no notice goes
+     * (Yielded); the model then holds the row's real status for the caller to report.
+     * A status different from $seen is a move, checked against the locked row.
+     *
+     * Any other target must be a working status in allowedTransitions() (never widened
+     * here; resolved/closed are never a target), or TicketStatusMoveRefused is thrown
+     * before this writes anything and the caller's transaction rolls back. Its message is
+     * the reason only: whether anything else was written is the caller's to say (after a
+     * client send the email has gone). The notification is queued for after the outermost
+     * commit, so a rolled-back write sends nothing. $portalNotice false suppresses only
+     * the portal pending-client notice (RequiredTicketStatus::portalNoticeFor()).
      */
-    public function applyStatusWithinTransaction(Ticket $ticket, TicketStatus $newStatus, ?int $changedByUserId, bool $portalNotice = true, string $verb = 'this call'): bool
+    public function applyStatusWithinTransaction(Ticket $ticket, TicketStatus $newStatus, ?int $changedByUserId, bool $portalNotice = true, string $verb = 'this call', ?TicketStatus $seen = null): \App\Support\StatusApplyOutcome
     {
         if (DB::transactionLevel() < 1) {
             throw new \LogicException('applyStatusWithinTransaction() must run inside the caller\'s transaction.');
         }
 
+        // The status the caller saw: read from its model before the locked row replaces it.
+        $seen ??= $ticket->status instanceof TicketStatus ? $ticket->status : null;
+
         $locked = Ticket::query()->whereKey($ticket->getKey())->lockForUpdate()->first();
         if ($locked === null) {
-            throw new \App\Support\TicketStatusMoveRefused("The ticket no longer exists, so its status cannot be set on {$verb}. Nothing was written.");
+            throw new \App\Support\TicketStatusMoveRefused("The ticket no longer exists, so its status cannot be set on {$verb}.");
         }
         // The caller's model can be stale (loaded before a send or before approval, while a
         // person moved the ticket). writeTransition() and trackPendingTime() read and write
@@ -275,12 +285,17 @@ class TicketService
 
         $oldStatus = $ticket->status;
         if ($oldStatus === $newStatus) {
-            return false;
+            return \App\Support\StatusApplyOutcome::Unchanged;
+        }
+
+        // A restatement of what the caller saw, on a row someone else has moved: it yields.
+        if ($newStatus === $seen) {
+            return \App\Support\StatusApplyOutcome::Yielded;
         }
 
         // Never a move to resolved/closed: those stay with close_ticket (RequiredTicketStatus::permits()).
         if (! \App\Support\RequiredTicketStatus::permits($oldStatus, $newStatus)) {
-            throw new \App\Support\TicketStatusMoveRefused(\App\Support\RequiredTicketStatus::moveRefusalMessage($oldStatus, $newStatus, $verb));
+            throw new \App\Support\TicketStatusMoveRefused(\App\Support\RequiredTicketStatus::moveRefusalReason($oldStatus, $newStatus, $verb));
         }
 
         $this->writeTransition($ticket, $oldStatus, $newStatus, $changedByUserId, null, null);
@@ -289,7 +304,7 @@ class TicketService
             $this->notificationService->notifyStatusChanged($ticket, $oldStatus, $newStatus, $changedByUserId, $portalNotice);
         });
 
-        return true;
+        return \App\Support\StatusApplyOutcome::Moved;
     }
 
     /** The status write shared by changeStatus() and applyStatusWithinTransaction(). */

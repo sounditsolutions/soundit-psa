@@ -78,9 +78,13 @@ class RequiredTicketStatusSendTest extends TestCase
         $this->assertSame(TicketStatus::InProgress, $ticket->fresh()->status);
         $this->assertSame(0, $this->statusMoves($ticket));
         $this->assertSame(1, TicketNote::where('ticket_id', $ticket->id)->where('note_type', NoteType::Reply->value)->count(), 'the note stays, as today');
-        $this->assertFalse($result['email_sent']);
+        // r3 part B (r2 diff:6): a throw from the send may follow a send that went, so the
+        // result never says NOT sent here; email_sent is null (not confirmed either way).
+        $this->assertNull($result['email_sent']);
+        $this->assertSame('unconfirmed', $result['send_outcome'] ?? null);
         $this->assertFalse($result['status_changed']);
-        $this->assertStringContainsString('The email was NOT sent', $result['message']);
+        $this->assertStringContainsString('the send could not be confirmed; check the ticket before sending again', $result['message']);
+        $this->assertStringNotContainsString('NOT sent', $result['message']);
         $this->assertStringContainsString('The status was NOT changed', $result['message']);
     }
 
@@ -161,7 +165,9 @@ class RequiredTicketStatusSendTest extends TestCase
         $result = $this->approve($run);
 
         $this->assertSame('executed_with_fault', $result->status);
-        $this->assertStringContainsString('The email was NOT sent', (string) $result->message);
+        // r3 part B (r2 diff:6): a throw from the send is not proof that nothing went.
+        $this->assertStringContainsString('the send could not be confirmed; check the ticket before sending again', (string) $result->message);
+        $this->assertStringNotContainsString('NOT sent', (string) $result->message);
         $this->assertStringContainsString('The status was NOT changed', (string) $result->message);
         $this->assertSame(TicketStatus::InProgress, $ticket->fresh()->status);
         $this->assertSame(1, TicketNote::where('ticket_id', $ticket->id)->where('ai_authored', true)->count(), 'the note stays, as today');

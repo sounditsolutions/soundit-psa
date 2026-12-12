@@ -102,7 +102,8 @@ class RequiredTicketStatusReplayTest extends TestCase
         $ticket = $this->ticketIn(TicketStatus::InProgress);
         $this->sendsFail();
         $first = $this->toolResult($this->callTool('send_email', $this->argsFor('send_email', $ticket) + ['status' => 'pending_client']));
-        $this->assertFalse($first['email_sent'] ?? null, json_encode($first));
+        $this->assertArrayHasKey('email_sent', $first, json_encode($first));
+        $this->assertNull($first['email_sent'], json_encode($first)); // r3 part B: a throwing send is unconfirmed (null), never "sent" or "NOT sent"
 
         $replay = $this->toolResult($this->callTool('send_email', $this->argsFor('send_email', $ticket) + ['status' => 'pending_client']));
 

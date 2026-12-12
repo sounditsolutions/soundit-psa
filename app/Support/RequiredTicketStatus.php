@@ -98,7 +98,9 @@ final class RequiredTicketStatus
         return 'Required. The status the ticket should be in after this write. Pass the ticket\'s current status to leave it unchanged. '
             .implode(' ', $lines)
             .' '.self::TERMINAL_SENTENCE
-            .' A move that is not allowed from the current status refuses the whole call and nothing is written. list_ticket_statuses returns these definitions and the allowed moves.';
+            .' A move that is not allowed from the current status refuses the whole call and nothing is written; on send_email, and on an approved stage_email or send_reply, the status is applied only after the email has gone, so if the ticket moved during the send the email stays sent and only the status is refused.'
+            .' If you pass the status you last saw and someone else moved the ticket meanwhile, your call leaves their status in place and says so.'
+            .' list_ticket_statuses returns these definitions and the allowed moves.';
     }
 
     /**
@@ -212,14 +214,41 @@ final class RequiredTicketStatus
         ];
     }
 
+    /**
+     * The refusal for a check made BEFORE anything is written (resolveFor(), refuseMove(), an
+     * approval's re-check): the reason, then "Nothing was written.", which is true there.
+     */
     public static function moveRefusalMessage(TicketStatus $current, TicketStatus $to, string $verb): string
+    {
+        return self::moveRefusalReason($current, $to, $verb).' '.self::NOTHING_WRITTEN;
+    }
+
+    /**
+     * The reason alone, for the locked re-check (TicketService::applyStatusWithinTransaction).
+     * It says nothing about what was written: after a client send the email has gone, so
+     * each caller adds what is true on its own path (r2 diff:7).
+     */
+    public static function moveRefusalReason(TicketStatus $current, TicketStatus $to, string $verb): string
     {
         $allowed = self::allowedFrom($current);
         $sameNote = " ({$current->value} = no change)";
 
         return "status {$to->value} is not allowed on {$verb}: the ticket is {$current->value}, and from there the allowed statuses are "
-            .implode(', ', $allowed).$sameNote.'. Nothing was written.';
+            .implode(', ', $allowed).$sameNote.'.';
     }
+
+    /**
+     * The true account of a restatement that yielded (TicketService: StatusApplyOutcome::Yielded):
+     * the caller passed the status it saw, someone else moved the ticket meanwhile, and the
+     * call left that move in place. Never "unchanged (X)" when the ticket is not X.
+     */
+    public static function yieldedSentence(string $lead, TicketStatus $restated, TicketStatus $now): string
+    {
+        return trim($lead." The status was NOT set to {$restated->value}: someone else moved the ticket to {$now->value} while this call ran, and your status only restated the one you had seen, so their change stands. The ticket is {$now->value}.");
+    }
+
+    /** Said only where the whole call was refused or rolled back before anything was kept. */
+    public const NOTHING_WRITTEN = 'Nothing was written.';
 
     /**
      * Parse and check against the ticket's current status in one step.

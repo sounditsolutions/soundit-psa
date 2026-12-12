@@ -24,7 +24,9 @@ use App\Services\Mcp\StaffMeshAdminToolExecutor;
 use App\Services\Mcp\StaffTacticalActionToolExecutor;
 use App\Services\Mcp\StaffTacticalAdminToolExecutor;
 use App\Services\TicketService;
+use App\Support\ClientSendOutcome;
 use App\Support\RequiredTicketStatus;
+use App\Support\StatusApplyOutcome;
 use App\Support\TechnicianConfig;
 use App\Support\TicketStatusMoveRefused;
 use Illuminate\Support\Facades\Log;
@@ -738,6 +740,7 @@ class TechnicianApprovalService
 
         $actorId = TechnicianConfig::aiActorUserId();
         $actorName = $this->drafterName($run);
+        $applied = null;
 
         try {
             // Email-sending action: the grant + audit hash binds body AND the final
@@ -759,7 +762,7 @@ class TechnicianApprovalService
                 // that included recipients outside the client's known contacts.
                 summary: $resolved !== null ? $summary.' ['.$resolved->auditDescriptor().']' : $summary,
                 runId: $run->id,
-                executor: function () use ($ticket, $actorId, $actorName, $disclosed, $noteType, $run, $sendsEmail, $statusOnApproval, $actionType, &$createdNote): void {
+                executor: function () use ($ticket, $actorId, $actorName, $disclosed, $noteType, $run, $sendsEmail, $statusOnApproval, $actionType, &$createdNote, &$applied): void {
                     $createdNote = TicketNote::create([
                         'ticket_id' => $ticket->id,
                         'author_id' => $actorId,
@@ -774,7 +777,7 @@ class TechnicianApprovalService
                     // Notes-only (stage_public_note): the note and the status commit together.
                     // A client send applies its status only after the send succeeds (below).
                     if (! $sendsEmail && $statusOnApproval !== null) {
-                        app(TicketService::class)->applyStatusWithinTransaction($ticket, $statusOnApproval, $actorId, RequiredTicketStatus::portalNoticeFor($actionType), $actionType);
+                        $applied = app(TicketService::class)->applyStatusWithinTransaction($ticket, $statusOnApproval, $actorId, RequiredTicketStatus::portalNoticeFor($actionType), $actionType);
                     }
                     self::closeOrRollBack($run);
                 },
@@ -791,7 +794,7 @@ class TechnicianApprovalService
             // The ticket moved under this approval: the note and audit rolled back with it.
             $run->releaseClaim();
 
-            return new TechnicianApprovalResult('gate_declined', message: $e->getMessage());
+            return new TechnicianApprovalResult('gate_declined', message: $e->getMessage().' '.RequiredTicketStatus::NOTHING_WRITTEN);
         } catch (\Throwable $e) {
             $run->releaseClaim();
             throw $e;
@@ -807,6 +810,10 @@ class TechnicianApprovalService
             $sent = $this->sendEmail($ticket, $createdNote, $resolved);
 
             return $this->sentResult($ticket, $createdNote, $statusOnApproval, $sent, $actionType, $successStatus);
+        }
+
+        if ($applied === StatusApplyOutcome::Yielded) {
+            return new TechnicianApprovalResult($successStatus, $createdNote->id, RequiredTicketStatus::yieldedSentence('Published.', $statusOnApproval, $ticket->status));
         }
 
         return new TechnicianApprovalResult($successStatus, $createdNote->id);
@@ -843,23 +850,22 @@ class TechnicianApprovalService
         return [$primary, $secondary];
     }
 
-    /** @return bool whether the send returned success (an Email record) */
-    private function sendEmail(\App\Models\Ticket $ticket, TicketNote $note, ResolvedRecipients $resolved): bool
+    /**
+     * What is known about the send (card lA3Go3Sb, r2 diff:6): Sent only when Graph accepted
+     * it and it is recorded on the note; NotSent only where nothing went (the null return or
+     * the refusal before the Graph call); otherwise it may have gone. See ClientSendOutcome.
+     */
+    private function sendEmail(\App\Models\Ticket $ticket, TicketNote $note, ResolvedRecipients $resolved): ClientSendOutcome
     {
         // Recipients were resolved + validated at approval time (gate 3). resolve() throws
         // when there is no To and no contact, so $resolved->to is always a real address here.
-        try {
-            $email = $this->email->sendTicketReplyNote($ticket, $note, $resolved->to, $resolved->cc);
-            if ($email) {
-                $note->update(['email_id' => $email->id]);
+        [$outcome] = ClientSendOutcome::attempt(
+            fn () => $this->email->sendTicketReplyNote($ticket, $note, $resolved->to, $resolved->cc),
+            fn (\App\Models\Email $email) => $note->update(['email_id' => $email->id]),
+            fn (\Throwable $e, ClientSendOutcome $o) => Log::warning('[Technician] Approved reply email not confirmed', ['ticket_id' => $ticket->id, 'outcome' => $o->name, 'error' => $e->getMessage()]),
+        );
 
-                return true;
-            }
-        } catch (\Throwable $e) {
-            Log::warning('[Technician] Approved reply email failed', ['ticket_id' => $ticket->id, 'error' => $e->getMessage()]);
-        }
-
-        return false;
+        return $outcome;
     }
 
     /**
@@ -883,28 +889,43 @@ class TechnicianApprovalService
      * status did not. Both go out on the error channel (executed_with_fault); nothing is
      * retried. A run with no carried status (staged before this shipped) is unchanged.
      */
-    private function sentResult(Ticket $ticket, TicketNote $note, ?TicketStatus $statusOnApproval, bool $sent, string $verb, string $successStatus): TechnicianApprovalResult
+    private function sentResult(Ticket $ticket, TicketNote $note, ?TicketStatus $statusOnApproval, ClientSendOutcome $outcome, string $verb, string $successStatus): TechnicianApprovalResult
     {
         if ($statusOnApproval === null) {
             return new TechnicianApprovalResult($successStatus, $note->id);
         }
 
-        if (! $sent) {
-            $current = $ticket->fresh()?->status?->value;
+        // The status this approval checked the run against (the model is not refreshed by the send).
+        $seen = $ticket->status;
 
-            return new TechnicianApprovalResult('executed_with_fault', $note->id, "The email was NOT sent. The reply note was kept on the ticket. The status was NOT changed (still {$current}); {$statusOnApproval->value} is applied only after a successful send. Do NOT re-approve; check the ticket's email thread.");
+        if ($outcome !== ClientSendOutcome::Sent) {
+            $current = $ticket->fresh()?->status?->value ?? $seen->value;
+            $advice = match ($outcome) {
+                ClientSendOutcome::NotSent => '',
+                ClientSendOutcome::Unconfirmed => ' Do NOT re-approve or stage it again until the ticket\'s email thread shows whether it went.',
+                default => ' Do NOT re-approve.',
+            };
+
+            return new TechnicianApprovalResult('executed_with_fault', $note->id, $outcome->faultSentence($current, $statusOnApproval->value).$advice);
         }
 
         try {
-            $moved = \Illuminate\Support\Facades\DB::transaction(fn (): bool => app(TicketService::class)->applyStatusWithinTransaction(
-                $ticket, $statusOnApproval, TechnicianConfig::aiActorUserId(), RequiredTicketStatus::portalNoticeFor($verb), $verb,
+            $applied = \Illuminate\Support\Facades\DB::transaction(fn (): StatusApplyOutcome => app(TicketService::class)->applyStatusWithinTransaction(
+                $ticket, $statusOnApproval, TechnicianConfig::aiActorUserId(), RequiredTicketStatus::portalNoticeFor($verb), $verb, $seen,
             ));
         } catch (\Throwable $e) {
             Log::warning('[Technician] Status write failed after a successful approved send', ['ticket_id' => $ticket->id, 'verb' => $verb, 'exception' => $e::class]);
 
-            return new TechnicianApprovalResult('executed_with_fault', $note->id, "The email was sent. The status was NOT changed to {$statusOnApproval->value}; set it on the ticket. Nothing was retried.");
+            // r2 diff:7: the email and the reply note are written; only the status was refused.
+            $reason = $e instanceof TicketStatusMoveRefused ? ' '.$e->getMessage() : '';
+
+            return new TechnicianApprovalResult('executed_with_fault', $note->id, "The email was sent. The status was NOT changed to {$statusOnApproval->value}; set it on the ticket. Nothing was retried.".$reason);
         }
 
-        return new TechnicianApprovalResult($successStatus, $note->id, $moved ? "Sent. Status set to {$statusOnApproval->value}." : "Sent. Status unchanged ({$statusOnApproval->value}).");
+        return new TechnicianApprovalResult($successStatus, $note->id, match ($applied) {
+            StatusApplyOutcome::Moved => "Sent. Status set to {$statusOnApproval->value}.",
+            StatusApplyOutcome::Unchanged => "Sent. Status unchanged ({$statusOnApproval->value}).",
+            StatusApplyOutcome::Yielded => RequiredTicketStatus::yieldedSentence('Sent.', $statusOnApproval, $ticket->status),
+        });
     }
 }
