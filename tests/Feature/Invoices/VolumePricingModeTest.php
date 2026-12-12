@@ -255,8 +255,11 @@ class VolumePricingModeTest extends TestCase
         $this->assertSame('[graduated: 4 bands]', $invoice->lines->first()->quantity_source);
     }
 
-    /** An untiered line ignores the mode: flat, one row, no audit text. */
-    public function test_an_untiered_line_is_flat_whatever_its_mode(): void
+    /**
+     * A Fixed line with no SKU and no tiers bills flat even when its mode is
+     * volume: one row at its own unit price, no audit text.
+     */
+    public function test_an_untiered_fixed_line_without_a_sku_is_flat_even_in_volume_mode(): void
     {
         $profile = $this->profile();
         RecurringInvoiceProfileLine::create([
