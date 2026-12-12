@@ -187,6 +187,56 @@ class RequiredTicketStatusStagedRestateTest extends TestCase
         $this->assertYieldedAtApproval($verb, $ticket, $this->approve($run->fresh()), TicketStatus::Closed);
     }
 
+    /**
+     * Round 4 diff:2 (ruled 07:04Z 12/12): re-staging the SAME carried status after a person
+     * moved the ticket still refreshes the stored stage-time status to the status at the
+     * re-staging call, and the reply names it. Because the carried status now differs from
+     * that stored status, approval treats it as a real move: the ticket moves back from the
+     * person's status to the carried one, and the email verbs say the status was set. This
+     * pins today's behaviour; the reply does not yet warn that approval will move the ticket
+     * (ticketed with diff:1).
+     */
+    #[DataProvider('stagedVerbs')]
+    public function test_restaging_the_same_status_after_a_person_moved_the_ticket_refreshes_the_stored_status_and_approval_moves_it_back(string $verb): void
+    {
+        $ticket = $this->ticketIn(TicketStatus::InProgress);
+        $run = $this->stage($verb, $ticket, 'in_progress');
+        $this->assertSame('in_progress', $run->proposed_meta[RequiredTicketStatus::SEEN_META_KEY] ?? null);
+        // A person moves the ticket; the agent re-stages the same body with the same status.
+        Ticket::whereKey($ticket->id)->update(['status' => TicketStatus::PendingClient->value]);
+        if ($verb === 'send_reply') {
+            TicketNote::create([
+                'ticket_id' => $ticket->id, 'body' => 'Synthetic follow-up.', 'note_type' => NoteType::Reply,
+                'is_private' => false, 'who_type' => \App\Enums\WhoType::EndUser, 'ai_authored' => false, 'noted_at' => now()->addMinute(),
+            ]);
+        }
+
+        $again = $this->stageCall($verb, $ticket->fresh(), 'in_progress');
+
+        $this->assertSame(1, TechnicianRun::where('ticket_id', $ticket->id)->where('action_type', $verb)->count(), 'the same run is restaged');
+        $meta = $run->fresh()->proposed_meta;
+        $this->assertSame('in_progress', $meta[RequiredTicketStatus::META_KEY] ?? null, 'the carried status is unchanged');
+        $this->assertSame('pending_client', $meta[RequiredTicketStatus::SEEN_META_KEY] ?? null, 'refreshed to the status at the re-staging call, even though the carried status did not change');
+        $this->assertStringContainsString('(pending_client) is recorded as the status this was staged against', (string) ($again['message'] ?? ''), (string) json_encode($again));
+        $this->assertStringNotContainsString('The status on approval is now', (string) ($again['message'] ?? ''), 'the carried status did not change');
+
+        $result = $this->approve($run->fresh());
+        $raw = $result->status.' '.$result->message;
+
+        $this->assertContains($result->status, ['sent', 'published'], $raw);
+        $this->assertSame(1, $this->agentNotes($ticket), 'the note is written: '.$raw);
+        $this->assertSame(TicketStatus::InProgress, $ticket->fresh()->status, 'a real move from pending_client back to in_progress: '.$raw);
+        $this->assertSame(1, $this->statusMoves($ticket), 'one status_change row: '.$raw);
+        $this->assertStringNotContainsString('stayed in its current status', $raw);
+        if ($verb === 'stage_public_note') {
+            $this->assertSame(0, $this->sends);
+            $this->assertNull($result->message, 'a published note with a real move carries no status line today');
+        } else {
+            $this->assertSame(1, $this->sends, 'the email goes, once: '.$raw);
+            $this->assertSame('Sent. Status set to in_progress.', $result->message);
+        }
+    }
+
     // ── Bar 5: a carried status with no stored stage-time status is declined ──
 
     #[DataProvider('stagedVerbs')]
