@@ -28,6 +28,7 @@ use App\Services\ContractResolver;
 use App\Services\Email\EmailRecipientResolver;
 use App\Services\Email\RecipientContext;
 use App\Services\Email\RecipientValidationException;
+use App\Services\Email\ResolvedRecipients;
 use App\Services\EmailService;
 use App\Services\PersonService;
 use App\Services\PhoneCallActionService;
@@ -2790,13 +2791,15 @@ class StaffPsaActionToolExecutor
         // resolved To/CC set — the same body to a different audience is a new send.
         $contentHash = $this->contentHash('send_email', $ticket->id, $resolved->hashPayload($body));
         if ($this->alreadyExecuted('send_email', $ticket->id, $contentHash)) {
-            // Card lA3Go3Sb (r1 diff:5): the email is never sent again to change a status. The
-            // requested status alone is applied, and only when the earlier send is known to
-            // have gone (its reply note carries the sent email); the result reports it.
-            $delivered = $this->earlierReplyNoteDelivered($ticket, $this->disclosedBody($body, $tokenLabel));
+            // Card lA3Go3Sb (r1 diff:5, r2 diff:5): the email is never sent again to change a
+            // status. The requested status alone is applied, and only when a send of THIS body
+            // to THIS resolved audience is recorded as delivered (see deliveredToSameAudience);
+            // the result reports it. Otherwise it says delivery could not be confirmed, which is
+            // all this path can know.
+            $delivered = $this->deliveredToSameAudience($ticket, $body, $resolved);
 
             return $this->idempotentResult('send_email', $ticket)
-                + $this->statusOnReplay($ticket, $status, 'send_email', $delivered ? null : 'the earlier identical email is not recorded as sent, and a status rides only a successful send');
+                + $this->statusOnReplay($ticket, $status, 'send_email', $delivered ? null : 'delivery of the earlier identical email to these recipients could not be confirmed, and a status rides only a confirmed send');
         }
 
         if ($this->rateLimited('send_email', $ticket->id, $this->cooldownSeconds('mcp_direct_send_email_cooldown_seconds', 300))) {
@@ -4094,18 +4097,57 @@ class StaffPsaActionToolExecutor
         ];
     }
 
-    /** Whether the latest identical AI reply note on the ticket records a sent email. */
-    private function earlierReplyNoteDelivered(Ticket $ticket, string $disclosedBody): bool
+    /**
+     * Card lA3Go3Sb (r2 diff:5): the delivery proof for a send_email replay, bound to the
+     * send the replay matched: the same ticket, the same canonical body and the same resolved
+     * To/CC (the three inputs of the idempotency hash), within the same dedup window.
+     *
+     * - Body: the note's body must be exactly what disclosedBody() wrote for $body under the
+     *   note's OWN author_name (createAiNote stores the persona it disclosed with), so the
+     *   replaying token's persona plays no part.
+     * - Audience: the note's sent Email row must record exactly the resolved To and the
+     *   ordered CC (EmailService::sendTicketReplyNote writes both from the same lists), so a
+     *   delivered send of the same body to another audience never satisfies it.
+     * - Delivered: only a note carrying the sent email (email_id) counts; a failed send's note
+     *   has none and has no Email row to match.
+     */
+    private function deliveredToSameAudience(Ticket $ticket, string $body, ResolvedRecipients $resolved): bool
     {
-        $note = TicketNote::query()
+        $notes = TicketNote::query()
+            ->with('email')
             ->where('ticket_id', $ticket->id)
             ->where('note_type', NoteType::Reply->value)
             ->where('ai_authored', true)
-            ->where('body', $disclosedBody)
-            ->latest('id')
-            ->first();
+            ->whereNotNull('email_id')
+            ->where('created_at', '>=', now()->subHours(self::DIRECT_DEDUP_HOURS))
+            ->get();
 
-        return $note !== null && $note->email_id !== null;
+        foreach ($notes as $note) {
+            $email = $note->email;
+            if ($email === null || (int) $email->ticket_id !== (int) $ticket->id) {
+                continue;
+            }
+            if ($note->body !== $this->disclosure->withDisclosure($body, (string) $note->author_name)) {
+                continue;
+            }
+            if ($this->recordedAddresses($email->to_recipients) === [$resolved->to]
+                && $this->recordedAddresses($email->cc_recipients) === array_values($resolved->cc)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** @return list<string> the addresses of an Email recipients column, in order */
+    private function recordedAddresses(mixed $recipients): array
+    {
+        $addresses = [];
+        foreach ((array) ($recipients ?? []) as $recipient) {
+            $addresses[] = is_array($recipient) ? strtolower(trim((string) ($recipient['address'] ?? ''))) : '';
+        }
+
+        return $addresses;
     }
 
     /** @return array<string, mixed> */

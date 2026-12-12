@@ -147,17 +147,23 @@ trait RequiredTicketStatusFixtures
         }));
     }
 
-    /** A real EmailService whose send succeeds, recording an outbound Email row. */
+    /**
+     * A real EmailService whose send succeeds, recording an outbound Email row with the
+     * recipients the real sendTicketReplyNote records (To, then the ordered CC or null).
+     */
     protected function sendsSucceed(?\Closure $onSend = null): void
     {
         $real = $this->app->build(\App\Services\EmailService::class);
         $this->instance(\App\Services\EmailService::class, \Mockery::mock($real, function (\Mockery\MockInterface $m) use ($onSend): void {
-            $m->shouldReceive('sendTicketReplyNote')->andReturnUsing(function (Ticket $t, TicketNote $n) use ($onSend) {
+            $m->shouldReceive('sendTicketReplyNote')->andReturnUsing(function (Ticket $t, TicketNote $n, ?string $to = null, array $cc = []) use ($onSend) {
                 $onSend?->__invoke($t, $n);
+                $to = $to ?: $t->contact?->email;
 
                 return Email::create([
                     'direction' => EmailDirection::Outbound, 'from_address' => 'support@example.test',
                     'subject' => 'Synthetic', 'received_at' => now(), 'ticket_id' => $t->id, 'client_id' => $t->client_id,
+                    'to_recipients' => [['address' => strtolower(trim((string) $to)), 'name' => null]],
+                    'cc_recipients' => $cc !== [] ? array_map(fn (string $a): array => ['address' => strtolower(trim($a)), 'name' => null], $cc) : null,
                 ]);
             });
         }));
