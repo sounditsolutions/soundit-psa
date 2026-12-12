@@ -273,6 +273,33 @@ class PsaRecurringLinePricingToolTest extends TestCase
         $this->assertRefusedAndUntouched($response, $storedBefore, $line, 'Recurring profile line not found');
     }
 
+    /**
+     * A line whose profile's contract is soft-deleted answers byte-for-byte as
+     * a line that does not exist, and nothing is written.
+     */
+    public function test_a_line_under_a_soft_deleted_contract_is_not_found_byte_identical_to_a_missing_line(): void
+    {
+        $client = Client::factory()->create();
+        $line = $this->line($client);
+        $contract = RecurringInvoiceProfile::query()->findOrFail($line->profile_id)->contract;
+        $contract->delete();
+        $this->assertSoftDeleted($contract);
+        $storedBefore = $this->stored($line);
+        $token = $this->token();
+
+        $trashed = $this->callTool($token, self::TOOL, $this->args($client, $line, ['pricing_mode' => 'volume']));
+        $missing = $this->callTool($token, self::TOOL, array_merge($this->args($client, $line, ['pricing_mode' => 'volume']), ['line_id' => $line->id + 1000]));
+
+        $this->assertSame('{"error":"Recurring profile line not found"}', $trashed->json('result.content.0.text'));
+        $this->assertSame($missing->json('result'), $trashed->json('result'));
+        $this->assertRefusedAndUntouched($trashed, $storedBefore, $line, 'Recurring profile line not found');
+
+        // Positive control: the same call writes once the contract is restored.
+        $contract->restore();
+        $restored = $this->decoded($this->callTool($token, self::TOOL, $this->args($client, $line, ['pricing_mode' => 'volume'])));
+        $this->assertSame('volume', $restored['after']['pricing_mode'] ?? null);
+    }
+
     public function test_a_missing_or_malformed_client_id_is_refused(): void
     {
         $client = Client::factory()->create();
@@ -394,7 +421,7 @@ class PsaRecurringLinePricingToolTest extends TestCase
         );
     }
 
-    // ── tier lists: refused, never normalised (bar: Jeeves r2 diff:9) ───────────────────────
+    // ── tier lists: refused, never normalised (bar: r2 diff:9) ───────────────────────
 
     /**
      * BAR. A repeated up_to bound is refused. normalize() would keep both
@@ -561,6 +588,48 @@ class PsaRecurringLinePricingToolTest extends TestCase
         $this->assertSame(['error' => $sentence], json_decode((string) $response->json('result.content.0.text'), true));
     }
 
+    /**
+     * On a tiered VOLUME line with no SKU card, unit_price alone is refused and
+     * the refusal names the call that works: pricing_tiers [] with unit_price
+     * AND pricing_mode graduated (the call without the mode keeps volume and is
+     * refused). 5 users: volume 400.00, flat 5 x 96 = 480.00.
+     */
+    public function test_unit_price_on_a_tiered_volume_line_without_a_card_advises_the_call_that_works(): void
+    {
+        $token = $this->token();
+        $sentence = 'unit_price is refused on a tiered line: its unit price is its first tier\'s price. This line is volume-priced: send pricing_tiers [] with unit_price and pricing_mode graduated to make it flat. Nothing was written.';
+
+        $client = Client::factory()->create();
+        $line = $this->line($client, ['pricing_mode' => 'volume', 'fixed_quantity' => 5]);
+        $before = $this->stored($line);
+        $response = $this->callTool($token, self::TOOL, $this->args($client, $line, ['unit_price' => 96]));
+        $this->assertRefusedAndUntouched($response, $before, $line, $sentence);
+        $this->assertSame(['error' => $sentence], json_decode((string) $response->json('result.content.0.text'), true));
+
+        // The call it advises succeeds.
+        $result = $this->decoded($this->callTool($token, self::TOOL, $this->args($client, $line, ['pricing_tiers' => [], 'unit_price' => 96, 'pricing_mode' => 'graduated'])));
+        $this->assertTrue($result['success'] ?? false);
+        $this->assertSame(['pricing_mode' => 'graduated', 'pricing_tiers' => [], 'unit_price' => '96.00'], $result['after']);
+        $this->assertSame('400.00', $result['preview_line_total_before']);
+        $this->assertSame('480.00', $result['preview_line_total_after']);
+        $this->assertSame(1, TechnicianActionLog::query()->where('action_type', 'set_recurring_line_pricing')->count());
+
+        // Same population as the carded case: a tiered volume Backup Storage (GB) line whose SKU has no card.
+        $noCardClient = Client::factory()->create();
+        $noCard = $this->backupLine($noCardClient, 4, self::USERS_GOLD, true, false);
+        DB::table('recurring_invoice_profile_lines')->where('id', $noCard->id)->update(['pricing_mode' => 'volume']);
+        $noCard = $noCard->fresh();
+        $before = $this->stored($noCard);
+        $auditBefore = TechnicianActionLog::query()->count();
+        $response = $this->callTool($token, self::TOOL, $this->args($noCardClient, $noCard, ['unit_price' => 96]));
+        $this->assertTrue((bool) $response->json('result.isError'));
+        $this->assertSame(['error' => $sentence], json_decode((string) $response->json('result.content.0.text'), true));
+        $this->assertSame($before, $this->stored($noCard));
+        $this->assertSame($auditBefore, TechnicianActionLog::query()->count());
+        $result = $this->decoded($this->callTool($token, self::TOOL, $this->args($noCardClient, $noCard, ['pricing_tiers' => [], 'unit_price' => 96, 'pricing_mode' => 'graduated'])));
+        $this->assertSame(['pricing_mode' => 'graduated', 'pricing_tiers' => [], 'unit_price' => '96.00'], $result['after'] ?? null);
+    }
+
     public function test_empty_tiers_need_a_unit_price_and_then_make_the_line_flat_graduated(): void
     {
         $client = Client::factory()->create();
@@ -603,7 +672,7 @@ class PsaRecurringLinePricingToolTest extends TestCase
         $this->assertSame('480.00', $result['preview_line_total_after']);
     }
 
-    // ── absent pricing_mode keeps the stored mode (bar: Forge 00:35Z, kept) ─────────────────
+    // ── absent pricing_mode keeps the stored mode (bar, kept) ─────────────────
 
     /**
      * BAR. The web form's update() always sends pricing_mode; a tool caller
@@ -836,7 +905,7 @@ class PsaRecurringLinePricingToolTest extends TestCase
         $this->assertSame(1, RecurringInvoiceProfileLine::query()->count());
     }
 
-    // ── r2: no read after commit (Jeeves 08:36Z 12/12, diff:1 + diff:2) ─────────────────
+    // ── r2: no read after commit (diff:1 + diff:2) ─────────────────
 
     /** The returned stamp is the stored one, to the second, and the next write accepts it. */
     public function test_the_returned_updated_at_is_the_stored_one_and_is_accepted_next(): void
@@ -1004,7 +1073,7 @@ class PsaRecurringLinePricingToolTest extends TestCase
     }
 
     /**
-     * contract:2 (Jeeves 11:35Z 12/12): a TIERED carded backup line sent
+     * contract:2: a TIERED carded backup line sent
      * unit_price (alone, or beside tiers) is refused with the card named and
      * pricing_tiers as the only route; it never advises pricing_tiers [] or a
      * flat line, which the card check would refuse.
