@@ -284,7 +284,7 @@ class VolumePricingModeTest extends TestCase
 
     /**
      * A volume rate with cents bills round(quantity x rate, 2): 4 x 96.37 is
-     * 385.48 (rounding the rate first would give 385.60).
+     * 385.48 (rounding the rate to one decimal first would give 385.60).
      */
     public function test_a_volume_line_at_a_cent_rate_bills_quantity_times_the_exact_rate(): void
     {
