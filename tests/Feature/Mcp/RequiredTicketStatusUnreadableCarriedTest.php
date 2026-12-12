@@ -22,7 +22,7 @@ use Tests\TestCase;
 
 /**
  * Card lA3Go3Sb (ruled 10:04Z 12/12, must-fix 1): a staged run whose carried status KEY is
- * present but holds no readable status (a wrong-case string, a non-string) is declined at
+ * present but holds no readable status (a wrong-case string, a non-string, null) is declined at
  * approval before anything is written or sent: the claim is released and the message says
  * to stage it again. Unknown is never a pass, as for a missing stage-time status (r4 bar 5).
  * A run with no carried-status key at all (staged before this shipped) still goes as
@@ -55,6 +55,7 @@ class RequiredTicketStatusUnreadableCarriedTest extends TestCase
         foreach (['stage_email', 'stage_public_note', 'send_reply'] as $verb) {
             $out["{$verb} wrong-case string"] = [$verb, 'Pending_Client'];
             $out["{$verb} non-string"] = [$verb, ['pending_client']];
+            $out["{$verb} key holding null"] = [$verb, null];
         }
 
         return $out;
