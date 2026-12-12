@@ -305,6 +305,47 @@ class VolumePricingFormTest extends TestCase
             ->assertDontSee('Volume &middot;', false);
     }
 
+    /**
+     * Each option of the mode select posts the value its label names, in the
+     * Blade-built select on both screens and in the select the "+ Add line"
+     * script builds. A swap would save volume for a line marked Graduated.
+     */
+    public function test_each_mode_option_posts_the_value_its_label_names(): void
+    {
+        $contract = $this->contract();
+        $profile = $this->profileWithLine([]);
+        $expected = ['graduated' => 'Graduated (each band at its own rate)', 'volume' => "Volume (all units at one tier's rate)"];
+
+        foreach ([route('profiles.create', $contract), route('profiles.show', $profile)] as $url) {
+            $html = $this->get($url)->assertOk()->getContent();
+
+            // The Blade-built select for line 0.
+            $dom = new DOMDocument;
+            libxml_use_internal_errors(true);
+            $dom->loadHTML('<?xml encoding="utf-8"?>'.$html);
+            libxml_clear_errors();
+            $options = (new DOMXPath($dom))->query('//select[@name="lines[0][pricing_mode]"]/option');
+            $seen = [];
+            foreach ($options as $option) {
+                /** @var DOMElement $option */
+                $seen[$option->getAttribute('value')] = trim($option->textContent);
+            }
+            $this->assertSame($expected, $seen, "Blade select options on {$url}");
+
+            // The select built by pricingModeSelectHtml() for added lines.
+            $start = strpos($html, 'function pricingModeSelectHtml');
+            $this->assertNotFalse($start, "pricingModeSelectHtml missing on {$url}");
+            $end = strpos($html, 'function ', $start + 10);
+            $body = substr($html, $start, $end === false ? null : $end - $start);
+            preg_match_all('/<option value="([^"]*)"[^>]*>([^<]*)<\/option>/', $body, $m, PREG_SET_ORDER);
+            $js = [];
+            foreach ($m as $match) {
+                $js[$match[1]] = trim(html_entity_decode($match[2], ENT_QUOTES));
+            }
+            $this->assertSame($expected, $js, "script-built select options on {$url}");
+        }
+    }
+
     public function test_both_screens_ship_the_mode_selector_behaviour(): void
     {
         $contract = $this->contract();

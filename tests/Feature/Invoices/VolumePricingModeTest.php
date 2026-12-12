@@ -256,6 +256,64 @@ class VolumePricingModeTest extends TestCase
     }
 
     /**
+     * The contract_lines default is graduated too. A contract line written
+     * without naming the mode (as every pre-existing row is) reads back
+     * graduated, so no existing contract line shows as volume drift.
+     */
+    public function test_a_contract_line_with_no_explicit_mode_defaults_to_graduated(): void
+    {
+        $contract = $this->contract();
+        $id = DB::table('contract_lines')->insertGetId([
+            'contract_id' => $contract->id,
+            'version' => 1,
+            'source' => 'profile',
+            'description' => 'Users Gold',
+            'quantity_type' => 'fixed',
+            'fixed_quantity' => 10,
+            'unit_price' => 144.00,
+            'pricing_tiers' => json_encode(self::USERS_GOLD),
+            'is_taxable' => true,
+            'sort_order' => 0,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $this->assertSame('graduated', DB::table('contract_lines')->where('id', $id)->value('pricing_mode'));
+        $this->assertSame(PricingMode::Graduated, \App\Models\ContractLine::findOrFail($id)->pricing_mode);
+    }
+
+    /**
+     * A volume rate with cents bills round(quantity x rate, 2): 4 x 96.37 is
+     * 385.48 (rounding the rate first would give 385.60).
+     */
+    public function test_a_volume_line_at_a_cent_rate_bills_quantity_times_the_exact_rate(): void
+    {
+        $profile = $this->profile();
+        RecurringInvoiceProfileLine::create([
+            'profile_id' => $profile->id,
+            'description' => 'Users Silver',
+            'unit_price' => 120.00,
+            'pricing_tiers' => [
+                ['up_to' => 1, 'unit_price' => 120.00],
+                ['up_to' => 4, 'unit_price' => 96.37],
+                ['up_to' => null, 'unit_price' => 80.33],
+            ],
+            'pricing_mode' => 'volume',
+            'quantity_type' => 'fixed',
+            'fixed_quantity' => 4,
+            'is_taxable' => true,
+            'sort_order' => 0,
+        ]);
+
+        $invoice = app(BillingService::class)->generateInvoice($profile->fresh())['invoice'];
+
+        $this->assertSame([
+            ['description' => 'Users Silver', 'quantity' => 4.0, 'unit_price' => 96.37, 'amount' => 385.48],
+        ], $this->rows($invoice));
+        $this->assertSame(385.48, round((float) $invoice->subtotal, 2));
+    }
+
+    /**
      * A Fixed line with no SKU and no tiers bills flat even when its mode is
      * volume: one row at its own unit price, no audit text.
      */
