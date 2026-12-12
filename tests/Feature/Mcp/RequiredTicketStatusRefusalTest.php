@@ -270,8 +270,11 @@ class RequiredTicketStatusRefusalTest extends TestCase
      * A reopen through these verbs writes exactly one status_change row. Notices on a reopen
      * (read at NotificationService::notifyStatusChanged): NO portal notice (the portal is told
      * only on resolved and pending_client), and no staff status-change notice either, because
-     * these verbs act as the configured AI actor (triage_system_user_id) and that method
-     * skips the staff notice for the triage user, as it does today. Nothing reaches the client.
+     * these staff MCP verbs (and the approval of a staged run) act as the configured AI actor
+     * (triage_system_user_id) and that method skips the staff notice for the triage user, as
+     * it does today. Nothing reaches the client. This holds for the MCP surface only: the web
+     * Assistant's shared add_ticket_note acts as the signed-in staff user, so a reopen there
+     * does notify the assignee (status changed, note added) unless the assignee is that user.
      */
     #[DataProvider('existingVerbsOnTerminalTickets')]
     public function test_in_progress_on_a_terminal_ticket_reopens_with_one_status_row_and_no_client_notice(string $verb, TicketStatus $terminal): void

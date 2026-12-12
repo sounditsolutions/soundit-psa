@@ -879,6 +879,8 @@ class TechnicianApprovalService
      * from the ticket's CURRENT status. Nothing has been written yet; the claim is released.
      *
      * Round 4 (ruled 05:33Z 12/12):
+     * - a carried status that is present but unreadable (wrong case, not a string): declined,
+     *   "stage it again"; never read as "no status" (ruled 10:04Z 12/12);
      * - no carried status (staged before this shipped): no check, as before;
      * - a carried status with no stored stage-time status: declined, "stage it again";
      *   unknown is never treated as a move;
@@ -888,6 +890,11 @@ class TechnicianApprovalService
      */
     private function declineMovedTicket(TechnicianRun $run, Ticket $ticket, ?TicketStatus $statusOnApproval, ?TicketStatus $seenAtStaging, string $verb): ?TechnicianApprovalResult
     {
+        if (RequiredTicketStatus::carriedStatusUnreadable($run->proposed_meta)) {
+            $run->releaseClaim();
+
+            return new TechnicianApprovalResult('gate_declined', message: RequiredTicketStatus::unreadableCarriedMessage());
+        }
         if ($statusOnApproval === null) {
             return null;
         }

@@ -312,7 +312,27 @@ final class RequiredTicketStatus
             : true;
     }
 
-    /** The status a staged run carries, or null for a run staged before this shipped (executes with no status change). */
+    /**
+     * Whether the run's META_KEY is PRESENT but holds no readable status (a wrong-case string
+     * such as 'Pending_Client', a non-string, null). fromRunMeta() returns null for this AND
+     * for a run with no key at all (staged before this shipped); only the second may go as
+     * before. Staging always writes ->value, so only a damaged row reaches this, and unknown
+     * is never a pass (ruled 10:04Z 12/12, as r4 bar 5): the approval declines it before
+     * anything is written.
+     */
+    public static function carriedStatusUnreadable(mixed $meta): bool
+    {
+        return is_array($meta) && array_key_exists(self::META_KEY, $meta) && self::fromRunMeta($meta) === null;
+    }
+
+    /** The decline for a run whose carried status is present but unreadable (carriedStatusUnreadable()). */
+    public static function unreadableCarriedMessage(): string
+    {
+        return 'Not approved: this run carries a status that is not one of '.implode(', ', array_map(fn (TicketStatus $s): string => $s->value, TicketStatus::cases()))
+            .', so the status to set on approval cannot be told. Stage it again. '.self::NOTHING_WRITTEN;
+    }
+
+    /** The status a staged run carries, or null for a run staged before this shipped (executes with no status change) or one whose value is unreadable (see carriedStatusUnreadable()). */
     public static function fromRunMeta(mixed $meta): ?TicketStatus
     {
         $raw = is_array($meta) ? ($meta[self::META_KEY] ?? null) : null;
