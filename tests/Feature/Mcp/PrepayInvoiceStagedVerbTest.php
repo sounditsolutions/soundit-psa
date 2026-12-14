@@ -19,7 +19,6 @@ use App\Models\TechnicianRun;
 use App\Models\Ticket;
 use App\Models\User;
 use App\Services\Mcp\StaffPrepayInvoiceToolExecutor;
-use App\Services\Qbo\QboSyncService;
 use App\Services\Stripe\StripeSyncService;
 use App\Support\McpConfig;
 use App\Support\McpToolModes;
@@ -497,19 +496,34 @@ class PrepayInvoiceStagedVerbTest extends TestCase
         $this->assertSame(1, Invoice::count());
     }
 
-    public function test_an_unmapped_client_is_named_on_the_card_and_the_result_says_not_pushed(): void
+    /** A client mapped to neither backend is refused at staging, with zero rows. */
+    public function test_a_client_with_no_billing_backend_is_refused_at_staging_with_zero_rows(): void
     {
         $f = $this->fixture(['stripe_customer_id' => null]);
-        $this->mock(QboSyncService::class, fn (MockInterface $m) => $m->shouldNotReceive('pushInvoiceToQbo'));
-        $this->mock(StripeSyncService::class, fn (MockInterface $m) => $m->shouldNotReceive('pushInvoiceToStripe'));
+
+        $result = $this->decoded($this->callTool($this->token(), self::TOOL, $this->args($f)));
+
+        $this->assertStringContainsString('not mapped to a billing backend', $result['error'] ?? '');
+        $this->assertStringContainsString('Nothing was staged', $result['error']);
+        $this->assertSame(0, TechnicianRun::count());
+        $this->assertNothingWritten();
+    }
+
+    /** ...and at approval, when the mapping is removed after staging: refused, nothing created, no push. */
+    public function test_a_client_unmapped_after_staging_is_refused_at_approval_with_no_invoice(): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
         $run = $this->stage($f);
-        $this->assertStringContainsString('NOT pushed', $run->proposed_content);
+        $f['client']->update(['stripe_customer_id' => null]);
 
         $result = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run, $this->admin()->id);
 
-        $this->assertSame('executed_with_fault', $result->status);
-        $this->assertStringContainsString('Invoice '.Invoice::sole()->invoice_number.' was created', (string) $result->message);
-        $this->assertStringContainsString('NOT pushed', (string) $result->message);
+        $this->assertSame('gate_declined', $result->status);
+        $this->assertStringContainsString('not mapped to a billing backend', (string) $result->message);
+        $this->assertStringContainsString('Nothing was created', (string) $result->message);
+        $this->assertNothingWritten();
+        $this->assertSame(TechnicianRunState::AwaitingApproval, $run->fresh()->state);
     }
 
     // ── the approval card (bar 2) ─────────────────────────────────────────────────
@@ -521,8 +535,15 @@ class PrepayInvoiceStagedVerbTest extends TestCase
 
         $response = $this->actingAs($this->admin())->get(route('cockpit.index'))->assertOk();
 
-        $response->assertSee('Prepaid-block invoice');
+        $response->assertSee('Prepaid-block invoice (create and push)');
         $response->assertSee(route('cockpit.approve', $run), false);
+        $html = (string) $response->getContent();
+        $delivery = 'What the client receives: on approval this invoice is pushed to Stripe (the client&#039;s Stripe customer), and the PSA sends no email to the contact or anyone else.';
+        $this->assertStringContainsString($delivery, $html);
+        $this->assertLessThan(strpos($html, 'action="'.route('cockpit.approve', $run).'"'), strpos($html, $delivery), 'the delivery sentence renders above the approve button');
+        // No tool text promises a send: the only "send" allowed is the negative "sends no email".
+        $texts = strtolower(implode(' ', array_column(StaffPrepayInvoiceToolExecutor::definitions(), 'description')).' '.\App\Support\StagedActionLabels::humanLabel(StaffPrepayInvoiceToolExecutor::STAGED_TOOL).' '.$run->proposed_content);
+        $this->assertSame(0, preg_match('/\bsend(?!s no email)|\bsent\b|\bsending\b/', $texts), 'a tool text says send');
         foreach ([
             'Client: Example Studio Co. (#'.$f['client']->id.')',
             'Contact: Alex Example (#'.$f['person']->id.')',
@@ -533,7 +554,6 @@ class PrepayInvoiceStagedVerbTest extends TestCase
             'Unit price: $100.00',
             'Total: $200.00',
             'Billing backend: Stripe',
-            'What the client receives: This action sends no email.',
             'Invoice line text: Example Prepaid Block.',
         ] as $text) {
             $response->assertSee($text, false);

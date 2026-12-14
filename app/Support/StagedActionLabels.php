@@ -122,7 +122,7 @@ class StagedActionLabels
         'controld_stage_onboard_client' => 'Control D client onboarding',
 
         // Billing (staged prepaid-block invoice)
-        'billing_stage_prepay_invoice' => 'Prepaid-block invoice',
+        'billing_stage_prepay_invoice' => 'Prepaid-block invoice (create and push)',
     ];
 
     /**

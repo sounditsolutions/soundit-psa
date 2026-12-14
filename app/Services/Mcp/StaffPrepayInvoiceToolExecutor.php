@@ -29,7 +29,8 @@ use Illuminate\Support\Str;
 
 /**
  * A staff verb that proposes ONE prepaid-block invoice for a client contact, held for
- * cockpit approval by an active Admin. Same shape as StaffControlDOnboardingToolExecutor:
+ * cockpit approval by an active Admin, then created and pushed to the client's billing
+ * backend. It sends no email. Same shape as StaffControlDOnboardingToolExecutor:
  *
  * HELD-ONLY. The canonical name has no immediate implementation (execute() refuses it,
  * McpToolModes lists it HELD_ONLY, and the `:immediate` grant is rejected at parse time).
@@ -80,12 +81,19 @@ class StaffPrepayInvoiceToolExecutor
     private const KNOWN_REFUSED_KEYS = ['price', 'unit_price', 'amount', 'total', 'sku', 'sku_id', 'email', 'to', 'invoice_number', 'notes'];
 
     /**
-     * What the client receives, stated for every card (bar 2). The push this verb reuses
-     * (PrepayOrderService::pushToBillingBackend) calls StripeSyncService::pushInvoiceToStripe
-     * with its default sendEmail=false, and QboSyncService::pushInvoiceToQbo posts the invoice
-     * with no send. So the PSA authors no email here.
+     * What the client receives, stated on line 2 of every card, above the approve button. The
+     * push this verb reuses (PrepayOrderService::pushToBillingBackend) calls
+     * StripeSyncService::pushInvoiceToStripe with its default sendEmail=false, and
+     * QboSyncService::pushInvoiceToQbo posts the invoice and asks QBO for no email. So the PSA
+     * authors no email here.
      */
-    public const DELIVERY_STATEMENT = 'This action sends no email. The PSA does not email the contact or anyone else; the contact is named as the person this invoice is for. The billing push creates the same invoice for the client\'s billing customer in the backend named below and does not ask that backend to email it. Whether the client is emailed by that backend, or by a payment processor attached to it, depends on their own settings, not on this action.';
+    public const DELIVERY_STATEMENT = 'Whether the client is then emailed by that backend, or by a payment processor attached to it, depends on their own settings, not on this action; the contact is named as the person this invoice is for.';
+
+    /** Line 2 of every card: the backend it pushes to and, in the same sentence, that the PSA sends no email. */
+    public static function deliverySentence(string $backend): string
+    {
+        return 'What the client receives: on approval this invoice is pushed to '.$backend.', and the PSA sends no email to the contact or anyone else. '.self::DELIVERY_STATEMENT;
+    }
 
     public function __construct(
         private readonly PromptFence $fence,
@@ -285,6 +293,12 @@ class StaffPrepayInvoiceToolExecutor
             return ['error' => 'The contact has no email address.'];
         }
 
+        // pushToBillingBackend() only alerts staff for a client mapped to neither backend, after
+        // the invoice exists; so such a client is refused here, at staging and again at approval.
+        if (self::backendFor($client) === 'none') {
+            return ['error' => 'The client is not mapped to a billing backend (Stripe or QBO), so the invoice could not be pushed.'];
+        }
+
         $unitPrice = round($sku->portalPrepayUnitPrice(now()), 2);
 
         return ['client' => $client, 'contract' => $contract, 'sku' => $sku, 'person' => $person, 'pins' => [
@@ -312,14 +326,11 @@ class StaffPrepayInvoiceToolExecutor
         $pins = $derived['pins'];
         $n = fn (?string $text): string => $this->fence->neutralizeUntrusted((string) $text);
         $hours = rtrim(rtrim(number_format($pins['prepaid_minutes'] / 60, 2, '.', ''), '0'), '.');
-        $backend = match ($pins['backend']) {
-            'Stripe' => 'Stripe (the client\'s Stripe customer)',
-            'QBO' => 'QuickBooks Online (the client\'s QBO customer)',
-            default => 'none: this client is not mapped to Stripe or QBO, so the invoice would be created in the PSA and NOT pushed (staff are alerted)',
-        };
+        $backend = $pins['backend'] === 'Stripe' ? 'Stripe (the client\'s Stripe customer)' : 'QuickBooks Online (the client\'s QBO customer)';
 
         return implode("\n", [
-            'Create and push ONE prepaid-block invoice (one approval makes one invoice).',
+            'Create ONE prepaid-block invoice and push it to billing (one approval makes one invoice).',
+            self::deliverySentence($backend),
             'Client: '.$n($derived['client']->name).' (#'.$derived['client']->id.')',
             'Contact: '.$n($derived['person']->full_name).' (#'.$pins['person_id'].')',
             'Contact email: '.$n($pins['contact_email']),
@@ -329,7 +340,6 @@ class StaffPrepayInvoiceToolExecutor
             'Unit price: $'.$pins['unit_price'].' (the portal price in force when staged)',
             'Total: $'.$pins['total'].' before any tax the billing backend adds',
             'Billing backend: '.$backend,
-            'What the client receives: '.self::DELIVERY_STATEMENT,
             'Invoice line text: '.$n($derived['sku']->name).'. The invoice is posted, dated and due on the day it is approved.',
             'Approval reads these again and refuses, with nothing created, if the contract, its prepay SKU, the price, the contact or the contact email changed. Deny and stage again then.',
         ]);
@@ -433,12 +443,6 @@ class StaffPrepayInvoiceToolExecutor
     {
         $number = $invoice->invoice_number;
         $created = "Invoice {$number} was created in the PSA (total \${$invoice->total}).";
-        if ($backend === 'none') {
-            $this->orders->pushToBillingBackend($invoice->fresh(), portalOrder: false);
-            $this->safeAudit($run, 'error', $clientId, $ticket, $hash, "prepay: invoice {$number} created; client not mapped to a billing backend, not pushed.", $label, $approverId);
-
-            return new TechnicianApprovalResult('executed_with_fault', message: "{$created} It was NOT pushed to billing: this client is not mapped to Stripe or QBO. Staff were alerted. Map the client, then push invoice {$number} from its invoice page; this proposal is closed and will not push again.");
-        }
 
         $error = null;
         try {
@@ -569,7 +573,7 @@ class StaffPrepayInvoiceToolExecutor
     {
         return [
             'name' => self::TOOL,
-            'description' => 'Propose ONE prepaid-block invoice for a client contact, for cockpit approval by an active Admin. HELD-ONLY: never executes immediately, whatever mode was granted; every call needs staged=true and a ticket_id. Only an MCP token marked ai_actor may stage it. The SKU is the contract\'s own prepay SKU and the unit price is the portal price in force (promo included); there is no price, amount or SKU argument. Quantity is a count of blocks, 1 to '.self::MAX_QUANTITY.' (default 1). Refused for an inactive contract, a contract with no prepay SKU or with dollar-amount prepay, an inactive SKU, or a contact who is inactive, has no email or belongs to another client. On approval the PSA creates the invoice (the same code as a portal purchase) and pushes it once to the client\'s billing backend (Stripe or QBO). The PSA sends no email; whether the backend emails the client depends on its own settings. Approval re-reads every value and refuses if any changed. Requires an explicit token grant, reason, kill-switch, and audit.',
+            'description' => 'Propose ONE prepaid-block invoice for a client contact, to be created and pushed to billing after cockpit approval by an active Admin. HELD-ONLY: never executes immediately, whatever mode was granted; every call needs staged=true and a ticket_id. Only an MCP token marked ai_actor may stage it. The SKU is the contract\'s own prepay SKU and the unit price is the portal price in force (promo included); there is no price, amount or SKU argument. Quantity is a count of blocks, 1 to '.self::MAX_QUANTITY.' (default 1). Quantity is capped at '.self::MAX_QUANTITY.'. Refused for a client not mapped to a billing backend (Stripe or QBO), an inactive contract, a contract with no prepay SKU or with dollar-amount prepay, an inactive SKU, or a contact who is inactive, has no email or belongs to another client. On approval the PSA creates the invoice (the same code as a portal purchase) and pushes it once to the client\'s billing backend (Stripe or QBO). The PSA sends no email; whether the backend emails the client depends on its own settings. Approval re-reads every value and refuses if any changed. Requires an explicit token grant, reason, kill-switch, and audit.',
             'input_schema' => ['type' => 'object', 'properties' => self::properties(), 'required' => ['contract_id', 'person_id', 'ticket_id', 'reason']],
         ];
     }
@@ -579,7 +583,7 @@ class StaffPrepayInvoiceToolExecutor
     {
         return [
             'name' => self::STAGED_TOOL,
-            'description' => 'Stage a prepaid-block invoice for cockpit approval (alias of '.self::TOOL.' with staged=true). Creates no invoice and pushes nothing until an active Admin approves.',
+            'description' => 'Stage a prepaid-block invoice (create and push to billing) for cockpit approval (alias of '.self::TOOL.' with staged=true). Creates no invoice and pushes nothing until an active Admin approves.',
             'input_schema' => ['type' => 'object', 'properties' => self::properties(), 'required' => ['contract_id', 'person_id', 'ticket_id', 'reason']],
         ];
     }
