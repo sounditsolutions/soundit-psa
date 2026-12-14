@@ -86,12 +86,15 @@ class StaffPrepayInvoiceToolExecutor
      * What the client receives, stated on line 2 of every card, above the approve button. The
      * push this verb reuses (PrepayOrderService::pushToBillingBackend) calls
      * StripeSyncService::pushInvoiceToStripe with its default sendEmail=false, and
-     * QboSyncService::pushInvoiceToQbo posts the invoice and asks QBO for no email. So the PSA
-     * sends no email to the contact; if the push fails, staff get the usual push-failure alert
-     * (PrepayOrderService::alertPushFailed -> NotificationService::notifyInvoicePushFailed, which
-     * queues an email to each active staff user who has that alert on).
+     * QboSyncService::pushInvoiceToQbo posts a payload (buildQboInvoice) that sets no email or
+     * delivery field. So the PSA sends no email to the contact; if the push fails, staff get the
+     * usual push-failure alert (PrepayOrderService::alertPushFailed ->
+     * NotificationService::notifyInvoicePushFailed, which queues an email to each active staff
+     * user who has that alert on). The contact's name is written only to the PSA invoice note and
+     * the contract activity (PrepayOrderService::createPrepayInvoice); neither push payload
+     * carries the contact: Stripe gets the client's stripe_customer_id, QBO its qbo_customer_id.
      */
-    public const DELIVERY_STATEMENT = 'Whether the client is then emailed by that backend, or by a payment processor attached to it, depends on their own settings, not on this action; the contact is named as the person this invoice is for.';
+    public const DELIVERY_STATEMENT = 'Whether the client is then emailed by that backend, or by a payment processor attached to it, depends on their own settings, not on this action. The contact is recorded only in the PSA (on the invoice note and the contract activity); the pushed invoice is addressed to the backend\'s own customer record for the client, not to the contact.';
 
     /** Line 2 of every card: the backend it pushes to and, in the same sentence, that the PSA sends no email. */
     public static function deliverySentence(string $backend): string
@@ -168,7 +171,7 @@ class StaffPrepayInvoiceToolExecutor
         if ($unexpected !== []) {
             $known = array_intersect($unexpected, self::KNOWN_REFUSED_KEYS) !== [];
             $message = 'Unexpected parameter'.(count($unexpected) === 1 ? '' : 's').' refused: '.implode(', ', array_map(fn (string $k) => mb_substr($k, 0, 64), array_slice($unexpected, 0, 10))).'.'
-                .($known ? ' The SKU, price, amount and recipient come from the contract, the SKU and the contact record; they are never caller inputs.' : '')
+                .($known ? ' The SKU, price and amount come from the contract and its SKU, and the contact is chosen only by person_id; none of these, and no email address, is a caller input.' : '')
                 .' Pass contract_id, person_id, ticket_id, reason and optionally quantity. Nothing was staged.';
             $this->audit($tool, 'rejected', $clientId, null, $hash, $message, $actorLabel);
 
@@ -226,7 +229,7 @@ class StaffPrepayInvoiceToolExecutor
             }
         }
 
-        $content = $this->card($derived)."\n".$this->fence->fence('AGENT SUPPLIED REASON', $reason);
+        $content = $this->card($derived, $this->otherTicketProposalIds($clientId, (int) $ticket->id, (int) $pins['contract_id']))."\n".$this->fence->fence('AGENT SUPPLIED REASON', $reason);
         $meta = [
             ...DraftedByToken::meta($actorLabel, $tokenLabel),
             'reasons' => [$reason],
@@ -332,8 +335,29 @@ class StaffPrepayInvoiceToolExecutor
         return $client->stripe_customer_id ? 'Stripe' : ($client->qbo_customer_id ? 'QBO' : 'none');
     }
 
-    /** The approval card: every field approved (bar 2), in plain words. Record text is neutralized. */
-    private function card(array $derived): string
+    /**
+     * Ids of runs of this verb still awaiting approval on ANOTHER ticket of this client for the
+     * same contract. The same invoice staged on two tickets makes two approvable cards (the
+     * content hash includes the ticket), so the card being staged names the others.
+     *
+     * @return list<int>
+     */
+    private function otherTicketProposalIds(int $clientId, int $ticketId, int $contractId): array
+    {
+        return TechnicianRun::query()
+            ->where('client_id', $clientId)->where('action_type', self::STAGED_TOOL)
+            ->where('state', TechnicianRunState::AwaitingApproval->value)->where('ticket_id', '!=', $ticketId)
+            ->orderBy('id')->get()
+            ->filter(fn (TechnicianRun $r): bool => (int) ($r->proposed_meta['redacted_params']['contract_id'] ?? 0) === $contractId)
+            ->map(fn (TechnicianRun $r): int => (int) $r->id)->values()->all();
+    }
+
+    /**
+     * The approval card: every field approved (bar 2), in plain words. Record text is neutralized.
+     *
+     * @param  list<int>  $otherRunIds  runs for the same contract awaiting approval on another ticket
+     */
+    private function card(array $derived, array $otherRunIds = []): string
     {
         $pins = $derived['pins'];
         $n = fn (?string $text): string => $this->fence->neutralizeUntrusted((string) $text);
@@ -343,9 +367,10 @@ class StaffPrepayInvoiceToolExecutor
         return implode("\n", [
             'Create ONE prepaid-block invoice and push it to billing (one approval makes one invoice).',
             self::deliverySentence($backend),
+            ...($otherRunIds === [] ? [] : ['WARNING (as of staging): another prepaid-block invoice for this contract is awaiting approval on a different ticket (run #'.implode(', #', $otherRunIds).'). Approving both makes two invoices; deny one if they are the same request.']),
             'Client: '.$n($derived['client']->name).' (#'.$derived['client']->id.')',
             'Contact: '.$n($derived['person']->full_name).' (#'.$pins['person_id'].')',
-            'Contact email: '.$n($pins['contact_email']),
+            'Contact email: '.$n($pins['contact_email']).' (on file and checked; not used for delivery: the PSA does not email it and does not push it to billing)',
             'Contract: '.$n($derived['contract']->name).' (#'.$pins['contract_id'].')',
             'SKU: '.$n($derived['sku']->name).' (#'.$pins['sku_id'].', the contract\'s prepay SKU)',
             'Quantity: '.$pins['quantity'].' ('.$hours.' prepaid hours)',
@@ -469,7 +494,7 @@ class StaffPrepayInvoiceToolExecutor
         if ($error === null && $pushed) {
             $this->safeAudit($run, 'executed', $clientId, $ticket, $hash, "prepay: invoice {$number} pushed to {$backend}.", $label, $approverId);
 
-            return new TechnicianApprovalResult('executed', message: "{$created} It was pushed to {$backend}. The PSA emailed no one; whether {$backend} or a payment processor emails the client depends on their own settings.");
+            return new TechnicianApprovalResult('executed', message: "{$created} It was pushed to {$backend}. The PSA did not email the contact; whether {$backend} or a payment processor emails the client depends on their own settings.");
         }
 
         $detail = $error ?? (string) ($backend === 'Stripe' ? $fresh?->stripe_sync_error : $fresh?->qbo_sync_error);
@@ -586,7 +611,7 @@ class StaffPrepayInvoiceToolExecutor
     {
         return [
             'name' => self::TOOL,
-            'description' => 'Propose ONE prepaid-block invoice for a client contact, to be created and pushed to billing after cockpit approval by an active Admin. HELD-ONLY: never executes immediately, whatever mode was granted; every call needs staged=true and a ticket_id. Only an MCP token marked ai_actor may stage it. The SKU is the contract\'s own prepay SKU and the unit price is the portal price in force (promo included); there is no price, amount or SKU argument. Quantity is a count of blocks, 1 to '.self::MAX_QUANTITY.' (default 1). Quantity is capped at '.self::MAX_QUANTITY.'. Refused for a client not mapped to a billing backend (Stripe or QBO), an inactive contract, a contract with no prepay SKU or with dollar-amount prepay, an inactive SKU, or a contact who is inactive, has no email or belongs to another client. On approval the PSA creates the invoice (the same code as a portal purchase) and pushes it once to the client\'s billing backend (Stripe or QBO). The PSA sends no email to the contact; if the push fails, staff get the usual push-failure alert. Whether the backend emails the client depends on its own settings. Approval re-reads every value and refuses if any changed. Requires an explicit token grant, reason, kill-switch, and audit.',
+            'description' => 'Propose ONE prepaid-block invoice for a client contact, to be created and pushed to billing after cockpit approval by an active Admin. HELD-ONLY: never executes immediately, whatever mode was granted; every call needs staged=true and a ticket_id. Only an MCP token marked ai_actor may stage it. The SKU is the contract\'s own prepay SKU and the unit price is the portal price in force (promo included); there is no price, amount or SKU argument. Quantity is a count of blocks, 1 to '.self::MAX_QUANTITY.' (default 1). Quantity is capped at '.self::MAX_QUANTITY.'. Refused for a client not mapped to a billing backend (Stripe or QBO), an inactive contract, a contract with no prepay SKU or with dollar-amount prepay, an inactive SKU, or a contact who is inactive, has no email or belongs to another client. On approval the PSA creates the invoice (the same code as a portal purchase) and pushes it once to the client\'s billing backend (Stripe or QBO), addressed to that backend\'s own customer record for the client; the contact is recorded only in the PSA. The PSA sends no email to the contact; if the push fails, staff get the usual push-failure alert. Whether the backend emails the client depends on its own settings. Approval re-reads every value and refuses if any changed. Requires an explicit token grant, reason, kill-switch, and audit.',
             'input_schema' => ['type' => 'object', 'properties' => self::properties(), 'required' => ['contract_id', 'person_id', 'ticket_id', 'reason']],
         ];
     }
@@ -606,7 +631,7 @@ class StaffPrepayInvoiceToolExecutor
     {
         return [
             'contract_id' => ['type' => 'integer', 'description' => 'The contract to invoice a prepaid block on. Must belong to client_id, be active and have a prepay SKU.'],
-            'person_id' => ['type' => 'integer', 'description' => 'The client contact the invoice is for. Must belong to client_id, be active and have an email address.'],
+            'person_id' => ['type' => 'integer', 'description' => 'The client contact recorded on the PSA invoice note and contract activity (not used for delivery; the billing backend addresses its own customer record for the client). Must belong to client_id, be active and have an email address.'],
             'quantity' => ['type' => 'integer', 'minimum' => 1, 'maximum' => self::MAX_QUANTITY, 'description' => 'Number of prepaid blocks. Default 1.'],
             'ticket_id' => ['type' => 'integer', 'description' => 'PSA ticket this belongs to. Must belong to client_id; the proposal is held on it for cockpit approval.'],
             'reason' => ['type' => 'string', 'description' => 'Why this invoice is being proposed. Shown to the approver and recorded in the audit log.'],
