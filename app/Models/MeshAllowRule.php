@@ -47,8 +47,26 @@ class MeshAllowRule extends Model
      */
     public const STATE_REMOVED = 'removed';
 
+    /**
+     * What the rule DOES (column `kind`). The ledger holds both: an allow rule
+     * weakens filtering for its sender, a block rule stops that sender's mail.
+     * Every allow-verb query is scoped to KIND_ALLOW and every block-verb
+     * query to KIND_BLOCK, so neither verb family can read, answer from or
+     * remove the other's rows. Rows written before the column existed are
+     * allow rows (the allow verb was the only writer).
+     */
+    public const KIND_ALLOW = 'allow';
+
+    public const KIND_BLOCK = 'block';
+
+    /** @var array<string, mixed> */
+    protected $attributes = [
+        'kind' => self::KIND_ALLOW,
+    ];
+
     protected $fillable = [
         'client_id',
+        'kind',
         'ticket_id',
         'technician_run_id',
         'mesh_customer_id',
@@ -92,6 +110,11 @@ class MeshAllowRule extends Model
      * day act on, and it would read as an ordinary expiry on the approval
      * card.
      */
+    public function isBlock(): bool
+    {
+        return $this->kind === self::KIND_BLOCK;
+    }
+
     public function isPermanent(): bool
     {
         return $this->expires_at === null;

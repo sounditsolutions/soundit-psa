@@ -522,13 +522,14 @@ class McpToolRegistryTest extends TestCase
         $this->assertArrayHasKey('mesh_read', $groups, 'the Mesh read verb needs its own read group');
         $names = fn (string $group): array => array_column($groups[$group]['tools'], 'name');
 
-        $this->assertSame([$name], $names('mesh_read'), 'the Mesh read group holds exactly the list verb');
+        // Block rules: the block-rule read joins it; both are reads.
+        $this->assertSame([$name, 'mesh_list_block_rules'], $names('mesh_read'), 'the Mesh read group holds exactly the two list verbs');
         $this->assertTrue($groups['mesh_read']['sensitive'], 'the Mesh read group stays sensitive: explicit grant only');
         $this->assertStringContainsString('reads', $groups['mesh_read']['label']);
         $this->assertStringNotContainsString('write', $groups['mesh_read']['label']);
         $this->assertNotContains($name, $names('mesh_admin'), 'a read must not sit in the allow-list writes group');
         $this->assertNotContains($name, $names('integration'), 'a read granted explicitly must not sit in the non-sensitive integration reads');
-        $this->assertSame(['mesh_add_allow_rule', 'mesh_remove_allow_rule', 'mesh_edit_allow_rule', 'mesh_release_quarantined_email'], $names('mesh_admin'), 'allow-rule writes and Deliver stay in the writes group');
+        $this->assertSame(['mesh_add_allow_rule', 'mesh_remove_allow_rule', 'mesh_edit_allow_rule', 'mesh_release_quarantined_email', 'mesh_add_block_rule', 'mesh_remove_block_rule'], $names('mesh_admin'), 'allow- and block-rule writes and Deliver stay in the writes group');
 
         $mesh = McpToolRegistry::integrationGroups()['mesh'] ?? null;
         $this->assertNotNull($mesh, 'the Mesh card must render');
@@ -537,17 +538,17 @@ class McpToolRegistryTest extends TestCase
 
         $this->assertNotNull($tierOf, "{$name} must render on the Mesh card");
         $this->assertSame('allow_list_read', $tierOf['key'], 'its own tier key, never the plain read tier');
-        $this->assertSame('Allow-list reads', $tierOf['label']);
-        $this->assertSame([$name], array_column($tierOf['tools'], 'name'));
+        $this->assertSame('Allow- and block-list reads', $tierOf['label']);
+        $this->assertSame([$name, 'mesh_list_block_rules'], array_column($tierOf['tools'], 'name'));
         $this->assertTrue($tierOf['sensitive'], 'the tier flag drives the bulk-grant confirmation');
         $this->assertTrue(collect($tierOf['tools'])->firstWhere('name', $name)['sensitive'], 'the tool keeps its Sensitive badge');
 
         $this->assertFalse($tiers['read']['sensitive']);
         $this->assertNotContains($name, array_column($tiers['read']['tools'], 'name'));
-        $this->assertSame('Allow-list writes and quarantine release', $tiers['write']['label']);
+        $this->assertSame('Allow- and block-list writes and quarantine release', $tiers['write']['label']);
         $this->assertTrue($tiers['write']['sensitive']);
-        $this->assertSame(['mesh_add_allow_rule', 'mesh_remove_allow_rule', 'mesh_edit_allow_rule', 'mesh_release_quarantined_email'], array_column($tiers['write']['tools'], 'name'));
+        $this->assertSame(['mesh_add_allow_rule', 'mesh_remove_allow_rule', 'mesh_edit_allow_rule', 'mesh_release_quarantined_email', 'mesh_add_block_rule', 'mesh_remove_block_rule'], array_column($tiers['write']['tools'], 'name'));
         $this->assertSame(['read', 'allow_list_read', 'write'], $tiers->keys()->all(), 'reads render before writes');
-        $this->assertSame(5, $mesh['sensitive_count'], 'the list verb and Deliver both count as sensitive');
+        $this->assertSame(8, $mesh['sensitive_count'], 'the two list verbs, the allow and block writes and Deliver all count as sensitive');
     }
 }

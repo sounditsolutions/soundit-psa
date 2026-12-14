@@ -96,8 +96,15 @@ class MeshVendorErrorStatusOnlyTest extends TestCase
     /** When true, the list read fails only once a POST has been answered. */
     private bool $failListAfterPost = false;
 
-    /** When true, the list read fails as well as the request named by $failOn. */
+    /**
+     * When true, the list read fails as well as the request named by $failOn,
+     * once that request has been sent. Block rules: the allow/block conflict
+     * check reads the list BEFORE the create, at staging and at approval; this
+     * flag is about the re-read AFTER the create, so it waits for the write.
+     */
     private bool $listFailsToo = false;
+
+    private bool $failedWriteSent = false;
 
     /** When true, the failing write is APPLIED upstream before it fails (Mesh commits before it answers). */
     private bool $commitBeforeFailing = false;
@@ -627,6 +634,9 @@ class MeshVendorErrorStatusOnlyTest extends TestCase
     public function test_the_db_write_failure_logs_name_the_class_not_the_sql(): void
     {
         $this->mode = '503';
+        // Block rules: the conflict check reads the list before the create, so
+        // only the re-read after the create fails, as it did before.
+        $this->failListAfterPost = true;
         $this->bindClient();
         $actor = $this->aiActor();
         $run = $this->stagedAdd($this->fixture());
@@ -875,10 +885,11 @@ class MeshVendorErrorStatusOnlyTest extends TestCase
                 && (! $this->failListAfterPost || $this->posted)) {
                 return $this->failure($request);
             }
-            if ($isList && $this->listFailsToo) {
+            if ($isList && $this->listFailsToo && $this->failedWriteSent) {
                 return $this->failure($request);
             }
             if ($method === $this->failOn) {
+                $this->failedWriteSent = true;
                 if ($this->commitBeforeFailing) {
                     $this->apply($request);
                 }

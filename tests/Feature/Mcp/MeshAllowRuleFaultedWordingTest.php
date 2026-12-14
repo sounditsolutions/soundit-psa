@@ -64,6 +64,7 @@ class MeshAllowRuleFaultedWordingTest extends TestCase
         Http::preventStrayRequests();
         $this->app->instance(MeshClient::class, Mockery::mock(MeshClient::class));
         $write = Mockery::mock(MeshWriteClient::class);
+        $write->shouldReceive('listCustomerRules')->andReturn([])->byDefault(); // the allow/block conflict read
         $write->shouldReceive('isConfigured')->andReturn(true)->byDefault();
         $write->shouldReceive('createAllowRule')->andReturnUsing(function (): never {
             $this->creates++;

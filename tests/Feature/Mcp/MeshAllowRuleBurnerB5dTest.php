@@ -76,7 +76,7 @@ class MeshAllowRuleBurnerB5dTest extends TestCase
         Http::fake([]);
         Http::preventStrayRequests();
         $this->app->instance(MeshClient::class, Mockery::mock(MeshClient::class));
-        $this->app->instance(MeshWriteClient::class, Mockery::mock(MeshWriteClient::class));
+        $this->app->instance(MeshWriteClient::class, tap(Mockery::mock(MeshWriteClient::class), fn ($m) => $m->shouldReceive('listCustomerRules')->andReturn([])->byDefault())); // the allow/block conflict read
     }
 
     protected function tearDown(): void
@@ -139,6 +139,7 @@ class MeshAllowRuleBurnerB5dTest extends TestCase
     private function write(): Mockery\MockInterface
     {
         $write = Mockery::mock(MeshWriteClient::class);
+        $write->shouldReceive('listCustomerRules')->andReturn([])->byDefault(); // the allow/block conflict read
         $write->shouldReceive('isConfigured')->andReturn(true)->byDefault();
         $write->shouldReceive('createAllowRule')->andReturnUsing(function (): array {
             $this->creates++;
@@ -313,6 +314,8 @@ class MeshAllowRuleBurnerB5dTest extends TestCase
         ]);
 
         $write = Mockery::mock(MeshWriteClient::class);
+
+        $write->shouldReceive('listCustomerRules')->andReturn([])->byDefault(); // the allow/block conflict read
         $write->shouldReceive('isConfigured')->andReturn(true)->byDefault();
         $write->shouldReceive('findRuleById')->once()->andReturn([
             'id' => 'rule-b5d-rekeyed', 'sender' => self::SENDER, 'comment' => 'PSA allow b5dtoken',
@@ -386,6 +389,7 @@ class MeshAllowRuleBurnerB5dTest extends TestCase
         $actor = $this->configure();
         $client = $this->client();
         $write = Mockery::mock(MeshWriteClient::class);
+        $write->shouldReceive('listCustomerRules')->andReturn([])->byDefault(); // the allow/block conflict read
         $write->shouldReceive('isConfigured')->andReturn(true)->byDefault();
         $write->shouldReceive('createAllowRule')->once()->andReturnUsing(function (): never {
             $this->creates++;

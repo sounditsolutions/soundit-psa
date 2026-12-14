@@ -76,7 +76,7 @@ class MeshEditAllowRuleTest extends TestCase
         // proves no real Mesh traffic, not that every stray call fails a
         // test (#5757).
         $this->app->instance(MeshClient::class, Mockery::mock(MeshClient::class));
-        $this->app->instance(MeshWriteClient::class, Mockery::mock(MeshWriteClient::class));
+        $this->app->instance(MeshWriteClient::class, tap(Mockery::mock(MeshWriteClient::class), fn ($m) => $m->shouldReceive('listCustomerRules')->andReturn([])->byDefault())); // the allow/block conflict read
     }
 
     private function configureMesh(): void
@@ -163,6 +163,7 @@ class MeshEditAllowRuleTest extends TestCase
     private function mockWrite(): Mockery\MockInterface
     {
         $client = Mockery::mock(MeshWriteClient::class);
+        $client->shouldReceive('listCustomerRules')->andReturn([])->byDefault(); // the allow/block conflict read
         $client->shouldReceive('isConfigured')->andReturn(true)->byDefault();
         $this->app->instance(MeshWriteClient::class, $client);
 

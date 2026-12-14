@@ -135,6 +135,13 @@ class MeshAllowRuleConsumerRefusalTest extends TestCase
         $write = $mode === 'null-http'
             ? new MeshWriteClient(['api_key' => 'test-placeholder-not-a-key', 'base_url' => self::BAD_BASE_URL])
             : new MeshWriteClient(['api_key' => "SECRET_FIXTURE-6062\r\nX: 1"], new GuzzleClient(['handler' => HandlerStack::create($mock)]));
+        // Block rules: staging now reads the tenant's rule list (the allow/block
+        // conflict check), so the proposal is staged over a client that can
+        // answer it, and the refusing client is bound for the approval.
+        $this->bindWrite(new MeshWriteClient(['api_key' => 'test-placeholder-not-a-key'], new GuzzleClient([
+            'handler' => HandlerStack::create(new MockHandler([new Response(200, [], '{"results":[],"count":0}')])),
+        ])));
+        $run = $this->stageAdd();
         $this->bindWrite($write);
         $http = new \ReflectionProperty($write, 'http');
         if ($mode === 'null-http') {
@@ -145,15 +152,19 @@ class MeshAllowRuleConsumerRefusalTest extends TestCase
         } else {
             $this->assertNotNull($http->getValue($write), 'premise: the MockHandler is this client\'s transport');
         }
-        $run = $this->stageAdd();
 
         $this->actingAs($actor)->post(route('cockpit.approve', $run))->assertSessionHas('error');
 
-        $expected = 'The allow rule was not created: '.$phrase;
+        // Block rules: the approval's first Mesh call is now the conflict read,
+        // and the same preflight refuses it before anything is sent, so the
+        // refusal is the conflict check's (still carrying the preflight's own
+        // phrase) and the create is never reached.
+        $expected = "Refused: this client's Mesh rules could not be read, so the check for a block rule on '".self::SENDER."' was not made: "
+            .$phrase.' No upstream call was made.';
         $this->assertSame($expected, (string) session('error'));
         $this->assertSame(TechnicianRunState::AwaitingApproval, $run->fresh()->state, 'a determinate rejection releases the card');
-        $this->assertSame(['rejected'], $this->auditStatuses());
-        $this->assertSame($expected, TechnicianActionLog::where('result_status', 'rejected')->value('summary'));
+        $this->assertSame(['blocked'], $this->auditStatuses());
+        $this->assertSame($expected, TechnicianActionLog::where('result_status', 'blocked')->value('summary'));
         $this->assertSame(0, MeshAllowRule::count(), 'no phantom row for a rule that never existed');
         if ($mode === 'null-http') {
             $this->assertNull($http->getValue($write), 'still no transport after the approval');
@@ -171,6 +182,9 @@ class MeshAllowRuleConsumerRefusalTest extends TestCase
     {
         $actor = $this->actor();
         $mock = new MockHandler([
+            // Block rules: the conflict reads at staging and at approval.
+            new Response(200, [], '{"results":[],"count":0}'),
+            new Response(200, [], '{"results":[],"count":0}'),
             function (RequestInterface $request): never {
                 throw new \InvalidArgumentException('synthetic: refused after '.$request->getUri()->getHost());
             },
@@ -215,6 +229,9 @@ class MeshAllowRuleConsumerRefusalTest extends TestCase
         $actor = $this->actor();
         $history = [];
         $mock = new MockHandler([
+            // Block rules: the conflict reads at staging and at approval.
+            new Response(200, [], '{"results":[],"count":0}'),
+            new Response(200, [], '{"results":[],"count":0}'),
             new Response(307, ['Location' => 'http://elsewhere-6105.example.test/api/rule-allows-blocks/']),
             new Response(200, [], '{"results":[],"count":0}'),
         ]);
@@ -228,7 +245,8 @@ class MeshAllowRuleConsumerRefusalTest extends TestCase
 
         $approved = $this->actingAs($actor)->post(route('cockpit.approve', $run));
 
-        $this->assertSame(['POST', 'GET'], array_map(fn (array $h): string => $h['request']->getMethod(), $history), 'the create, then the reconciling re-read; no hop to the Location');
+        // Block rules: the two conflict reads (staging, approval) come first.
+        $this->assertSame(['GET', 'GET', 'POST', 'GET'], array_map(fn (array $h): string => $h['request']->getMethod(), $history), 'the conflict reads, the create, then the reconciling re-read; no hop to the Location');
         foreach ($history as $h) {
             $this->assertSame('mesh-6062.example.test', $h['request']->getUri()->getHost());
         }
@@ -260,7 +278,7 @@ class MeshAllowRuleConsumerRefusalTest extends TestCase
         // A second approve of the same card sends nothing: no re-POST, no
         // second row, no second audit row.
         $this->actingAs($actor)->post(route('cockpit.approve', $run));
-        $this->assertCount(2, $history, 'no request after the reconciling re-read');
+        $this->assertCount(4, $history, 'no request after the reconciling re-read');
         $this->assertSame(1, MeshAllowRule::count());
         $this->assertSame(['executed_with_fault'], $this->auditStatuses());
     }

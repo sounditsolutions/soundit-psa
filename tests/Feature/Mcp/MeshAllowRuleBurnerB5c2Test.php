@@ -65,7 +65,7 @@ class MeshAllowRuleBurnerB5c2Test extends TestCase
         Http::fake([]);
         Http::preventStrayRequests();
         $this->app->instance(MeshClient::class, Mockery::mock(MeshClient::class));
-        $this->app->instance(MeshWriteClient::class, Mockery::mock(MeshWriteClient::class));
+        $this->app->instance(MeshWriteClient::class, tap(Mockery::mock(MeshWriteClient::class), fn ($m) => $m->shouldReceive('listCustomerRules')->andReturn([])->byDefault())); // the allow/block conflict read
     }
 
     protected function tearDown(): void
@@ -126,6 +126,7 @@ class MeshAllowRuleBurnerB5c2Test extends TestCase
     private function mockWrite(): Mockery\MockInterface
     {
         $client = Mockery::mock(MeshWriteClient::class);
+        $client->shouldReceive('listCustomerRules')->andReturn([])->byDefault(); // the allow/block conflict read
         $client->shouldReceive('isConfigured')->andReturn(true)->byDefault();
         $this->app->instance(MeshWriteClient::class, $client);
 

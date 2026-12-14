@@ -32,7 +32,10 @@ use Illuminate\Support\Facades\Log;
  *  - `organization_level` is always sent false. See the normalisation note on
  *    createAllowRule(): the SERVER rewrites it, so the flag we sent proves
  *    nothing afterwards and is not what the caller asserts on.
- *  - `ab` is pinned to the ALLOW_RULE constant. There is no block lane here.
+ *  - `ab` is never a caller's value. createAllowRule() sends ALLOW_RULE and
+ *    only ALLOW_RULE; createBlockRule() sends BLOCK_RULE and only BLOCK_RULE.
+ *    The block value leaves this class from createBlockRule() alone, so no
+ *    allow call site can send it and no block call site can send an allow.
  * Callers pass a tenant id, a sender, a comment and an expiry (or null for a
  * permanent rule, which omits `date_expiry`); there is no code path by which
  * any other field reaches the HTTP body.
@@ -61,6 +64,12 @@ class MeshWriteClient
      * remembered (#1018 criterion 10).
      */
     public const ALLOW_RULE = true;
+
+    /**
+     * The `ab` value of a BLOCK rule, read off live data the same way
+     * (2026-09-01: block entries carry false). Sent only by createBlockRule().
+     */
+    public const BLOCK_RULE = false;
 
     /**
      * Page size REQUESTED by the list read. The route paginates on _from/_size
@@ -246,23 +255,52 @@ class MeshWriteClient
      */
     public function createAllowRule(#[\SensitiveParameter] string $customerId, #[\SensitiveParameter] string $sender, #[\SensitiveParameter] string $comment, ?string $dateExpiry): array
     {
+        return $this->createRule($customerId, $sender, $comment, $dateExpiry, self::ALLOW_RULE);
+    }
+
+    /**
+     * Create ONE customer-scoped BLOCK rule and return the decoded 201 body.
+     *
+     * Same route, same body and same normalisation as createAllowRule(); the
+     * only difference is `ab`, which is BLOCK_RULE here and nowhere else. The
+     * 201 shape for a block create is assumed to match the allow create's
+     * (`added_for`, no id): it has not been measured on production.
+     *
+     * @return array<string, mixed>
+     *
+     * @throws MeshWriteRejectedException upstream 400
+     * @throws MeshClientException credential missing, or any other upstream failure
+     */
+    public function createBlockRule(#[\SensitiveParameter] string $customerId, #[\SensitiveParameter] string $sender, #[\SensitiveParameter] string $comment, ?string $dateExpiry): array
+    {
+        return $this->createRule($customerId, $sender, $comment, $dateExpiry, self::BLOCK_RULE);
+    }
+
+    /**
+     * The one body builder for both creates. Private, and the flag is passed
+     * only from the two public methods above, each with its own constant.
+     *
+     * @return array<string, mixed>
+     */
+    private function createRule(#[\SensitiveParameter] string $customerId, #[\SensitiveParameter] string $sender, #[\SensitiveParameter] string $comment, ?string $dateExpiry, bool $ab): array
+    {
         $this->assertConfigured();
 
         if (trim($customerId) === '') {
             throw new MeshClientException('Mesh customer id is required; nothing was sent.', clientDetected: true, nothingSent: true);
         }
 
-        // The body is assembled here in full and from these four arguments
-        // only. No caller-supplied array is merged in, so `edge`,
-        // `customers[]`, `ab: false` and every field the vendor adds later are
-        // unreachable from any call site.
+        // The body is assembled here in full and from these arguments only.
+        // No caller-supplied array is merged in, so `edge`, `customers[]` and
+        // every field the vendor adds later are unreachable from any call
+        // site, and `ab` is whichever constant the public method passed.
         $body = [
             'users' => [],
             'domains' => [],
             'active' => true,
             'sender' => $sender,
             'comment' => $comment,
-            'ab' => self::ALLOW_RULE,
+            'ab' => $ab,
             'customer_id' => $customerId,
             'organization_level' => false,
         ];

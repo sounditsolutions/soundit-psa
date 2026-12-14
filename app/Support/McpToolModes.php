@@ -163,6 +163,13 @@ class McpToolModes
         // clearing an expiry LENGTHENS a hole in a customer's mail filtering,
         // which is the create verb's reason for being here, reached later.
         'mesh_edit_allow_rule',
+        // The block verbs have no immediate implementation either
+        // (StaffMeshAdminToolExecutor::immediateRefused). A block rule deletes a
+        // sender's mail for a customer; its removal lets that mail through
+        // again. Neither is something a full-surface token reaches without a
+        // human releasing it.
+        'mesh_add_block_rule',
+        'mesh_remove_block_rule',
         // Deliver changes live mail delivery; a full-surface token must not
         // inherit immediate trust. The Mesh sensitive group requires a named grant.
         'mesh_release_quarantined_email',
@@ -184,6 +191,8 @@ class McpToolModes
         'mesh_add_allow_rule',
         'mesh_remove_allow_rule',
         'mesh_edit_allow_rule',
+        'mesh_add_block_rule',
+        'mesh_remove_block_rule',
         'tactical_remove_agent',
         StaffControlDOnboardingToolExecutor::TOOL,
     ];

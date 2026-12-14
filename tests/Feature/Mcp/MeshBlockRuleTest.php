@@ -1,0 +1,645 @@
+<?php
+
+namespace Tests\Feature\Mcp;
+
+use App\Enums\TechnicianRunState;
+use App\Models\Client;
+use App\Models\MeshAllowRule;
+use App\Models\Setting;
+use App\Models\TechnicianRun;
+use App\Models\Ticket;
+use App\Models\User;
+use App\Services\Mcp\StaffMeshAdminToolExecutor;
+use App\Services\Mesh\MeshAllowRuleReaper;
+use App\Services\Mesh\MeshWriteClient;
+use App\Support\McpConfig;
+use App\Support\McpToolModes;
+use GuzzleHttp\Client as GuzzleClient;
+use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Middleware;
+use GuzzleHttp\Promise\Create;
+use GuzzleHttp\Psr7\Response;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Testing\TestResponse;
+use Psr\Http\Message\RequestInterface;
+use Tests\TestCase;
+
+/**
+ * The staged Mesh BLOCK-rule verbs: mesh_add_block_rule,
+ * mesh_remove_block_rule and the read mesh_list_block_rules, and the
+ * allow/block conflict check both verb families run.
+ *
+ * The real MeshWriteClient runs over an injected Guzzle client whose routing
+ * handler plays one partner-wide rule list (rows shaped as MeshWriteClient
+ * records them: the tenant only in the nested `customer.id`). It applies
+ * creates and deletes to that list, so a later read sees them. The history
+ * middleware records every request, so assertions read what went on the
+ * wire. MeshWriteClient talks Guzzle directly; Http::fake([]) with
+ * preventStrayRequests() and assertNothingSent() proves nothing else did.
+ * All data is synthetic (example.test domains, made-up uuids).
+ */
+class MeshBlockRuleTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const TENANT = '11111111-2222-3333-4444-555555555555';
+
+    private const OTHER_TENANT = '99999999-8888-7777-6666-555555555555';
+
+    private const OWNER = 'keyowner@example.test';
+
+    /** @var array<int, array{request: RequestInterface}> */
+    private array $history = [];
+
+    /** @var array<string, array<string, mixed>> */
+    private array $upstream = [];
+
+    private int $nextId = 1;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->travelTo(\Illuminate\Support\Carbon::parse('2026-10-01 12:00:00', 'UTC'));
+        Http::fake([]);
+        Http::preventStrayRequests();
+        Setting::setEncrypted('mesh_api_key', 'k');
+
+        $handler = function (RequestInterface $request) {
+            $method = $request->getMethod();
+            $path = ltrim($request->getUri()->getPath(), '/');
+            $json = fn (int $status, mixed $body) => Create::promiseFor(new Response($status, ['Content-Type' => 'application/json'], json_encode($body)));
+
+            if ($path === 'api/rule-allows-blocks/' && $method === 'GET') {
+                return $json(200, ['count' => count($this->upstream), 'next' => null, 'results' => array_values($this->upstream)]);
+            }
+            if ($path === 'api/rule-allows-blocks/' && $method === 'POST') {
+                $body = json_decode((string) $request->getBody(), true);
+                $id = sprintf('rule-%04d', $this->nextId++);
+                $this->upstream[$id] = $this->row($id, (string) $body['sender'], [
+                    'ab' => $body['ab'], 'comment' => $body['comment'], 'date_expiry' => $body['date_expiry'] ?? null,
+                ]);
+
+                return $json(201, ['detail' => 'Allow/Block Rules added', 'added_for' => [$body['customer_id']]]);
+            }
+            if (str_starts_with($path, 'api/rule-allows-blocks/')) {
+                $id = trim(substr($path, strlen('api/rule-allows-blocks/')), '/');
+                if ($method === 'DELETE') {
+                    unset($this->upstream[$id]);
+
+                    return $json(200, []);
+                }
+                if ($method === 'GET') {
+                    return isset($this->upstream[$id]) ? $json(200, $this->upstream[$id]) : $json(404, ['detail' => 'Not found.']);
+                }
+            }
+
+            return $json(599, ['unrouted' => $method.' '.$path]);
+        };
+        $stack = HandlerStack::create($handler);
+        $stack->push(Middleware::history($this->history));
+        $this->app->instance(MeshWriteClient::class, new MeshWriteClient(['api_key' => 'k'], new GuzzleClient(['handler' => $stack, 'base_uri' => 'https://mesh.invalid/'])));
+
+        // A stable attribution label: the newest observed upstream_created_by.
+        MeshAllowRule::create([
+            'mesh_customer_id' => self::OTHER_TENANT, 'sender' => 'old@seed.example.test', 'comment' => 'PSA allow SEED',
+            'state' => MeshAllowRule::STATE_REMOVED, 'upstream_created_by' => self::OWNER, 'expires_at' => null,
+        ]);
+    }
+
+    protected function tearDown(): void
+    {
+        Http::assertNothingSent();
+        parent::tearDown();
+    }
+
+    /** @return array<string, mixed> */
+    private function row(string $id, string $sender, array $overrides = []): array
+    {
+        return array_merge([
+            'id' => $id, 'sender' => $sender, 'comment' => 'Set up by hand', 'ab' => true, 'active' => true,
+            'organization_level' => true, 'customer_id' => null,
+            'customer' => ['id' => self::TENANT, 'name' => 'Tenant'], 'created_by' => self::OWNER,
+        ], $overrides);
+    }
+
+    private function callMcp(array $grants, string $tool, array $arguments): TestResponse
+    {
+        return $this->withHeaders(['Authorization' => 'Bearer '.McpConfig::rotateStaffToken(allowedTools: $grants, label: 'opsbot')])
+            ->postJson('/api/mcp/staff', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => ['name' => $tool, 'arguments' => $arguments]]);
+    }
+
+    /** @return array<string, mixed> */
+    private function decoded(TestResponse $response): array
+    {
+        $response->assertOk();
+        $text = (string) $response->json('result.content.0.text');
+
+        return json_decode($text, true) ?? ['error' => $text];
+    }
+
+    /** @return array{client: Client, ticket: Ticket, actor: User} */
+    private function fixture(): array
+    {
+        $client = Client::factory()->create(['name' => 'Acme', 'mesh_customer_id' => self::TENANT]);
+        $ticket = Ticket::factory()->for($client)->create(['subject' => 'Repeat junk sender']);
+        $actor = User::factory()->create(['name' => 'AI Actor']);
+        Setting::setValue('triage_system_user_id', (string) $actor->id);
+
+        return compact('client', 'ticket', 'actor');
+    }
+
+    /** @return array<string, mixed> */
+    private function stageBlock(array $f, array $overrides = []): array
+    {
+        return $this->decoded($this->callMcp(['mesh_add_block_rule:staged'], 'mesh_add_block_rule', array_merge([
+            'client_id' => $f['client']->id, 'ticket_id' => $f['ticket']->id,
+            'sender' => 'promo@junk.example.test', 'reason' => 'Repeat unwanted sender reported three times.',
+        ], $overrides)));
+    }
+
+    /** @return array<string, mixed> */
+    private function stageAllow(array $f, array $overrides = []): array
+    {
+        return $this->decoded($this->callMcp(['mesh_add_allow_rule:staged'], 'mesh_add_allow_rule', array_merge([
+            'client_id' => $f['client']->id, 'ticket_id' => $f['ticket']->id,
+            'sender' => 'billing@vendor.example.test', 'confirm_domain' => 'vendor.example.test',
+            'reason' => 'Vendor invoices are being quarantined.',
+        ], $overrides)));
+    }
+
+    private function approve(array $f, int $runId): TestResponse
+    {
+        return $this->actingAs($f['actor'])->post(route('cockpit.approve', TechnicianRun::findOrFail($runId)));
+    }
+
+    /** @return list<RequestInterface> */
+    private function sent(string $method): array
+    {
+        return array_values(array_map(fn (array $h) => $h['request'], array_filter($this->history, fn (array $h): bool => $h['request']->getMethod() === $method)));
+    }
+
+    private function blockRecord(Client $client, string $ruleId, array $overrides = []): MeshAllowRule
+    {
+        return MeshAllowRule::create(array_merge([
+            'client_id' => $client->id, 'kind' => MeshAllowRule::KIND_BLOCK, 'mesh_customer_id' => self::TENANT,
+            'sender' => 'promo@junk.example.test', 'comment' => 'PSA block ABCDEFGHIJ', 'mesh_rule_id' => $ruleId,
+            'expires_at' => null, 'state' => MeshAllowRule::STATE_ACTIVE, 'scope_proved' => true,
+        ], $overrides));
+    }
+
+    // ---- the client: the block value goes out only from createBlockRule() ------
+
+    public function test_the_block_create_sends_the_block_value_customer_scoped_and_never_partner_wide(): void
+    {
+        app(MeshWriteClient::class)->createBlockRule(self::TENANT, 'promo@junk.example.test', 'PSA block TOKEN00001', null);
+
+        $posts = $this->sent('POST');
+        $this->assertCount(1, $posts);
+        $this->assertSame('/api/rule-allows-blocks/', $posts[0]->getUri()->getPath());
+        $body = json_decode((string) $posts[0]->getBody(), true);
+        $this->assertFalse($body['ab'], 'a block create sends the block value');
+        $this->assertSame(MeshWriteClient::BLOCK_RULE, $body['ab']);
+        $this->assertSame(self::TENANT, $body['customer_id']);
+        $this->assertFalse($body['organization_level']);
+        $this->assertArrayNotHasKey('customers', $body, 'customers[] is the partner-wide form');
+        $this->assertArrayNotHasKey('edge', $body);
+        $this->assertArrayNotHasKey('date_expiry', $body, 'a permanent block omits the display expiry');
+        foreach ($this->history as $h) {
+            $this->assertStringNotContainsString('global', (string) $h['request']->getUri(), 'the global rules route is never bound');
+        }
+    }
+
+    public function test_the_allow_create_keeps_its_pin_and_never_sends_the_block_value(): void
+    {
+        app(MeshWriteClient::class)->createAllowRule(self::TENANT, 'billing@vendor.example.test', 'PSA allow TOKEN00001', null);
+
+        $body = json_decode((string) $this->sent('POST')[0]->getBody(), true);
+        $this->assertTrue($body['ab'], 'an allow create sends the allow value');
+        $this->assertSame(MeshWriteClient::ALLOW_RULE, $body['ab']);
+        $this->assertNotSame(MeshWriteClient::ALLOW_RULE, MeshWriteClient::BLOCK_RULE, 'premise: the two values differ');
+    }
+
+    // ---- staged only, grants, closed argument set -------------------------------
+
+    public function test_the_verbs_are_staged_only_and_no_token_holds_them_by_default(): void
+    {
+        foreach (['mesh_add_block_rule', 'mesh_remove_block_rule'] as $tool) {
+            $this->assertTrue(McpToolModes::isHeldOnly($tool), "{$tool} has no immediate lane");
+            $this->assertTrue(StaffMeshAdminToolExecutor::handles($tool));
+        }
+        $this->assertSame('mesh_add_block_rule', StaffMeshAdminToolExecutor::stagedToDirectMap()['mesh_stage_add_block_rule']);
+        $this->assertSame('mesh_remove_block_rule', StaffMeshAdminToolExecutor::stagedToDirectMap()['mesh_stage_remove_block_rule']);
+
+        $f = $this->fixture();
+        $refused = app(StaffMeshAdminToolExecutor::class)->execute('mesh_add_block_rule', [
+            'sender' => 'promo@junk.example.test', 'reason' => 'x', 'ticket_id' => $f['ticket']->id,
+        ], $f['client']->id, '[Test]');
+        $this->assertStringContainsString('staged-only', (string) $refused['error']);
+        $this->assertStringContainsString('mesh_add_block_rule:staged', (string) $refused['error']);
+
+        $legacy = $this->withHeaders(['Authorization' => 'Bearer '.McpConfig::rotateStaffToken()])
+            ->postJson('/api/mcp/staff', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list', 'params' => []])
+            ->json('result.tools') ?? [];
+        $names = array_column($legacy, 'name');
+        foreach (['mesh_add_block_rule', 'mesh_remove_block_rule', 'mesh_list_block_rules'] as $tool) {
+            $this->assertNotContains($tool, $names, "a legacy full-surface token must not gain {$tool}");
+        }
+        $this->assertSame([], $this->sent('POST'));
+    }
+
+    public function test_the_argument_set_is_closed_and_widening_keys_are_refused_by_name(): void
+    {
+        $f = $this->fixture();
+        foreach (['ab' => false, 'customers' => [self::TENANT], 'customer_id' => self::TENANT, 'edge' => true, 'global' => true, 'surprise' => 1] as $key => $value) {
+            $out = $this->stageBlock($f, [$key => $value]);
+            $this->assertStringContainsString("{$key} (", (string) ($out['error'] ?? ''), "{$key} must be refused");
+        }
+        $this->assertSame(0, TechnicianRun::count());
+        $this->assertSame([], $this->sent('POST'));
+    }
+
+    public function test_a_whole_domain_block_needs_confirm_domain(): void
+    {
+        $f = $this->fixture();
+
+        $missing = $this->stageBlock($f, ['sender' => 'junk.example.test']);
+        $this->assertStringContainsString('A whole-domain block needs confirm_domain', (string) $missing['error']);
+        $wrong = $this->stageBlock($f, ['sender' => 'junk.example.test', 'confirm_domain' => 'junk.example.net']);
+        $this->assertStringContainsString('A whole-domain block needs confirm_domain', (string) $wrong['error']);
+        $this->assertSame(0, TechnicianRun::count());
+
+        $ok = $this->stageBlock($f, ['sender' => 'junk.example.test', 'confirm_domain' => 'JUNK.example.test']);
+        $this->assertArrayHasKey('run_id', $ok, json_encode($ok));
+        $this->assertSame('domain', $ok['scope']);
+    }
+
+    // ---- the approval card --------------------------------------------------------
+
+    public function test_the_card_says_in_plain_words_what_approving_does_and_until_when(): void
+    {
+        $f = $this->fixture();
+        $address = $this->stageBlock($f, ['expires_at' => '2026-11-01T17:00:00Z']);
+        $domain = $this->stageBlock($f, ['sender' => 'junk.example.net', 'confirm_domain' => 'junk.example.net']);
+
+        $addressCard = (string) TechnicianRun::findOrFail($address['run_id'])->proposed_content;
+        $this->assertStringContainsString("Approving BLOCKS mail from the single address 'promo@junk.example.test' to Acme in Mesh Email Security, until the PSA removes the rule on Sun, Nov 1, 2026 5:00 PM UTC.", $addressCard);
+
+        $domainCard = (string) TechnicianRun::findOrFail($domain['run_id'])->proposed_content;
+        $this->assertStringContainsString("Approving BLOCKS mail from EVERY address at 'junk.example.net' (and at its subdomains) to Acme in Mesh Email Security, PERMANENTLY", $domainCard);
+
+        foreach ([$addressCard, $domainCard] as $card) {
+            // Read in Mesh's documentation (Creating a Block Rule; Email Statuses).
+            $this->assertStringContainsString('a block rule deletes matching mail', $card);
+            $this->assertStringNotContainsStringIgnoringCase('quarantine', $card);
+            $this->assertStringNotContainsStringIgnoringCase('reject', $card);
+            $this->assertStringNotContainsStringIgnoringCase('weakens', $card);
+            // The customer read gives no domain list, so the card warns instead.
+            $this->assertStringContainsString("WARNING: the PSA cannot read this client's own mail domains from Mesh", $card);
+        }
+        $this->assertSame([], $this->sent('POST'));
+    }
+
+    // ---- approval: create, record, pins, replay ----------------------------------
+
+    public function test_an_approved_block_creates_one_customer_scoped_block_rule_and_a_block_ledger_row(): void
+    {
+        $f = $this->fixture();
+        $staged = $this->stageBlock($f, ['expires_at' => '2026-11-01']);
+
+        $this->approve($f, $staged['run_id'])->assertSessionHas('success');
+
+        $posts = $this->sent('POST');
+        $this->assertCount(1, $posts);
+        $body = json_decode((string) $posts[0]->getBody(), true);
+        $this->assertFalse($body['ab']);
+        $this->assertSame(self::TENANT, $body['customer_id']);
+        $this->assertArrayNotHasKey('customers', $body);
+
+        $record = MeshAllowRule::where('kind', MeshAllowRule::KIND_BLOCK)->sole();
+        $this->assertSame(MeshAllowRule::STATE_ACTIVE, $record->state);
+        $this->assertSame('promo@junk.example.test', $record->sender);
+        $this->assertTrue((bool) $record->scope_proved);
+        $this->assertNotNull($record->mesh_rule_id);
+        $this->assertSame('2026-11-01', $record->expires_at->toDateString());
+        $this->assertSame(TechnicianRunState::Done, TechnicianRun::findOrFail($staged['run_id'])->state);
+    }
+
+    public function test_a_change_after_staging_declines_with_nothing_created(): void
+    {
+        $f = $this->fixture();
+        $staged = $this->stageBlock($f);
+
+        // The client's Mesh mapping is re-pointed after the card was read.
+        $f['client']->forceFill(['mesh_customer_id' => self::OTHER_TENANT])->save();
+        $this->approve($f, $staged['run_id'])->assertSessionHas('error');
+
+        $this->assertSame([], $this->sent('POST'), 'nothing was created');
+        $this->assertSame(0, MeshAllowRule::where('kind', MeshAllowRule::KIND_BLOCK)->count());
+        $this->assertStringContainsString('has changed since it was staged (mesh_customer_id', (string) session('error'));
+        $this->assertSame(TechnicianRunState::Done, TechnicianRun::findOrFail($staged['run_id'])->state, 'the card is closed, not re-approvable');
+    }
+
+    public function test_a_changed_attribution_line_on_the_card_also_declines(): void
+    {
+        $f = $this->fixture();
+        $staged = $this->stageBlock($f);
+
+        MeshAllowRule::create([
+            'mesh_customer_id' => self::OTHER_TENANT, 'sender' => 'new@seed.example.test', 'comment' => 'PSA allow SEED2',
+            'state' => MeshAllowRule::STATE_REMOVED, 'upstream_created_by' => 'someone-else@example.test', 'expires_at' => null,
+        ]);
+        $this->approve($f, $staged['run_id'])->assertSessionHas('error');
+
+        $this->assertSame([], $this->sent('POST'));
+        $this->assertStringContainsString('attribution', (string) session('error'));
+    }
+
+    public function test_one_rule_per_approval_however_often_it_is_replayed(): void
+    {
+        $f = $this->fixture();
+        $staged = $this->stageBlock($f);
+        $this->approve($f, $staged['run_id'])->assertSessionHas('success');
+        $this->assertCount(1, $this->sent('POST'));
+
+        // Replay: the run is put back in the queue (an undo, a stale claim),
+        // and the ledger row the first approval wrote is gone (cleared by
+        // hand), so no other brake would see it.
+        MeshAllowRule::where('kind', MeshAllowRule::KIND_BLOCK)->delete();
+        $this->upstream = [];
+        foreach (range(1, 3) as $_) {
+            TechnicianRun::whereKey($staged['run_id'])->update(['state' => TechnicianRunState::AwaitingApproval->value, 'claimed_at' => null]);
+            $this->approve($f, $staged['run_id']);
+        }
+
+        $this->assertCount(1, $this->sent('POST'), 'the card sent its create once');
+        $this->assertStringContainsString('already sent its create', (string) session('error'));
+    }
+
+    // ---- conflict, both ways, at staging and at approval ------------------------
+
+    public function test_a_block_is_refused_at_staging_when_the_address_or_its_domain_is_allowed(): void
+    {
+        $f = $this->fixture();
+        // Live tenant list: an allow for the domain.
+        $this->upstream['rule-allow-dom'] = $this->row('rule-allow-dom', 'junk.example.test');
+        $out = $this->stageBlock($f);
+        $this->assertStringContainsString("Mesh already holds an allow rule 'rule-allow-dom' for 'junk.example.test'", (string) $out['error']);
+
+        // PSA ledger: an allow for the address itself.
+        $this->upstream = [];
+        MeshAllowRule::create([
+            'client_id' => $f['client']->id, 'mesh_customer_id' => self::TENANT, 'sender' => 'promo@junk.example.test',
+            'comment' => 'PSA allow X', 'mesh_rule_id' => 'rule-a1', 'state' => MeshAllowRule::STATE_ACTIVE, 'expires_at' => null,
+        ]);
+        $out = $this->stageBlock($f);
+        $this->assertMatchesRegularExpression("/PSA record #\\d+ records an allow rule for 'promo@junk.example.test'.*Mesh rule 'rule-a1'/", (string) $out['error']);
+        $this->assertSame(0, TechnicianRun::count());
+    }
+
+    public function test_an_allow_is_refused_at_staging_when_the_sender_or_its_domain_is_blocked(): void
+    {
+        $f = $this->fixture();
+        $this->upstream['rule-blk'] = $this->row('rule-blk', 'vendor.example.test', ['ab' => false]);
+        $out = $this->stageAllow($f);
+        $this->assertStringContainsString("Mesh already holds a block rule 'rule-blk' for 'vendor.example.test'", (string) $out['error']);
+
+        $this->upstream = [];
+        $record = $this->blockRecord($f['client'], 'rule-b1', ['sender' => 'billing@vendor.example.test']);
+        $out = $this->stageAllow($f);
+        $this->assertStringContainsString("PSA record #{$record->id} records a block rule for 'billing@vendor.example.test'", (string) $out['error']);
+        $this->assertSame(0, TechnicianRun::count());
+    }
+
+    public function test_a_block_is_refused_at_approval_when_an_allow_appeared_after_staging(): void
+    {
+        $f = $this->fixture();
+        $staged = $this->stageBlock($f);
+        $this->upstream['rule-allow-late'] = $this->row('rule-allow-late', 'promo@junk.example.test');
+
+        $this->approve($f, $staged['run_id'])->assertSessionHas('error');
+
+        $this->assertSame([], $this->sent('POST'));
+        $this->assertStringContainsString("allow rule 'rule-allow-late'", (string) session('error'));
+    }
+
+    public function test_an_allow_is_refused_at_approval_when_a_block_appeared_after_staging(): void
+    {
+        $f = $this->fixture();
+        $staged = $this->stageAllow($f);
+        $this->assertArrayHasKey('run_id', $staged, json_encode($staged));
+        $record = $this->blockRecord($f['client'], 'rule-b2', ['sender' => 'vendor.example.test']);
+
+        $this->approve($f, $staged['run_id'])->assertSessionHas('error');
+
+        $this->assertSame([], $this->sent('POST'));
+        $this->assertStringContainsString("PSA record #{$record->id} records a block rule for 'vendor.example.test'", (string) session('error'));
+    }
+
+    public function test_an_unreadable_rule_list_refuses_the_block_rather_than_passing_it(): void
+    {
+        $f = $this->fixture();
+        $this->upstream['bad'] = $this->row('bad', 'promo@junk.example.test', ['ab' => null]);
+        $out = $this->stageBlock($f);
+        $this->assertStringContainsString('does not state whether it is an allow or a block rule', (string) $out['error']);
+    }
+
+    // ---- removal: kind-scoped both ways ------------------------------------------
+
+    /** @return array<string, mixed> */
+    private function stageRemoval(array $f, string $tool, string $ruleId, string $sender): array
+    {
+        return $this->decoded($this->callMcp(["{$tool}:staged"], $tool, [
+            'client_id' => $f['client']->id, 'ticket_id' => $f['ticket']->id,
+            'rule_id' => $ruleId, 'confirm_sender' => $sender, 'reason' => 'Undo of an earlier change.',
+        ]));
+    }
+
+    public function test_the_block_removal_deletes_a_psa_block_row_of_this_client_and_closes_it(): void
+    {
+        $f = $this->fixture();
+        $this->upstream['rule-b9'] = $this->row('rule-b9', 'promo@junk.example.test', ['ab' => false]);
+        $record = $this->blockRecord($f['client'], 'rule-b9');
+
+        $staged = $this->stageRemoval($f, 'mesh_remove_block_rule', 'rule-b9', 'promo@junk.example.test');
+        $this->assertArrayHasKey('run_id', $staged, json_encode($staged));
+        $card = (string) TechnicianRun::findOrFail($staged['run_id'])->proposed_content;
+        $this->assertStringContainsString("Approving UNBLOCKS mail from the single address 'promo@junk.example.test' to Acme", $card);
+
+        $this->approve($f, $staged['run_id'])->assertSessionHas('success');
+
+        $deletes = $this->sent('DELETE');
+        $this->assertCount(1, $deletes);
+        $this->assertSame('/api/rule-allows-blocks/rule-b9/', $deletes[0]->getUri()->getPath());
+        $this->assertSame(MeshAllowRule::STATE_REMOVED, $record->fresh()->state);
+        $this->assertNotNull($record->fresh()->removed_at);
+    }
+
+    public function test_the_block_removal_cannot_remove_an_allow(): void
+    {
+        $f = $this->fixture();
+        $this->upstream['rule-a9'] = $this->row('rule-a9', 'billing@vendor.example.test');
+        MeshAllowRule::create([
+            'client_id' => $f['client']->id, 'mesh_customer_id' => self::TENANT, 'sender' => 'billing@vendor.example.test',
+            'comment' => 'PSA allow X', 'mesh_rule_id' => 'rule-a9', 'state' => MeshAllowRule::STATE_ACTIVE, 'expires_at' => null,
+        ]);
+
+        $out = $this->stageRemoval($f, 'mesh_remove_block_rule', 'rule-a9', 'billing@vendor.example.test');
+
+        $this->assertStringContainsString('is not a block rule the PSA created for Acme', (string) $out['error']);
+        $this->assertSame([], $this->sent('DELETE'));
+        $this->assertSame(0, TechnicianRun::count());
+    }
+
+    public function test_the_block_removal_cannot_remove_another_clients_block_row(): void
+    {
+        $f = $this->fixture();
+        // Another client's block row, stored against THIS tenant (a remap:
+        // the tenant moved from that client to this one).
+        $other = Client::factory()->create(['name' => 'Other', 'mesh_customer_id' => null]);
+        $this->upstream['rule-b8'] = $this->row('rule-b8', 'promo@junk.example.test', ['ab' => false]);
+        $this->blockRecord($other, 'rule-b8');
+
+        $out = $this->stageRemoval($f, 'mesh_remove_block_rule', 'rule-b8', 'promo@junk.example.test');
+
+        $this->assertStringContainsString('is not a block rule the PSA created for Acme', (string) $out['error']);
+        $this->assertSame([], $this->sent('DELETE'));
+    }
+
+    public function test_the_allow_removal_cannot_remove_a_block(): void
+    {
+        $f = $this->fixture();
+        $this->upstream['rule-b7'] = $this->row('rule-b7', 'promo@junk.example.test', ['ab' => false]);
+        $record = $this->blockRecord($f['client'], 'rule-b7');
+
+        $out = $this->stageRemoval($f, 'mesh_remove_allow_rule', 'rule-b7', 'promo@junk.example.test');
+
+        $this->assertStringContainsString('is a BLOCK rule, not an allow rule', (string) $out['error']);
+        $this->assertSame([], $this->sent('DELETE'));
+        $this->assertSame(MeshAllowRule::STATE_ACTIVE, $record->fresh()->state);
+    }
+
+    public function test_the_allow_removal_never_closes_a_block_row_even_when_mesh_calls_the_rule_an_allow(): void
+    {
+        $f = $this->fixture();
+        // Mesh holds the id as an allow, but the PSA's row for that id is a
+        // BLOCK row. The allow verb may remove the (allow) rule it sees, but
+        // it must not treat the block row as its own and close it.
+        $this->upstream['rule-x1'] = $this->row('rule-x1', 'promo@junk.example.test');
+        $record = $this->blockRecord($f['client'], 'rule-x1');
+
+        $staged = $this->stageRemoval($f, 'mesh_remove_allow_rule', 'rule-x1', 'promo@junk.example.test');
+        $card = (string) TechnicianRun::findOrFail($staged['run_id'])->proposed_content;
+        $this->assertStringContainsString('This rule is FOREIGN', $card, 'the block row is not the allow verb\'s record');
+        $this->approve($f, $staged['run_id']);
+
+        $this->assertSame(MeshAllowRule::STATE_ACTIVE, $record->fresh()->state, 'the block row is untouched');
+    }
+
+    // ---- the read ------------------------------------------------------------------
+
+    public function test_block_rules_are_readable_and_every_row_is_labelled_block(): void
+    {
+        $f = $this->fixture();
+        $this->upstream = [
+            'rule-a' => $this->row('rule-a', 'billing@vendor.example.test'),
+            'rule-b' => $this->row('rule-b', 'promo@junk.example.test', ['ab' => false, 'comment' => 'PSA block ABCDEFGHIJ']),
+            'rule-c' => $this->row('rule-c', 'junk.example.net', ['ab' => false]),
+            'rule-o' => $this->row('rule-o', 'x@other.example.test', ['ab' => false, 'customer' => ['id' => self::OTHER_TENANT]]),
+        ];
+        $record = $this->blockRecord($f['client'], 'rule-b');
+
+        $out = $this->decoded($this->callMcp(['mesh_list_block_rules'], 'mesh_list_block_rules', ['client_id' => $f['client']->id]));
+
+        $rules = collect($out['rules'])->keyBy('rule_id');
+        $this->assertSame(['rule-b', 'rule-c'], $rules->keys()->all());
+        foreach ($rules as $rule) {
+            $this->assertSame('block', $rule['action']);
+        }
+        $this->assertTrue($rules['rule-b']['psa_created']);
+        $this->assertSame($record->id, $rules['rule-b']['psa_record_id']);
+        $this->assertTrue($rules['rule-b']['removable_with_mesh_remove_block_rule']);
+        $this->assertFalse($rules['rule-c']['psa_created']);
+        $this->assertSame('domain', $rules['rule-c']['scope']);
+
+        // The allow read is unchanged: it lists no block row, only counts them.
+        $allow = $this->decoded($this->callMcp(['mesh_list_allow_rules'], 'mesh_list_allow_rules', ['client_id' => $f['client']->id]));
+        $this->assertSame(['rule-a'], array_column($allow['rules'], 'rule_id'));
+        $this->assertSame(['allow'], array_values(array_unique(array_column($allow['rules'], 'action'))));
+        $this->assertSame(2, $allow['block_rules_not_listed']);
+        foreach ($this->history as $h) {
+            $this->assertSame('GET', $h['request']->getMethod());
+        }
+    }
+
+    public function test_the_allow_read_never_joins_a_block_row_as_an_allow_record(): void
+    {
+        $f = $this->fixture();
+        // An allow rule in Mesh whose id a PSA BLOCK row also carries.
+        $this->upstream['rule-z'] = $this->row('rule-z', 'promo@junk.example.test');
+        $this->blockRecord($f['client'], 'rule-z');
+
+        $allow = $this->decoded($this->callMcp(['mesh_list_allow_rules'], 'mesh_list_allow_rules', ['client_id' => $f['client']->id]));
+
+        $rule = collect($allow['rules'])->firstWhere('rule_id', 'rule-z');
+        $this->assertFalse($rule['psa_created'], 'a block row is never shown as the PSA record of an allow rule');
+        $this->assertNull($rule['psa_record_id']);
+    }
+
+    // ---- expiry and the reaper --------------------------------------------------
+
+    public function test_the_expiry_grammar_is_the_allow_verbs(): void
+    {
+        $f = $this->fixture();
+        $this->assertStringContainsString('expires_at was empty', (string) $this->stageBlock($f, ['expires_at' => null])['error']);
+        $this->assertStringContainsString('is not a date this system can read', (string) $this->stageBlock($f, ['expires_at' => 'soon'])['error']);
+        $past = (string) $this->stageBlock($f, ['expires_at' => '2026-01-01'])['error'];
+        $this->assertStringContainsString('which is in the past; a block rule cannot be created already expired', $past);
+        $this->assertSame(0, TechnicianRun::count());
+
+        $never = $this->stageBlock($f, ['expires_at' => 'never']);
+        $this->assertSame('never', $never['expires_at']);
+        $this->assertStringContainsString('PERMANENT', $never['message']);
+    }
+
+    public function test_the_reaper_removes_an_expired_block_row_and_says_so_truthfully(): void
+    {
+        $f = $this->fixture();
+        $this->upstream['rule-r1'] = $this->row('rule-r1', 'promo@junk.example.test', ['ab' => false]);
+        $record = $this->blockRecord($f['client'], 'rule-r1', ['expires_at' => now()->subHour()]);
+
+        $this->artisan('mesh:reap-allow-rules')
+            ->expectsOutput('Examined 1 expired allow or block rule(s) (1 of them block rules): 1 reaped, 0 unresolved, 0 failed.')
+            ->assertExitCode(0);
+
+        $this->assertSame(MeshAllowRule::STATE_REAPED, $record->fresh()->state);
+        $this->assertSame('/api/rule-allows-blocks/rule-r1/', $this->sent('DELETE')[0]->getUri()->getPath());
+    }
+
+    public function test_the_reaper_wording_for_an_unsettled_block_row_names_block_rules_and_the_block_verb(): void
+    {
+        $f = $this->fixture();
+        $this->upstream['rule-r2'] = $this->row('rule-r2', 'promo@junk.example.test', ['ab' => false, 'comment' => 'PSA block ABCDEFGHIJ']);
+        $record = $this->blockRecord($f['client'], 'rule-r2', ['state' => MeshAllowRule::STATE_UNRESOLVED, 'mesh_rule_id' => null, 'scope_proved' => false]);
+
+        app(MeshAllowRuleReaper::class)->reap();
+
+        $note = (string) $record->fresh()->last_error;
+        $this->assertStringContainsString('keeps refusing new block rules for this sender', $note);
+        $this->assertStringContainsString('mesh_remove_block_rule', $note);
+        $this->assertStringNotContainsString('allow rule', $note);
+        $this->assertStringNotContainsString('mesh_edit_allow_rule', $note);
+        $this->assertStringNotContainsStringIgnoringCase('weakens', $note);
+    }
+
+    public function test_a_row_written_without_a_kind_is_an_allow_row(): void
+    {
+        $f = $this->fixture();
+        $row = MeshAllowRule::create([
+            'client_id' => $f['client']->id, 'mesh_customer_id' => self::TENANT, 'sender' => 'a@b.example.test',
+            'comment' => 'PSA allow Q', 'state' => MeshAllowRule::STATE_ACTIVE, 'expires_at' => null,
+        ]);
+        $this->assertSame(MeshAllowRule::KIND_ALLOW, $row->fresh()->kind);
+        $this->assertFalse($row->fresh()->isBlock());
+    }
+}
