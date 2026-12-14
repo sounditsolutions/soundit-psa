@@ -27,6 +27,7 @@ use App\Services\Mcp\StaffControlDOnboardingToolExecutor;
 use App\Services\Mcp\StaffHuntressActionToolExecutor;
 use App\Services\Mcp\StaffMeshAdminToolExecutor;
 use App\Services\Mcp\StaffPsaActionToolExecutor;
+use App\Services\Mcp\StaffPsaBillingToolExecutor;
 use App\Services\Mcp\StaffPsaTaxonomyToolExecutor;
 use App\Services\Mcp\StaffTacticalActionToolExecutor;
 use App\Services\Mcp\StaffTacticalAdminToolExecutor;
@@ -933,6 +934,9 @@ class McpStaffController extends Controller
         if (\App\Services\Mcp\StaffCarbonHardwareTools::handles((string) $name) && $clientId !== null) {
             $auditArguments['client_id'] = $clientId;
         }
+        if ($this->isBillingWriteTool((string) $name) && $clientId !== null) {
+            $auditArguments['client_id'] = $clientId;
+        }
 
         // A present-but-malformed scope on a fleet-capable read is a caller error,
         // and the failure mode of guessing is cross-tenant disclosure. Refuse and
@@ -1582,6 +1586,16 @@ class McpStaffController extends Controller
                     $arguments,
                     $this->actorLabel($request),
                 );
+            } elseif ($this->isBillingWriteTool((string) $name)) {
+                // Card peem3qD2 PR2: client_id was lifted out above; the executor
+                // fences the line to it and refuses a missing or malformed one.
+                $result = app(StaffPsaBillingToolExecutor::class)->execute(
+                    (string) $name,
+                    $arguments,
+                    $clientId,
+                    $hasClientIdArgument,
+                    $this->actorLabel($request),
+                );
             } elseif ($this->isCalendarTool((string) $name)) {
                 // psa-abl0i: UPN-scoped, never client-scoped ($clientId stays null → 0,
                 // ignored by the executor). The executor's guardOwnerUpn() enforces the
@@ -2041,6 +2055,10 @@ class McpStaffController extends Controller
 
         if ($this->isTaxonomyTool((string) $tool)) {
             return $this->auditTaxonomyArguments($args);
+        }
+
+        if ($this->isBillingWriteTool((string) $tool)) {
+            return $this->auditBillingWriteArguments($args);
         }
 
         if ($this->isCalendarTool((string) $tool)) {
@@ -2659,6 +2677,41 @@ class McpStaffController extends Controller
         return $safe;
     }
 
+    /**
+     * set_recurring_profile_line_pricing (card peem3qD2 PR2): ids, the mode and
+     * the concurrency stamp pass through; the tier list is reduced to a count,
+     * unit_price to whether one was sent, and the reason (operator prose) to its
+     * length. The rates and the reason are in the action-log row, not here.
+     *
+     * @return array<string, mixed>
+     */
+    private function auditBillingWriteArguments(array $arguments): array
+    {
+        $safe = [];
+
+        foreach ($arguments as $key => $value) {
+            $normalized = mb_strtolower((string) $key);
+
+            if (in_array($normalized, ['client_id', 'profile_id', 'line_id', 'expected_updated_at', 'pricing_mode'], true)) {
+                $safe[$normalized] = is_scalar($value) || $value === null ? $value : gettype($value);
+            }
+
+            if ($normalized === 'pricing_tiers') {
+                $safe['pricing_tiers_count'] = is_array($value) ? count($value) : null;
+            }
+
+            if ($normalized === 'unit_price') {
+                $safe['unit_price_sent'] = true;
+            }
+
+            if ($normalized === 'reason') {
+                $safe['reason_length'] = is_string($value) ? mb_strlen($value) : 0;
+            }
+        }
+
+        return $safe;
+    }
+
     /** @return array<string, mixed> */
     private function auditWikiAddFactArguments(array $arguments): array
     {
@@ -2958,6 +3011,7 @@ class McpStaffController extends Controller
             || $this->isTacticalActionTool($name)
             || $this->isTacticalAdminTool($name)
             || $this->isTaxonomyTool($name)
+            || $this->isBillingWriteTool($name)
             || in_array($name, self::ACCEPT_AND_IGNORE_TOOLS, true)
             // App\Models\CippMcpTool::handles() - the DB-backed dynamic tools,
             // present only while cipp_mcp_enabled is set.
@@ -3414,6 +3468,13 @@ class McpStaffController extends Controller
             return $token->allowedTools !== null && $token->allows($toolName);
         }
 
+        // Recurring line pricing write (card peem3qD2 PR2): EXPLICIT-GRANT-ONLY, never
+        // inherited by the legacy full-surface token. It changes what a client is billed
+        // and has no staged twin (ruled Q8), so the per-tool grant is the only control.
+        if ($this->isBillingWriteTool($toolName)) {
+            return $token->allowedTools !== null && $token->allows($toolName);
+        }
+
         // Calendar/scheduling (psa-abl0i): EXPLICIT-GRANT-ONLY. The legacy full-surface token
         // must never inherit tenant-wide staff-mailbox reads — the server-side UPN allowlist is
         // the only remaining constraint on which mailboxes the tenant-wide Graph token touches,
@@ -3626,6 +3687,11 @@ class McpStaffController extends Controller
     private function isTaxonomyTool(string $toolName): bool
     {
         return StaffPsaTaxonomyToolExecutor::handles($toolName);
+    }
+
+    private function isBillingWriteTool(string $toolName): bool
+    {
+        return StaffPsaBillingToolExecutor::handles($toolName);
     }
 
     /** psa-abl0i calendar/scheduling reads (Slice A). UPN-scoped — never client/ticket-scoped. */

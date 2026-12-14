@@ -14,6 +14,7 @@ use App\Services\Mcp\StaffCippWriteToolExecutor;
 use App\Services\Mcp\StaffControlDOnboardingToolExecutor;
 use App\Services\Mcp\StaffHuntressActionToolExecutor;
 use App\Services\Mcp\StaffMeshAdminToolExecutor;
+use App\Services\Mcp\StaffPsaBillingToolExecutor;
 use App\Services\Mcp\StaffPsaTaxonomyToolExecutor;
 use App\Services\Mcp\StaffTacticalActionToolExecutor;
 use App\Services\Mcp\StaffTacticalAdminToolExecutor;
@@ -142,6 +143,9 @@ class McpToolRegistry
             $psaRead = self::shape(self::psaReadTools());
             $intakeManage = self::shape(self::withoutStagedAliases(self::intakeManageTools()));
             $taxonomy = self::shape(self::taxonomyTools());
+            // Recurring line pricing write (card peem3qD2 PR2): its own sensitive tier, so a
+            // money write is never granted by another tier's bulk "Grant shown" click.
+            $billingWrite = self::shape(self::billingWriteTools());
             // Split the calendar surface into reads + writes so the grant catalog shows a write as
             // a WRITE, never under a "Reads" tier (psa-lulgh — a mislabelled tier is how an operator
             // grants a tenant-wide calendar write believing it is a read). Writes are the canonical
@@ -171,6 +175,7 @@ class McpToolRegistry
                 'psa_raw_file' => ['label' => 'PSA attachment content (sensitive)', 'sensitive' => true, 'tools' => $rawFileContent],
                 'intake_manage' => ['label' => 'Intake email/call manage (sensitive)', 'sensitive' => true, 'tools' => $intakeManage],
                 'taxonomy' => ['label' => 'Ticket taxonomy & SOPs (sensitive)', 'sensitive' => true, 'tools' => $taxonomy],
+                'billing_write' => ['label' => 'Recurring billing pricing writes (sensitive)', 'sensitive' => true, 'tools' => $billingWrite],
                 'calendar' => ['label' => 'Calendar & scheduling reads (sensitive)', 'sensitive' => true, 'tools' => $calendar],
                 'calendar_write' => ['label' => 'Calendar & scheduling writes (sensitive)', 'sensitive' => true, 'tools' => $calendarWrite],
                 'bridge' => ['label' => 'Operator bridge (sensitive)', 'sensitive' => true, 'tools' => $bridge],
@@ -224,6 +229,9 @@ class McpToolRegistry
                 'psa_raw_file' => ['psa', 'raw_file', 'Attachment content', 5],
                 'intake_manage' => ['psa', 'write', 'Write & act', 2],
                 'taxonomy' => ['psa', 'taxonomy', 'Taxonomy & SOPs', 4],
+                // Its own tier key: a write that changes what a client is billed is never
+                // merged into the Write & act tier's bulk grant.
+                'billing_write' => ['psa', 'billing_write', 'Billing pricing writes', 7],
                 'calendar' => ['calendar', 'read', 'Reads', 1],
                 'calendar_write' => ['calendar', 'write', 'Write & schedule', 2],
                 'cipp_write' => ['cipp', 'write', 'Write & remediate', 2],
@@ -566,6 +574,18 @@ class McpToolRegistry
     public static function taxonomyTools(): array
     {
         return StaffPsaTaxonomyToolExecutor::definitions();
+    }
+
+    /**
+     * Recurring billing line pricing write (card peem3qD2 PR2). Definitions live on the
+     * executor so the published list, the grant catalog and dispatch derive from one
+     * TOOLS constant. Explicit grant only (McpStaffController::toolAllowed()).
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public static function billingWriteTools(): array
+    {
+        return StaffPsaBillingToolExecutor::definitions();
     }
 
     /**
