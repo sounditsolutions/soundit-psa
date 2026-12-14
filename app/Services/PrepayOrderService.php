@@ -26,13 +26,21 @@ class PrepayOrderService
      * (the portal passes Sku::portalPrepayUnitPrice() read at the moment of
      * purchase); the line, the invoice totals and the contract activity all
      * record it. Null means the SKU's unit_price.
+     *
+     * $staffApproved marks an invoice proposed by the staff verb and approved by an Admin in
+     * the cockpit (StaffPrepayInvoiceToolExecutor), so its note and contract activity do not
+     * claim a portal purchase. False (the portal's call) leaves every written value unchanged.
      */
-    public function createPrepayInvoice(Contract $contract, Sku $sku, int $quantity, Person $person, ?float $unitPrice = null): Invoice
+    public function createPrepayInvoice(Contract $contract, Sku $sku, int $quantity, Person $person, ?float $unitPrice = null, bool $staffApproved = false): Invoice
     {
         $client = $contract->client;
         $unitPrice ??= (float) $sku->unit_price;
+        $notes = $staffApproved
+            ? "Prepaid time invoice for {$person->full_name}, approved by staff in the cockpit"
+            : "Prepaid time purchase via client portal by {$person->full_name}";
+        $action = $staffApproved ? 'staff_prepay_invoice' : 'portal_prepay_purchase';
 
-        return DB::transaction(function () use ($contract, $client, $sku, $quantity, $person, $unitPrice) {
+        return DB::transaction(function () use ($contract, $client, $sku, $quantity, $person, $unitPrice, $notes, $action) {
             $invoiceNumber = $this->billingService->nextInvoiceNumber();
 
             // Retry once on duplicate invoice number (race condition)
@@ -45,7 +53,7 @@ class PrepayOrderService
                         'invoice_date' => now()->toDateString(),
                         'due_date' => now()->toDateString(),
                         'status' => InvoiceStatus::Posted,
-                        'notes' => "Prepaid time purchase via client portal by {$person->full_name}",
+                        'notes' => $notes,
                     ]);
                     break;
                 } catch (QueryException $e) {
@@ -91,7 +99,7 @@ class PrepayOrderService
             ContractActivity::create([
                 'contract_id' => $contract->id,
                 'user_id' => null,
-                'action' => 'portal_prepay_purchase',
+                'action' => $action,
                 'changes' => [
                     'person' => $person->full_name,
                     'sku' => $sku->name,
@@ -103,7 +111,7 @@ class PrepayOrderService
                 ],
             ]);
 
-            Log::info('[PrepayOrder] Portal purchase invoice created', [
+            Log::info($action === 'portal_prepay_purchase' ? '[PrepayOrder] Portal purchase invoice created' : '[PrepayOrder] Staff-approved prepay invoice created', [
                 'invoice_id' => $invoice->id,
                 'invoice_number' => $invoice->invoice_number,
                 'contract_id' => $contract->id,

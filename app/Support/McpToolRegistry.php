@@ -14,6 +14,7 @@ use App\Services\Mcp\StaffCippWriteToolExecutor;
 use App\Services\Mcp\StaffControlDOnboardingToolExecutor;
 use App\Services\Mcp\StaffHuntressActionToolExecutor;
 use App\Services\Mcp\StaffMeshAdminToolExecutor;
+use App\Services\Mcp\StaffPrepayInvoiceToolExecutor;
 use App\Services\Mcp\StaffPsaTaxonomyToolExecutor;
 use App\Services\Mcp\StaffTacticalActionToolExecutor;
 use App\Services\Mcp\StaffTacticalAdminToolExecutor;
@@ -138,6 +139,7 @@ class McpToolRegistry
             $meshRead = array_values(array_filter($meshAll, fn (array $t): bool => $t['name'] === StaffMeshAdminToolExecutor::LIST_TOOL));
             $meshAdmin = array_values(array_filter($meshAll, fn (array $t): bool => $t['name'] !== StaffMeshAdminToolExecutor::LIST_TOOL));
             $controldOnboarding = self::shape(self::withoutStagedAliases(self::controldOnboardingTools()));
+            $prepayInvoice = self::shape(self::withoutStagedAliases(self::prepayInvoiceTools()));
             $psaRecords = self::shape(self::psaRecordsTools());
             $psaRead = self::shape(self::psaReadTools());
             $intakeManage = self::shape(self::withoutStagedAliases(self::intakeManageTools()));
@@ -164,6 +166,7 @@ class McpToolRegistry
                 'mesh_read' => ['label' => 'Mesh Email Security allow-list reads (sensitive)', 'sensitive' => true, 'tools' => $meshRead],
                 'mesh_admin' => ['label' => 'Mesh Email Security writes (sensitive)', 'sensitive' => true, 'tools' => $meshAdmin],
                 'controld_onboarding' => ['label' => 'Control D client onboarding (sensitive)', 'sensitive' => true, 'tools' => $controldOnboarding],
+                'prepay_invoice' => ['label' => 'Prepaid-block invoices, staged (sensitive)', 'sensitive' => true, 'tools' => $prepayInvoice],
                 'wiki_write' => ['label' => 'Wiki write (sensitive)', 'sensitive' => true, 'tools' => $wikiWrites],
                 'psa_action' => ['label' => 'PSA actions (sensitive)', 'sensitive' => true, 'tools' => $psaActions],
                 'psa_records' => ['label' => 'PSA records — clients, people, assets (sensitive)', 'sensitive' => true, 'tools' => array_merge($psaRecords, self::shape(array_values(array_filter(\App\Services\Mcp\StaffCarbonHardwareTools::definitions(), fn (array $tool) => $tool['name'] !== 'hardware_list_approved_models'))))],
@@ -244,6 +247,9 @@ class McpToolRegistry
                 // Creates vendor organizations and provisioning codes: a sensitive write tier
                 // under its own integration card, never a line in "Other integrations".
                 'controld_onboarding' => ['controld', 'write', 'Client onboarding', 2],
+                // Money and client-facing: its own tier on PSA Core, never folded into
+                // 'write', so the by-name bulk-grant confirmation applies (as psa_raw_file).
+                'prepay_invoice' => ['psa', 'prepay_invoice', 'Prepaid-block invoices', 7],
                 'wiki_write' => ['wiki', 'write', 'Write', 2],
                 'bridge' => ['teams', 'bridge', 'Operator bridge', 2],
                 // Its own tier on PSA Core, never the plain Read tier: create/remove are
@@ -536,6 +542,12 @@ class McpToolRegistry
     public static function controldOnboardingTools(): array
     {
         return StaffControlDOnboardingToolExecutor::definitions();
+    }
+
+    /** @return array<int, array<string, mixed>> */
+    public static function prepayInvoiceTools(): array
+    {
+        return StaffPrepayInvoiceToolExecutor::definitions();
     }
 
     /** @return array<int, array<string, mixed>> */

@@ -26,6 +26,7 @@ use App\Services\Mcp\StaffCippWriteToolExecutor;
 use App\Services\Mcp\StaffControlDOnboardingToolExecutor;
 use App\Services\Mcp\StaffHuntressActionToolExecutor;
 use App\Services\Mcp\StaffMeshAdminToolExecutor;
+use App\Services\Mcp\StaffPrepayInvoiceToolExecutor;
 use App\Services\Mcp\StaffPsaActionToolExecutor;
 use App\Services\Mcp\StaffPsaTaxonomyToolExecutor;
 use App\Services\Mcp\StaffTacticalActionToolExecutor;
@@ -1234,7 +1235,7 @@ class McpStaffController extends Controller
             ]);
         }
 
-        if (($this->isHuntressActionTool((string) $name) || $this->isControlDOnboardingTool((string) $name)) && $clientId === null) {
+        if (($this->isHuntressActionTool((string) $name) || $this->isControlDOnboardingTool((string) $name) || $this->isPrepayInvoiceTool((string) $name)) && $clientId === null) {
             $message = "client_id is required for {$name}.";
             $this->audit('tools/call', (string) $name, $auditArguments, 'error', $message, $start, $request);
 
@@ -1526,6 +1527,18 @@ class McpStaffController extends Controller
                     (int) $clientId,
                     $this->actorLabel($request),
                     $staffToken instanceof McpStaffToken ? $staffToken : null,
+                );
+            } elseif ($this->isPrepayInvoiceTool((string) $name)) {
+                // Staged prepaid-block invoice: the executor binds the staging token (id +
+                // ai_actor) into the held proposal and refuses a non-ai_actor token.
+                $staffToken = $request->attributes->get('mcp_staff_token');
+                $result = app(StaffPrepayInvoiceToolExecutor::class)->execute(
+                    (string) $name,
+                    $arguments,
+                    (int) $clientId,
+                    $this->actorLabel($request),
+                    $staffToken instanceof McpStaffToken ? $staffToken : null,
+                    $this->tokenLabel($request),
                 );
             } elseif ($this->isMeshAdminTool((string) $name)) {
                 // Card XUiMXNEH: the bare tokenLabel is threaded so a staged Mesh run
@@ -3459,6 +3472,12 @@ class McpStaffController extends Controller
             return $token->allowedTools !== null && $token->allows($toolName);
         }
 
+        // Staged prepaid-block invoice: EXPLICIT-GRANT-ONLY, never inherited by the legacy
+        // full-surface token. It creates an invoice and pushes it to billing on approval.
+        if ($this->isPrepayInvoiceTool($toolName)) {
+            return $token->allowedTools !== null && $token->allows($toolName);
+        }
+
         if (CippMcpTool::handles($toolName)) {
             return $token->allowedTools !== null && $token->allows($toolName);
         }
@@ -3511,7 +3530,7 @@ class McpStaffController extends Controller
             return false;
         }
 
-        if ($this->isControlDOnboardingTool($toolName)) {
+        if ($this->isControlDOnboardingTool($toolName) || $this->isPrepayInvoiceTool($toolName)) {
             $token = $request->attributes->get('mcp_staff_token');
 
             return $token instanceof McpStaffToken && $token->aiActor;
@@ -3694,6 +3713,11 @@ class McpStaffController extends Controller
     private function isControlDOnboardingTool(string $toolName): bool
     {
         return StaffControlDOnboardingToolExecutor::handles($toolName);
+    }
+
+    private function isPrepayInvoiceTool(string $toolName): bool
+    {
+        return StaffPrepayInvoiceToolExecutor::handles($toolName);
     }
 
     private function isTacticalAdminTool(string $toolName): bool
