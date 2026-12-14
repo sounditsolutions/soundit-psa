@@ -2,9 +2,11 @@
 
 namespace Tests\Feature\Mcp;
 
+use App\Enums\NotificationEventType;
 use App\Enums\PersonType;
 use App\Enums\TechnicianRunState;
 use App\Enums\TicketStatus;
+use App\Jobs\SendTicketNotification;
 use App\Models\Client;
 use App\Models\Contract;
 use App\Models\ContractActivity;
@@ -42,6 +44,9 @@ class PrepayInvoiceStagedVerbTest extends TestCase
     use RefreshDatabase;
 
     private const TOOL = StaffPrepayInvoiceToolExecutor::TOOL;
+
+    /** Any send, sent or sending, except the permitted negative "sends no email". */
+    private const SEND_WORDING = '/\bsend(?!s no email)|\bsent\b|\bsending\b/';
 
     /** How many times the mocked Stripe push ran. */
     private int $pushes = 0;
@@ -538,12 +543,12 @@ class PrepayInvoiceStagedVerbTest extends TestCase
         $response->assertSee('Prepaid-block invoice (create and push)');
         $response->assertSee(route('cockpit.approve', $run), false);
         $html = (string) $response->getContent();
-        $delivery = 'What the client receives: on approval this invoice is pushed to Stripe (the client&#039;s Stripe customer), and the PSA sends no email to the contact or anyone else.';
+        $delivery = 'What the client receives: on approval this invoice is pushed to Stripe (the client&#039;s Stripe customer), and the PSA sends no email to the contact; if the push fails, staff get the usual push-failure alert.';
         $this->assertStringContainsString($delivery, $html);
         $this->assertLessThan(strpos($html, 'action="'.route('cockpit.approve', $run).'"'), strpos($html, $delivery), 'the delivery sentence renders above the approve button');
         // No tool text promises a send: the only "send" allowed is the negative "sends no email".
         $texts = strtolower(implode(' ', array_column(StaffPrepayInvoiceToolExecutor::definitions(), 'description')).' '.\App\Support\StagedActionLabels::humanLabel(StaffPrepayInvoiceToolExecutor::STAGED_TOOL).' '.$run->proposed_content);
-        $this->assertSame(0, preg_match('/\bsend(?!s no email)|\bsent\b|\bsending\b/', $texts), 'a tool text says send');
+        $this->assertSame(0, preg_match(self::SEND_WORDING, $texts), 'a tool text says send');
         foreach ([
             'Client: Example Studio Co. (#'.$f['client']->id.')',
             'Contact: Alex Example (#'.$f['person']->id.')',
@@ -553,10 +558,153 @@ class PrepayInvoiceStagedVerbTest extends TestCase
             'Quantity: 2 (4 prepaid hours)',
             'Unit price: $100.00',
             'Total: $200.00',
+            'Taxable: no, the line is pushed to the billing backend marked non-taxable',
             'Billing backend: Stripe',
             'Invoice line text: Example Prepaid Block.',
         ] as $text) {
             $response->assertSee($text, false);
         }
+    }
+
+    // ── F1: every value on the card is pinned (names and the taxable flag) ─────────
+
+    /** @return array<string, array{0: string}> */
+    public static function pinnedCardValues(): array
+    {
+        return [
+            'sku name (the invoice line text)' => ['sku_name'],
+            'contact full name' => ['person_full_name'],
+            'contract name' => ['contract_name'],
+            'client name' => ['client_name'],
+            'sku taxable flag' => ['sku_taxable'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('pinnedCardValues')]
+    public function test_a_card_value_changed_between_stage_and_approval_is_declined_with_nothing_created(string $field): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $run = $this->stage($f);
+        match ($field) {
+            'sku_name' => $f['sku']->update(['name' => 'Example Renamed Block']),
+            'person_full_name' => $f['person']->update(['first_name' => 'Sam']),
+            'contract_name' => $f['contract']->update(['name' => 'Example Renamed Services']),
+            'client_name' => $f['client']->update(['name' => 'Example Renamed Co.']),
+            'sku_taxable' => $f['sku']->update(['is_taxable' => true]),
+        };
+
+        $result = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run, $this->admin()->id);
+
+        $this->assertSame('gate_declined', $result->status, $field);
+        $this->assertStringContainsString($field, (string) $result->message);
+        $this->assertStringContainsString('Deny this proposal and stage again', (string) $result->message);
+        $this->assertStringContainsString('Nothing was created', (string) $result->message);
+        $this->assertSame(0, Invoice::count(), 'no invoice');
+        $this->assertSame(0, InvoiceLine::count(), 'no invoice line');
+        $this->assertSame(0, $this->pushes, 'nothing pushed');
+        $this->assertNotSame(TechnicianRunState::Done, $run->fresh()->state, 'the run is not Done');
+        $this->assertNothingWritten();
+    }
+
+    public function test_the_card_shows_the_taxable_flag_and_it_does_not_contradict_before_any_tax(): void
+    {
+        $f = $this->fixture();
+        $f['sku']->update(['is_taxable' => true]);
+        $run = $this->stage($f);
+
+        $this->assertStringContainsString("Taxable: yes, tax is added by the billing backend\n", $run->proposed_content);
+        $this->assertStringContainsString('before any tax the billing backend adds', $run->proposed_content);
+    }
+
+    // ── F1: result messages never say send ───────────────────────────────────────
+
+    public function test_no_result_message_of_stage_approve_decline_or_fault_says_send(): void
+    {
+        $messages = [];
+
+        // stage
+        $f = $this->fixture();
+        $this->stripeOk();
+        $staged = $this->decoded($this->callTool($this->token(), self::TOOL, $this->args($f)));
+        $messages['stage'] = (string) ($staged['message'] ?? '');
+        $run = TechnicianRun::findOrFail($staged['run_id']);
+
+        // decline (drift)
+        $f['sku']->update(['unit_price' => 125.00]);
+        $messages['decline'] = (string) app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run, $this->admin()->id)->message;
+        $f['sku']->update(['unit_price' => 100.00]);
+
+        // approve, executed
+        $result = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run->fresh(), $this->admin()->id);
+        $this->assertSame('executed', $result->status);
+        $messages['executed'] = (string) $result->message;
+
+        // fault (failed push)
+        $g = $this->fixture(['name' => 'Other Example LLC', 'stripe_customer_id' => 'cus_synthetic2']);
+        $this->mock(StripeSyncService::class, function (MockInterface $m): void {
+            $m->shouldReceive('pushInvoiceToStripe')->andThrow(new \RuntimeException('Synthetic Stripe refusal'));
+        });
+        $faulted = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($this->stage($g, $this->token(label: 'agentbot-2')), $this->admin()->id);
+        $this->assertSame('executed_with_fault', $faulted->status);
+        $messages['fault'] = (string) $faulted->message;
+
+        foreach ($messages as $arm => $message) {
+            $this->assertNotSame('', $message, $arm);
+            $this->assertSame(0, preg_match(self::SEND_WORDING, strtolower($message)), "the {$arm} result says send: {$message}");
+        }
+    }
+
+    // ── F1: who is emailed (the card's delivery sentence) ───────────────────────
+
+    /** @return list<int> recipient user ids of every queued push-failed alert */
+    private function pushFailedRecipients(): array
+    {
+        return Queue::pushed(SendTicketNotification::class)
+            ->filter(fn ($job) => (new \ReflectionProperty($job, 'eventType'))->getValue($job) === NotificationEventType::InvoicePushFailed->value)
+            ->map(fn ($job) => (int) (new \ReflectionProperty($job, 'recipientUserId'))->getValue($job))
+            ->sort()->values()->all();
+    }
+
+    public function test_a_failed_push_queues_the_push_failure_alert_to_opted_in_active_staff_only_and_nothing_to_the_contact(): void
+    {
+        $f = $this->fixture();
+        $this->mock(StripeSyncService::class, function (MockInterface $m): void {
+            $m->shouldReceive('pushInvoiceToStripe')->once()->andThrow(new \RuntimeException('Synthetic Stripe refusal'));
+        });
+        $run = $this->stage($f);
+        $admin = $this->admin();
+        User::factory()->tech()->create(['is_active' => false]);
+        User::factory()->tech()->create(['is_active' => true, 'notification_preferences' => [NotificationEventType::InvoicePushFailed->value => false]]);
+        Queue::fake(); // staging queues its own awaiting-approval jobs; count only what approval queues
+
+        $result = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run, $admin->id);
+
+        $this->assertSame('executed_with_fault', $result->status);
+        $expected = User::query()->where('is_active', true)->whereNotNull('email')->get()
+            ->filter(fn (User $u) => $u->wantsNotification(NotificationEventType::InvoicePushFailed))
+            ->pluck('id')->map(fn ($id) => (int) $id)->sort()->values()->all();
+        $this->assertContains($admin->id, $expected, 'positive control: the approving admin is opted in');
+        $this->assertSame($expected, $this->pushFailedRecipients(), 'one alert per opted-in active staff user, no one else');
+        $this->assertSame([SendTicketNotification::class], array_keys(Queue::pushedJobs()), 'nothing but the staff alert is queued');
+        foreach (Queue::pushed(SendTicketNotification::class) as $job) {
+            $this->assertStringNotContainsString($f['person']->email, serialize($job), 'no queued job carries the contact');
+        }
+    }
+
+    public function test_a_successful_push_queues_nothing_at_all(): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $run = $this->stage($f);
+        $admin = $this->admin();
+        $this->assertNotSame([], Queue::pushedJobs(), 'positive control: the fake records jobs (staging queued some)');
+        Queue::fake(); // count only what approval queues
+
+        $result = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run, $admin->id);
+
+        $this->assertSame('executed', $result->status);
+        $this->assertSame(1, $this->pushes);
+        Queue::assertNothingPushed();
     }
 }
