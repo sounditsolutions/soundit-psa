@@ -482,6 +482,54 @@ class PsaRecurringLinePricingToolTest extends TestCase
         $this->assertSame('400.00', $result['preview_line_total_after']);
     }
 
+    /**
+     * A stored list over the 50-tier cap (the web form has no cap) cannot be
+     * resent through this tool, so the refusal must not advise a resend: it
+     * points to the web form. Other stored problems keep the resend advice
+     * (test_a_mode_change_on_a_stored_list_with_a_repeated_bound_is_refused).
+     */
+    public function test_a_stored_list_over_the_tier_cap_is_refused_without_resend_advice(): void
+    {
+        $client = Client::factory()->create();
+        $tiers = [];
+        for ($bound = 1; $bound <= 50; $bound++) {
+            $tiers[] = ['up_to' => $bound, 'unit_price' => 96.0];
+        }
+        $tiers[] = ['up_to' => null, 'unit_price' => 80.0];
+        $this->assertCount(51, $tiers);
+        $line = $this->line($client, ['fixed_quantity' => 5, 'unit_price' => 96.00, 'pricing_tiers' => $tiers]);
+        $storedBefore = $this->stored($line);
+
+        $response = $this->callTool($this->token(), self::TOOL, $this->args($client, $line, ['pricing_mode' => 'volume']));
+
+        $this->assertRefusedAndUntouched($response, $storedBefore, $line, 'Shorten it in the web form first');
+        $text = (string) $response->json('result.content.0.text');
+        $this->assertStringContainsString('has 51 tiers, more than the 50', $text);
+        $this->assertStringNotContainsString('Send the complete pricing_tiers', $text);
+    }
+
+    /**
+     * diff:1. pricing_mode outside the enum is refused on a money write, never
+     * written under the stored mode: a wrong-case value, an unknown value and
+     * a non-string, each beside valid tiers.
+     */
+    public function test_an_invalid_pricing_mode_is_refused_and_writes_nothing(): void
+    {
+        $client = Client::factory()->create();
+        $line = $this->line($client);
+        $storedBefore = $this->stored($line);
+        $token = $this->token();
+        $validTiers = [['up_to' => 4, 'unit_price' => 90], ['up_to' => null, 'unit_price' => 70]];
+
+        foreach (['wrong case' => 'Volume', 'unknown' => 'tiered', 'non-string' => 1] as $label => $mode) {
+            $response = $this->callTool($token, self::TOOL, $this->args($client, $line, [
+                'pricing_mode' => $mode,
+                'pricing_tiers' => $validTiers,
+            ]));
+            $this->assertRefusedAndUntouched($response, $storedBefore, $line, 'pricing_mode must be graduated or volume. Omit it to keep the line\'s stored mode.');
+        }
+    }
+
     public function test_more_than_one_unbounded_tier_is_refused(): void
     {
         $client = Client::factory()->create();

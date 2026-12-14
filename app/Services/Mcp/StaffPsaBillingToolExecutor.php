@@ -74,7 +74,7 @@ class StaffPsaBillingToolExecutor
     {
         return [[
             'name' => self::TOOL,
-            'description' => 'Set how ONE recurring billing profile line is priced, immediately: its pricing_mode (graduated = each tier bills its own units at its own rate; volume = the whole quantity bills at the rate of the first tier that covers it), its own tier list, or its flat unit_price. This changes what the client is billed from the next invoice run. '
+            'description' => 'Set how ONE recurring billing profile line is priced, immediately: its pricing_mode (graduated = each tier bills its own units at its own rate; volume = the whole quantity bills at the rate of the first tier that covers it), its own tier list, or its flat unit_price. A call that changes the line changes what the client is billed from the next invoice run; the result says when it does not. '
                 .'Fenced to client_id: a line that is not on that client\'s profile, not on profile_id, or does not exist gets the same "Recurring profile line not found". '
                 .'expected_updated_at is REQUIRED: pass the line\'s updated_at from get_recurring_profile. Any web-form save recreates every line with new ids, so re-read before writing; a stale value is refused and nothing is written. '
                 .'Omitting pricing_mode leaves the stored mode unchanged, even when the tiers change. pricing_tiers replaces the whole list and must be exactly what billing will store: ascending up_to bounds, no repeated bound, exactly one unbounded tier (up_to null) and it last, prices with at most two decimals; anything that would be reordered, merged or rounded is refused, never rewritten. '
@@ -212,6 +212,12 @@ class StaffPsaBillingToolExecutor
             // not reprice it in place: refuse and ask for the whole list.
             if (! $tiersGiven && is_array($line->pricing_tiers) && $line->pricing_tiers !== []
                 && is_string($storedProblem = $this->validatedTiers(array_values($line->pricing_tiers)))) {
+                if (count($line->pricing_tiers) > self::MAX_TIERS) {
+                    // A list over the cap cannot be resent through this tool,
+                    // so the resend advice would be false: point to the web form.
+                    return ['error' => 'The line\'s stored tier list has '.count($line->pricing_tiers).' tiers, more than the '.self::MAX_TIERS.' this tool accepts. Shorten it in the web form first. Nothing was written.'];
+                }
+
                 return ['error' => 'The line\'s stored tiers are not a list this tool would accept ('.$storedProblem.') Send the complete pricing_tiers in this call. Nothing was written.'];
             }
 
