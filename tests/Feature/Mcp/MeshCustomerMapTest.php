@@ -528,6 +528,23 @@ class MeshCustomerMapTest extends TestCase
         $this->assertSame(0, $this->customerReads(), 'refused before Mesh is read');
     }
 
+    public function test_a_client_archived_while_the_call_runs_is_refused_inside_the_transaction_and_not_written(): void
+    {
+        $client = Client::factory()->create(['name' => 'Archived Midway', 'mesh_customer_id' => null]);
+        // Forced: a listener on TransactionBeginning archives the client after
+        // the verb's first load and before its lock read, standing in for staff
+        // archiving the client while the call runs.
+        \Illuminate\Support\Facades\Event::listen(\Illuminate\Database\Events\TransactionBeginning::class, function () use ($client): void {
+            \Illuminate\Support\Facades\DB::table('clients')->where('id', $client->id)->update(['deleted_at' => now()]);
+        });
+
+        $out = $this->map($client, self::A);
+
+        $this->assertStringContainsString("Client {$client->id} is archived; this verb does not map archived clients.", $out['error'] ?? '');
+        $this->assertNull(Client::withTrashed()->find($client->id)->mesh_customer_id);
+        $this->assertSame(['rejected'], $this->audits()->pluck('result_status')->all());
+    }
+
     public function test_a_client_id_with_no_client_leaves_one_audit_row_with_a_null_client_and_the_requested_id(): void
     {
         // The precondition this test rests on: the test database enforces the
