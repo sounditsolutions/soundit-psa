@@ -688,6 +688,10 @@ class McpStaffController extends Controller
             $requiresTacticalAdminClientScope = $isTacticalAdminTool && StaffTacticalAdminToolExecutor::requiresClient((string) $t['name']);
             $requiresCippAdminClientScope = $this->isCippAdminTool((string) $t['name']) && StaffCippAdminToolExecutor::requiresClient((string) $t['name']);
             $isClientScoped = $t['name'] === 'add_ticket_note' || ! isset($generalNames[$t['name']]) || $isPsaActionTool || $isCippWriteTool || $isTacticalActionTool || $requiresTacticalAdminClientScope || $requiresCippAdminClientScope;
+            // PSA-487: a Mesh admin verb that takes no client (mesh_list_customers) gets no client_id.
+            if ($this->isMeshAdminTool((string) $t['name']) && ! StaffMeshAdminToolExecutor::requiresClient((string) $t['name'])) {
+                $isClientScoped = false;
+            }
 
             if ($isClientScoped) {
                 $props = (array) ($schema['properties'] ?? []);
@@ -1228,7 +1232,8 @@ class McpStaffController extends Controller
             ]);
         }
 
-        if ($this->isMeshAdminTool((string) $name) && $clientId === null) {
+        // PSA-487: mesh_list_customers reads every Mesh customer and takes no client.
+        if ($this->isMeshAdminTool((string) $name) && StaffMeshAdminToolExecutor::requiresClient((string) $name) && $clientId === null) {
             $message = "client_id is required for {$name}.";
             $this->audit('tools/call', (string) $name, $auditArguments, 'error', $message, $start, $request);
 

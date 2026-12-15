@@ -67,6 +67,7 @@ use Illuminate\Support\Str;
 class StaffMeshAdminToolExecutor
 {
     use MeshBlockRuleVerbs;
+    use MeshCustomerMapVerbs;
 
     private const DIRECT_DEDUP_HOURS = 24;
 
@@ -355,6 +356,9 @@ class StaffMeshAdminToolExecutor
         self::LIST_TOOL,
         self::BLOCK_LIST_TOOL,
         self::RELEASE_TOOL,
+        // PSA-487: the one-client mapping write. mesh_list_customers is NOT
+        // here: it reads every Mesh customer and takes no client.
+        self::MAP_CLIENT_TOOL,
     ];
 
     /**
@@ -401,6 +405,10 @@ class StaffMeshAdminToolExecutor
         'mesh_add_block_rule' => ['sender', 'confirm_domain', 'reason', 'ticket_id', 'expires_at', 'staged'],
         'mesh_remove_block_rule' => ['rule_id', 'confirm_sender', 'reason', 'ticket_id', 'staged'],
         self::BLOCK_LIST_TOOL => ['sender'],
+        // PSA-487: the customer list takes nothing; the mapping write takes the
+        // uuid and a reason (client_id is lifted out by the controller).
+        self::CUSTOMER_LIST_TOOL => [],
+        self::MAP_CLIENT_TOOL => ['mesh_customer_uuid', 'reason'],
     ];
 
     /**
@@ -483,6 +491,14 @@ class StaffMeshAdminToolExecutor
             'customer_id' => 'the Mesh tenant is derived from the PSA client, never supplied',
             'mesh_customer_id' => 'the Mesh tenant is derived from the PSA client, never supplied',
             'tenant_id' => 'the Mesh tenant is derived from the PSA client, never supplied',
+        ],
+        self::MAP_CLIENT_TOOL => [
+            'force' => 'there is no override; changing a mapping is staff work on the web page',
+            'override' => 'there is no override; changing a mapping is staff work on the web page',
+            'overwrite' => 'there is no override; changing a mapping is staff work on the web page',
+            'replace' => 'there is no override; changing a mapping is staff work on the web page',
+            'mesh_customer_id' => 'the uuid is passed as mesh_customer_uuid',
+            'client_ids' => 'one client per call',
         ],
         'mesh_add_block_rule' => [
             'ab' => 'this verb only ever creates BLOCK rules; the flag is never supplied',
@@ -612,6 +628,7 @@ class StaffMeshAdminToolExecutor
             self::listAllowRulesTool(),
             self::releaseTool(),
             ...self::blockRuleDefinitions(),
+            ...self::customerMapDefinitions(),
         ];
     }
 
@@ -675,6 +692,8 @@ class StaffMeshAdminToolExecutor
             self::LIST_TOOL => $this->listAllowRules($arguments, $clientId),
             self::BLOCK_LIST_TOOL => $this->listBlockRules($arguments, $clientId),
             self::RELEASE_TOOL => $this->releaseEmail($arguments, $clientId, $actorLabel),
+            self::CUSTOMER_LIST_TOOL => $this->listMeshCustomers($arguments),
+            self::MAP_CLIENT_TOOL => $this->mapMeshClient($arguments, $clientId, $actorLabel),
             default => ['error' => "Unknown Mesh admin tool: {$name}"],
         };
         // Same outcome recording as the PSA/Assistant executors: a returned

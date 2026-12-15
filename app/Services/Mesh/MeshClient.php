@@ -98,6 +98,72 @@ class MeshClient
         return $response['results'] ?? $response;
     }
 
+    /** Page size the full customer walk asks for (the rule list route caps a page at 100; this one is not measured). */
+    public const CUSTOMER_PAGE_SIZE = 100;
+
+    /** Hard ceiling on pages in one full customer walk: 50 x 100 rows. */
+    public const CUSTOMER_PAGE_CEILING = 50;
+
+    /**
+     * PSA-487: EVERY Mesh customer, walking api/customers/ by _from/_size.
+     * Envelope and row keys are Mesh's own OpenAPI document (Mesh API 1.0.0,
+     * PaginatedCustomerList: {count, next, previous, results}; Customer: id
+     * (format uuid), company_name, primary_domain, secondary_domains).
+     *
+     * The walk continues while `next` is a non-empty string or rows seen <
+     * `count`, and advances `_from` by the rows actually returned, so a page
+     * cap on the vendor side cannot end it early. It THROWS (never a partial
+     * list) when a page has no results list, when the ceiling is reached with
+     * Mesh still reporting more, or when it ends short of `count`: callers
+     * read "not in this list" as "not a Mesh customer" (C-56).
+     *
+     * @return array<int, array<string, mixed>>
+     *
+     * @throws MeshClientException
+     */
+    public function listAllCustomers(): array
+    {
+        $customers = [];
+        $from = 0;
+        $count = null;
+
+        for ($page = 0; $page < self::CUSTOMER_PAGE_CEILING; $page++) {
+            $response = $this->get('api/customers/', ['_from' => $from, '_size' => self::CUSTOMER_PAGE_SIZE]);
+
+            if (is_int($response['count'] ?? null)) {
+                $count = $response['count'];
+            }
+            $results = $response['results'] ?? null;
+            if (! is_array($results) || ! array_is_list($results)) {
+                throw new MeshClientException('Mesh customer list read got a page without a results list after '.count($customers).' rows; the list was not used.', clientDetected: true);
+            }
+            if ($results === []) {
+                return $this->completeCustomerList($customers, $count);
+            }
+            foreach ($results as $row) {
+                $customers[] = is_array($row) ? $row : [];
+            }
+            $from += count($results);
+
+            $next = $response['next'] ?? null;
+            if (! (is_string($next) && trim($next) !== '') && ! ($count !== null && count($customers) < $count)) {
+                return $this->completeCustomerList($customers, $count);
+            }
+        }
+
+        throw new MeshClientException('Mesh customer list read reached its page ceiling ('.self::CUSTOMER_PAGE_CEILING.' pages, '.count($customers).' rows) while Mesh still reported more; the incomplete list was not used.', clientDetected: true);
+    }
+
+    /** @param array<int, array<string, mixed>> $customers */
+    private function completeCustomerList(array $customers, ?int $count): array
+    {
+        if ($count !== null && count($customers) < $count) {
+            throw new MeshClientException('Mesh customer list read ended after '.count($customers)." rows but Mesh reported {$count}; the incomplete list was not used.", clientDetected: true);
+        }
+
+        return $customers;
+    }
+
     /**
      * Get a single Mesh customer by UUID.
      */
