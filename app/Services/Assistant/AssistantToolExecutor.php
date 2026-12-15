@@ -619,6 +619,19 @@ class AssistantToolExecutor
                 'contact' => $ticket->contact ? ['id' => $ticket->contact->id, 'name' => $ticket->contact->fullName] : null,
                 'assignee' => $ticket->assignee ? ['id' => $ticket->assignee->id, 'name' => $ticket->assignee->name] : null,
             ],
+            // xjROXtak: the ticket's contact with the same email/notes/is_active
+            // get_person serves on a client-scoped read, so a reply is not
+            // written blind to the contact's notes. Its own key because the
+            // top-level `contact` is the name scalar, which stays. null (not an
+            // empty object) when the ticket has no contact. Withheld below on
+            // the unscoped staff read with the rest of the client detail.
+            'contact_detail' => $ticket->contact ? [
+                'id' => $ticket->contact->id,
+                'name' => $ticket->contact->fullName,
+                'email' => $ticket->contact->email,
+                'notes' => $ticket->contact->notes,
+                'is_active' => (bool) $ticket->contact->is_active,
+            ] : null,
             'applicable_sop' => $this->applicableSopBlock($ticket),
             // Ticket-level attachments only; note-level ones ride on their note
             // below, preserving which message each file arrived with.
@@ -669,8 +682,8 @@ class AssistantToolExecutor
             // The top-level client/contact scalars go with the stubs: they hold
             // the SAME two names, so dropping only the related block would keep
             // disclosing the foreign client while the marker claims otherwise.
-            unset($out['assets'], $out['related'], $out['client'], $out['contact']);
-            $out['client_scoped_detail'] = 'withheld — the client and contact names, the linked devices, the related-record stubs, and the linked_ids block are returned only on a client-scoped read of this ticket; use find_assets for device data on this surface';
+            unset($out['assets'], $out['related'], $out['client'], $out['contact'], $out['contact_detail']);
+            $out['client_scoped_detail'] = 'withheld — the client and contact names, the contact_detail object, the linked devices, the related-record stubs, and the linked_ids block are returned only on a client-scoped read of this ticket; use find_assets for device data on this surface';
         }
 
         // nQGaatw6 (Charlie 2026-10-13): the no_category gap inside
