@@ -197,7 +197,14 @@ class NotificationService
      *                                 TicketService::changeStatus). SendTicketNotification already
      *                                 accepts a nullable actor.
      */
-    public function notifyStatusChanged(Ticket $ticket, TicketStatus $oldStatus, TicketStatus $newStatus, ?int $changedByUserId): void
+    /**
+     * $portalPendingClientNotice false suppresses only the portal "pending client" notice;
+     * every other notice is unchanged. Only the required-status MCP verbs pass it, from
+     * RequiredTicketStatus::portalNoticeFor() (card lA3Go3Sb): false when the move rode an
+     * email we sent to the ticket contact's address, which is the notice. Every other caller
+     * keeps the notice through the default.
+     */
+    public function notifyStatusChanged(Ticket $ticket, TicketStatus $oldStatus, TicketStatus $newStatus, ?int $changedByUserId, bool $portalPendingClientNotice = true): void
     {
         if ($ticket->isUnverifiedContactIntake()) {
             return;
@@ -218,7 +225,7 @@ class NotificationService
         if ($ticket->contact_id) {
             if ($newStatus === TicketStatus::Resolved) {
                 $this->notifyPortalContact($ticket, 'status_resolved');
-            } elseif ($newStatus === TicketStatus::PendingClient) {
+            } elseif ($newStatus === TicketStatus::PendingClient && $portalPendingClientNotice) {
                 $this->notifyPortalContact($ticket, 'status_pending_client');
             }
         }

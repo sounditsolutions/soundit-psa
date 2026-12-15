@@ -4,11 +4,13 @@ namespace App\Services\Agent;
 
 use App\Enums\NoteType;
 use App\Enums\TechnicianRunState;
+use App\Enums\TicketStatus;
 use App\Enums\WhoType;
 use App\Models\TechnicianRun;
 use App\Models\Ticket;
 use App\Services\Technician\TechnicianActionGate;
 use App\Services\Technician\TechnicianReplyDrafter;
+use App\Support\RequiredTicketStatus;
 use App\Support\TechnicianConfig;
 use LogicException;
 
@@ -100,8 +102,13 @@ class SendReplyTool
      * $tokenLabel is the caller's BARE McpToken.label, recorded so the disclosure
      * written at APPROVAL time can name the persona that drafted this (psa-u51h) —
      * $draftedBy cannot serve, being the prefixed audit label.
+     *
+     * @param  int|null  $runId  Set to the id of the held run THIS call created, revived or
+     *                           restaged (card lA3Go3Sb r1 diff:7), so the caller reports that
+     *                           run's carried status and no other's. Left null when this call
+     *                           drafted nothing.
      */
-    public function executeHeld(Ticket $ticket, array $input, string $draftedBy, ?string $tokenLabel = null): string
+    public function executeHeld(Ticket $ticket, array $input, string $draftedBy, ?string $tokenLabel = null, ?TicketStatus $statusOnApproval = null, ?int &$runId = null): string
     {
         return $this->executeInternal(
             ticket: $ticket,
@@ -110,6 +117,8 @@ class SendReplyTool
             allowSuppliedBody: true,
             draftedBy: $draftedBy,
             tokenLabel: $tokenLabel,
+            statusOnApproval: $statusOnApproval,
+            runId: $runId,
         );
     }
 
@@ -120,7 +129,10 @@ class SendReplyTool
         bool $allowSuppliedBody,
         string $draftedBy,
         ?string $tokenLabel = null,
+        ?TicketStatus $statusOnApproval = null,
+        ?int &$runId = null,
     ): string {
+        $runId = null;
         $reason = trim((string) ($input['reason'] ?? ''));
 
         // A held form ticket is contained as a whole: nothing is drafted or recorded on it, or
@@ -170,6 +182,14 @@ class SendReplyTool
 
         $hash = hash('sha256', 'send_reply:'.$ticket->id.':'.$body);
         $meta = $this->draftMeta($to, $reason, $draftedBy, $correctionContext, $tokenLabel);
+        // Card lA3Go3Sb: the MCP caller's required status, applied after an approved send
+        // succeeds and re-checked against the ticket's status at approval.
+        if ($statusOnApproval !== null) {
+            $meta[RequiredTicketStatus::META_KEY] = $statusOnApproval->value;
+            // r4: the status this call read. At approval a carried status equal to it is a
+            // restatement and yields to any move made since; one that differs is a move.
+            $meta[RequiredTicketStatus::SEEN_META_KEY] = $ticket->status->value;
+        }
 
         $run = TechnicianRun::firstOrCreate(
             [
@@ -187,11 +207,29 @@ class SendReplyTool
             ],
         );
 
+        $runId = $run->id;
+
         // Idempotency (mirrors ProposeCloseTool/recordHeld): an identical held draft is
         // not re-dispatched; a stale (Superseded/Done/Denied) run with the same body is
         // revived so the cockpit re-surfaces it.
         if (! $run->wasRecentlyCreated) {
             if ($run->state === TechnicianRunState::AwaitingApproval) {
+                // Same body restaged: the held run carries this call's status AND the status the
+                // ticket has at this call (r4, bar 4), so a restatement is judged against what
+                // this call read, not what the first staging read.
+                if ($statusOnApproval !== null) {
+                    $changed = RequiredTicketStatus::fromRunMeta($run->proposed_meta) !== $statusOnApproval;
+                    $run->update(['proposed_meta' => array_merge((array) $run->proposed_meta, [
+                        RequiredTicketStatus::META_KEY => $statusOnApproval->value,
+                        RequiredTicketStatus::SEEN_META_KEY => $ticket->status->value,
+                    ])]);
+                    $seenNote = " The ticket's status as of this call ({$ticket->status->value}) is recorded as the status this was staged against.";
+
+                    return $changed
+                        ? "Already drafted a reply for ticket #{$ticket->id}; awaiting approval. The status on approval is now {$statusOnApproval->value}.".$seenNote
+                        : "Already drafted a reply for ticket #{$ticket->id}; awaiting approval.".$seenNote;
+                }
+
                 return "Already drafted a reply for ticket #{$ticket->id}; awaiting approval.";
             }
 

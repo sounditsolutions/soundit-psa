@@ -20,6 +20,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\DataProvider;
 use ReflectionClass;
+use Tests\Support\RestatesTicketStatus;
 use Tests\TestCase;
 
 /**
@@ -34,6 +35,7 @@ use Tests\TestCase;
 class CallBillableExplicitHoldsTest extends TestCase
 {
     use RefreshDatabase;
+    use RestatesTicketStatus;
 
     private Client $client;
 
@@ -118,7 +120,7 @@ class CallBillableExplicitHoldsTest extends TestCase
         $response = $this->withHeaders(['Authorization' => 'Bearer '.$this->token([$grant ?? $tool])])
             ->postJson('/api/mcp/staff', [
                 'jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call',
-                'params' => ['name' => $tool, 'arguments' => $arguments],
+                'params' => ['name' => $tool, 'arguments' => $this->withCurrentTicketStatus($tool, $arguments)],
             ]);
 
         return $this->ok($response);

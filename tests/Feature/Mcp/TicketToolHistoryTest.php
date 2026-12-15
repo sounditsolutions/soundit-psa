@@ -13,11 +13,13 @@ use App\Support\McpConfig;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use Tests\Support\RestatesTicketStatus;
 use Tests\TestCase;
 
 class TicketToolHistoryTest extends TestCase
 {
     use RefreshDatabase;
+    use RestatesTicketStatus;
 
     protected function setUp(): void
     {
@@ -29,7 +31,7 @@ class TicketToolHistoryTest extends TestCase
     {
         $response = $this->withHeaders(['Authorization' => 'Bearer '.$token])->postJson('/api/mcp/staff', [
             'jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call',
-            'params' => ['name' => $tool, 'arguments' => $args],
+            'params' => ['name' => $tool, 'arguments' => $this->withCurrentTicketStatus($tool, $args)],
         ])->assertOk();
 
         return $response->json();

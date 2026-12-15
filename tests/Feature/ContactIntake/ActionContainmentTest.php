@@ -11,11 +11,13 @@ use App\Services\Technician\Emergency\EmergencyDetector;
 use App\Services\Technician\Scheduled\ScheduledPolicy;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
+use Tests\Support\RestatesTicketStatus;
 use Tests\TestCase;
 
 class ActionContainmentTest extends TestCase
 {
     use RefreshDatabase;
+    use RestatesTicketStatus;
 
     private function ticket(bool $held): Ticket
     {
@@ -46,7 +48,7 @@ class ActionContainmentTest extends TestCase
         foreach ([false, true] as $held) {
             $ticket = $this->ticket($held);
             $before = $ticket->subject;
-            $result = $executor->execute('update_ticket', ['ticket_id' => $ticket->id, 'subject' => 'Synthetic edited subject', 'reason' => 'Synthetic containment control'], $ticket->client_id, 'Synthetic staff');
+            $result = $executor->execute('update_ticket', $this->withCurrentTicketStatus('update_ticket', ['ticket_id' => $ticket->id, 'subject' => 'Synthetic edited subject', 'reason' => 'Synthetic containment control']), $ticket->client_id, 'Synthetic staff');
             if ($held) {
                 $this->assertArrayHasKey('error', $result);
                 $this->assertSame($before, $ticket->fresh()->subject);

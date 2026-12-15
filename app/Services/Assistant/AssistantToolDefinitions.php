@@ -308,9 +308,9 @@ class AssistantToolDefinitions
                     'required' => ['ticket_id', 'attachment_id'],
                 ],
             ],
-            [
+            \App\Support\RequiredTicketStatus::withParameter([
                 'name' => 'create_ticket',
-                'description' => 'Create a new ticket for this client with a subject, description, and optional priority.',
+                'description' => 'Create a new ticket for this client with a subject, description, optional priority, and the required status (the ticket is born new; any other status is applied as a move from new in the same write).',
                 'input_schema' => [
                     'type' => 'object',
                     'properties' => [
@@ -331,10 +331,10 @@ class AssistantToolDefinitions
                     ],
                     'required' => ['subject', 'description'],
                 ],
-            ],
-            [
+            ]),
+            \App\Support\RequiredTicketStatus::withParameter([
                 'name' => 'add_ticket_note',
-                'description' => 'Add a private note to a ticket. The note is attributed to the current staff user.',
+                'description' => 'Add a private note to a ticket, with the required status the ticket should be in after the note (pass the current status to leave it unchanged). The note and the status are written together or not at all. The note is attributed to the current staff user.',
                 'input_schema' => [
                     'type' => 'object',
                     'properties' => [
@@ -349,7 +349,7 @@ class AssistantToolDefinitions
                     ],
                     'required' => ['ticket_id', 'body'],
                 ],
-            ],
+            ]),
             [
                 'name' => 'get_client',
                 'description' => 'Get profile details for the current client, including free-form notes maintained by staff. Also returns the client\'s in-service device fleet as a flat assets array (id, hostname, type, is_active; capped at 50 rows) with assets_count carrying the uncapped active total — if assets_count exceeds the rows shown, list the remainder with find_assets: omit query, leave include_inactive unset, and start at offset=50 — this block and that list share one order (active devices by hostname, then id), so offset=50 resumes exactly where these rows stop — then keep paging while has_more is true. Also returns linked_ids: every PSA, foreign-key and integration id on the client (halo_id, halo_ninja_org_id, ninja_org_id, level_group_id, litsrmm_client_id, qbo_customer_id, mesh_customer_id, cipp_tenant_domain, cipp_sync_group_id, stripe_customer_id, huntress_organization_id, servosity_company_id, controld_org_id, zorus_customer_id, appriver_customer_id, printix_tenant_id, tactical_site_id, comet_group_id, legacy unifi_site_id/unifi_host_id, autoelevate_company_id, default_contract_id, primary_tech_id, reseller_id, site_notes_updated_by, credentials_updated_by), plus unifi_sites (the live UniFi site mappings) and powerdmarc_domain_ids. Check linked_ids before concluding a client has no account in an integration. A null in linked_ids means "not mapped" (the column is empty), never "unknown" — every key is always present.',

@@ -15,6 +15,7 @@ use App\Services\Mcp\StaffPsaActionToolExecutor;
 use App\Services\Mcp\WithdrawStagedActionTool;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Support\RestatesTicketStatus;
 use Tests\TestCase;
 
 /**
@@ -25,6 +26,7 @@ use Tests\TestCase;
 class WithdrawStagedActionTest extends TestCase
 {
     use RefreshDatabase;
+    use RestatesTicketStatus;
 
     private User $actor;
 
@@ -41,7 +43,7 @@ class WithdrawStagedActionTest extends TestCase
     {
         return app(StaffPsaActionToolExecutor::class)->execute(
             $tool,
-            $arguments,
+            $this->withCurrentTicketStatus($tool, $arguments),
             $clientId,
             'mcp-staff:'.($tokenLabel ?? 'none'),
             $tokenLabel,

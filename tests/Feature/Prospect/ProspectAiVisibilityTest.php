@@ -24,6 +24,7 @@ use App\Services\Triage\TriagePipeline;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
 use Mockery;
+use Tests\Support\RestatesTicketStatus;
 use Tests\TestCase;
 
 /**
@@ -34,6 +35,7 @@ use Tests\TestCase;
 class ProspectAiVisibilityTest extends TestCase
 {
     use RefreshDatabase;
+    use RestatesTicketStatus;
 
     protected function setUp(): void
     {
@@ -324,20 +326,20 @@ class ProspectAiVisibilityTest extends TestCase
         );
         $this->assertSame('Prospect note body', $clientScoped->execute('get_ticket_notes', ['ticket_id' => $ticket->id])[0]['body']);
 
-        $created = $clientScoped->execute('create_ticket', [
+        $created = $clientScoped->execute('create_ticket', $this->withCurrentTicketStatus('create_ticket', [
             'subject' => 'AI-created prospect ticket',
             'description' => 'A prospect-visible Chet-created ticket.',
-        ]);
+        ]));
         $this->assertTrue($created['success']);
         $this->assertDatabaseHas('tickets', [
             'id' => $created['ticket_id'],
             'client_id' => $prospect->id,
         ]);
 
-        $note = $clientScoped->execute('add_ticket_note', [
+        $note = $clientScoped->execute('add_ticket_note', $this->withCurrentTicketStatus('add_ticket_note', [
             'ticket_id' => $ticket->id,
             'body' => 'AI-authored prospect note.',
-        ]);
+        ]));
         $this->assertTrue($note['success']);
         $this->assertDatabaseHas('ticket_notes', [
             'id' => $note['note_id'],

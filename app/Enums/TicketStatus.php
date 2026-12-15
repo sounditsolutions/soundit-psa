@@ -23,6 +23,25 @@ enum TicketStatus: string
         };
     }
 
+    /**
+     * What each status means, for staff and agents choosing one. The ONE source of
+     * this text: the required `status` parameter on the staff MCP write verbs and the
+     * list_ticket_statuses read verb both read it through RequiredTicketStatus, so
+     * the two cannot drift. Waiting on a person on our side is an assignment, never
+     * a status.
+     */
+    public function definition(): string
+    {
+        return match ($this) {
+            self::New => 'Not yet picked up.',
+            self::InProgress => 'The next move is ours. This includes waiting on someone on our side, such as the owner: use in_progress and assign_ticket to them. Waiting on a person is an assignment, never a status.',
+            self::PendingClient => 'The next move is the client\'s, and we owe them nothing we promised.',
+            self::PendingThirdParty => 'Waiting on a vendor or other third party.',
+            self::Resolved => 'Done. Set only by close_ticket.',
+            self::Closed => 'Done. Set only by close_ticket.',
+        };
+    }
+
     public function badgeClass(): string
     {
         return match ($this) {

@@ -19,17 +19,19 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Support\RestatesTicketStatus;
 use Tests\TestCase;
 
 class TokenTrustControlsTest extends TestCase
 {
     use RefreshDatabase;
+    use RestatesTicketStatus;
 
     private function callTool(string $plain, string $tool, array $arguments): TestResponse
     {
         return $this->withHeaders(['Authorization' => 'Bearer '.$plain])->postJson('/api/mcp/staff', [
             'jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call',
-            'params' => ['name' => $tool, 'arguments' => $arguments],
+            'params' => ['name' => $tool, 'arguments' => $this->withCurrentTicketStatus($tool, $arguments)],
         ]);
     }
 

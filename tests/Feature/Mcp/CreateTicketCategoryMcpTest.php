@@ -12,6 +12,7 @@ use App\Services\Triage\TriageToolExecutor;
 use App\Support\McpConfig;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Testing\TestResponse;
+use Tests\Support\RestatesTicketStatus;
 use Tests\TestCase;
 
 /**
@@ -31,6 +32,7 @@ use Tests\TestCase;
 class CreateTicketCategoryMcpTest extends TestCase
 {
     use RefreshDatabase;
+    use RestatesTicketStatus;
 
     private function token(array $tools, string $label = 'chet'): string
     {
@@ -53,7 +55,7 @@ class CreateTicketCategoryMcpTest extends TestCase
                 'jsonrpc' => '2.0',
                 'id' => 1,
                 'method' => 'tools/call',
-                'params' => ['name' => $name, 'arguments' => $arguments],
+                'params' => ['name' => $name, 'arguments' => $this->withCurrentTicketStatus($name, $arguments)],
             ]);
     }
 
