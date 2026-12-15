@@ -464,9 +464,178 @@ class MeshCustomerMapTest extends TestCase
         }
         $this->assertNull($client->fresh()->mesh_customer_id);
         $audits = $this->audits();
-        $this->assertSame(['rejected'], $audits->pluck('result_status')->all(), 'the failed attempt has its audit row');
+        $this->assertSame(['error'], $audits->pluck('result_status')->all(), 'the failed attempt has its audit row');
         $this->assertStringContainsString('Old mesh_customer_id: none; requested: '.self::A, $audits[0]->summary);
         $this->assertStringNotContainsStringIgnoringCase('synthetic trigger fault', $audits[0]->summary);
+        // R3 case 2 with nothing stored: the reply names what the row reads now.
+        $this->assertStringContainsString('now reads Mesh customer id none, so the mapping was not saved', $text);
+        $this->assertStringContainsString('reads now: none', $audits[0]->summary);
+        $this->assertNoRollbackClaim($text, $audits[0]->summary);
+    }
+
+    private function assertNoRollbackClaim(string $reply, string $summary): void
+    {
+        foreach (['rolled back', 'Nothing was written'] as $claim) {
+            $this->assertStringNotContainsStringIgnoringCase($claim, $reply, "reply: {$claim}");
+            $this->assertStringNotContainsStringIgnoringCase($claim, $summary, "audit summary: {$claim}");
+        }
+    }
+
+    /** Forced: a SQLite trigger aborts any UPDATE of clients.mesh_customer_id, so the write inside the transaction throws. */
+    private function abortMeshWrites(): void
+    {
+        \Illuminate\Support\Facades\DB::unprepared("CREATE TRIGGER synthetic_mesh_write_fault BEFORE UPDATE OF mesh_customer_id ON clients BEGIN SELECT RAISE(ABORT, 'synthetic trigger fault'); END");
+    }
+
+    // ---- r3: archived clients, audit row client_id, the write-failure arm ------------
+
+    public function test_an_archived_mapped_client_is_refused_and_every_refusal_audits_its_real_old_id(): void
+    {
+        $client = Client::factory()->create(['name' => 'Archived Mapped', 'mesh_customer_id' => self::A]);
+        $client->delete();
+
+        $long = $this->map($client, self::B, ['reason' => str_repeat('r', 501)]);
+        $archived = $this->map($client, self::B);
+
+        $this->assertStringContainsString('500 characters or fewer', $long['error'] ?? '');
+        $this->assertStringContainsString("Client {$client->id} is archived; this verb does not map archived clients.", $archived['error'] ?? '');
+        $audits = $this->audits();
+        $this->assertSame(['rejected', 'rejected'], $audits->pluck('result_status')->all());
+        foreach ($audits as $i => $audit) {
+            $this->assertStringContainsString('Old mesh_customer_id: '.self::A.'; requested: '.self::B, $audit->summary, "audit row {$i}");
+            $this->assertSame($client->id, $audit->client_id, "audit row {$i}");
+        }
+        $this->assertStringContainsString('is archived', $audits[1]->summary);
+        $this->assertSame(self::A, Client::withTrashed()->find($client->id)->mesh_customer_id);
+        $this->assertSame(0, $this->customerReads());
+    }
+
+    public function test_an_archived_unmapped_client_is_refused_and_nothing_is_written(): void
+    {
+        $client = Client::factory()->create(['name' => 'Archived Unmapped', 'mesh_customer_id' => null]);
+        $client->delete();
+        $before = $this->mappings();
+
+        $out = $this->map($client, self::B);
+
+        $this->assertStringContainsString("Client {$client->id} is archived; this verb does not map archived clients.", $out['error'] ?? '');
+        $this->assertNull(Client::withTrashed()->find($client->id)->mesh_customer_id);
+        $this->assertSame($before, $this->mappings());
+        $audits = $this->audits();
+        $this->assertSame(['rejected'], $audits->pluck('result_status')->all());
+        $this->assertSame($client->id, $audits[0]->client_id);
+        $this->assertStringContainsString('Old mesh_customer_id: none; requested: '.self::B, $audits[0]->summary);
+        $this->assertSame(0, $this->customerReads(), 'refused before Mesh is read');
+    }
+
+    public function test_a_client_id_with_no_client_leaves_one_audit_row_with_a_null_client_and_the_requested_id(): void
+    {
+        // The precondition this test rests on: the test database enforces the
+        // foreign key from technician_action_logs.client_id to clients, so an
+        // audit row naming a missing client cannot be inserted.
+        $this->assertSame(1, (int) \Illuminate\Support\Facades\DB::select('PRAGMA foreign_keys')[0]->foreign_keys, 'sqlite enforces foreign keys here');
+        $missing = (int) Client::withTrashed()->max('id') + 1000;
+
+        $out = $this->decoded($this->callMcp(['mesh_map_client'], 'mesh_map_client', [
+            'client_id' => $missing, 'mesh_customer_uuid' => self::A, 'reason' => 'Client signed up for Mesh this week.',
+        ]));
+
+        $this->assertStringContainsString('Client not found.', $out['error'] ?? '');
+        $audits = $this->audits();
+        $this->assertCount(1, $audits, 'the refusal has its audit row');
+        $this->assertNull($audits[0]->client_id);
+        $this->assertStringContainsString("client_id requested: {$missing}", $audits[0]->summary);
+    }
+
+    public function test_a_failed_write_after_which_the_row_holds_the_requested_uuid_says_the_save_may_have_completed(): void
+    {
+        $client = Client::factory()->create(['name' => 'Commit Unknown', 'mesh_customer_id' => null]);
+        \Illuminate\Support\Facades\Cache::put('integration_entities_mesh', ['stale'], 600);
+        // Forced: a listener on TransactionCommitted throws once the row holds
+        // the requested uuid. The transaction's write is in place and the
+        // exception leaves DB::transaction after it, standing in for a commit
+        // that reports an error after the row was written.
+        $thrown = false;
+        \Illuminate\Support\Facades\Event::listen(\Illuminate\Database\Events\TransactionCommitted::class, function () use ($client, &$thrown): void {
+            if (! $thrown && \Illuminate\Support\Facades\DB::table('clients')->where('id', $client->id)->value('mesh_customer_id') === self::A) {
+                $thrown = true;
+                throw new \RuntimeException('synthetic commit fault');
+            }
+        });
+
+        $out = $this->map($client, self::A);
+
+        $this->assertTrue($thrown, 'the forced throw fired');
+        $this->assertStringContainsString('Commit Unknown now reads Mesh customer '.self::A.', the uuid requested, so the save may have completed.', $out['error'] ?? '');
+        $this->assertSame(self::A, $client->fresh()->mesh_customer_id);
+        $this->assertFalse(\Illuminate\Support\Facades\Cache::has('integration_entities_mesh'), 'the Mesh entity cache is cleared');
+        $audits = $this->audits();
+        $this->assertSame(['outcome_unknown'], $audits->pluck('result_status')->all());
+        $this->assertStringContainsString('may have completed', $audits[0]->summary);
+        $this->assertStringContainsString('reads now: '.self::A, $audits[0]->summary);
+        $this->assertStringNotContainsString('synthetic commit fault', $out['error'].$audits[0]->summary);
+        $this->assertNoRollbackClaim($out['error'], $audits[0]->summary);
+    }
+
+    public function test_a_failed_write_after_which_the_row_holds_another_uuid_says_not_saved_and_names_it(): void
+    {
+        $client = Client::factory()->create(['name' => 'Other Value', 'mesh_customer_id' => null]);
+        \Illuminate\Support\Facades\Cache::put('integration_entities_mesh', ['kept'], 600);
+        // Forced: the abort trigger makes the write throw; a listener on
+        // TransactionRolledBack then stores another uuid, standing in for a
+        // concurrent writer, so the re-read finds a value that is not the one requested.
+        $this->abortMeshWrites();
+        \Illuminate\Support\Facades\Event::listen(\Illuminate\Database\Events\TransactionRolledBack::class, function () use ($client): void {
+            \Illuminate\Support\Facades\DB::unprepared('DROP TRIGGER IF EXISTS synthetic_mesh_write_fault');
+            \Illuminate\Support\Facades\DB::table('clients')->where('id', $client->id)->update(['mesh_customer_id' => self::B]);
+        });
+
+        $out = $this->map($client, self::A);
+
+        $this->assertStringContainsString('Other Value now reads Mesh customer id '.self::B.', so the mapping was not saved.', $out['error'] ?? '');
+        $this->assertSame(self::B, $client->fresh()->mesh_customer_id);
+        $this->assertTrue(\Illuminate\Support\Facades\Cache::has('integration_entities_mesh'), 'nothing of ours was saved, so the cache is left alone');
+        $audits = $this->audits();
+        $this->assertSame(['error'], $audits->pluck('result_status')->all());
+        $this->assertStringContainsString('reads now: '.self::B, $audits[0]->summary);
+        $this->assertNoRollbackClaim($out['error'], $audits[0]->summary);
+    }
+
+    public function test_a_failed_write_whose_re_read_fails_too_says_it_is_not_known_whether_it_was_saved(): void
+    {
+        $client = Client::factory()->create(['name' => 'Read Fails', 'mesh_customer_id' => null]);
+        // Forced: the abort trigger makes the write throw; once the rollback has
+        // happened, a beforeExecuting hook throws on the next read of the
+        // client's mesh_customer_id, which is the verb's re-read. Once only, so
+        // the audit insert after it still runs.
+        $this->abortMeshWrites();
+        $armed = false;
+        \Illuminate\Support\Facades\Event::listen(\Illuminate\Database\Events\TransactionRolledBack::class, function () use (&$armed): void {
+            $armed = true;
+        });
+        \Illuminate\Support\Facades\DB::connection()->beforeExecuting(function (string $sql) use (&$armed): void {
+            if ($armed && str_starts_with($sql, 'select "mesh_customer_id" from "clients"')) {
+                $armed = false;
+                throw new \RuntimeException('synthetic re-read fault');
+            }
+        });
+
+        $out = $this->map($client, self::A);
+
+        $this->assertFalse($armed, 'the forced re-read failure fired');
+        $this->assertStringContainsString('could not be read again, so it is not known whether the mapping was saved', $out['error'] ?? '');
+        $this->assertStringNotContainsString('not saved', $out['error']);
+        $audits = $this->audits();
+        $this->assertSame(['outcome_unknown'], $audits->pluck('result_status')->all());
+        $this->assertStringContainsString('reads now: unknown', $audits[0]->summary);
+        $this->assertStringNotContainsString('synthetic re-read fault', $out['error'].$audits[0]->summary);
+        $this->assertNoRollbackClaim($out['error'], $audits[0]->summary);
+    }
+
+    public function test_the_write_failure_arm_makes_no_rollback_claim_in_its_code(): void
+    {
+        $source = (string) file_get_contents(base_path('app/Services/Mcp/MeshCustomerMapVerbs.php'));
+        $this->assertStringNotContainsStringIgnoringCase('rolled back', $source);
     }
 
     public function test_a_write_that_misses_because_the_row_changed_audits_the_value_the_row_holds_now(): void

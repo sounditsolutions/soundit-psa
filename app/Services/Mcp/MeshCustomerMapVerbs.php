@@ -23,13 +23,18 @@ use Illuminate\Support\Facades\DB;
  * customer cannot be mapped to two PSA clients. It is a direct write, not
  * staged.
  *
- * Audit: every refusal inside mapMeshClient() (its argument, reason and
- * kill-switch checks included) and every success leaves one audit row
- * through auditAttempt(), with the client's old mesh_customer_id and the
- * requested uuid. A call refused before this verb runs (the MCP
- * controller's grant, argument-schema and client_id checks, or Mesh
- * switched off or not configured) leaves no audit row of this kind; through
- * MCP it is recorded in the MCP audit log only.
+ * An archived client is refused as archived: this verb never maps one.
+ *
+ * Audit: every outcome inside mapMeshClient() (its argument, reason and
+ * kill-switch refusals included, and a failed database write) and every
+ * success is audited through auditAttempt(), with the client's old
+ * mesh_customer_id, the requested uuid and the requested client_id. The
+ * row's client_id is the client found, or null when none was found. An
+ * audit write that itself fails is logged (exception class only) and not
+ * retried, so that call has no audit row. A call refused before this verb
+ * runs (the MCP controller's grant, argument-schema and client_id checks,
+ * or Mesh switched off or not configured) is not audited here; through MCP
+ * it is recorded in the MCP audit log only.
  */
 trait MeshCustomerMapVerbs
 {
@@ -113,12 +118,14 @@ trait MeshCustomerMapVerbs
 
     /**
      * WRITE: map ONE unmapped client to one live, unmapped Mesh customer.
-     * The client is loaded first, so every refusal can name its old value.
-     * Every return path goes through $refuse or the success audit, so each
-     * call that reaches this method leaves exactly one audit row with the
-     * client's old mesh_customer_id and the requested uuid. The argument,
-     * reason and kill-switch checks are baseGuard()'s, made here so their
-     * rows carry those two values too.
+     * The client is loaded first, archived rows included, so every refusal
+     * can name its old value. Every return path goes through $refuse, the
+     * write-failure audit or the success audit, so each call that reaches
+     * this method makes one audit write with the client's old
+     * mesh_customer_id, the requested uuid and the requested client_id; the
+     * row's client_id is the found client's, or null (the column is a
+     * foreign key to clients). The argument, reason and kill-switch checks
+     * are baseGuard()'s, made here so their rows carry those values too.
      *
      * @return array<string, mixed>
      */
@@ -127,15 +134,23 @@ trait MeshCustomerMapVerbs
         $tool = self::MAP_CLIENT_TOOL;
         $requested = is_string($arguments['mesh_customer_uuid'] ?? null) ? trim($arguments['mesh_customer_uuid']) : '';
         $hash = $this->contentHash($tool, $clientId, $requested, []);
-        $refuse = function (string $message, ?string $old, string $status = 'rejected') use ($tool, $clientId, $hash, $actorLabel, $requested): array {
-            $this->auditAttempt($tool, $status, $clientId, null, $hash,
-                "Refused: {$message} Old mesh_customer_id: ".($old ?? 'none').'; requested: '.($requested === '' ? 'none' : $requested).'; nothing was written.', $actorLabel);
+
+        $client = $clientId !== null && $clientId > 0 ? Client::withTrashed()->find($clientId) : null;
+        $old = $client?->mesh_customer_id;
+
+        // The row's client_id is the client found (null when none was): an id
+        // with no client row would fail the foreign key and leave no row. The
+        // summary keeps the client_id that was asked for.
+        $audit = function (string $status, string $summary) use ($tool, $client, $clientId, $hash, $actorLabel): void {
+            $this->auditAttempt($tool, $status, $client?->id, null, $hash,
+                '(client_id requested: '.($clientId ?? 'none').') '.$summary, $actorLabel);
+        };
+        $values = fn (?string $before): string => 'Old mesh_customer_id: '.($before ?? 'none').'; requested: '.($requested === '' ? 'none' : $requested);
+        $refuse = function (string $message, ?string $old, string $status = 'rejected') use ($audit, $values): array {
+            $audit($status, "Refused: {$message} ".$values($old).'; nothing was written.');
 
             return ['error' => "{$message} Nothing was written."];
         };
-
-        $client = $clientId !== null && $clientId > 0 ? Client::find($clientId) : null;
-        $old = $client?->mesh_customer_id;
 
         if ($refused = $this->refusedArgumentKeys($tool, $arguments)) {
             return $refuse("These parameters are not accepted by {$tool}: ".implode('; ', $refused).'.', $old);
@@ -153,6 +168,9 @@ trait MeshCustomerMapVerbs
 
         if (! $client) {
             return $refuse('Client not found.', null);
+        }
+        if ($client->trashed()) {
+            return $refuse("Client {$client->id} is archived; this verb does not map archived clients.", $old);
         }
         if (! preg_match('/\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/i', $requested)) {
             return $refuse('mesh_customer_uuid must be one Mesh customer uuid (see mesh_list_customers).', $old);
@@ -182,9 +200,12 @@ trait MeshCustomerMapVerbs
 
         try {
             $outcome = DB::transaction(function () use ($client, $key, $uuid): array {
-                $locked = Client::query()->whereKey($client->id)->lockForUpdate()->first(['id', 'mesh_customer_id']);
+                $locked = Client::withTrashed()->whereKey($client->id)->lockForUpdate()->first(['id', 'mesh_customer_id', 'deleted_at']);
                 if ($locked === null) {
                     return ['refused' => 'Client not found.', 'old' => null];
+                }
+                if ($locked->trashed()) {
+                    return ['refused' => "Client {$client->id} is archived; this verb does not map archived clients.", 'old' => $locked->mesh_customer_id];
                 }
                 if ($locked->mesh_customer_id !== null) {
                     return ['refused' => "{$client->name} is already mapped to a Mesh customer (".$locked->mesh_customer_id.'), so this verb does not change it. '.self::MAP_STAFF_ROUTE, 'old' => $locked->mesh_customer_id];
@@ -197,7 +218,8 @@ trait MeshCustomerMapVerbs
                 if ($holder !== null) {
                     return ['refused' => "Mesh customer {$uuid} is already mapped to another PSA client (id {$holder->id}".($holder->trashed() ? ', archived' : '').'). '.self::MAP_STAFF_ROUTE, 'old' => null];
                 }
-                // Targeted: this row, this column, and only while it is still unset.
+                // Targeted: this row, this column, only while it is still unset
+                // and not archived (Client::query() keeps the soft-delete scope).
                 $written = Client::query()->whereKey($client->id)->whereNull('mesh_customer_id')->toBase()->update(['mesh_customer_id' => $uuid]);
                 if ($written === 1) {
                     return ['old' => null];
@@ -208,18 +230,32 @@ trait MeshCustomerMapVerbs
             });
         } catch (\Throwable $e) {
             // The class only, never the message: a QueryException's message is
-            // the SQL with its bindings. The transaction was rolled back.
+            // the SQL with its bindings. The exception can come from the
+            // commit itself, after the row was written, so this arm says only
+            // what a fresh read of the row shows.
             \Illuminate\Support\Facades\Log::error('[Mesh] mesh_map_client write failed ('.$e::class.')');
+            $now = $this->meshIdNow($client->id);
 
-            return $refuse('The PSA database could not save the mapping, so the change was rolled back.', $this->meshIdNow($client->id, $old));
+            if ($now === false) {
+                $message = 'The PSA database reported an error while saving the mapping, and the client\'s Mesh customer id could not be read again, so it is not known whether the mapping was saved. Check the client\'s Mesh customer id before trying again.';
+                $audit('outcome_unknown', "Write failed: {$message} ".$values($old).'; reads now: unknown (the read failed).');
+            } elseif ($now !== null && MeshReadTools::normaliseId($now) === $key) {
+                \Illuminate\Support\Facades\Cache::forget('integration_entities_mesh');
+                $message = "The PSA database reported an error while saving the mapping, but {$client->name} now reads Mesh customer {$now}, the uuid requested, so the save may have completed.";
+                $audit('outcome_unknown', "Write failed: {$message} ".$values($old)."; reads now: {$now}.");
+            } else {
+                $message = "The PSA database could not save the mapping. {$client->name} now reads Mesh customer id ".($now ?? 'none').', so the mapping was not saved.';
+                $audit('error', "Write failed: {$message} ".$values($old).'; reads now: '.($now ?? 'none').'.');
+            }
+
+            return ['error' => $message];
         }
         if (isset($outcome['refused'])) {
             return $refuse($outcome['refused'], $outcome['old']);
         }
 
         \Illuminate\Support\Facades\Cache::forget('integration_entities_mesh');
-        $this->auditAttempt($tool, 'executed', $client->id, null, $hash,
-            "Mapped {$client->name} to Mesh customer {$uuid}. Old mesh_customer_id: none; new: {$uuid}. Reason: {$reason}", $actorLabel);
+        $audit('executed', "Mapped {$client->name} to Mesh customer {$uuid}. Old mesh_customer_id: none; new: {$uuid}. Reason: {$reason}");
 
         return [
             'status' => 'mapped',
@@ -232,13 +268,19 @@ trait MeshCustomerMapVerbs
         ];
     }
 
-    /** The client's stored Mesh id read again after a failed write; the value loaded before it when the read fails too. */
-    private function meshIdNow(int $clientId, ?string $before): ?string
+    /**
+     * The client's stored Mesh id read again after a failed write: the value
+     * (null when unset), or false when this read fails too, so the caller can
+     * say the outcome is not known rather than guess.
+     */
+    private function meshIdNow(int $clientId): string|false|null
     {
         try {
             return Client::withTrashed()->whereKey($clientId)->value('mesh_customer_id');
-        } catch (\Throwable) {
-            return $before;
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::error('[Mesh] mesh_map_client re-read failed ('.$e::class.')');
+
+            return false;
         }
     }
 
@@ -256,8 +298,9 @@ trait MeshCustomerMapVerbs
             ),
             self::tool(
                 self::MAP_CLIENT_TOOL,
-                'Map ONE PSA client to its Mesh Email Security customer: writes only that client\'s Mesh customer id, immediately (not staged). Every success, and every refusal made by this verb, leaves an audit row with the client\'s old Mesh customer id and the requested one; a call refused before the verb runs (not granted, an undeclared argument, no client_id, Mesh switched off) is recorded in the MCP audit log only. '
-                .'REFUSES: a client that already has a Mesh mapping (even to the same uuid); a uuid already mapped to another PSA client, archived clients included; a uuid that is not on Mesh\'s live customer list, which is read in full first; and any call when that list cannot be read. There is no override or force option. '
+                'Map ONE PSA client to its Mesh Email Security customer: writes only that client\'s Mesh customer id, immediately (not staged). Every success, every refusal made by this verb and a failed database write are audited with the client\'s old Mesh customer id, the requested one and the requested client_id (an audit write that itself fails is logged, not retried); a call refused before the verb runs (not granted, an undeclared argument, no client_id, Mesh switched off) is recorded in the MCP audit log only. '
+                .'If the PSA database reports an error during the write, the reply says what the client reads afterwards: the requested uuid (the save may have completed), another value or none (not saved), or that it could not be read (not known whether it was saved). '
+                .'REFUSES: an archived client; a client that already has a Mesh mapping (even to the same uuid); a uuid already mapped to another PSA client, archived clients included; a uuid that is not on Mesh\'s live customer list, which is read in full first; and any call when that list cannot be read. There is no override or force option. '
                 .self::MAP_STAFF_ROUTE.' Requires client_id, mesh_customer_uuid (from mesh_list_customers) and reason.',
                 [
                     'mesh_customer_uuid' => ['type' => 'string', 'description' => 'The Mesh customer uuid to map this client to (mesh_list_customers lists them).'],
