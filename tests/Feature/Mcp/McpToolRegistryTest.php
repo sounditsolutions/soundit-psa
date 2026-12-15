@@ -26,7 +26,7 @@ class McpToolRegistryTest extends TestCase
     {
         $groups = McpToolRegistry::groups();
 
-        $this->assertSame(['general', 'client', 'integration', 'cipp_write', 'cipp_admin', 'carbon_write', 'tactical_action', 'tactical_admin', 'huntress_action', 'mesh_read', 'mesh_admin', 'controld_onboarding', 'wiki_write', 'psa_action', 'psa_records', 'psa_read', 'psa_raw_file', 'intake_manage', 'taxonomy', 'billing_write', 'calendar', 'calendar_write', 'bridge', 'asset_watch'], array_keys($groups));
+        $this->assertSame(['general', 'client', 'integration', 'cipp_write', 'cipp_admin', 'carbon_write', 'tactical_action', 'tactical_admin', 'huntress_action', 'mesh_read', 'mesh_admin', 'controld_onboarding', 'prepay_invoice', 'wiki_write', 'psa_action', 'psa_records', 'psa_read', 'psa_raw_file', 'intake_manage', 'taxonomy', 'billing_write', 'calendar', 'calendar_write', 'bridge', 'asset_watch'], array_keys($groups));
 
         $names = fn (string $group): array => array_column($groups[$group]['tools'], 'name');
 
@@ -109,6 +109,9 @@ class McpToolRegistryTest extends TestCase
         $this->assertContains('controld_onboard_client', $names('controld_onboarding'));
         $this->assertNotContains('controld_stage_onboard_client', $names('controld_onboarding'));
         $this->assertTrue($groups['controld_onboarding']['sensitive']);
+        $this->assertContains('billing_create_prepay_invoice', $names('prepay_invoice'));
+        $this->assertNotContains('billing_stage_prepay_invoice', $names('prepay_invoice'));
+        $this->assertTrue($groups['prepay_invoice']['sensitive']);
         $this->assertFalse($groups['general']['sensitive']);
         // Asset watch alerts (card K3VEcxtw): their own sensitive tier, never general/client.
         $this->assertSame(['create_asset_watch', 'list_asset_watches', 'remove_asset_watch'], $names('asset_watch'));

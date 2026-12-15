@@ -21,6 +21,7 @@ use App\Services\Mcp\StaffCippWriteToolExecutor;
 use App\Services\Mcp\StaffControlDOnboardingToolExecutor;
 use App\Services\Mcp\StaffHuntressActionToolExecutor;
 use App\Services\Mcp\StaffMeshAdminToolExecutor;
+use App\Services\Mcp\StaffPrepayInvoiceToolExecutor;
 use App\Services\Mcp\StaffTacticalActionToolExecutor;
 use App\Services\Mcp\StaffTacticalAdminToolExecutor;
 use App\Services\TicketService;
@@ -683,6 +684,11 @@ class TechnicianApprovalService
     public function approveStagedControlDOnboarding(TechnicianRun $run, int $approverId): TechnicianApprovalResult
     {
         return app(StaffControlDOnboardingToolExecutor::class)->approveStagedRun($run, $approverId);
+    }
+
+    public function approveStagedPrepayInvoice(TechnicianRun $run, int $approverId): TechnicianApprovalResult
+    {
+        return app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run, $approverId);
     }
 
     public function deny(TechnicianRun $run): bool

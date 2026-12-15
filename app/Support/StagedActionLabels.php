@@ -120,6 +120,9 @@ class StagedActionLabels
 
         // Control D client onboarding (B4)
         'controld_stage_onboard_client' => 'Control D client onboarding',
+
+        // Billing (staged prepaid-block invoice)
+        'billing_stage_prepay_invoice' => 'Prepaid-block invoice (create and push)',
     ];
 
     /**
@@ -139,7 +142,7 @@ class StagedActionLabels
      *
      * @var array<int, string>
      */
-    private const VENDOR_SIDE_EFFECT_PREFIXES = ['tactical_stage_', 'cipp_stage_', 'calendar_stage_', 'huntress_stage_', 'mesh_stage_', 'controld_stage_'];
+    private const VENDOR_SIDE_EFFECT_PREFIXES = ['tactical_stage_', 'cipp_stage_', 'calendar_stage_', 'huntress_stage_', 'mesh_stage_', 'controld_stage_', 'billing_stage_'];
 
     /**
      * Whether a staged action_type is an externally side-effecting vendor write —

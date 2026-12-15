@@ -189,6 +189,9 @@ class McpToolSurface
             ControlDConfig::isOnboardingEnabled() && ControlDConfig::isEnabled() && ControlDConfig::isConfigured() && ControlDConfig::isOnboardingConfigured()
                 ? McpToolRegistry::controldOnboardingTools()
                 : [],
+            // Prepaid-block invoice (staged): no integration switch of its own; who may
+            // call it is the explicit per-token grant (granted to no token by default).
+            McpToolRegistry::prepayInvoiceTools(),
         );
     }
 

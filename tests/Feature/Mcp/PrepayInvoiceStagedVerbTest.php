@@ -1,0 +1,962 @@
+<?php
+
+namespace Tests\Feature\Mcp;
+
+use App\Enums\NotificationEventType;
+use App\Enums\PersonType;
+use App\Enums\TechnicianRunState;
+use App\Enums\TicketStatus;
+use App\Jobs\SendTicketNotification;
+use App\Models\Client;
+use App\Models\Contract;
+use App\Models\ContractActivity;
+use App\Models\Invoice;
+use App\Models\InvoiceLine;
+use App\Models\McpToken;
+use App\Models\Person;
+use App\Models\Setting;
+use App\Models\Sku;
+use App\Models\TechnicianActionLog;
+use App\Models\TechnicianRun;
+use App\Models\Ticket;
+use App\Models\User;
+use App\Services\Mcp\StaffPrepayInvoiceToolExecutor;
+use App\Services\Stripe\StripeSyncService;
+use App\Support\McpConfig;
+use App\Support\McpToolModes;
+use App\Support\McpToolRegistry;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Testing\TestResponse;
+use Mockery\MockInterface;
+use Tests\TestCase;
+
+/**
+ * The staged prepaid-block invoice verb (billing_create_prepay_invoice). Synthetic data
+ * only. The billing backends are mocked at the sync-service seam the portal path uses
+ * (PrepayOrderService::pushToBillingBackend -> Stripe/QBO sync service), and
+ * Http::preventStrayRequests() guards against any real outbound call.
+ */
+class PrepayInvoiceStagedVerbTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const TOOL = StaffPrepayInvoiceToolExecutor::TOOL;
+
+    /** Any send, sent or sending, except the permitted negative "sends no email". */
+    private const SEND_WORDING = '/\bsend(?!s no email)|\bsent\b|\bsending\b/';
+
+    /** Claims the verb cannot make: it has no recipient, it does not name the contact on the pushed invoice, and staff may be emailed. */
+    private const OVERCLAIM_WORDING = '/emailed no one|recipient|named as the person/i';
+
+    /** How many times the mocked Stripe push ran. */
+    private int $pushes = 0;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Http::preventStrayRequests();
+        Queue::fake();
+        $actor = User::factory()->create(['name' => 'AI Actor']);
+        Setting::setValue('triage_system_user_id', (string) $actor->id);
+    }
+
+    // ── fixtures ────────────────────────────────────────────────────────────────
+
+    private function token(array $tools = [self::TOOL.':staged'], string $label = 'agentbot', bool $aiActor = true): string
+    {
+        return McpConfig::rotateStaffToken(allowedTools: $tools, label: $label, aiActor: $aiActor);
+    }
+
+    private function admin(): User
+    {
+        return User::factory()->admin()->create(['is_active' => true]);
+    }
+
+    private function sku(array $overrides = []): Sku
+    {
+        return Sku::create(array_merge([
+            'name' => 'Example Prepaid Block',
+            'sku_code' => 'EX-BLOCK-'.uniqid(),
+            'unit_price' => 100.00,
+            'unit_cost' => 40.00,
+            'prepaid_time_minutes' => 120,
+            'is_taxable' => false,
+            'is_active' => true,
+        ], $overrides));
+    }
+
+    /** @return array{client: Client, contract: Contract, sku: Sku, person: Person, ticket: Ticket} */
+    private function fixture(array $client = [], array $contract = [], array $person = []): array
+    {
+        $sku = $this->sku();
+        $client = Client::create(array_merge(['name' => 'Example Studio Co.', 'stripe_customer_id' => 'cus_synthetic1'], $client));
+        $contract = Contract::create(array_merge([
+            'client_id' => $client->id, 'name' => 'Example Managed Services', 'type' => 'managed', 'status' => 'active',
+            'start_date' => '2026-01-01', 'prepay_as_amount' => false, 'prepay_total' => 0, 'prepay_used' => 0, 'prepay_balance' => 0,
+            'portal_prepay_sku_id' => $sku->id,
+        ], $contract));
+        $person = Person::create(array_merge([
+            'client_id' => $client->id, 'person_type' => PersonType::User, 'first_name' => 'Alex', 'last_name' => 'Example',
+            'email' => 'alex@example.test', 'is_active' => true,
+        ], $person));
+        $ticket = Ticket::factory()->for($client)->create(['subject' => 'Prepaid block request', 'status' => TicketStatus::New->value]);
+
+        return compact('client', 'contract', 'sku', 'person', 'ticket');
+    }
+
+    private function args(array $f, array $extra = []): array
+    {
+        return array_merge([
+            'client_id' => $f['client']->id, 'contract_id' => $f['contract']->id, 'person_id' => $f['person']->id,
+            'ticket_id' => $f['ticket']->id, 'reason' => 'client asked for a prepaid block', 'staged' => true,
+        ], $extra);
+    }
+
+    private function callTool(string $token, string $name, array $arguments): TestResponse
+    {
+        return $this->withHeaders(['Authorization' => 'Bearer '.$token])->postJson('/api/mcp/staff', [
+            'jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => ['name' => $name, 'arguments' => $arguments],
+        ]);
+    }
+
+    /** @return array<string, mixed> */
+    private function decoded(TestResponse $response): array
+    {
+        $text = (string) $response->json('result.content.0.text');
+
+        return json_decode($text, true) ?? ['raw' => $text];
+    }
+
+    private function stage(array $f, ?string $token = null, array $extra = []): TechnicianRun
+    {
+        $result = $this->decoded($this->callTool($token ?? $this->token(), self::TOOL, $this->args($f, $extra)));
+        $this->assertTrue($result['success'] ?? false, json_encode($result));
+
+        return TechnicianRun::findOrFail($result['run_id']);
+    }
+
+    /** Mock the Stripe push the portal path reaches; it records a Stripe id the way a real push does. */
+    private function stripeOk(): void
+    {
+        $this->mock(StripeSyncService::class, function (MockInterface $m): void {
+            $m->shouldReceive('pushInvoiceToStripe')->andReturnUsing(function (Invoice $invoice): void {
+                $this->pushes++;
+                Invoice::whereKey($invoice->id)->update(['stripe_invoice_id' => 'in_synthetic_'.$this->pushes]);
+            });
+        });
+    }
+
+    private function approve(TechnicianRun $run, User $approver): TestResponse
+    {
+        return $this->actingAs($approver)->post(route('cockpit.approve', $run));
+    }
+
+    private function assertNothingWritten(): void
+    {
+        $this->assertSame(0, Invoice::count(), 'no invoice');
+        $this->assertSame(0, InvoiceLine::count(), 'no invoice line');
+        $this->assertSame(0, ContractActivity::count(), 'no contract activity');
+        $this->assertSame(0, $this->pushes, 'no billing push');
+    }
+
+    // ── surface, grant, held-only ────────────────────────────────────────────────────
+
+    public function test_verb_is_registered_held_only_and_rejects_an_immediate_grant(): void
+    {
+        $this->assertContains(self::TOOL, McpToolRegistry::allToolNames());
+        $this->assertNotContains(StaffPrepayInvoiceToolExecutor::STAGED_TOOL, McpToolRegistry::allToolNames());
+        $this->assertSame(self::TOOL, McpToolModes::canonicalForAlias(StaffPrepayInvoiceToolExecutor::STAGED_TOOL));
+        $this->assertTrue(McpToolModes::isHeldOnly(self::TOOL));
+        $this->assertSame(McpToolModes::MODE_STAGED, McpToolModes::defaultMode(self::TOOL));
+        [, $mode] = McpToolModes::parseGrantEntry(self::TOOL.':immediate');
+        $this->assertNull($mode, 'the :immediate grant is rejected, never honoured');
+    }
+
+    /** The tool is granted to no token by default: not a legacy full-surface token, not a token granted everything else. */
+    public function test_tool_is_granted_to_no_token_by_default(): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $legacy = McpConfig::rotateStaffToken(allowedTools: null, label: 'legacy', aiActor: true);
+        $this->assertStringContainsString('Tool not allowed', (string) $this->callTool($legacy, self::TOOL, $this->args($f))->json('result.content.0.text'));
+
+        $others = array_values(array_diff(McpToolRegistry::allToolNames(), [self::TOOL]));
+        $broad = $this->token($others, 'broad');
+        $this->assertStringContainsString('Tool not allowed', (string) $this->callTool($broad, self::TOOL, $this->args($f))->json('result.content.0.text'));
+
+        $this->assertFalse(McpToken::query()->get()->contains(fn (McpToken $t) => in_array(self::TOOL, McpConfig::grantedTools($t)['tools'] ?? [], true)),
+            'no stored token carries the grant');
+        $this->assertSame(0, TechnicianRun::count());
+        $this->assertNothingWritten();
+    }
+
+    /** Under a `:staged` grant a staged=false call is staged (never executed), and a direct executor call of the canonical name is refused. */
+    public function test_an_unstaged_call_under_a_staged_grant_is_only_staged_and_a_direct_canonical_call_is_refused(): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $result = $this->decoded($this->callTool($this->token([self::TOOL.':staged']), self::TOOL, $this->args($f, ['staged' => false])));
+        $this->assertTrue($result['success'] ?? false, 'an immediate request is downgraded to staged');
+        $this->assertSame(1, TechnicianRun::count());
+        $this->assertNothingWritten();
+
+        $direct = app(StaffPrepayInvoiceToolExecutor::class)->execute(self::TOOL, $this->args($f), $f['client']->id, 'mcp-staff:test');
+        $this->assertStringContainsString('held-only', $direct['error']);
+        $this->assertNothingWritten();
+    }
+
+    // ── staging ────────────────────────────────────────────────────────────────────
+
+    public function test_staging_creates_no_invoice_and_pushes_nothing(): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+
+        $run = $this->stage($f);
+
+        $this->assertSame(TechnicianRunState::AwaitingApproval, $run->state);
+        $this->assertSame(StaffPrepayInvoiceToolExecutor::STAGED_TOOL, $run->action_type);
+        $this->assertNothingWritten();
+        $this->assertSame('awaiting_approval', TechnicianActionLog::where('run_id', $run->id)->sole()->result_status);
+    }
+
+    public function test_a_non_ai_actor_token_cannot_stage(): void
+    {
+        $f = $this->fixture();
+        $result = $this->decoded($this->callTool($this->token(label: 'human-bearer', aiActor: false), self::TOOL, $this->args($f)));
+
+        $this->assertStringContainsString('ai_actor', $result['error'] ?? '');
+        $this->assertSame(0, TechnicianRun::count());
+        $this->assertNothingWritten();
+    }
+
+    public function test_a_contact_of_another_client_is_refused_with_zero_rows(): void
+    {
+        $f = $this->fixture();
+        $other = $this->fixture(['name' => 'Other Example LLC', 'stripe_customer_id' => 'cus_synthetic2']);
+
+        $result = $this->decoded($this->callTool($this->token(), self::TOOL, $this->args($f, ['person_id' => $other['person']->id])));
+
+        $this->assertStringContainsString('person_id', $result['error'] ?? '');
+        $this->assertSame(0, TechnicianRun::count());
+        $this->assertNothingWritten();
+    }
+
+    public function test_a_contract_of_another_client_is_refused_with_zero_rows(): void
+    {
+        $f = $this->fixture();
+        $other = $this->fixture(['name' => 'Other Example LLC', 'stripe_customer_id' => 'cus_synthetic2']);
+
+        $result = $this->decoded($this->callTool($this->token(), self::TOOL, $this->args($f, ['contract_id' => $other['contract']->id])));
+
+        $this->assertStringContainsString('contract_id', $result['error'] ?? '');
+        $this->assertSame(0, TechnicianRun::count());
+        $this->assertNothingWritten();
+    }
+
+    public function test_a_contract_with_no_prepay_sku_is_refused_with_zero_rows(): void
+    {
+        $f = $this->fixture(contract: ['portal_prepay_sku_id' => null]);
+
+        $result = $this->decoded($this->callTool($this->token(), self::TOOL, $this->args($f)));
+
+        $this->assertStringContainsString('no prepay SKU', $result['error'] ?? '');
+        $this->assertSame(0, TechnicianRun::count());
+        $this->assertNothingWritten();
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function refusedStates(): array
+    {
+        return [
+            'inactive contract' => ['contract_inactive'],
+            'inactive sku' => ['sku_inactive'],
+            'contact with no email' => ['no_email'],
+            'inactive contact' => ['person_inactive'],
+            'dollar-amount prepay contract' => ['prepay_as_amount'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('refusedStates')]
+    public function test_each_unfit_record_is_refused_with_zero_rows(string $case): void
+    {
+        $f = $this->fixture();
+        match ($case) {
+            'contract_inactive' => DB::table('contracts')->where('id', $f['contract']->id)->update(['status' => 'cancelled']),
+            'sku_inactive' => $f['sku']->update(['is_active' => false]),
+            'no_email' => DB::table('people')->where('id', $f['person']->id)->update(['email' => null]),
+            'person_inactive' => $f['person']->update(['is_active' => false]),
+            'prepay_as_amount' => DB::table('contracts')->where('id', $f['contract']->id)->update(['prepay_as_amount' => true]),
+        };
+
+        $result = $this->decoded($this->callTool($this->token(), self::TOOL, $this->args($f)));
+
+        $this->assertArrayHasKey('error', $result, $case);
+        $this->assertStringContainsString('Nothing was staged', $result['error']);
+        $this->assertSame(0, TechnicianRun::count(), $case);
+        $this->assertNothingWritten();
+    }
+
+    /** @return array<string, array{0: array<string, mixed>}> */
+    public static function refusedArguments(): array
+    {
+        return [
+            'price' => [['unit_price' => 1]],
+            'amount' => [['amount' => 1]],
+            'sku' => [['sku_id' => 1]],
+            'recipient' => [['email' => 'someone@example.test']],
+            'unknown' => [['frobnicate' => true]],
+            'quantity zero' => [['quantity' => 0]],
+            'quantity too large' => [['quantity' => StaffPrepayInvoiceToolExecutor::MAX_QUANTITY + 1]],
+            'quantity fractional' => [['quantity' => 1.5]],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('refusedArguments')]
+    public function test_free_price_sku_recipient_unknown_and_bad_quantity_arguments_are_refused(array $extra): void
+    {
+        $f = $this->fixture();
+        $result = $this->decoded($this->callTool($this->token(), self::TOOL, $this->args($f, $extra)));
+
+        $this->assertArrayHasKey('error', $result, json_encode($extra));
+        $this->assertSame(0, TechnicianRun::count());
+        $this->assertNothingWritten();
+    }
+
+    // ── approval ───────────────────────────────────────────────────────────────────
+
+    public function test_admin_approval_creates_one_invoice_through_the_portal_path_and_pushes_once(): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $run = $this->stage($f, extra: ['quantity' => 2]);
+
+        $this->approve($run, $this->admin())->assertSessionHas('success');
+
+        $invoice = Invoice::sole();
+        $this->assertSame($f['contract']->id, $invoice->contract_id);
+        $this->assertSame('200.00', number_format((float) $invoice->total, 2, '.', ''));
+        $line = InvoiceLine::sole();
+        $this->assertSame($f['sku']->id, $line->sku_id);
+        $this->assertSame(2, (int) $line->quantity);
+        $this->assertSame(240, (int) $line->prepaid_time_minutes);
+        $this->assertStringNotContainsString('portal', (string) $invoice->notes, 'a staff-approved invoice does not claim a portal purchase');
+        $this->assertSame(StaffPrepayInvoiceToolExecutor::ACTIVITY_ACTION, ContractActivity::sole()->action);
+        $this->assertSame(1, $this->pushes);
+        $this->assertSame(TechnicianRunState::Done, $run->fresh()->state);
+    }
+
+    public function test_the_promo_price_in_force_is_the_price_charged(): void
+    {
+        $f = $this->fixture();
+        DB::table('skus')->where('id', $f['sku']->id)->update(['portal_promo_price' => '80.00', 'portal_promo_starts_at' => now()->subDay(), 'portal_promo_ends_at' => now()->addDay()]);
+        $this->stripeOk();
+        $run = $this->stage($f);
+        $this->assertStringContainsString('Unit price: $80.00', $run->proposed_content);
+
+        $this->approve($run, $this->admin());
+
+        $this->assertSame('80.00', number_format((float) InvoiceLine::sole()->unit_price, 2, '.', ''));
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function nonApprovers(): array
+    {
+        return ['tech' => ['tech'], 'billing' => ['billing'], 'inactive admin' => ['inactive_admin']];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('nonApprovers')]
+    public function test_approval_is_refused_without_an_active_admin(string $who): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $run = $this->stage($f);
+        $user = match ($who) {
+            'tech' => User::factory()->tech()->create(['is_active' => true]),
+            'billing' => User::factory()->billing()->create(['is_active' => true]),
+            'inactive_admin' => User::factory()->admin()->create(['is_active' => false]),
+        };
+
+        $result = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run, $user->id);
+
+        $this->assertSame('gate_declined', $result->status);
+        $this->assertStringContainsString('active Admin', (string) $result->message);
+        $this->assertStringContainsString('Nothing was created', (string) $result->message);
+        $this->assertNothingWritten();
+        $this->assertSame(TechnicianRunState::AwaitingApproval, $run->fresh()->state, 'released for a real Admin');
+    }
+
+    /** A token stored with a `:immediate` entry for this held-only verb is granted nothing: the call is refused and no run is staged. */
+    public function test_a_stored_immediate_grant_entry_grants_nothing_and_creates_nothing(): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $token = $this->token([self::TOOL.':immediate'], 'immediate-entry');
+        $this->assertSame([self::TOOL.':immediate'], McpToken::where('label', 'immediate-entry')->sole()->tools, 'the immediate entry is stored as written');
+
+        foreach ([false, true] as $staged) {
+            $text = (string) $this->callTool($token, self::TOOL, $this->args($f, ['staged' => $staged]))->json('result.content.0.text');
+            $this->assertStringContainsString('Tool not allowed', $text, 'staged='.var_export($staged, true));
+        }
+        $this->assertSame(0, TechnicianRun::count());
+        $this->assertNothingWritten();
+    }
+
+    /** @return array<string, array{0: string, 1: string}> */
+    public static function lostTokenLanes(): array
+    {
+        return [
+            'ai_actor cleared' => ['ai_actor', 'not an ai_actor token'],
+            'grant removed' => ['grant', 'no longer granted'],
+            'token revoked' => ['revoked', 'no longer active'],
+            'token paused' => ['paused', 'no longer active'],
+            'token deleted' => ['deleted', 'no longer exists'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('lostTokenLanes')]
+    public function test_approval_is_refused_when_the_staging_token_lost_its_grant_or_ai_actor(string $arm, string $why): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $run = $this->stage($f);
+        $token = McpToken::where('label', 'agentbot')->sole();
+        match ($arm) {
+            'ai_actor' => $token->forceFill(['ai_actor' => false])->save(),
+            'grant' => $token->forceFill(['tools' => ['psa_get_ticket']])->save(),
+            'revoked' => $token->forceFill(['revoked_at' => now()])->save(),
+            'paused' => $token->forceFill(['paused_at' => now()])->save(),
+            'deleted' => $token->delete(),
+        };
+
+        $result = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run, $this->admin()->id);
+
+        $this->assertSame('gate_declined', $result->status, $arm);
+        $this->assertStringContainsString($why, (string) $result->message);
+        $this->assertStringContainsString('Nothing was created', (string) $result->message);
+        $this->assertNothingWritten();
+        $this->assertSame(TechnicianRunState::AwaitingApproval, $run->fresh()->state, 'released, not spent');
+    }
+
+    public function test_double_approval_and_retry_of_the_same_run_make_exactly_one_invoice_and_one_push(): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $run = $this->stage($f);
+        $admin = $this->admin();
+        $stale = TechnicianRun::findOrFail($run->id); // a second request that loaded the run before the first approved
+
+        $this->approve($run, $admin)->assertSessionHas('success');
+        $this->approve($run, $admin)->assertSessionHas('error');
+        $this->approve($run, $this->admin());
+        $second = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($stale, $admin->id);
+
+        $this->assertSame('already_handled', $second->status);
+        $this->assertSame(1, Invoice::count(), 'exactly one invoice');
+        $this->assertSame(1, InvoiceLine::count());
+        $this->assertSame(1, $this->pushes, 'exactly one push');
+
+        // Re-staging the identical invoice on the same ticket does not re-arm the spent run.
+        $again = $this->decoded($this->callTool($this->token(label: 'agentbot-2'), self::TOOL, $this->args($f)));
+        $this->assertFalse($again['success'] ?? true);
+        $this->assertSame(TechnicianRunState::Done, $run->fresh()->state);
+        $this->assertSame(1, TechnicianRun::count());
+        $this->assertSame(1, Invoice::count());
+    }
+
+    /** A claim lost between the claim and Done (another request re-claimed the run) rolls the invoice back. */
+    public function test_a_lost_claim_rolls_the_invoice_back(): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $run = $this->stage($f);
+        Invoice::created(function () use ($run): void {
+            DB::table('technician_runs')->where('id', $run->id)->update(['claimed_at' => now()->addMinute()]);
+        });
+
+        $result = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run, $this->admin()->id);
+
+        $this->assertSame('gate_declined', $result->status);
+        $this->assertStringContainsString('Nothing was created', (string) $result->message);
+        $this->assertNothingWritten();
+    }
+
+    /** @return array<string, array{0: string, 1: string}> */
+    public static function drifts(): array
+    {
+        return [
+            'price' => ['price', 'unit_price'],
+            'sku on the contract' => ['contract_sku', 'sku_id'],
+            'contact email' => ['email', 'contact_email'],
+            'billing backend' => ['backend', 'backend'],
+            'prepaid minutes (the hours on the card)' => ['minutes', 'prepaid_minutes'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('drifts')]
+    public function test_drift_between_stage_and_approval_is_declined_with_no_invoice(string $change, string $field): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $run = $this->stage($f);
+        match ($change) {
+            'price' => $f['sku']->update(['unit_price' => 125.00]),
+            'contract_sku' => $f['contract']->update(['portal_prepay_sku_id' => $this->sku(['name' => 'Example Other Block'])->id]),
+            'email' => $f['person']->update(['email' => 'changed@example.test']),
+            'backend' => $f['client']->update(['stripe_customer_id' => null, 'qbo_customer_id' => 'qbo-synthetic-1']),
+            'minutes' => $f['sku']->update(['prepaid_time_minutes' => 180]),
+        };
+
+        $result = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run, $this->admin()->id);
+
+        $this->assertSame('gate_declined', $result->status);
+        $this->assertStringContainsString($field, (string) $result->message);
+        $this->assertStringContainsString('Deny this proposal and stage again', (string) $result->message);
+        $this->assertStringContainsString('Nothing was created', (string) $result->message);
+        $this->assertNothingWritten();
+    }
+
+    public function test_a_failed_push_says_the_invoice_was_created_names_it_and_does_not_retry(): void
+    {
+        $f = $this->fixture();
+        $this->mock(StripeSyncService::class, function (MockInterface $m): void {
+            $m->shouldReceive('pushInvoiceToStripe')->once()->andReturnUsing(function (): void {
+                $this->pushes++;
+                throw new \RuntimeException('Synthetic Stripe refusal');
+            });
+        });
+        $run = $this->stage($f);
+
+        $result = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run, $this->admin()->id);
+
+        $invoice = Invoice::sole();
+        $this->assertSame('executed_with_fault', $result->status);
+        $this->assertStringContainsString("Invoice {$invoice->invoice_number} was created", (string) $result->message);
+        $this->assertStringContainsString('FAILED', (string) $result->message);
+        $this->assertStringContainsString('not retried', (string) $result->message);
+        $this->assertStringNotContainsString('Nothing was created', (string) $result->message);
+        $this->assertSame(1, $this->pushes);
+        $this->assertSame(TechnicianRunState::Done, $run->fresh()->state, 'spent: a retry cannot make a second invoice');
+        $this->assertSame('already_handled', app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run->fresh(), $this->admin()->id)->status);
+        $this->assertSame(1, Invoice::count());
+    }
+
+    /** A client mapped to neither backend is refused at staging, with zero rows. */
+    public function test_a_client_with_no_billing_backend_is_refused_at_staging_with_zero_rows(): void
+    {
+        $f = $this->fixture(['stripe_customer_id' => null]);
+
+        $result = $this->decoded($this->callTool($this->token(), self::TOOL, $this->args($f)));
+
+        $this->assertStringContainsString('not mapped to a billing backend', $result['error'] ?? '');
+        $this->assertStringContainsString('Nothing was staged', $result['error']);
+        $this->assertSame(0, TechnicianRun::count());
+        $this->assertNothingWritten();
+    }
+
+    /** ...and at approval, when the mapping is removed after staging: refused, nothing created, no push. */
+    public function test_a_client_unmapped_after_staging_is_refused_at_approval_with_no_invoice(): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $run = $this->stage($f);
+        $f['client']->update(['stripe_customer_id' => null]);
+
+        $result = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run, $this->admin()->id);
+
+        $this->assertSame('gate_declined', $result->status);
+        $this->assertStringContainsString('not mapped to a billing backend', (string) $result->message);
+        $this->assertStringContainsString('Nothing was created', (string) $result->message);
+        $this->assertNothingWritten();
+        $this->assertSame(TechnicianRunState::AwaitingApproval, $run->fresh()->state);
+    }
+
+    // ── the approval card (bar 2) ─────────────────────────────────────────────────
+
+    public function test_the_cockpit_card_shows_every_field_being_approved(): void
+    {
+        $f = $this->fixture();
+        $run = $this->stage($f, extra: ['quantity' => 2]);
+
+        $response = $this->actingAs($this->admin())->get(route('cockpit.index'))->assertOk();
+
+        $response->assertSee('Prepaid-block invoice (create and push)');
+        $response->assertSee(route('cockpit.approve', $run), false);
+        $html = (string) $response->getContent();
+        $delivery = 'What the client receives: on approval this invoice is pushed to Stripe (the client&#039;s Stripe customer), and the PSA sends no email to the contact; if the push throws an error or finds the client unmapped, staff get the usual push-failure alert, and any other push that leaves the invoice with no billing id is reported as failed with no alert.';
+        $this->assertStringContainsString($delivery, $html);
+        $this->assertLessThan(strpos($html, 'action="'.route('cockpit.approve', $run).'"'), strpos($html, $delivery), 'the delivery sentence renders above the approve button');
+        // No tool text promises a send: the only "send" allowed is the negative "sends no email".
+        $texts = strtolower(implode(' ', array_column(StaffPrepayInvoiceToolExecutor::definitions(), 'description')).' '.\App\Support\StagedActionLabels::humanLabel(StaffPrepayInvoiceToolExecutor::STAGED_TOOL).' '.$run->proposed_content);
+        $this->assertSame(0, preg_match(self::SEND_WORDING, $texts), 'a tool text says send');
+        foreach ([
+            'Client: Example Studio Co. (#'.$f['client']->id.')',
+            'Contact: Alex Example (#'.$f['person']->id.')',
+            'Contact email: alex@example.test (on file and checked; not used for delivery: the PSA does not email it and does not push it to billing)',
+            'not on this action. The pushed invoice is addressed to the backend&#039;s own customer record for the client, not to the contact.',
+            'Approval reads every invoice value on this card again and refuses, with nothing created, if any changed (including the client, contact, contract and SKU names and the taxable flag). Deny and stage again then. Any warning above about another awaiting proposal is as of staging and is not re-checked at approval.',
+            'Contract: Example Managed Services (#'.$f['contract']->id.')',
+            'SKU: Example Prepaid Block (#'.$f['sku']->id.', the contract&#039;s prepay SKU)',
+            'Quantity: 2 (4 prepaid hours)',
+            'Unit price: $100.00',
+            'Total: $200.00',
+            'Taxable: no, the line is pushed to the billing backend marked non-taxable',
+            'Billing backend: Stripe',
+            'Invoice line text: Example Prepaid Block.',
+        ] as $text) {
+            $response->assertSee($text, false);
+        }
+        // Retired sentences (r3 ruling B): none of them may come back on the card or in a description.
+        $all = $html.' '.implode(' ', array_column(StaffPrepayInvoiceToolExecutor::definitions(), 'description'));
+        foreach (['recorded only in the PSA', 'if the push fails, staff get', 'reads every value on this card', 're-reads every value', 'every call needs staged=true', 'a push that records no billing id'] as $retired) {
+            $this->assertStringNotContainsString($retired, $all);
+        }
+        $canonical = StaffPrepayInvoiceToolExecutor::definitions()[0]['description'];
+        $this->assertStringContainsString('a call without staged=true under a staged grant is staged, never executed', $canonical);
+        $this->assertStringContainsString('if the push throws an error or finds the client unmapped, staff get the usual push-failure alert, and any other push that leaves the invoice with no billing id is reported as failed with no alert', $canonical);
+    }
+
+    // ── F1: every value on the card is pinned (names and the taxable flag) ─────────
+
+    /** @return array<string, array{0: string}> */
+    public static function pinnedCardValues(): array
+    {
+        return [
+            'sku name (the invoice line text)' => ['sku_name'],
+            'contact full name' => ['person_full_name'],
+            'contract name' => ['contract_name'],
+            'client name' => ['client_name'],
+            'sku taxable flag' => ['sku_taxable'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('pinnedCardValues')]
+    public function test_a_card_value_changed_between_stage_and_approval_is_declined_with_nothing_created(string $field): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $run = $this->stage($f);
+        match ($field) {
+            'sku_name' => $f['sku']->update(['name' => 'Example Renamed Block']),
+            'person_full_name' => $f['person']->update(['first_name' => 'Sam']),
+            'contract_name' => $f['contract']->update(['name' => 'Example Renamed Services']),
+            'client_name' => $f['client']->update(['name' => 'Example Renamed Co.']),
+            'sku_taxable' => $f['sku']->update(['is_taxable' => true]),
+        };
+
+        $result = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run, $this->admin()->id);
+
+        $this->assertSame('gate_declined', $result->status, $field);
+        $this->assertStringContainsString($field, (string) $result->message);
+        $this->assertStringContainsString('Deny this proposal and stage again', (string) $result->message);
+        $this->assertStringContainsString('Nothing was created', (string) $result->message);
+        $this->assertSame(0, Invoice::count(), 'no invoice');
+        $this->assertSame(0, InvoiceLine::count(), 'no invoice line');
+        $this->assertSame(0, $this->pushes, 'nothing pushed');
+        $this->assertNotSame(TechnicianRunState::Done, $run->fresh()->state, 'the run is not Done');
+        $this->assertNothingWritten();
+    }
+
+    public function test_the_card_shows_the_taxable_flag_and_it_does_not_contradict_before_any_tax(): void
+    {
+        $f = $this->fixture();
+        $f['sku']->update(['is_taxable' => true]);
+        $run = $this->stage($f);
+
+        $this->assertStringContainsString("Taxable: yes, tax is added by the billing backend\n", $run->proposed_content);
+        $this->assertStringContainsString('before any tax the billing backend adds', $run->proposed_content);
+    }
+
+    // ── F1: result messages never say send ───────────────────────────────────────
+
+    public function test_no_result_message_of_stage_approve_decline_or_fault_says_send(): void
+    {
+        $messages = [];
+
+        // stage
+        $f = $this->fixture();
+        $this->stripeOk();
+        $staged = $this->decoded($this->callTool($this->token(), self::TOOL, $this->args($f)));
+        $messages['stage'] = (string) ($staged['message'] ?? '');
+        $run = TechnicianRun::findOrFail($staged['run_id']);
+
+        // decline (drift)
+        $f['sku']->update(['unit_price' => 125.00]);
+        $messages['decline'] = (string) app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run, $this->admin()->id)->message;
+        $f['sku']->update(['unit_price' => 100.00]);
+
+        // approve, executed
+        $result = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run->fresh(), $this->admin()->id);
+        $this->assertSame('executed', $result->status);
+        $messages['executed'] = (string) $result->message;
+
+        // fault (failed push)
+        $g = $this->fixture(['name' => 'Other Example LLC', 'stripe_customer_id' => 'cus_synthetic2']);
+        $this->mock(StripeSyncService::class, function (MockInterface $m): void {
+            $m->shouldReceive('pushInvoiceToStripe')->andThrow(new \RuntimeException('Synthetic Stripe refusal'));
+        });
+        $faulted = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($this->stage($g, $this->token(label: 'agentbot-2')), $this->admin()->id);
+        $this->assertSame('executed_with_fault', $faulted->status);
+        $messages['fault'] = (string) $faulted->message;
+
+        // refusal naming a known never-an-input key (price, email, ...)
+        $refused = $this->decoded($this->callTool($this->token(label: 'agentbot-3'), self::TOOL, $this->args($f, ['email' => 'someone@example.test'])));
+        $messages['refusal'] = (string) ($refused['error'] ?? '');
+        $this->assertStringContainsString('chosen only by person_id', $messages['refusal'], 'positive control: the known-key clause is present');
+
+        foreach ($messages as $arm => $message) {
+            $this->assertNotSame('', $message, $arm);
+            $this->assertSame(0, preg_match(self::SEND_WORDING, strtolower($message)), "the {$arm} result says send: {$message}");
+            $this->assertSame(0, preg_match(self::OVERCLAIM_WORDING, $message), "the {$arm} result over-claims: {$message}");
+        }
+        $this->assertStringContainsString('The PSA did not email the contact', $messages['executed']);
+
+        $texts = implode(' ', array_column(StaffPrepayInvoiceToolExecutor::definitions(), 'description')).' '.json_encode(StaffPrepayInvoiceToolExecutor::definitions()).' '.$run->fresh()->proposed_content;
+        $this->assertSame(0, preg_match(self::OVERCLAIM_WORDING, $texts), 'a tool description or the card over-claims');
+    }
+
+    // ── F1: who is emailed (the card's delivery sentence) ───────────────────────
+
+    /** @return list<int> recipient user ids of every queued push-failed alert */
+    private function pushFailedRecipients(): array
+    {
+        return Queue::pushed(SendTicketNotification::class)
+            ->filter(fn ($job) => (new \ReflectionProperty($job, 'eventType'))->getValue($job) === NotificationEventType::InvoicePushFailed->value)
+            ->map(fn ($job) => (int) (new \ReflectionProperty($job, 'recipientUserId'))->getValue($job))
+            ->sort()->values()->all();
+    }
+
+    public function test_a_failed_push_queues_the_push_failure_alert_to_opted_in_active_staff_only_and_nothing_to_the_contact(): void
+    {
+        $f = $this->fixture();
+        $this->mock(StripeSyncService::class, function (MockInterface $m): void {
+            $m->shouldReceive('pushInvoiceToStripe')->once()->andThrow(new \RuntimeException('Synthetic Stripe refusal'));
+        });
+        $run = $this->stage($f);
+        $admin = $this->admin();
+        User::factory()->tech()->create(['is_active' => false]);
+        User::factory()->tech()->create(['is_active' => true, 'notification_preferences' => [NotificationEventType::InvoicePushFailed->value => false]]);
+        Queue::fake(); // staging queues its own awaiting-approval jobs; count only what approval queues
+
+        $result = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run, $admin->id);
+
+        $this->assertSame('executed_with_fault', $result->status);
+        $expected = User::query()->where('is_active', true)->whereNotNull('email')->get()
+            ->filter(fn (User $u) => $u->wantsNotification(NotificationEventType::InvoicePushFailed))
+            ->pluck('id')->map(fn ($id) => (int) $id)->sort()->values()->all();
+        $this->assertContains($admin->id, $expected, 'positive control: the approving admin is opted in');
+        $this->assertSame($expected, $this->pushFailedRecipients(), 'one alert per opted-in active staff user, no one else');
+        $this->assertSame([SendTicketNotification::class], array_keys(Queue::pushedJobs()), 'nothing but the staff alert is queued');
+        foreach (Queue::pushed(SendTicketNotification::class) as $job) {
+            $this->assertStringNotContainsString($f['person']->email, serialize($job), 'no queued job carries the contact');
+        }
+    }
+
+    public function test_a_successful_push_queues_nothing_at_all(): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $run = $this->stage($f);
+        $admin = $this->admin();
+        $this->assertNotSame([], Queue::pushedJobs(), 'positive control: the fake records jobs (staging queued some)');
+        Queue::fake(); // count only what approval queues
+
+        $result = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run, $admin->id);
+
+        $this->assertSame('executed', $result->status);
+        $this->assertSame(1, $this->pushes);
+        Queue::assertNothingPushed();
+    }
+
+    // ── r2 fix: guards each with a killing test ──────────────────────────────────
+
+    public function test_the_kill_switch_refuses_staging_with_zero_rows(): void
+    {
+        $f = $this->fixture();
+        Setting::setValue('technician_kill_switch', '1');
+
+        $result = $this->decoded($this->callTool($this->token(), self::TOOL, $this->args($f)));
+
+        $this->assertStringContainsString('kill-switch engaged; nothing was staged', $result['error'] ?? json_encode($result));
+        $this->assertSame(0, TechnicianRun::count());
+        $this->assertNothingWritten();
+    }
+
+    public function test_the_kill_switch_refuses_approval_with_nothing_created(): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $run = $this->stage($f);
+        Setting::setValue('technician_kill_switch', '1');
+
+        $result = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run, $this->admin()->id);
+
+        $this->assertSame('gate_declined', $result->status);
+        $this->assertStringContainsString('kill-switch is engaged', (string) $result->message);
+        $this->assertStringContainsString('Nothing was created', (string) $result->message);
+        $this->assertNothingWritten();
+        $this->assertSame(TechnicianRunState::AwaitingApproval, $run->fresh()->state);
+    }
+
+    public function test_a_ticket_of_another_client_is_refused_at_staging_with_zero_rows(): void
+    {
+        $f = $this->fixture();
+        $other = $this->fixture(['name' => 'Other Example LLC', 'stripe_customer_id' => 'cus_synthetic2']);
+
+        $result = $this->decoded($this->callTool($this->token(), self::TOOL, $this->args($f, ['ticket_id' => $other['ticket']->id])));
+
+        $this->assertStringContainsString('ticket_id is required and must belong to this client', $result['error'] ?? json_encode($result));
+        $this->assertSame(0, TechnicianRun::count());
+        $this->assertNothingWritten();
+    }
+
+    /** diff:10: a ticket moved to another client between staging and approval declines, nothing is created and the run is released. */
+    public function test_a_ticket_moved_to_another_client_after_staging_is_refused_at_approval_with_nothing_created(): void
+    {
+        $f = $this->fixture();
+        $other = $this->fixture(['name' => 'Other Example LLC', 'stripe_customer_id' => 'cus_synthetic2']);
+        $this->stripeOk();
+        $run = $this->stage($f);
+
+        // Positive control: before the move the ticket and the run agree on the client.
+        $this->assertSame((int) $f['client']->id, (int) $f['ticket']->fresh()->client_id);
+        $this->assertSame((int) $f['client']->id, (int) $run->client_id);
+
+        Ticket::whereKey($f['ticket']->id)->update(['client_id' => $other['client']->id]);
+
+        $result = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run, $this->admin()->id);
+
+        $this->assertSame('gate_declined', $result->status);
+        $this->assertStringContainsString('no longer matches its ticket and client', (string) $result->message);
+        $this->assertStringContainsString('Nothing was created', (string) $result->message);
+        $this->assertNothingWritten();
+        $this->assertSame(TechnicianRunState::AwaitingApproval, $run->fresh()->state, 'the claim was released');
+    }
+
+    /** Mock the QBO push the portal path reaches; $id null means the push returns without recording an id. */
+    private function qboPush(?string $id): void
+    {
+        $this->mock(\App\Services\Qbo\QboSyncService::class, function (MockInterface $m) use ($id): void {
+            $m->shouldReceive('pushInvoiceToQbo')->once()->andReturnUsing(function (Invoice $invoice) use ($id): void {
+                $this->pushes++;
+                if ($id !== null) {
+                    Invoice::whereKey($invoice->id)->update(['qbo_invoice_id' => $id]);
+                }
+            });
+        });
+        $this->mock(StripeSyncService::class, fn (MockInterface $m) => $m->shouldNotReceive('pushInvoiceToStripe'));
+    }
+
+    public function test_a_qbo_mapped_client_approved_is_pushed_to_qbo(): void
+    {
+        $f = $this->fixture(['stripe_customer_id' => null, 'qbo_customer_id' => 'qbo-synthetic-1']);
+        $this->qboPush('qbo-inv-synthetic-1');
+        $run = $this->stage($f);
+        $this->assertStringContainsString('Billing backend: QuickBooks Online', $run->proposed_content);
+
+        $result = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run, $this->admin()->id);
+
+        $this->assertSame('executed', $result->status, (string) $result->message);
+        $this->assertStringContainsString('It was pushed to QBO.', (string) $result->message);
+        $this->assertStringNotContainsString('FAILED', (string) $result->message);
+        $this->assertSame(1, $this->pushes);
+        $this->assertSame(1, Invoice::count());
+    }
+
+    public function test_a_qbo_push_that_records_no_qbo_invoice_id_reports_failed(): void
+    {
+        $f = $this->fixture(['stripe_customer_id' => null, 'qbo_customer_id' => 'qbo-synthetic-1']);
+        $this->qboPush(null);
+        $run = $this->stage($f);
+        // A Stripe id on the row must not read as a QBO push (the outcome read is backend-specific).
+        Invoice::created(fn (Invoice $i) => DB::table('invoices')->where('id', $i->id)->update(['stripe_invoice_id' => 'in_unrelated_synthetic']));
+
+        $result = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run, $this->admin()->id);
+
+        $invoice = Invoice::sole();
+        $this->assertSame('executed_with_fault', $result->status, (string) $result->message);
+        $this->assertStringContainsString("Invoice {$invoice->invoice_number} was created", (string) $result->message);
+        $this->assertStringContainsString('The push to QBO FAILED', (string) $result->message);
+        $this->assertStringContainsString('not retried', (string) $result->message);
+        $this->assertSame(1, $this->pushes);
+        $this->assertSame(TechnicianRunState::Done, $run->fresh()->state);
+    }
+
+    // ── r2 fix: the contact never reaches a pushed invoice (the card's delivery sentence) ──
+
+    /** The real Stripe and QBO payload builders, driven through approval; the client wire is mocked and every payload captured. */
+    public function test_neither_pushed_payload_carries_the_contact_name_or_email(): void
+    {
+        $captured = [];
+
+        $this->mock(\App\Services\Stripe\StripeClient::class, function (MockInterface $m) use (&$captured): void {
+            $m->shouldReceive('createInvoice')->once()->andReturnUsing(function (array $data) use (&$captured): array {
+                $captured['stripe invoice'] = $data;
+
+                return ['id' => 'in_synthetic_payload'];
+            });
+            $m->shouldReceive('createInvoiceItem')->andReturnUsing(function (array $data) use (&$captured): array {
+                $captured['stripe item'] = $data;
+
+                return [];
+            });
+            $m->shouldReceive('finalizeInvoice')->andReturn(['id' => 'in_synthetic_payload', 'tax' => 0, 'total' => 10000, 'hosted_invoice_url' => 'https://example.test/i']);
+            $m->shouldNotReceive('sendInvoice');
+        });
+        $this->mock(\App\Services\Qbo\QboClient::class, function (MockInterface $m) use (&$captured): void {
+            $m->shouldReceive('post')->once()->andReturnUsing(function (string $path, array $data) use (&$captured): array {
+                $captured['qbo invoice'] = $data;
+
+                return ['Invoice' => ['Id' => 'qbo-inv-payload', 'DocNumber' => 'X', 'TotalAmt' => 100]];
+            });
+        });
+
+        $s = $this->fixture();
+        $s['sku']->update(['stripe_product_id' => 'prod_synthetic_1', 'qbo_item_id' => 'qbo-item-synthetic-1']);
+        $q = $this->fixture(['name' => 'Other Example LLC', 'stripe_customer_id' => null, 'qbo_customer_id' => 'qbo-synthetic-1']);
+        $q['sku']->update(['stripe_product_id' => 'prod_synthetic_2', 'qbo_item_id' => 'qbo-item-synthetic-2']);
+        $token = $this->token();
+        foreach ([$s, $q] as $f) {
+            $result = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($this->stage($f, $token), $this->admin()->id);
+            $this->assertSame('executed', $result->status, (string) $result->message);
+        }
+
+        $this->assertSame(['stripe invoice', 'stripe item', 'qbo invoice'], array_keys($captured), 'positive control: every payload was captured');
+        $this->assertStringContainsString('Example Prepaid Block', json_encode($captured), 'positive control: the payloads carry the line text');
+        $this->assertSame('cus_synthetic1', $captured['stripe invoice']['customer'], 'Stripe addresses its own customer record');
+        $this->assertSame(['value' => 'qbo-synthetic-1'], $captured['qbo invoice']['CustomerRef'], 'QBO addresses its own customer record');
+        $this->assertStringContainsString('Alex Example', (string) Invoice::first()->notes, 'positive control: the contact is recorded in the PSA');
+        $wire = strtolower(json_encode($captured));
+        foreach (['alex', 'example.test', 'alex@example', 'billemail', 'emailstatus', 'deliveryinfo'] as $needle) {
+            $this->assertStringNotContainsString($needle, str_replace('https://example.test/i', '', $wire), "a pushed payload carries {$needle}");
+        }
+    }
+
+    // ── diff:14: the same invoice staged on two tickets is flagged on the card ──
+
+    public function test_a_second_ticket_staging_the_same_contract_shows_a_warning_on_its_card(): void
+    {
+        $f = $this->fixture();
+        $first = $this->stage($f);
+        $this->assertStringNotContainsString('WARNING', $first->proposed_content, 'positive control: a lone proposal carries no warning');
+        $f2 = $f;
+        $f2['ticket'] = Ticket::factory()->for($f['client'])->create(['subject' => 'Prepaid block request again', 'status' => TicketStatus::New->value]);
+
+        $second = $this->stage($f2, $this->token(label: 'agentbot-2'));
+
+        $this->assertNotSame($first->id, $second->id);
+        $this->assertStringContainsString('WARNING (as of staging): another prepaid-block invoice for this contract is awaiting approval on a different ticket (run #'.$first->id.')', $second->proposed_content);
+
+        // Once both are denied, a third ticket's card carries no warning: only proposals still awaiting approval count.
+        $first->deny();
+        $second->deny();
+        $f3 = $f;
+        $f3['ticket'] = Ticket::factory()->for($f['client'])->create(['subject' => 'Prepaid block request third', 'status' => TicketStatus::New->value]);
+        $third = $this->stage($f3, $this->token(label: 'agentbot-3'));
+        $this->assertStringNotContainsString('WARNING', $third->proposed_content);
+        $this->assertNothingWritten();
+    }
+}

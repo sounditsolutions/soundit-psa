@@ -7,6 +7,7 @@ use App\Services\Mcp\StaffCippWriteToolExecutor;
 use App\Services\Mcp\StaffControlDOnboardingToolExecutor;
 use App\Services\Mcp\StaffHuntressActionToolExecutor;
 use App\Services\Mcp\StaffMeshAdminToolExecutor;
+use App\Services\Mcp\StaffPrepayInvoiceToolExecutor;
 use App\Services\Mcp\StaffTacticalActionToolExecutor;
 use App\Services\Mcp\StaffTacticalAdminToolExecutor;
 use App\Services\Technician\Scheduled\ExecuteAt;
@@ -80,6 +81,7 @@ class McpToolModes
             StaffHuntressActionToolExecutor::stagedToDirectMap(),
             StaffMeshAdminToolExecutor::stagedToDirectMap(),
             StaffControlDOnboardingToolExecutor::stagedToDirectMap(),
+            StaffPrepayInvoiceToolExecutor::stagedToDirectMap(),
         );
     }
 
@@ -176,6 +178,9 @@ class McpToolModes
         // It creates a vendor organization or a provisioning code; the second lock
         // behind the refusal in the executor, same construction as tactical_remove_agent.
         StaffControlDOnboardingToolExecutor::TOOL,
+        // A prepaid-block invoice (money, client-facing) has no immediate implementation
+        // (StaffPrepayInvoiceToolExecutor::execute refuses the canonical name); second lock.
+        StaffPrepayInvoiceToolExecutor::TOOL,
     ];
 
     /** Capabilities with no immediate execution lane, regardless of grant. */
@@ -186,6 +191,7 @@ class McpToolModes
         'mesh_edit_allow_rule',
         'tactical_remove_agent',
         StaffControlDOnboardingToolExecutor::TOOL,
+        StaffPrepayInvoiceToolExecutor::TOOL,
     ];
 
     public static function isHeldOnly(string $name): bool
