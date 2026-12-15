@@ -1135,4 +1135,23 @@ class WikiPageAppendModeTest extends TestCase
         $this->assertSame(['slug', 'title', 'body_md'], $update['inputSchema']['required']);
         $this->assertSame(['replace', 'append'], $update['inputSchema']['properties']['mode']['enum']);
     }
+
+    /**
+     * Pins the body_md fold sentence to the rule at this head (Jeeves whole read
+     * 6b214be7): the r3 wording ("starts with no whitespace ... up to its first
+     * whitespace") became false when the slash arms were added.
+     */
+    public function test_update_schema_body_md_states_the_fold_exception_as_it_is(): void
+    {
+        $token = $this->token();
+        $tools = $this->withHeaders(['Authorization' => 'Bearer '.$token])
+            ->postJson('/api/mcp/staff', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list', 'params' => []])
+            ->json('result.tools');
+        $update = collect($tools)->firstWhere('name', 'wiki_update_page');
+        $description = $update['inputSchema']['properties']['body_md']['description'];
+
+        $this->assertStringContainsString('(exception: if the stored body ends in a [REDACTED:credential] mark, or in that mark followed by whitespace or a slash, the start of body_md can be treated as the rest of the redacted value and not stored; the response then says so in warning and counts it as a redaction)', $description);
+        $this->assertStringNotContainsString('starts with no whitespace', $description);
+        $this->assertStringNotContainsString('up to its first whitespace', $description);
+    }
 }
