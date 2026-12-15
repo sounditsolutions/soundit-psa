@@ -192,6 +192,21 @@
                 </div>
                 <div class="card-body">
                     <div id="linesContainer">
+                        @php
+                            // Each licence-type set as the form shows it: the
+                            // re-posted value after a failed save, else the set
+                            // billing reads (licenseTypeSet()), so a save posts
+                            // the whole set back and update()'s recreate keeps it.
+                            $setFields = ['count' => 'license_type_ids', 'usage' => 'usage_license_type_ids', 'base' => 'base_license_type_ids'];
+                            $setSelected = function (int $i, $line, string $role) use ($setFields): array {
+                                $old = old("lines.{$i}.{$setFields[$role]}");
+
+                                return is_array($old)
+                                    ? array_values(array_filter($old, fn ($id) => $id !== null && $id !== ''))
+                                    : $line->licenseTypeSet($role);
+                            };
+                            $setTypeNames = \App\Models\LicenseType::whereIn('id', $profile->lines->flatMap(fn ($l) => array_merge(...array_values($l->licenseTypeSets())))->unique()->values())->pluck('name', 'id')->all();
+                        @endphp
                         @foreach($profile->lines as $i => $line)
                             <div class="line-item border rounded p-3 mb-3" data-index="{{ $i }}">
                                 <div class="row g-2">
@@ -263,15 +278,8 @@
                                                step="{{ old("lines.{$i}.quantity_type", $line->quantity_type->value) === \App\Enums\QuantityType::Fixed->value ? '1' : 'any' }}" min="0">
                                     </div>
                                     <div class="col-md-2 license-type-col" style="{{ !in_array($line->quantity_type, [\App\Enums\QuantityType::PerLicenseType, \App\Enums\QuantityType::PerResellerLicenseType]) ? 'display:none' : '' }}">
-                                        <label class="form-label small">License Type</label>
-                                        <select class="form-select form-select-sm" name="lines[{{ $i }}][license_type_id]">
-                                            <option value="">Select...</option>
-                                            @foreach($licenseTypes as $lt)
-                                                <option value="{{ $lt->id }}" {{ old("lines.{$i}.license_type_id", $line->license_type_id) == $lt->id ? 'selected' : '' }}>
-                                                    {{ $lt->name }}
-                                                </option>
-                                            @endforeach
-                                        </select>
+                                        <label class="form-label small">License Types</label>
+                                        @include('profiles._license_type_set', ['index' => $i, 'field' => 'license_type_ids', 'selected' => $setSelected($i, $line, 'count'), 'placeholder' => 'Select...', 'withVendor' => false, 'extraTypes' => $setTypeNames])
                                     </div>
                                     <div class="col-md-1 d-flex align-items-end gap-2">
                                         <div class="form-check mb-2">
@@ -379,27 +387,13 @@
                                 <div class="overage-config-panel mt-2 p-2 border rounded bg-light" style="{{ $line->quantity_type !== \App\Enums\QuantityType::Overage ? 'display:none' : '' }}">
                                     <div class="row g-2">
                                         <div class="col-md-3">
-                                            <label class="form-label small">Usage License Type</label>
-                                            <select class="form-select form-select-sm" name="lines[{{ $i }}][usage_license_type_id]">
-                                                <option value="">Select...</option>
-                                                @foreach($licenseTypes as $lt)
-                                                    <option value="{{ $lt->id }}" {{ old("lines.{$i}.usage_license_type_id", $line->usage_license_type_id) == $lt->id ? 'selected' : '' }}>
-                                                        {{ $lt->name }}
-                                                    </option>
-                                                @endforeach
-                                            </select>
+                                            <label class="form-label small">Usage License Types</label>
+                                            @include('profiles._license_type_set', ['index' => $i, 'field' => 'usage_license_type_ids', 'selected' => $setSelected($i, $line, 'usage'), 'placeholder' => 'Select...', 'withVendor' => false, 'extraTypes' => $setTypeNames])
                                             <div class="form-text">What to measure</div>
                                         </div>
                                         <div class="col-md-3">
-                                            <label class="form-label small">Base License Type</label>
-                                            <select class="form-select form-select-sm" name="lines[{{ $i }}][base_license_type_id]">
-                                                <option value="">(none — use 1)</option>
-                                                @foreach($licenseTypes as $lt)
-                                                    <option value="{{ $lt->id }}" {{ old("lines.{$i}.base_license_type_id", $line->base_license_type_id) == $lt->id ? 'selected' : '' }}>
-                                                        {{ $lt->name }}
-                                                    </option>
-                                                @endforeach
-                                            </select>
+                                            <label class="form-label small">Base License Types</label>
+                                            @include('profiles._license_type_set', ['index' => $i, 'field' => 'base_license_type_ids', 'selected' => $setSelected($i, $line, 'base'), 'placeholder' => '(none — use 1)', 'withVendor' => false, 'extraTypes' => $setTypeNames])
                                             <div class="form-text">What provides included amount</div>
                                         </div>
                                         <div class="col-md-3">
@@ -574,6 +568,7 @@
 @endphp
 
 @include('partials._select_options_js')
+@include('profiles._license_type_set_js')
 
 <script>
 let lineIndex = {{ $profile->lines->count() }};
@@ -641,6 +636,10 @@ function addLine() {
                     <input type="number" class="form-control form-control-sm"
                            name="lines[${i}][fixed_quantity]" value="1" step="1" min="0">
                 </div>
+                <div class="col-md-2 license-type-col" style="display:none">
+                    <label class="form-label small">License Types</label>
+                    ${licenseTypeSetHtml(i, 'license_type_ids', 'Select...')}
+                </div>
                 <div class="col-md-1 d-flex align-items-end gap-2">
                     <div class="form-check mb-2">
                         <input type="hidden" name="lines[${i}][is_taxable]" value="0">
@@ -674,17 +673,13 @@ function addLine() {
             <div class="overage-config-panel mt-2 p-2 border rounded bg-light" style="display:none">
                 <div class="row g-2">
                     <div class="col-md-3">
-                        <label class="form-label small">Usage License Type</label>
-                        <select class="form-select form-select-sm" name="lines[${i}][usage_license_type_id]">
-                            <option value="">Select...</option>
-                        </select>
+                        <label class="form-label small">Usage License Types</label>
+                        ${licenseTypeSetHtml(i, 'usage_license_type_ids', 'Select...')}
                         <div class="form-text">What to measure</div>
                     </div>
                     <div class="col-md-3">
-                        <label class="form-label small">Base License Type</label>
-                        <select class="form-select form-select-sm" name="lines[${i}][base_license_type_id]">
-                            <option value="">(none — use 1)</option>
-                        </select>
+                        <label class="form-label small">Base License Types</label>
+                        ${licenseTypeSetHtml(i, 'base_license_type_ids', '(none — use 1)')}
                         <div class="form-text">What provides included amount</div>
                     </div>
                     <div class="col-md-3">
@@ -721,8 +716,9 @@ function addLine() {
     const line = container.lastElementChild;
     fillSelectOptions(line.querySelector('.sku-select'), SKU_OPTIONS, '-- Manual --');
     fillSelectOptions(line.querySelector('.qty-type-select'), QUANTITY_TYPE_OPTIONS, null);
-    fillSelectOptions(line.querySelector('[name$="[usage_license_type_id]"]'), LICENSE_TYPE_OPTIONS, 'Select...');
-    fillSelectOptions(line.querySelector('[name$="[base_license_type_id]"]'), LICENSE_TYPE_OPTIONS, '(none — use 1)');
+    fillSelectOptions(line.querySelector('[name$="[license_type_ids][]"]'), LICENSE_TYPE_OPTIONS, 'Select...');
+    fillSelectOptions(line.querySelector('[name$="[usage_license_type_ids][]"]'), LICENSE_TYPE_OPTIONS, 'Select...');
+    fillSelectOptions(line.querySelector('[name$="[base_license_type_ids][]"]'), LICENSE_TYPE_OPTIONS, '(none — use 1)');
 }
 
 function onSkuSelected(select) {
@@ -756,10 +752,10 @@ function onSkuSelected(select) {
     if (opt.dataset.defaultLicenseTypeId) {
         const qtyType = opt.dataset.defaultQuantityType;
         if (qtyType === 'per_license_type' || qtyType === 'per_reseller_license_type') {
-            const ltSelect = lineItem.querySelector('[name$="[license_type_id]"]');
+            const ltSelect = lineItem.querySelector('[name$="[license_type_ids][]"]');
             if (ltSelect) ltSelect.value = opt.dataset.defaultLicenseTypeId;
         } else if (qtyType === 'overage') {
-            const usageLtSelect = lineItem.querySelector('[name$="[usage_license_type_id]"]');
+            const usageLtSelect = lineItem.querySelector('[name$="[usage_license_type_ids][]"]');
             if (usageLtSelect) usageLtSelect.value = opt.dataset.defaultLicenseTypeId;
         }
     }
