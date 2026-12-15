@@ -96,11 +96,13 @@ class WikiPageAppendModeMariaDbTest extends TestCase
 
         $response->assertOk();
         $text = (string) $response->json('result.content.0.text');
+        $this->assertStringContainsString('committed', $child);
+        // Body first: if the lock and the compare were both gone, this is where the
+        // first writer's line would be seen lost.
+        $stored = (string) DB::table('wiki_pages')->where('id', $page->id)->value('body_md');
+        $this->assertSame(self::MARKER."## Start\nFirst writer.\nSecond append.\n", $stored, $text);
         $this->assertFalse((bool) $response->json('result.isError'), $text);
         $this->assertStringContainsString('saw_waiter=1', $child, 'the append was seen blocked on the row lock');
-        $this->assertStringContainsString('committed', $child);
-        $stored = (string) DB::table('wiki_pages')->where('id', $page->id)->value('body_md');
-        $this->assertSame(self::MARKER."## Start\nFirst writer.\nSecond append.\n", $stored);
         $this->assertSame(1, WikiPageRevision::where('page_id', $page->id)->count());
         $this->assertSame(hash('sha256', $stored), json_decode($text, true)['body_sha256'] ?? null);
         fwrite(STDERR, sprintf("[mariadb-lane] append returned after %.2fs; child: %s\n", $elapsed, trim($child)));
