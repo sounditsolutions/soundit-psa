@@ -28,9 +28,13 @@ use Tests\TestCase;
  * The real MeshClient runs over an injected Guzzle handler that plays Mesh's
  * customer list in pages. Rows carry the keys of Mesh's own OpenAPI Customer
  * schema (id, company_name, primary_domain, secondary_domains); the envelope
- * is its PaginatedCustomerList ({count, next, previous, results}). MeshClient
- * talks Guzzle directly; Http::fake([]) with preventStrayRequests() and
- * assertNothingSent() proves nothing else went out. Synthetic data only.
+ * is its PaginatedCustomerList ({count, next, previous, results}).
+ *
+ * MeshClient talks Guzzle directly, so Http::fake([]), preventStrayRequests()
+ * and assertNothingSent() see none of its requests: they only show that
+ * nothing went out through Laravel's own HTTP client. What MeshClient sent is
+ * read from the Guzzle history instead: tearDown() asserts that every request
+ * it made was GET api/customers/. Synthetic data only.
  */
 class MeshCustomerMapTest extends TestCase
 {
@@ -50,7 +54,11 @@ class MeshCustomerMapTest extends TestCase
     /** Page size the fake Mesh serves, whatever _size asks (Mesh may cap it). */
     private int $servedPage = 2;
 
-    /** null, an HTTP status, 'connect', or 'endless' (always a next link). */
+    /**
+     * null, an HTTP status, 'connect', 'endless' (always a next link),
+     * 'malformed' (results is not a list), 'short' (count above the rows
+     * served, no next link) or 'nocount' (no count key on the page).
+     */
     private int|string|null $failure = null;
 
     /** @var array<int, array{request: RequestInterface}> */
@@ -91,6 +99,15 @@ class MeshCustomerMapTest extends TestCase
                 'previous' => null,
                 'results' => $this->failure === 'endless' ? [$this->customers[0]] : $page,
             ];
+            if ($this->failure === 'malformed') {
+                $body['results'] = ['id' => self::A];
+            } elseif ($this->failure === 'short') {
+                $body = ['count' => count($this->customers) + 5, 'next' => null, 'previous' => null, 'results' => $page];
+            } elseif ($this->failure === 'nocount') {
+                unset($body['count']);
+                $body['next'] = null;
+                $body['results'] = array_slice($this->customers, 0, 1);
+            }
 
             return Create::promiseFor(new Response(200, ['Content-Type' => 'application/json'], json_encode($body)));
         };
@@ -104,6 +121,11 @@ class MeshCustomerMapTest extends TestCase
     protected function tearDown(): void
     {
         Http::assertNothingSent();
+        // What MeshClient itself sent (Guzzle, not Laravel's HTTP client): only reads of the customer list.
+        foreach ($this->history as $i => $h) {
+            $this->assertSame('GET', $h['request']->getMethod(), "Mesh request {$i} was not a GET");
+            $this->assertSame('/api/customers/', $h['request']->getUri()->getPath(), "Mesh request {$i} was not api/customers/");
+        }
         parent::tearDown();
     }
 
@@ -170,13 +192,13 @@ class MeshCustomerMapTest extends TestCase
         $this->assertSame(3, $out['customer_count'], 'all three customers, across two pages');
         $this->assertSame(2, $this->customerReads(), 'the walk read page two because Mesh said there was more');
         $byUuid = collect($out['customers'])->keyBy('mesh_customer_uuid');
-        $this->assertSame(['id' => $alpha->id, 'name' => 'Alpha Client'], $byUuid[self::A]['psa_client']);
+        $this->assertSame(['id' => $alpha->id, 'name' => 'Alpha Client', 'archived' => false], $byUuid[self::A]['psa_client']);
         $this->assertSame('alpha.example.com', $byUuid[self::A]['primary_domain']);
         $this->assertSame('mail.alpha.example.com', $byUuid[self::A]['secondary_domains']);
         $this->assertSame('Alpha Synthetic', $byUuid[self::A]['company_name']);
         $this->assertNull($byUuid[self::B]['psa_client']);
         $this->assertNull($byUuid[self::C]['psa_client'], 'the page-two customer is listed and unmapped');
-        $this->assertSame([['client_id' => $stale->id, 'client_name' => 'Stale Client', 'mesh_customer_id' => self::GONE, 'stale' => true]], $out['stale_mappings']);
+        $this->assertSame([['client_id' => $stale->id, 'client_name' => 'Stale Client', 'mesh_customer_id' => self::GONE, 'archived' => false, 'stale' => true]], $out['stale_mappings']);
     }
 
     public function test_a_failed_mesh_read_is_an_error_never_an_empty_list(): void
@@ -329,6 +351,159 @@ class MeshCustomerMapTest extends TestCase
         $this->assertNull($client->fresh()->mesh_customer_id);
     }
 
+    // ---- r2: archived holders, walk guards, audit values, transaction failure ----------
+
+    public function test_the_list_names_an_archived_holder_as_archived_and_lists_its_stale_mapping(): void
+    {
+        $holder = Client::factory()->create(['name' => 'Archived Holder', 'mesh_customer_id' => self::B]);
+        $holder->delete();
+        $staleArchived = Client::factory()->create(['name' => 'Archived Stale', 'mesh_customer_id' => self::GONE]);
+        $staleArchived->delete();
+
+        $out = $this->decoded($this->callMcp(['mesh_list_customers'], 'mesh_list_customers', []));
+
+        $byUuid = collect($out['customers'] ?? [])->keyBy('mesh_customer_uuid');
+        $this->assertSame(['id' => $holder->id, 'name' => 'Archived Holder', 'archived' => true], $byUuid[self::B]['psa_client'] ?? null,
+            'the customer an archived client holds is not shown as free: mesh_map_client would refuse it');
+        $this->assertSame([['client_id' => $staleArchived->id, 'client_name' => 'Archived Stale', 'mesh_customer_id' => self::GONE, 'archived' => true, 'stale' => true]], $out['stale_mappings'] ?? null);
+    }
+
+    public function test_a_uuid_an_archived_client_holds_is_refused(): void
+    {
+        $holder = Client::factory()->create(['mesh_customer_id' => self::B]);
+        $holder->delete();
+        $client = Client::factory()->create(['mesh_customer_id' => null]);
+
+        $out = $this->map($client, self::B);
+
+        $this->assertStringContainsString('already mapped to another PSA client (id '.$holder->id.', archived)', $out['error'] ?? '');
+        $this->assertNull($client->fresh()->mesh_customer_id);
+        $this->assertSame(['rejected'], $this->audits()->pluck('result_status')->all());
+    }
+
+    public function test_a_page_whose_results_are_not_a_list_is_an_error(): void
+    {
+        $this->failure = 'malformed';
+        $out = $this->decoded($this->callMcp(['mesh_list_customers'], 'mesh_list_customers', []));
+
+        $this->assertArrayNotHasKey('customers', $out);
+        $this->assertStringContainsString('a page without a results list', $out['error'] ?? '');
+    }
+
+    public function test_a_walk_that_ends_short_of_meshs_count_is_an_error(): void
+    {
+        $this->failure = 'short';
+        $out = $this->decoded($this->callMcp(['mesh_list_customers'], 'mesh_list_customers', []));
+
+        $this->assertArrayNotHasKey('customers', $out);
+        $this->assertStringContainsString('ended after 3 rows but Mesh reported 8', $out['error'] ?? '');
+    }
+
+    public function test_a_page_without_an_integer_count_is_an_error_not_a_complete_list(): void
+    {
+        $this->failure = 'nocount';
+        $out = $this->decoded($this->callMcp(['mesh_list_customers'], 'mesh_list_customers', []));
+
+        $this->assertArrayNotHasKey('customers', $out, 'one row with no count must not come back as the whole list');
+        $this->assertStringContainsString('without an integer count', $out['error'] ?? '');
+    }
+
+    public function test_a_failed_list_read_says_nothing_was_changed(): void
+    {
+        $this->failure = 503;
+        $out = $this->decoded($this->callMcp(['mesh_list_customers'], 'mesh_list_customers', []));
+
+        $this->assertStringContainsString('nothing was changed', $out['error'] ?? '');
+        $this->assertStringNotContainsString('nothing is known', $out['error']);
+    }
+
+    public function test_the_verbs_own_guard_refusals_audit_the_real_old_value_and_the_requested_uuid(): void
+    {
+        $client = Client::factory()->create(['mesh_customer_id' => self::A]);
+        $executor = app(StaffMeshAdminToolExecutor::class);
+
+        // An over-long reason on a mapped client: the client is loaded before this check.
+        $long = $this->map($client, self::B, ['reason' => str_repeat('r', 501)]);
+        $this->assertStringContainsString('500 characters or fewer', $long['error'] ?? '');
+        // A missing reason and an unknown key (straight to the executor, past the MCP schema guard).
+        $executor->execute('mesh_map_client', ['mesh_customer_uuid' => self::B, 'reason' => ' '], $client->id, '[Test]');
+        $executor->execute('mesh_map_client', ['mesh_customer_uuid' => self::B, 'reason' => 'x', 'force' => true], $client->id, '[Test]');
+        // The kill switch.
+        Setting::setValue('technician_kill_switch', '1');
+        $executor->execute('mesh_map_client', ['mesh_customer_uuid' => self::B, 'reason' => 'x'], $client->id, '[Test]');
+
+        $audits = $this->audits();
+        $this->assertSame(['rejected', 'rejected', 'rejected', 'blocked'], $audits->pluck('result_status')->all());
+        foreach ($audits as $i => $audit) {
+            $this->assertStringContainsString('Old mesh_customer_id: '.self::A.'; requested: '.self::B, $audit->summary, "audit row {$i}");
+        }
+        $this->assertSame(self::A, $client->fresh()->mesh_customer_id);
+        $this->assertSame(0, $this->customerReads());
+    }
+
+    public function test_a_database_failure_inside_the_write_is_refused_through_the_audit_with_no_sql_text(): void
+    {
+        $client = Client::factory()->create(['mesh_customer_id' => null]);
+        // Forced: a SQLite trigger aborts any UPDATE of clients.mesh_customer_id,
+        // so the targeted update inside the transaction throws a real
+        // QueryException (its message carries the SQL and the trigger text).
+        \Illuminate\Support\Facades\DB::unprepared("CREATE TRIGGER synthetic_mesh_write_fault BEFORE UPDATE OF mesh_customer_id ON clients BEGIN SELECT RAISE(ABORT, 'synthetic trigger fault'); END");
+
+        $response = $this->callMcp(['mesh_map_client'], 'mesh_map_client', [
+            'client_id' => $client->id, 'mesh_customer_uuid' => self::A, 'reason' => 'Client signed up for Mesh this week.',
+        ]);
+
+        $text = (string) $response->json('result.content.0.text');
+        $this->assertStringContainsString('could not save the mapping', $text);
+        foreach (['synthetic trigger fault', 'update', 'SQLSTATE', 'QueryException'] as $leak) {
+            $this->assertStringNotContainsStringIgnoringCase($leak, $text, "the caller sees no database text ({$leak})");
+        }
+        $this->assertNull($client->fresh()->mesh_customer_id);
+        $audits = $this->audits();
+        $this->assertSame(['rejected'], $audits->pluck('result_status')->all(), 'the failed attempt has its audit row');
+        $this->assertStringContainsString('Old mesh_customer_id: none; requested: '.self::A, $audits[0]->summary);
+        $this->assertStringNotContainsStringIgnoringCase('synthetic trigger fault', $audits[0]->summary);
+    }
+
+    public function test_every_mesh_admin_verb_but_the_customer_list_requires_a_client_in_both_controller_places(): void
+    {
+        $names = StaffMeshAdminToolExecutor::toolNames();
+        $this->assertContains('mesh_list_customers', $names);
+        $this->assertGreaterThan(10, count($names), 'the walk sees the whole Mesh surface');
+
+        $exempt = array_values(array_filter($names, fn (string $n): bool => ! StaffMeshAdminToolExecutor::requiresClient($n)));
+        $this->assertSame(['mesh_list_customers'], $exempt);
+        $this->assertSame(['mesh_list_customers'], array_values(array_filter($names, fn (string $n): bool => StaffMeshAdminToolExecutor::takesNoClient($n))));
+
+        // Through the controller: tools/list publishes a required client_id, and tools/call
+        // without one is refused before the verb runs, for every verb but the list.
+        $grants = array_map(fn (string $n): string => \App\Support\McpToolModes::isStageable($n) ? $n.':staged' : $n, $names);
+        $token = McpConfig::rotateStaffToken(allowedTools: $grants, label: 'opsbot');
+        $listed = collect($this->withHeaders(['Authorization' => 'Bearer '.$token])
+            ->postJson('/api/mcp/staff', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list', 'params' => []])
+            ->json('result.tools') ?? [])->keyBy('name');
+        $checked = 0;
+        foreach ($names as $name) {
+            if (! $listed->has($name)) {
+                continue; // a staged alias is published under its canonical name
+            }
+            $checked++;
+            $required = $listed[$name]['inputSchema']['required'] ?? [];
+            $call = (string) $this->withHeaders(['Authorization' => 'Bearer '.$token])
+                ->postJson('/api/mcp/staff', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => ['name' => $name, 'arguments' => []]])
+                ->json('result.content.0.text');
+            if ($name === 'mesh_list_customers') {
+                $this->assertNotContains('client_id', $required, $name);
+                $this->assertStringNotContainsString('client_id is required', $call, $name);
+            } else {
+                $this->assertContains('client_id', $required, "{$name} publishes a required client_id");
+                // A stageable verb is dispatched (and named in the refusal) under its staged name.
+                $this->assertStringContainsString('client_id is required for mesh_', $call, "{$name} without a client is refused");
+            }
+        }
+        $this->assertGreaterThan(5, $checked);
+    }
+
     // ---- registration and grants ----------------------------------------------------
 
     public function test_both_verbs_are_registered_direct_and_granted_to_no_token_by_default(): void
@@ -346,6 +521,10 @@ class MeshCustomerMapTest extends TestCase
         $this->assertStringContainsString('mapped to another PSA client', $map['description']);
         $this->assertStringContainsString("not on Mesh's live customer list", $map['description']);
         $this->assertStringContainsString('staff work on the web page', $map['description']);
+        $this->assertStringContainsString('One Mesh customer cannot be mapped to two PSA clients.', $map['description']);
+        $this->assertStringNotContainsString('to two clients, is staff work', $map['description']);
+        $this->assertStringNotContainsString('for every attempt', $map['description']);
+        $this->assertStringContainsString('recorded in the MCP audit log only', $map['description']);
 
         $legacy = $this->withHeaders(['Authorization' => 'Bearer '.McpConfig::rotateStaffToken()])
             ->postJson('/api/mcp/staff', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list', 'params' => []])
@@ -364,6 +543,10 @@ class MeshCustomerMapTest extends TestCase
             ->postJson('/api/mcp/staff', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list', 'params' => []])
             ->json('result.tools') ?? [];
         $byName = collect($granted)->keyBy('name');
+        // Present first: a schema assertion on a tool missing from tools/list would pass vacuously.
+        $this->assertTrue($byName->has('mesh_list_customers'), 'mesh_list_customers is on the granted tools/list');
+        $this->assertTrue($byName->has('mesh_map_client'), 'mesh_map_client is on the granted tools/list');
+        $this->assertArrayHasKey('properties', $byName['mesh_list_customers']['inputSchema']);
         $this->assertArrayNotHasKey('client_id', $byName['mesh_list_customers']['inputSchema']['properties'] ?? []);
         $this->assertContains('client_id', $byName['mesh_map_client']['inputSchema']['required'] ?? []);
     }

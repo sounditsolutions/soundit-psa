@@ -113,9 +113,11 @@ class MeshClient
      * The walk continues while `next` is a non-empty string or rows seen <
      * `count`, and advances `_from` by the rows actually returned, so a page
      * cap on the vendor side cannot end it early. It THROWS (never a partial
-     * list) when a page has no results list, when the ceiling is reached with
-     * Mesh still reporting more, or when it ends short of `count`: callers
-     * read "not in this list" as "not a Mesh customer" (C-56).
+     * list) when a page has no integer `count` (without it the walk could not
+     * tell a short list from a complete one), when a page has no results
+     * list, when the ceiling is reached with Mesh still reporting more, or
+     * when it ends short of `count`: callers read "not in this list" as "not
+     * a Mesh customer" (C-56).
      *
      * @return array<int, array<string, mixed>>
      *
@@ -130,9 +132,10 @@ class MeshClient
         for ($page = 0; $page < self::CUSTOMER_PAGE_CEILING; $page++) {
             $response = $this->get('api/customers/', ['_from' => $from, '_size' => self::CUSTOMER_PAGE_SIZE]);
 
-            if (is_int($response['count'] ?? null)) {
-                $count = $response['count'];
+            if (! is_int($response['count'] ?? null)) {
+                throw new MeshClientException('Mesh customer list read got a page without an integer count after '.count($customers).' rows, so whether the list was complete could not be checked; the list was not used.', clientDetected: true);
             }
+            $count = $response['count'];
             $results = $response['results'] ?? null;
             if (! is_array($results) || ! array_is_list($results)) {
                 throw new MeshClientException('Mesh customer list read got a page without a results list after '.count($customers).' rows; the list was not used.', clientDetected: true);

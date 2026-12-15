@@ -26,8 +26,13 @@ use Tests\TestCase;
  * The entity list is read through the app's MeshClient over an injected Guzzle
  * handler. Its rows carry the keys of Mesh's own OpenAPI Customer schema (the
  * customer uuid is `id`; there is no `uuid` key) inside PaginatedCustomerList
- * ({count, next, previous, results}). Synthetic data only; Http::fake([]) with
- * preventStrayRequests() and assertNothingSent() proves nothing else went out.
+ * ({count, next, previous, results}). Synthetic data only.
+ *
+ * MeshClient talks Guzzle directly, so Http::fake([]), preventStrayRequests()
+ * and assertNothingSent() see none of its requests: they only show that
+ * nothing went out through Laravel's own HTTP client. What MeshClient sent is
+ * read from the Guzzle history: tearDown() asserts every request was GET
+ * api/customers/.
  */
 class ClientIntegrationsMeshLinkTest extends TestCase
 {
@@ -68,6 +73,11 @@ class ClientIntegrationsMeshLinkTest extends TestCase
     protected function tearDown(): void
     {
         Http::assertNothingSent();
+        // What MeshClient itself sent (Guzzle, not Laravel's HTTP client): only reads of the customer list.
+        foreach ($this->history as $i => $h) {
+            $this->assertSame('GET', $h['request']->getMethod(), "Mesh request {$i} was not a GET");
+            $this->assertSame('/api/customers/', $h['request']->getUri()->getPath(), "Mesh request {$i} was not api/customers/");
+        }
         parent::tearDown();
     }
 

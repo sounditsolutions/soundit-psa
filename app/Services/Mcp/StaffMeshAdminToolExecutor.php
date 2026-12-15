@@ -341,24 +341,18 @@ class StaffMeshAdminToolExecutor
         'mesh_stage_remove_block_rule' => 'mesh_remove_block_rule',
     ];
 
-    /** @var array<int, string> */
-    private const CLIENT_SCOPED_TOOLS = [
-        'mesh_add_allow_rule',
-        'mesh_stage_add_allow_rule',
-        'mesh_remove_allow_rule',
-        'mesh_stage_remove_allow_rule',
-        'mesh_edit_allow_rule',
-        'mesh_stage_edit_allow_rule',
-        'mesh_add_block_rule',
-        'mesh_stage_add_block_rule',
-        'mesh_remove_block_rule',
-        'mesh_stage_remove_block_rule',
-        self::LIST_TOOL,
-        self::BLOCK_LIST_TOOL,
-        self::RELEASE_TOOL,
-        // PSA-487: the one-client mapping write. mesh_list_customers is NOT
-        // here: it reads every Mesh customer and takes no client.
-        self::MAP_CLIENT_TOOL,
+    /**
+     * The Mesh admin verbs that take NO client. Every other verb
+     * handles() answers for requires one (requiresClient()), so a new verb
+     * is client-scoped unless it is named here. The MCP controller reads this
+     * in both its places (the tools/list schema and the tools/call
+     * client_id check).
+     *
+     * @var array<int, string>
+     */
+    private const CLIENTLESS_TOOLS = [
+        // Reads every Mesh customer; there is no client to scope it to.
+        self::CUSTOMER_LIST_TOOL,
     ];
 
     /**
@@ -643,9 +637,16 @@ class StaffMeshAdminToolExecutor
         return in_array($toolName, self::toolNames(), true);
     }
 
+    /** Every Mesh admin verb requires a client except those in CLIENTLESS_TOOLS. */
     public static function requiresClient(string $toolName): bool
     {
-        return in_array($toolName, self::CLIENT_SCOPED_TOOLS, true);
+        return self::handles($toolName) && ! self::takesNoClient($toolName);
+    }
+
+    /** A Mesh admin verb that takes no client_id at all (CLIENTLESS_TOOLS). */
+    public static function takesNoClient(string $toolName): bool
+    {
+        return in_array($toolName, self::CLIENTLESS_TOOLS, true);
     }
 
     public static function isStagedActionType(string $actionType): bool
