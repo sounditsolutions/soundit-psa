@@ -63,7 +63,7 @@ class MeshKeyStateB6lTest extends TestCase
         parent::setUp();
         Http::preventStrayRequests();
         $this->app->instance(MeshClient::class, Mockery::mock(MeshClient::class));
-        $this->app->instance(MeshWriteClient::class, Mockery::mock(MeshWriteClient::class));
+        $this->app->instance(MeshWriteClient::class, tap(Mockery::mock(MeshWriteClient::class), fn ($m) => $m->shouldReceive('listCustomerRules')->andReturn([])->byDefault())); // the allow/block conflict read
         Setting::setValue('mesh_base_url', 'https://mesh-b6l.example.test');
         Event::listen(MessageLogged::class, function (MessageLogged $e): void {
             $this->logged[] = [$e->level, $e->message];

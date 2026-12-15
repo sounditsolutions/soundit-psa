@@ -76,7 +76,7 @@ class MeshAllowRuleBurnerB5c3Test extends TestCase
         Http::fake([]);
         Http::preventStrayRequests();
         $this->app->instance(MeshClient::class, Mockery::mock(MeshClient::class));
-        $this->app->instance(MeshWriteClient::class, Mockery::mock(MeshWriteClient::class));
+        $this->app->instance(MeshWriteClient::class, tap(Mockery::mock(MeshWriteClient::class), fn ($m) => $m->shouldReceive('listCustomerRules')->andReturn([])->byDefault())); // the allow/block conflict read
     }
 
     protected function tearDown(): void
@@ -137,6 +137,7 @@ class MeshAllowRuleBurnerB5c3Test extends TestCase
     private function write(string $tenant = self::TENANT): Mockery\MockInterface
     {
         $write = Mockery::mock(MeshWriteClient::class);
+        $write->shouldReceive('listCustomerRules')->andReturn([])->byDefault(); // the allow/block conflict read
         $write->shouldReceive('isConfigured')->andReturn(true)->byDefault();
         $write->shouldReceive('createAllowRule')->andReturnUsing(function () use ($tenant): array {
             $this->creates++;
@@ -650,6 +651,7 @@ class MeshAllowRuleBurnerB5c3Test extends TestCase
     private function removalCard(Client $client, string $comment = 'PSA allow b5c3token'): string
     {
         $write = Mockery::mock(MeshWriteClient::class);
+        $write->shouldReceive('listCustomerRules')->andReturn([])->byDefault(); // the allow/block conflict read
         $write->shouldReceive('isConfigured')->andReturn(true)->byDefault();
         $write->shouldReceive('findRuleById')->once()->andReturn([
             'id' => 'rule-b5c3-rekeyed', 'sender' => self::SENDER, 'comment' => $comment,
@@ -761,6 +763,8 @@ class MeshAllowRuleBurnerB5c3Test extends TestCase
         $run = TechnicianRun::latest('id')->firstOrFail();
 
         $write = Mockery::mock(MeshWriteClient::class);
+
+        $write->shouldReceive('listCustomerRules')->andReturn([])->byDefault(); // the allow/block conflict read
         $write->shouldReceive('isConfigured')->andReturn(true)->byDefault();
         $write->shouldReceive('findRulesByComment')->once()->andReturn([['id' => 'rule-b5c3-rekeyed']]);
         $this->app->instance(MeshWriteClient::class, $write);

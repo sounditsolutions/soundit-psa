@@ -124,6 +124,7 @@ class MeshRemoveAllowRuleTest extends TestCase
     private function mockWrite(): Mockery\MockInterface
     {
         $client = Mockery::mock(MeshWriteClient::class);
+        $client->shouldReceive('listCustomerRules')->andReturn([])->byDefault(); // the allow/block conflict read
         $client->shouldReceive('isConfigured')->andReturn(true)->byDefault();
         $this->app->instance(MeshWriteClient::class, $client);
 

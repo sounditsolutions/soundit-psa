@@ -17,7 +17,7 @@ class MeshReapAllowRules extends Command
 {
     protected $signature = 'mesh:reap-allow-rules';
 
-    protected $description = 'Delete Mesh allow rules past their PSA-recorded expiry, proving absence by re-read';
+    protected $description = 'Delete Mesh allow and block rules past their PSA-recorded expiry, proving absence by re-read';
 
     public function handle(MeshAllowRuleReaper $reaper): int
     {
@@ -35,12 +35,19 @@ class MeshReapAllowRules extends Command
 
         $counts = $reaper->reap();
 
+        // Block rules: the queue also holds BLOCK rules. An expired allow rule
+        // still in place weakens a customer's filtering; an expired block rule
+        // still in place keeps deleting a sender's mail. The line keeps its
+        // allow-only wording when no block rule was examined, and says how
+        // many were block rules when any was.
+        $blocks = (int) ($counts['block_examined'] ?? 0);
         $this->info(sprintf(
-            'Examined %d expired allow rule(s): %d reaped, %d unresolved, %d failed.',
-            $counts['examined'],
-            $counts['reaped'],
-            $counts['unresolved'],
-            $counts['failed'],
+            $blocks > 0
+                ? 'Examined %d expired allow or block rule(s) (%d of them block rules): %d reaped, %d unresolved, %d failed.'
+                : 'Examined %d expired allow rule(s): %d reaped, %d unresolved, %d failed.',
+            ...($blocks > 0
+                ? [$counts['examined'], $blocks, $counts['reaped'], $counts['unresolved'], $counts['failed']]
+                : [$counts['examined'], $counts['reaped'], $counts['unresolved'], $counts['failed']]),
         ));
 
         return ($counts['unresolved'] + $counts['failed']) > 0 ? self::FAILURE : self::SUCCESS;

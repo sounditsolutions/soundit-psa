@@ -137,8 +137,9 @@ class McpToolRegistry
             // SENSITIVE group rather than joining the non-sensitive integration reads, because a
             // non-sensitive tier's bulk "Grant shown" grants without the by-name confirmation.
             $meshAll = self::shape(self::withoutStagedAliases(self::meshAdminTools()));
-            $meshRead = array_values(array_filter($meshAll, fn (array $t): bool => $t['name'] === StaffMeshAdminToolExecutor::LIST_TOOL));
-            $meshAdmin = array_values(array_filter($meshAll, fn (array $t): bool => $t['name'] !== StaffMeshAdminToolExecutor::LIST_TOOL));
+            $meshReadNames = [StaffMeshAdminToolExecutor::LIST_TOOL, StaffMeshAdminToolExecutor::BLOCK_LIST_TOOL];
+            $meshRead = array_values(array_filter($meshAll, fn (array $t): bool => in_array($t['name'], $meshReadNames, true)));
+            $meshAdmin = array_values(array_filter($meshAll, fn (array $t): bool => ! in_array($t['name'], $meshReadNames, true)));
             $controldOnboarding = self::shape(self::withoutStagedAliases(self::controldOnboardingTools()));
             $prepayInvoice = self::shape(self::withoutStagedAliases(self::prepayInvoiceTools()));
             $psaRecords = self::shape(self::psaRecordsTools());
@@ -167,7 +168,7 @@ class McpToolRegistry
                 'tactical_action' => ['label' => 'Tactical endpoint actions (sensitive)', 'sensitive' => true, 'tools' => $tacticalActions],
                 'tactical_admin' => ['label' => 'Tactical admin/provisioning (sensitive)', 'sensitive' => true, 'tools' => $tacticalAdmin],
                 'huntress_action' => ['label' => 'Huntress SOC actions: escalation resolve, unwanted access rules, any-endpoint request (sensitive)', 'sensitive' => true, 'tools' => $huntressActions],
-                'mesh_read' => ['label' => 'Mesh Email Security allow-list reads (sensitive)', 'sensitive' => true, 'tools' => $meshRead],
+                'mesh_read' => ['label' => 'Mesh Email Security allow- and block-list reads (sensitive)', 'sensitive' => true, 'tools' => $meshRead],
                 'mesh_admin' => ['label' => 'Mesh Email Security writes (sensitive)', 'sensitive' => true, 'tools' => $meshAdmin],
                 'controld_onboarding' => ['label' => 'Control D client onboarding (sensitive)', 'sensitive' => true, 'tools' => $controldOnboarding],
                 'prepay_invoice' => ['label' => 'Prepaid-block invoices, staged (sensitive)', 'sensitive' => true, 'tools' => $prepayInvoice],
@@ -250,8 +251,8 @@ class McpToolRegistry
                 // Its own tier key, never 'read': Mesh's non-sensitive "Read" tier is pushed first
                 // (from the integration group) and would absorb it, losing the sensitive tier flag
                 // that drives the bulk-grant confirmation (as psa_raw_file above).
-                'mesh_read' => ['mesh', 'allow_list_read', 'Allow-list reads', 2],
-                'mesh_admin' => ['mesh', 'write', 'Allow-list writes and quarantine release', 3],
+                'mesh_read' => ['mesh', 'allow_list_read', 'Allow- and block-list reads', 2],
+                'mesh_admin' => ['mesh', 'write', 'Allow- and block-list writes and quarantine release', 3],
                 // Creates vendor organizations and provisioning codes: a sensitive write tier
                 // under its own integration card, never a line in "Other integrations".
                 'controld_onboarding' => ['controld', 'write', 'Client onboarding', 2],

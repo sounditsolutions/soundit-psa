@@ -39,6 +39,8 @@ class WithdrawStagedMeshReproposeTest extends TestCase
         Setting::setValue('triage_system_user_id', (string) $actor->id);
 
         $write = Mockery::mock(MeshWriteClient::class);
+
+        $write->shouldReceive('listCustomerRules')->andReturn([])->byDefault(); // the allow/block conflict read
         $write->shouldReceive('isConfigured')->andReturn(true)->byDefault();
         $write->shouldNotReceive('createAllowRule');
         $this->app->instance(MeshWriteClient::class, $write);

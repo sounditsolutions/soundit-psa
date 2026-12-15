@@ -161,7 +161,9 @@ class TechnicianCockpitController extends Controller
             'huntress_stage_request' => $service->approveStagedHuntressAction($run, (int) auth()->id()),
             'mesh_stage_add_allow_rule',
             'mesh_stage_remove_allow_rule',
-            'mesh_stage_edit_allow_rule' => $service->approveStagedMeshAdminAction($run, (int) auth()->id()),
+            'mesh_stage_edit_allow_rule',
+            'mesh_stage_add_block_rule',
+            'mesh_stage_remove_block_rule' => $service->approveStagedMeshAdminAction($run, (int) auth()->id()),
             'controld_stage_onboard_client' => $service->approveStagedControlDOnboarding($run, (int) auth()->id()),
             'billing_stage_prepay_invoice' => $service->approveStagedPrepayInvoice($run, (int) auth()->id()),
             // Body is required only on the reply/resolution path, validated inside this arm.

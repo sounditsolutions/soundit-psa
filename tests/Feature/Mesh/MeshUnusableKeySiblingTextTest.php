@@ -47,7 +47,7 @@ class MeshUnusableKeySiblingTextTest extends TestCase
         parent::setUp();
         Http::preventStrayRequests();
         $this->app->instance(MeshClient::class, Mockery::mock(MeshClient::class));
-        $this->app->instance(MeshWriteClient::class, Mockery::mock(MeshWriteClient::class));
+        $this->app->instance(MeshWriteClient::class, tap(Mockery::mock(MeshWriteClient::class), fn ($m) => $m->shouldReceive('listCustomerRules')->andReturn([])->byDefault())); // the allow/block conflict read
     }
 
     /** @return array<string, array{0: string, 1: bool}> stored key, set but unusable */

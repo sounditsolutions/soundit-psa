@@ -67,6 +67,7 @@ class WithdrawStagedMeshTokenLabelTest extends TestCase
     private function mockWrite(): Mockery\MockInterface
     {
         $write = Mockery::mock(MeshWriteClient::class);
+        $write->shouldReceive('listCustomerRules')->andReturn([])->byDefault(); // the allow/block conflict read
         $write->shouldReceive('isConfigured')->andReturn(true)->byDefault();
         $write->shouldNotReceive('createAllowRule');
         $this->app->instance(MeshWriteClient::class, $write);

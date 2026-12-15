@@ -47,8 +47,31 @@ class MeshAllowRule extends Model
      */
     public const STATE_REMOVED = 'removed';
 
+    /**
+     * What the rule DOES (column `kind`). The ledger holds both: an allow rule
+     * weakens filtering for its sender, a block rule stops that sender's mail.
+     * Each verb family writes, answers for and removes only rows of its own
+     * kind. Reads that are NOT scoped by kind: the allow/block conflict check
+     * (MeshBlockRuleVerbs::ruleConflict()) reads the OTHER kind's open rows
+     * to refuse an overlapping create, and names that row in its refusal;
+     * the expiry job (MeshAllowRuleReaper) reads and reaps both kinds;
+     * lookups keyed on a technician run id (a run belongs to one verb); and
+     * the Mesh attribution label, taken from the newest row of either kind.
+     * Rows written before the column existed are allow rows (the allow verb
+     * was the only writer).
+     */
+    public const KIND_ALLOW = 'allow';
+
+    public const KIND_BLOCK = 'block';
+
+    /** @var array<string, mixed> */
+    protected $attributes = [
+        'kind' => self::KIND_ALLOW,
+    ];
+
     protected $fillable = [
         'client_id',
+        'kind',
         'ticket_id',
         'technician_run_id',
         'mesh_customer_id',
@@ -81,6 +104,12 @@ class MeshAllowRule extends Model
     public function ticket(): BelongsTo
     {
         return $this->belongsTo(Ticket::class);
+    }
+
+    /** A row recording a BLOCK rule (column `kind`). */
+    public function isBlock(): bool
+    {
+        return $this->kind === self::KIND_BLOCK;
     }
 
     /**

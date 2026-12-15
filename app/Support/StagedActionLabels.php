@@ -117,6 +117,8 @@ class StagedActionLabels
         'mesh_stage_add_allow_rule' => 'Mesh allow rule',
         'mesh_stage_remove_allow_rule' => 'Mesh allow rule removal',
         'mesh_stage_edit_allow_rule' => 'Mesh allow rule expiry edit',
+        'mesh_stage_add_block_rule' => 'Mesh block rule',
+        'mesh_stage_remove_block_rule' => 'Mesh block rule removal',
 
         // Control D client onboarding (B4)
         'controld_stage_onboard_client' => 'Control D client onboarding',

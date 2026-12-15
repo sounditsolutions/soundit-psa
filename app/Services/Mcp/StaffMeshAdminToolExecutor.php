@@ -66,6 +66,8 @@ use Illuminate\Support\Str;
  */
 class StaffMeshAdminToolExecutor
 {
+    use MeshBlockRuleVerbs;
+
     private const DIRECT_DEDUP_HOURS = 24;
 
     private static function releaseTool(): array
@@ -334,6 +336,8 @@ class StaffMeshAdminToolExecutor
         'mesh_stage_add_allow_rule' => 'mesh_add_allow_rule',
         'mesh_stage_remove_allow_rule' => 'mesh_remove_allow_rule',
         'mesh_stage_edit_allow_rule' => 'mesh_edit_allow_rule',
+        'mesh_stage_add_block_rule' => 'mesh_add_block_rule',
+        'mesh_stage_remove_block_rule' => 'mesh_remove_block_rule',
     ];
 
     /** @var array<int, string> */
@@ -344,7 +348,12 @@ class StaffMeshAdminToolExecutor
         'mesh_stage_remove_allow_rule',
         'mesh_edit_allow_rule',
         'mesh_stage_edit_allow_rule',
+        'mesh_add_block_rule',
+        'mesh_stage_add_block_rule',
+        'mesh_remove_block_rule',
+        'mesh_stage_remove_block_rule',
         self::LIST_TOOL,
+        self::BLOCK_LIST_TOOL,
         self::RELEASE_TOOL,
     ];
 
@@ -360,6 +369,9 @@ class StaffMeshAdminToolExecutor
     public const LIST_TOOL = 'mesh_list_allow_rules';
 
     public const RELEASE_TOOL = 'mesh_release_quarantined_email';
+
+    /** The block-rule READ verb (MeshBlockRuleVerbs::listBlockRules()); a plain grant, like LIST_TOOL. */
+    public const BLOCK_LIST_TOOL = 'mesh_list_block_rules';
 
     /**
      * The complete set of keys a caller may send. Anything else is a refusal.
@@ -384,6 +396,11 @@ class StaffMeshAdminToolExecutor
         // so the only key this read takes is the optional filter.
         self::LIST_TOOL => ['sender'],
         self::RELEASE_TOOL => ['queue_id', 'ticket_id', 'reason', 'recipient'],
+        // The block verbs: the same closed set as their allow twins. No edit
+        // verb exists for block rules.
+        'mesh_add_block_rule' => ['sender', 'confirm_domain', 'reason', 'ticket_id', 'expires_at', 'staged'],
+        'mesh_remove_block_rule' => ['rule_id', 'confirm_sender', 'reason', 'ticket_id', 'staged'],
+        self::BLOCK_LIST_TOOL => ['sender'],
     ];
 
     /**
@@ -461,6 +478,41 @@ class StaffMeshAdminToolExecutor
             'customer_id' => 'the Mesh tenant is derived from the PSA client, never supplied',
             'mesh_customer_id' => 'the Mesh tenant is derived from the PSA client, never supplied',
             'tenant_id' => 'the Mesh tenant is derived from the PSA client, never supplied',
+        ],
+        self::BLOCK_LIST_TOOL => [
+            'customer_id' => 'the Mesh tenant is derived from the PSA client, never supplied',
+            'mesh_customer_id' => 'the Mesh tenant is derived from the PSA client, never supplied',
+            'tenant_id' => 'the Mesh tenant is derived from the PSA client, never supplied',
+        ],
+        'mesh_add_block_rule' => [
+            'ab' => 'this verb only ever creates BLOCK rules; the flag is never supplied',
+            'edge' => 'connection-level rules are never created from the PSA',
+            'customers' => 'partner-wide rules are never created from the PSA',
+            'customer_id' => 'the Mesh tenant is derived from the PSA client, never supplied',
+            'mesh_customer_id' => 'the Mesh tenant is derived from the PSA client, never supplied',
+            'organization_level' => 'scope is fixed to the resolved customer',
+            'date_expiry' => 'expiry is set with expires_at, not the Mesh field name',
+            'active' => 'created rules are always active',
+            'comment' => 'the comment is PSA-generated and is the rule\'s match key',
+            'domains' => 'bulk domain block-lists are not created from the PSA',
+            'users' => 'bulk user block-lists are not created from the PSA',
+            'partner_id' => 'partner-scoped writes are never made from the PSA',
+            'global' => 'global rules are never created from the PSA',
+        ],
+        'mesh_remove_block_rule' => [
+            'ab' => 'this verb only ever removes BLOCK rules the PSA created',
+            'sender' => 'the sender is read from the rule itself, never typed; confirm_sender is the typed confirmation',
+            'comment' => 'the rule is identified by its Mesh rule id, not by its comment',
+            'rule_ids' => 'one rule per proposal',
+            'all' => 'this verb never removes more than the single rule named by rule_id',
+            'force' => 'there is no force lane',
+            'edge' => 'connection-level rules are never touched from the PSA',
+            'customers' => 'partner-wide rules are never removed from the PSA',
+            'customer_id' => 'the Mesh tenant is derived from the PSA client, never supplied',
+            'organization_level' => 'scope is fixed to the resolved customer',
+            'expires_at' => 'removal is immediate',
+            'date_expiry' => 'removal is immediate',
+            'global' => 'global rules are never removed from the PSA',
         ],
         'mesh_edit_allow_rule' => [
             'comment' => 'the comment is the reaper\'s identity for the rule and is never edited; only expires_at can change',
@@ -559,6 +611,7 @@ class StaffMeshAdminToolExecutor
             self::stageEditAllowRuleTool(),
             self::listAllowRulesTool(),
             self::releaseTool(),
+            ...self::blockRuleDefinitions(),
         ];
     }
 
@@ -615,7 +668,12 @@ class StaffMeshAdminToolExecutor
             'mesh_remove_allow_rule' => $this->immediateRefused('mesh_remove_allow_rule', 'mesh_stage_remove_allow_rule', $arguments, $clientId, $actorLabel),
             'mesh_stage_edit_allow_rule' => $this->stageEditAllowRule($arguments, (int) $clientId, $actorLabel, $tokenLabel),
             'mesh_edit_allow_rule' => $this->immediateRefused('mesh_edit_allow_rule', 'mesh_stage_edit_allow_rule', $arguments, $clientId, $actorLabel),
+            'mesh_stage_add_block_rule' => $this->stageBlockRule($arguments, (int) $clientId, $actorLabel, $tokenLabel),
+            'mesh_add_block_rule' => $this->immediateRefused('mesh_add_block_rule', 'mesh_stage_add_block_rule', $arguments, $clientId, $actorLabel),
+            'mesh_stage_remove_block_rule' => $this->stageRemoveBlockRule($arguments, (int) $clientId, $actorLabel, $tokenLabel),
+            'mesh_remove_block_rule' => $this->immediateRefused('mesh_remove_block_rule', 'mesh_stage_remove_block_rule', $arguments, $clientId, $actorLabel),
             self::LIST_TOOL => $this->listAllowRules($arguments, $clientId),
+            self::BLOCK_LIST_TOOL => $this->listBlockRules($arguments, $clientId),
             self::RELEASE_TOOL => $this->releaseEmail($arguments, $clientId, $actorLabel),
             default => ['error' => "Unknown Mesh admin tool: {$name}"],
         };
@@ -819,6 +877,19 @@ class StaffMeshAdminToolExecutor
                     : "'{$target['sender']}' is already allowed for this client until "
                         .$live->expires_at->toDayDateTimeString().'; no proposal was staged.',
             ];
+        }
+
+        // The block lane's mirror: no allow rule is created while a block
+        // rule has an overlapping sender. Checked against the PSA ledger and
+        // the rules Mesh lists for this customer
+        // (MeshBlockRuleVerbs::ruleConflict()); Mesh's whole list is read
+        // and other rows are dropped unchecked; partner-wide and global
+        // rules are not checked.
+        $conflict = $this->ruleConflict(MeshAllowRule::KIND_ALLOW, $clientId, $target['mesh_customer_id'], $target['sender'], false);
+        if ($conflict !== null) {
+            $this->auditAttempt($tool, 'blocked', $clientId, $ticket, $baseHash, $conflict, $actorLabel);
+
+            return ['error' => $conflict];
         }
 
         $liveAwaitingRun = $this->liveAwaitingRun($ticket->id, $tool, $contentHash);
@@ -1252,6 +1323,16 @@ class StaffMeshAdminToolExecutor
         }
         $expiresAt = $expiry['expires_at'];
 
+        // Re-checked at approval: a block rule may have appeared (in the PSA
+        // or in Mesh) since the card was staged. Refused, not closed: the card
+        // can be approved once the block is gone.
+        $conflict = $this->ruleConflict(MeshAllowRule::KIND_ALLOW, $clientId, $target['mesh_customer_id'], $target['sender'], true);
+        if ($conflict !== null) {
+            $this->auditAttempt($tool, 'blocked', $clientId, null, $contentHash, $conflict, $actorLabel, $run?->id, $approverId);
+
+            return ['error' => $conflict];
+        }
+
         try {
             $created = $this->client->createAllowRule(
                 $target['mesh_customer_id'],
@@ -1682,6 +1763,8 @@ class StaffMeshAdminToolExecutor
                 'mesh_add_allow_rule' => $this->executeAllowRule($arguments, (int) $run->client_id, $this->approverLabel($approverId), $run, $approverId),
                 'mesh_remove_allow_rule' => $this->executeRemoveAllowRule($arguments, (int) $run->client_id, $this->approverLabel($approverId), $run, $approverId),
                 'mesh_edit_allow_rule' => $this->executeEditAllowRule($arguments, (int) $run->client_id, $this->approverLabel($approverId), $run, $approverId),
+                'mesh_add_block_rule' => $this->executeBlockRule($arguments, (int) $run->client_id, $this->approverLabel($approverId), $run, $approverId),
+                'mesh_remove_block_rule' => $this->executeRemoveBlockRule($arguments, (int) $run->client_id, $this->approverLabel($approverId), $run, $approverId),
                 default => ['error' => 'Unsupported Mesh staged admin action.'],
             };
 
@@ -2039,6 +2122,7 @@ class StaffMeshAdminToolExecutor
     private function openAllowRecords(int $clientId, string $sender): \Illuminate\Database\Eloquent\Builder
     {
         return MeshAllowRule::query()
+            ->where('kind', MeshAllowRule::KIND_ALLOW)
             ->where('client_id', $clientId)
             ->where('sender', $sender)
             ->whereIn('state', self::OPEN_STATES);
@@ -2143,7 +2227,10 @@ class StaffMeshAdminToolExecutor
             // SQL with its bindings, i.e. the row's client data. The context
             // keeps the ids and the comment (the PSA's own match key), which
             // is what a human needs to find the rule in the portal.
-            \Illuminate\Support\Facades\Log::error('[Mesh] Allow rule is live upstream but its PSA record could not be written ('.$e::class.')', [
+            // The kind comes from the row being written: block creates use
+            // this helper too, and an untracked block rule deletes mail.
+            $kind = ($attributes['kind'] ?? MeshAllowRule::KIND_ALLOW) === MeshAllowRule::KIND_BLOCK ? 'Block' : 'Allow';
+            \Illuminate\Support\Facades\Log::error('[Mesh] '.$kind.' rule is live upstream but its PSA record could not be written ('.$e::class.')', [
                 'client_id' => $attributes['client_id'] ?? null,
                 'mesh_customer_id' => $attributes['mesh_customer_id'] ?? null,
                 'comment' => $attributes['comment'] ?? null,
@@ -2547,6 +2634,7 @@ class StaffMeshAdminToolExecutor
         }
 
         $ended = MeshAllowRule::query()
+            ->where('kind', MeshAllowRule::KIND_ALLOW)
             ->where('client_id', $clientId)
             ->where('mesh_customer_id', $tenant)
             ->where('sender', $sender)
@@ -2840,6 +2928,7 @@ class StaffMeshAdminToolExecutor
         }
 
         $record = MeshAllowRule::query()
+            ->where('kind', MeshAllowRule::KIND_ALLOW)
             ->where('client_id', $clientId)
             ->where('mesh_rule_id', $ruleId)
             ->latest('id')
@@ -2953,6 +3042,7 @@ class StaffMeshAdminToolExecutor
         // upstream, and scoping the lookup keeps a row belonging to another
         // client from ever being mutated by this client's removal.
         $record = MeshAllowRule::query()
+            ->where('kind', MeshAllowRule::KIND_ALLOW)
             ->where('client_id', $clientId)
             ->where('mesh_rule_id', $ruleId)
             ->latest('id')
@@ -2975,6 +3065,7 @@ class StaffMeshAdminToolExecutor
         // label gives is kept in the unlinked note, never dropped.
         $unlinkedCandidates = $record === null && $comment !== ''
             ? MeshAllowRule::query()
+                ->where('kind', MeshAllowRule::KIND_ALLOW)
                 ->where('client_id', $clientId)
                 ->where('mesh_customer_id', $tenant)
                 ->whereNull('mesh_rule_id')
@@ -3468,6 +3559,7 @@ class StaffMeshAdminToolExecutor
         }
 
         $record = MeshAllowRule::query()
+            ->where('kind', MeshAllowRule::KIND_ALLOW)
             ->where('client_id', $clientId)
             ->where('mesh_rule_id', $ruleId)
             ->latest('id')
@@ -4091,6 +4183,7 @@ class StaffMeshAdminToolExecutor
         // record this client stored against another tenant never does.
         // psa_client_id says whose record it is.
         $records = MeshAllowRule::query()
+            ->where('kind', MeshAllowRule::KIND_ALLOW)
             ->where('mesh_customer_id', $tenant)
             ->orderByDesc('id')
             ->get();
@@ -4101,6 +4194,7 @@ class StaffMeshAdminToolExecutor
         // reported per rule, so a caller can tell when those verbs will call a
         // rule foreign even though the join above found a record for it.
         $heldRuleIds = MeshAllowRule::query()
+            ->where('kind', MeshAllowRule::KIND_ALLOW)
             ->where('client_id', $client->id)
             ->whereNotNull('mesh_rule_id')
             ->pluck('mesh_rule_id')
@@ -4113,6 +4207,7 @@ class StaffMeshAdminToolExecutor
         // fault stores the tenant Mesh attested rather than this one; plus any
         // client's record stored against the listed tenant.
         $unsettledRecords = MeshAllowRule::query()
+            ->where('kind', MeshAllowRule::KIND_ALLOW)
             ->whereIn('state', [MeshAllowRule::STATE_UNRESOLVED, MeshAllowRule::STATE_REAP_FAILED])
             ->where(fn ($q) => $q->where('client_id', $client->id)->orWhere('mesh_customer_id', $tenant))
             ->orderByDesc('id')

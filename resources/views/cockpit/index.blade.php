@@ -75,6 +75,8 @@
             'mesh_stage_add_allow_rule' => ['bg-danger text-white', 'Mesh allow rule', 'bi-envelope-exclamation'],
             'mesh_stage_remove_allow_rule' => ['bg-danger text-white', 'Mesh allow rule removal', 'bi-envelope-slash'],
             'mesh_stage_edit_allow_rule' => ['bg-danger text-white', 'Mesh allow rule expiry edit', 'bi-envelope-paper'],
+            'mesh_stage_add_block_rule' => ['bg-danger text-white', 'Mesh block rule', 'bi-envelope-x'],
+            'mesh_stage_remove_block_rule' => ['bg-danger text-white', 'Mesh block rule removal', 'bi-envelope-open'],
             'controld_stage_onboard_client' => ['bg-danger text-white', 'Control D client onboarding', 'bi-shield-lock'],
             'billing_stage_prepay_invoice' => ['bg-danger text-white', 'Prepaid-block invoice (create and push)', 'bi-receipt'],
             'calendar_stage_create_event' => ['bg-info-subtle text-info-emphasis border border-info-subtle', 'Calendar event create', 'bi-calendar-plus'],
