@@ -586,7 +586,7 @@ class PrepayInvoiceStagedVerbTest extends TestCase
         $response->assertSee('Prepaid-block invoice (create and push)');
         $response->assertSee(route('cockpit.approve', $run), false);
         $html = (string) $response->getContent();
-        $delivery = 'What the client receives: on approval this invoice is pushed to Stripe (the client&#039;s Stripe customer), and the PSA sends no email to the contact; if the push throws an error or finds the client unmapped, staff get the usual push-failure alert, and a push that records no billing id is reported as failed with no alert.';
+        $delivery = 'What the client receives: on approval this invoice is pushed to Stripe (the client&#039;s Stripe customer), and the PSA sends no email to the contact; if the push throws an error or finds the client unmapped, staff get the usual push-failure alert, and any other push that leaves the invoice with no billing id is reported as failed with no alert.';
         $this->assertStringContainsString($delivery, $html);
         $this->assertLessThan(strpos($html, 'action="'.route('cockpit.approve', $run).'"'), strpos($html, $delivery), 'the delivery sentence renders above the approve button');
         // No tool text promises a send: the only "send" allowed is the negative "sends no email".
@@ -611,12 +611,12 @@ class PrepayInvoiceStagedVerbTest extends TestCase
         }
         // Retired sentences (r3 ruling B): none of them may come back on the card or in a description.
         $all = $html.' '.implode(' ', array_column(StaffPrepayInvoiceToolExecutor::definitions(), 'description'));
-        foreach (['recorded only in the PSA', 'if the push fails, staff get', 'reads every value on this card', 're-reads every value', 'every call needs staged=true'] as $retired) {
+        foreach (['recorded only in the PSA', 'if the push fails, staff get', 'reads every value on this card', 're-reads every value', 'every call needs staged=true', 'a push that records no billing id'] as $retired) {
             $this->assertStringNotContainsString($retired, $all);
         }
         $canonical = StaffPrepayInvoiceToolExecutor::definitions()[0]['description'];
         $this->assertStringContainsString('a call without staged=true under a staged grant is staged, never executed', $canonical);
-        $this->assertStringContainsString('a push that records no billing id is reported as failed with no alert', $canonical);
+        $this->assertStringContainsString('if the push throws an error or finds the client unmapped, staff get the usual push-failure alert, and any other push that leaves the invoice with no billing id is reported as failed with no alert', $canonical);
     }
 
     // ── F1: every value on the card is pinned (names and the taxable flag) ─────────

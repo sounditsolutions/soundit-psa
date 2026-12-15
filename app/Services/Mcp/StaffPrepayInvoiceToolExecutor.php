@@ -30,9 +30,9 @@ use Illuminate\Support\Str;
 /**
  * A staff verb that proposes ONE prepaid-block invoice for a client contact, held for
  * cockpit approval by an active Admin, then created and pushed to the client's billing
- * backend. The PSA sends no email to the contact; if the push throws, staff get the usual
- * push-failure alert (a push that returns without recording a backend id is reported as failed
- * in the approval result, with no alert). Same shape as StaffControlDOnboardingToolExecutor:
+ * backend. The PSA sends no email to the contact; if the push throws or finds the client
+ * unmapped, staff get the usual push-failure alert (any other push that leaves the invoice with
+ * no backend id is reported as failed in the approval result, with no alert). Same shape as StaffControlDOnboardingToolExecutor:
  *
  * HELD-ONLY. The canonical name has no immediate implementation (execute() refuses it,
  * McpToolModes lists it HELD_ONLY, and the `:immediate` grant is rejected at parse time).
@@ -89,21 +89,21 @@ class StaffPrepayInvoiceToolExecutor
      * push this verb reuses (PrepayOrderService::pushToBillingBackend) calls
      * StripeSyncService::pushInvoiceToStripe with its default sendEmail=false, and
      * QboSyncService::pushInvoiceToQbo posts a payload (buildQboInvoice) that sets no email or
-     * delivery field. So the PSA sends no email to the contact. If the push throws, staff get the
-     * usual push-failure alert (PrepayOrderService::alertPushFailed ->
+     * delivery field. So the PSA sends no email to the contact. If the push throws or finds the
+     * client unmapped, staff get the usual push-failure alert (PrepayOrderService::alertPushFailed ->
      * NotificationService::notifyInvoicePushFailed, which queues an email to each active staff
-     * user who has that alert on). A push that returns without recording a backend id (a QBO
-     * response with no Invoice.Id) raises no alert; push() reports it as failed. Neither push
+     * user who has that alert on). Any other push that leaves the invoice with no backend id (a
+     * QBO response with no Invoice.Id) raises no alert; push() reports it as failed. Neither push
      * payload carries the contact: Stripe gets the client's stripe_customer_id, QBO its
      * qbo_customer_id. (The card itself, contact included, also reaches the operator's
-     * awaiting-approval notice, so the contact is not kept only in the invoice note.)
+     * awaiting-approval notice when configured, so the contact is not kept only in the invoice note.)
      */
     public const DELIVERY_STATEMENT = 'Whether the client is then emailed by that backend, or by a payment processor attached to it, depends on their own settings, not on this action. The pushed invoice is addressed to the backend\'s own customer record for the client, not to the contact.';
 
     /** Line 2 of every card: the backend it pushes to and, in the same sentence, that the PSA sends no email. */
     public static function deliverySentence(string $backend): string
     {
-        return 'What the client receives: on approval this invoice is pushed to '.$backend.', and the PSA sends no email to the contact; if the push throws an error or finds the client unmapped, staff get the usual push-failure alert, and a push that records no billing id is reported as failed with no alert. '.self::DELIVERY_STATEMENT;
+        return 'What the client receives: on approval this invoice is pushed to '.$backend.', and the PSA sends no email to the contact; if the push throws an error or finds the client unmapped, staff get the usual push-failure alert, and any other push that leaves the invoice with no billing id is reported as failed with no alert. '.self::DELIVERY_STATEMENT;
     }
 
     public function __construct(
@@ -615,7 +615,7 @@ class StaffPrepayInvoiceToolExecutor
     {
         return [
             'name' => self::TOOL,
-            'description' => 'Propose ONE prepaid-block invoice for a client contact, to be created and pushed to billing after cockpit approval by an active Admin. HELD-ONLY: never executes immediately, whatever mode was granted; every call needs a ticket_id, and a call without staged=true under a staged grant is staged, never executed. Only an MCP token marked ai_actor may stage it. The SKU is the contract\'s own prepay SKU and the unit price is the portal price in force (promo included); there is no price, amount or SKU argument. Quantity is a count of blocks, 1 to '.self::MAX_QUANTITY.' (default 1). Quantity is capped at '.self::MAX_QUANTITY.'. Refused for a client not mapped to a billing backend (Stripe or QBO), an inactive contract, a contract with no prepay SKU or with dollar-amount prepay, an inactive SKU, or a contact who is inactive, has no email or belongs to another client. On approval the PSA creates the invoice (the same code as a portal purchase) and pushes it once to the client\'s billing backend (Stripe or QBO), addressed to that backend\'s own customer record for the client, not to the contact. The PSA sends no email to the contact; if the push throws an error or finds the client unmapped, staff get the usual push-failure alert, and a push that records no billing id is reported as failed with no alert. Whether the backend emails the client depends on its own settings. Approval re-reads every invoice value and refuses if any changed; the warning about another awaiting proposal is as of staging and is not re-checked. Requires an explicit token grant, reason, kill-switch, and audit.',
+            'description' => 'Propose ONE prepaid-block invoice for a client contact, to be created and pushed to billing after cockpit approval by an active Admin. HELD-ONLY: never executes immediately, whatever mode was granted; every call needs a ticket_id, and a call without staged=true under a staged grant is staged, never executed. Only an MCP token marked ai_actor may stage it. The SKU is the contract\'s own prepay SKU and the unit price is the portal price in force (promo included); there is no price, amount or SKU argument. Quantity is a count of blocks, 1 to '.self::MAX_QUANTITY.' (default 1). Quantity is capped at '.self::MAX_QUANTITY.'. Refused for a client not mapped to a billing backend (Stripe or QBO), an inactive contract, a contract with no prepay SKU or with dollar-amount prepay, an inactive SKU, or a contact who is inactive, has no email or belongs to another client. On approval the PSA creates the invoice (the same code as a portal purchase) and pushes it once to the client\'s billing backend (Stripe or QBO), addressed to that backend\'s own customer record for the client, not to the contact. The PSA sends no email to the contact; if the push throws an error or finds the client unmapped, staff get the usual push-failure alert, and any other push that leaves the invoice with no billing id is reported as failed with no alert. Whether the backend emails the client depends on its own settings. Approval re-reads every invoice value and refuses if any changed; the warning about another awaiting proposal is as of staging and is not re-checked. Requires an explicit token grant, reason, kill-switch, and audit.',
             'input_schema' => ['type' => 'object', 'properties' => self::properties(), 'required' => ['contract_id', 'person_id', 'ticket_id', 'reason']],
         ];
     }
