@@ -29,8 +29,10 @@ use RuntimeException;
  *
  * Every invoice is re-proven at run time, inside a transaction holding a row
  * lock on the invoice and its lines, and refused (left untouched) unless it
- * still exists, is not soft-deleted, is exactly 'paid', owns every go row,
- * keeps at least one row, and its kept rows still sum to invoices.subtotal.
+ * still exists, is not soft-deleted, is exactly 'paid', its invoices.subtotal
+ * equals the list's subtotal, owns every go row, keeps at least one row, keeps
+ * exactly the list's keep_rows rows, and its kept rows still sum to
+ * invoices.subtotal.
  *
  * Before any delete, each removed row is written whole (every column, read
  * from the DB) to a 0600 JSON-lines backup and fsync'd;
@@ -121,7 +123,7 @@ class RemoveSurplusQboInvoiceLines extends Command
     }
 
     /**
-     * @param  list<array{line:int, invoice_id:int, number:string, flagged:bool, go_ids:list<int>}>  $entries
+     * @param  list<array{line:int, invoice_id:int, number:string, subtotal_cents:int, keep_rows:int, flagged:bool, go_ids:list<int>}>  $entries
      */
     private function processList(array $entries, bool $write, string $backupPath, string $listSha): int
     {
@@ -144,7 +146,10 @@ class RemoveSurplusQboInvoiceLines extends Command
                     'run_at' => now()->utc()->toIso8601String(),
                 ]);
             } catch (RuntimeException $e) {
-                $this->error('Refused: '.$e->getMessage().' Nothing done.');
+                // Code BACKUP_LEFT: a partial file could not be removed.
+                $this->error('Refused: '.$e->getMessage().($e->getCode() === self::BACKUP_LEFT
+                    ? ' No invoice line was touched.'
+                    : ' Nothing done.'));
 
                 return self::FAILURE;
             }
@@ -190,8 +195,18 @@ class RemoveSurplusQboInvoiceLines extends Command
         } catch (\Throwable $e) {
             // The current invoice's transaction has rolled back. Stop the run:
             // a failing backup write or delete must not be retried blindly.
-            $this->error(sprintf('Aborted on an error (%s); the invoice in progress was rolled back. Earlier invoices stand; their rows are in the backup.', $e::class));
-            Log::error(self::LOG_PREFIX.' aborted', ['error_class' => $e::class, 'done_invoices' => $totals['invoices']]);
+            if ($write) {
+                $this->error(sprintf(
+                    'Aborted on an error (%s). Earlier invoices stand: their rows were removed and are in the backup.'
+                    .' The invoice in progress was rolled back, but its rows may already be in the backup while still in the table;'
+                    .' restore will refuse those as already present.',
+                    $e::class,
+                ));
+                Log::error(self::LOG_PREFIX.' aborted', ['mode' => 'write', 'error_class' => $e::class, 'removed_invoices' => $totals['invoices']]);
+            } else {
+                $this->error(sprintf('Aborted on an error (%s) in a DRY RUN. Nothing was removed and no backup was written.', $e::class));
+                Log::error(self::LOG_PREFIX.' aborted', ['mode' => 'dry-run', 'error_class' => $e::class, 'would_remove_invoices' => $totals['invoices']]);
+            }
 
             return self::FAILURE;
         } finally {
@@ -238,7 +253,7 @@ class RemoveSurplusQboInvoiceLines extends Command
      * Re-prove one invoice under lock and, when $backup is open, save then
      * delete its go rows. All checks read the DB inside the transaction.
      *
-     * @param  array{line:int, invoice_id:int, number:string, flagged:bool, go_ids:list<int>}  $entry
+     * @param  array{line:int, invoice_id:int, number:string, subtotal_cents:int, keep_rows:int, flagged:bool, go_ids:list<int>}  $entry
      * @param  resource|null  $backup
      * @return array{outcome:string, reason?:string, rows:int, priced:int, cents:int}
      */
@@ -262,6 +277,10 @@ class RemoveSurplusQboInvoiceLines extends Command
             if ($invoice->status !== InvoiceStatus::Paid->value) {
                 return $refuse('invoice status is not paid');
             }
+            // Exact in cents, so "within 0.005".
+            if (self::cents($invoice->subtotal) !== $entry['subtotal_cents']) {
+                return $refuse('invoice subtotal differs from the list');
+            }
 
             $lines = DB::table('invoice_lines')->where('invoice_id', $invoiceId)
                 ->orderBy('id')->lockForUpdate()->get();
@@ -281,6 +300,9 @@ class RemoveSurplusQboInvoiceLines extends Command
             $kept = $lines->reject(fn ($row) => in_array((int) $row->id, $goIds, true));
             if ($kept->isEmpty()) {
                 return $refuse('no row would be kept');
+            }
+            if ($kept->count() !== $entry['keep_rows']) {
+                return $refuse('kept row count differs from the list keep_rows');
             }
 
             // Exact in cents: decimal(10,2) values convert to integer cents
@@ -326,9 +348,14 @@ class RemoveSurplusQboInvoiceLines extends Command
         });
     }
 
+    /** RuntimeException code: the backup file was created, then could not be removed. */
+    public const BACKUP_LEFT = 2;
+
     /**
      * Create the backup file exclusively, 0600 from the first byte, and write
-     * its header durably.
+     * its header durably. If the chmod or the header write fails after the
+     * file was created, the file is removed; if that removal fails too, the
+     * exception has code BACKUP_LEFT and names the path.
      *
      * @return resource
      */
@@ -343,12 +370,20 @@ class RemoveSurplusQboInvoiceLines extends Command
         if ($fh === false) {
             throw new RuntimeException('the backup file could not be created (it may already exist).');
         }
-        if (! chmod($path, 0600)) {
-            fclose($fh);
-            throw new RuntimeException('the backup file could not be set to mode 0600.');
-        }
+        try {
+            if (! chmod($path, 0600)) {
+                throw new RuntimeException('the backup file could not be set to mode 0600.');
+            }
+            self::writeDurably($fh, json_encode($header, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)."\n");
+        } catch (\Throwable $e) {
+            @fclose($fh);
+            $why = $e instanceof RuntimeException ? $e->getMessage() : 'the backup header could not be written.';
+            if (@unlink($path)) {
+                throw new RuntimeException($why.' The new backup file was removed.', 0, $e);
+            }
 
-        self::writeDurably($fh, json_encode($header, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)."\n");
+            throw new RuntimeException($why.' The new backup file could not be removed and was left at '.$path.'.', self::BACKUP_LEFT, $e);
+        }
 
         return $fh;
     }
@@ -385,7 +420,7 @@ class RemoveSurplusQboInvoiceLines extends Command
      * Parse the list strictly. Any malformed line, a duplicate invoice, or a
      * go id named twice refuses the whole list.
      *
-     * @return list<array{line:int, invoice_id:int, number:string, flagged:bool, go_ids:list<int>}>
+     * @return list<array{line:int, invoice_id:int, number:string, subtotal_cents:int, keep_rows:int, flagged:bool, go_ids:list<int>}>
      */
     public static function parseList(string $bytes): array
     {
@@ -425,6 +460,8 @@ class RemoveSurplusQboInvoiceLines extends Command
                 'line' => $lineNo,
                 'invoice_id' => $invoiceId,
                 'number' => $m[2],
+                'subtotal_cents' => self::cents($m[4]),
+                'keep_rows' => (int) $m[5],
                 'flagged' => $m[7] !== '',
                 'go_ids' => $goIds,
             ];

@@ -324,7 +324,10 @@ class RemoveSurplusQboInvoiceLinesTest extends TestCase
     {
         $s = $this->makeCase();
         $line = preg_replace('/inv_id=\d+/', 'inv_id=88888888', $this->listLine($s));
-        $this->assertRefusedWhileOthersProceed($line, 88888888, 'invoice is missing');
+        // The subject is $s: the list line names $s's go rows under a missing
+        // invoice id, so $s's rows (which exist) must stay untouched.
+        $this->assertNotEmpty(DB::table('invoice_lines')->where('invoice_id', $s['invoice']->id)->get()->all());
+        $this->assertRefusedWhileOthersProceed($line, $s['invoice']->id, 'invoice is missing');
     }
 
     public function test_empty_kept_set_is_refused(): void
@@ -537,6 +540,251 @@ class RemoveSurplusQboInvoiceLinesTest extends TestCase
         \Illuminate\Support\Facades\Queue::assertNothingPushed();
     }
 
+    // -------------------------------------------------------------------------
+    // r2 additions (held review r1 ruling)
+    // -------------------------------------------------------------------------
+
+    /** Throw once, after the first query matching $match runs. */
+    private function throwAfterQuery(callable $match): void
+    {
+        $fired = false;
+        DB::listen(function ($query) use (&$fired, $match) {
+            if (! $fired && $match(strtolower($query->sql), $query->bindings)) {
+                $fired = true;
+                throw new \RuntimeException('synthetic failure');
+            }
+        });
+    }
+
+    public function test_abort_in_dry_run_says_nothing_was_removed(): void
+    {
+        \Illuminate\Support\Facades\Log::spy();
+        $a = $this->makeCase();
+        $b = $this->makeCase();
+        [$list, $sha] = $this->writeList([$this->listLine($a), $this->listLine($b)]);
+        $lines = $this->lineSnapshot();
+        $bId = $b['invoice']->id;
+        $this->throwAfterQuery(fn ($sql, $bind) => str_contains($sql, 'from "invoices"') && ($bind[0] ?? null) === $bId);
+
+        $this->artisan(self::REMOVE, ['--list' => $list, '--sha256' => $sha])
+            ->expectsOutput('Aborted on an error (RuntimeException) in a DRY RUN. Nothing was removed and no backup was written.')
+            ->doesntExpectOutputToContain('Earlier invoices stand')
+            ->assertExitCode(1);
+
+        $this->assertSame($lines, $this->lineSnapshot());
+        \Illuminate\Support\Facades\Log::shouldHaveReceived('error')->once()->with('[QboLineRepair] aborted', [
+            'mode' => 'dry-run', 'error_class' => 'RuntimeException', 'would_remove_invoices' => 1,
+        ]);
+    }
+
+    public function test_abort_in_write_mode_says_earlier_invoices_stand_and_warns_about_the_one_in_progress(): void
+    {
+        \Illuminate\Support\Facades\Log::spy();
+        $a = $this->makeCase(['100.00', '50.00'], ['100.00', '50.00']);
+        $b = $this->makeCase(['20.00'], ['20.00']);
+        [$list, $sha] = $this->writeList([$this->listLine($a), $this->listLine($b)]);
+        $before = $this->lineSnapshot();
+        $backup = $this->newBackupPath();
+        $bId = $b['invoice']->id;
+        // Fail on b's delete: its rows are already in the backup, then roll back.
+        $this->throwAfterQuery(fn ($sql, $bind) => str_starts_with($sql, 'delete from "invoice_lines"') && ($bind[0] ?? null) === $bId);
+
+        $this->runWrite($list, $sha, $backup)
+            ->expectsOutput('Aborted on an error (RuntimeException). Earlier invoices stand: their rows were removed and are in the backup.'
+                .' The invoice in progress was rolled back, but its rows may already be in the backup while still in the table;'
+                .' restore will refuse those as already present.')
+            ->doesntExpectOutputToContain('Nothing was removed')
+            ->assertExitCode(1);
+
+        // a's go rows are gone and saved; b's row is still in the table AND in the backup.
+        $expected = $before;
+        foreach ($a['go'] as $id) {
+            unset($expected[$id]);
+        }
+        $this->assertSame($expected, $this->lineSnapshot());
+        $saved = [];
+        foreach (array_slice(explode("\n", rtrim((string) file_get_contents($backup), "\n")), 1) as $l) {
+            $rec = json_decode($l, true, 512, JSON_THROW_ON_ERROR);
+            $saved[] = $rec['row']['id'];
+        }
+        $this->assertSame(array_merge($a['go'], $b['go']), $saved);
+        \Illuminate\Support\Facades\Log::shouldHaveReceived('error')->once()->with('[QboLineRepair] aborted', [
+            'mode' => 'write', 'error_class' => 'RuntimeException', 'removed_invoices' => 1,
+        ]);
+
+        // Restore puts a's rows back and refuses b's as already present.
+        $this->artisan(self::RESTORE, ['--backup' => $backup, '--write' => true, '--yes' => true])
+            ->expectsOutputToContain('Restored 2 row(s). Refused: 1.')
+            ->assertExitCode(1);
+        $this->assertSame($before, $this->lineSnapshot());
+    }
+
+    public function test_list_subtotal_differing_from_the_table_is_refused(): void
+    {
+        $s = $this->makeCase(['100.00', '50.00'], ['100.00']);
+        $line = str_replace(' subtotal=150.00 ', ' subtotal=150.01 ', $this->listLine($s));
+        $this->assertStringContainsString(' subtotal=150.01 ', $line);
+        $this->assertRefusedWhileOthersProceed($line, $s['invoice']->id, 'invoice subtotal differs from the list');
+    }
+
+    public function test_kept_row_count_differing_from_keep_rows_is_refused(): void
+    {
+        $s = $this->makeCase(['100.00', '50.00'], ['100.00']);
+        $line = str_replace(' keep_rows=2 ', ' keep_rows=3 ', $this->listLine($s));
+        $this->assertStringContainsString(' keep_rows=3 ', $line);
+        $this->assertRefusedWhileOthersProceed($line, $s['invoice']->id, 'kept row count differs from the list keep_rows');
+    }
+
+    /** @return array{0:string, 1:string} [wrapper path, real path] */
+    private function failingBackupPath(bool $unlinkFails): array
+    {
+        if (! in_array(Psa8762FailingHeaderStream::SCHEME, stream_get_wrappers(), true)) {
+            stream_wrapper_register(Psa8762FailingHeaderStream::SCHEME, Psa8762FailingHeaderStream::class);
+        }
+        Psa8762FailingHeaderStream::$unlinkFails = $unlinkFails;
+        $real = $this->newBackupPath();
+
+        return [Psa8762FailingHeaderStream::SCHEME.'://'.$real, $real];
+    }
+
+    public function test_failed_header_write_removes_the_new_backup_file_and_says_nothing_done(): void
+    {
+        $a = $this->makeCase();
+        [$list, $sha] = $this->writeList([$this->listLine($a)]);
+        $lines = $this->lineSnapshot();
+        [$path, $real] = $this->failingBackupPath(unlinkFails: false);
+
+        try {
+            $this->runWrite($list, $sha, $path)
+                ->expectsOutput('Refused: the backup write failed. The new backup file was removed. Nothing done.')
+                ->assertExitCode(1);
+        } finally {
+            stream_wrapper_unregister(Psa8762FailingHeaderStream::SCHEME);
+        }
+
+        $this->assertTrue(Psa8762FailingHeaderStream::$created, 'the seam did not create the file');
+        clearstatcache();
+        $this->assertFileDoesNotExist($real);
+        $this->assertSame($lines, $this->lineSnapshot());
+    }
+
+    public function test_failed_header_write_with_failed_unlink_says_where_the_file_was_left(): void
+    {
+        $a = $this->makeCase();
+        [$list, $sha] = $this->writeList([$this->listLine($a)]);
+        $lines = $this->lineSnapshot();
+        [$path, $real] = $this->failingBackupPath(unlinkFails: true);
+
+        try {
+            $this->runWrite($list, $sha, $path)
+                ->expectsOutput('Refused: the backup write failed. The new backup file could not be removed and was left at '.$path.'. No invoice line was touched.')
+                ->doesntExpectOutputToContain('Nothing done.')
+                ->assertExitCode(1);
+        } finally {
+            stream_wrapper_unregister(Psa8762FailingHeaderStream::SCHEME);
+        }
+
+        clearstatcache();
+        $this->assertFileExists($real);
+        $this->assertSame($lines, $this->lineSnapshot());
+    }
+
+    /** Remove a and b to a backup; return [backup path, snapshot before]. */
+    private function removeTwoToBackup(array $a, array $b): array
+    {
+        [$list, $sha] = $this->writeList([$this->listLine($a), $this->listLine($b)]);
+        $before = $this->lineSnapshot();
+        $backup = $this->newBackupPath();
+        $this->runWrite($list, $sha, $backup)->assertExitCode(0);
+
+        return [$backup, $before];
+    }
+
+    public function test_restore_leaves_out_a_cut_off_last_record_and_restores_every_complete_row(): void
+    {
+        $a = $this->makeCase(['100.00', '50.00'], ['100.00', '50.00']);
+        $b = $this->makeCase(['20.00'], ['20.00']);
+        [$backup, $before] = $this->removeTwoToBackup($a, $b);
+
+        // Cut the last record (b's row, backup line 4) part-way: no trailing newline.
+        $bytes = (string) file_get_contents($backup);
+        $lastStart = strrpos(rtrim($bytes, "\n"), "\n") + 1;
+        file_put_contents($backup, substr($bytes, 0, $lastStart + 20));
+        $this->assertSame(4, substr_count((string) file_get_contents($backup), "\n") + 1);
+
+        $this->artisan(self::RESTORE, ['--backup' => $backup, '--write' => true, '--yes' => true])
+            ->expectsOutputToContain('backup line 4 is incomplete (the file does not end in a newline): left out.')
+            ->expectsOutputToContain('Restored 2 row(s). Refused: 0. Left out: backup line 4 (incomplete).')
+            ->assertExitCode(1);
+
+        $now = $this->lineSnapshot();
+        foreach ($a['go'] as $id) {
+            $this->assertSame($before[$id], $now[$id]);
+        }
+        $this->assertArrayNotHasKey($b['go'][0], $now);
+    }
+
+    public function test_restore_refuses_a_malformed_middle_record_with_nothing_written(): void
+    {
+        $a = $this->makeCase(['100.00', '50.00'], ['100.00', '50.00']);
+        $b = $this->makeCase(['20.00'], ['20.00']);
+        [$backup] = $this->removeTwoToBackup($a, $b);
+        $records = explode("\n", rtrim((string) file_get_contents($backup), "\n"));
+        $records[2] = substr($records[2], 0, 20); // line 3 of 4
+
+        foreach (["\n", ''] as $tail) { // with and without a trailing newline
+            file_put_contents($backup, implode("\n", $records).$tail);
+            $after = $this->lineSnapshot();
+
+            $this->artisan(self::RESTORE, ['--backup' => $backup, '--write' => true, '--yes' => true])
+                ->expectsOutputToContain('Refused: the backup file is malformed')
+                ->assertExitCode(1);
+
+            $this->assertSame($after, $this->lineSnapshot(), 'tail: '.json_encode($tail));
+        }
+    }
+
+    public function test_restore_stops_on_an_insert_error_with_a_count(): void
+    {
+        $a = $this->makeCase(['100.00', '50.00'], ['100.00', '50.00']);
+        $b = $this->makeCase(['20.00'], ['20.00']);
+        [$backup, $before] = $this->removeTwoToBackup($a, $b);
+
+        // A new row takes a's second go row's (invoice_id, halo_id) under a
+        // different id: the second insert violates the unique key.
+        $blocker = $before[$a['go'][1]];
+        $blocker['id'] = 77777777;
+        DB::table('invoice_lines')->insert($blocker);
+        \Illuminate\Support\Facades\Log::spy();
+
+        $this->artisan(self::RESTORE, ['--backup' => $backup, '--write' => true, '--yes' => true])
+            ->expectsOutputToContain(sprintf('at backup line 3, row id %d. Restored 1 row(s) before it; those stay restored. Refused: 0. Not attempted: 1.', $a['go'][1]))
+            ->doesntExpectOutputToContain('Restored 1 row(s). Refused')
+            ->assertExitCode(1);
+
+        $now = $this->lineSnapshot();
+        $this->assertSame($before[$a['go'][0]], $now[$a['go'][0]]);
+        $this->assertArrayNotHasKey($a['go'][1], $now);
+        $this->assertArrayNotHasKey($b['go'][0], $now);
+        \Illuminate\Support\Facades\Log::shouldHaveReceived('error')->once()
+            ->with('[QboLineRepair] restore write stopped rows=1 refused=0 not_attempted=1');
+    }
+
+    public function test_restore_puts_rows_back_on_a_soft_deleted_invoice(): void
+    {
+        $a = $this->makeCase(['100.00', '50.00'], ['100.00', '50.00']);
+        $b = $this->makeCase(['20.00'], ['20.00']);
+        [$backup, $before] = $this->removeTwoToBackup($a, $b);
+        $a['invoice']->delete();
+        $this->assertNotNull(DB::table('invoices')->where('id', $a['invoice']->id)->value('deleted_at'));
+
+        $this->artisan(self::RESTORE, ['--backup' => $backup, '--write' => true, '--yes' => true])
+            ->expectsOutputToContain('Restored 3 row(s). Refused: 0.')
+            ->assertExitCode(0);
+
+        $this->assertSame($before, $this->lineSnapshot());
+    }
+
     private function runWrite(string $list, string $sha, ?string $backup = null)
     {
         return $this->artisan(self::REMOVE, [
@@ -546,5 +794,78 @@ class RemoveSurplusQboInvoiceLinesTest extends TestCase
             '--yes' => true,
             '--backup' => $backup ?? $this->newBackupPath(),
         ]);
+    }
+}
+
+/**
+ * Test seam: a stream wrapper over a real file whose create and chmod succeed
+ * and whose every write fails, so openBackup fails after the file exists.
+ */
+class Psa8762FailingHeaderStream
+{
+    public const SCHEME = 'psa8762failhdr';
+
+    public static bool $unlinkFails = false;
+
+    public static bool $created = false;
+
+    /** @var resource|null */
+    public $context;
+
+    /** @var resource|null */
+    private $fh = null;
+
+    private static function real(string $url): string
+    {
+        return substr($url, strlen(self::SCHEME.'://'));
+    }
+
+    public function stream_open(string $url, string $mode, int $options, ?string &$opened): bool
+    {
+        $fh = @fopen(self::real($url), $mode);
+        if ($fh === false) {
+            return false;
+        }
+        $this->fh = $fh;
+        self::$created = true;
+
+        return true;
+    }
+
+    public function stream_write(string $data): int
+    {
+        return 0;
+    }
+
+    public function stream_flush(): bool
+    {
+        return true;
+    }
+
+    public function stream_close(): void
+    {
+        if (is_resource($this->fh)) {
+            fclose($this->fh);
+        }
+    }
+
+    public function stream_metadata(string $url, int $option, mixed $value): bool
+    {
+        return $option === STREAM_META_ACCESS ? chmod(self::real($url), $value) : false;
+    }
+
+    public function unlink(string $url): bool
+    {
+        return self::$unlinkFails ? false : unlink(self::real($url));
+    }
+
+    public function url_stat(string $url, int $flags): array|false
+    {
+        $real = self::real($url);
+        if (! file_exists($real)) {
+            return false;
+        }
+
+        return stat($real);
     }
 }
