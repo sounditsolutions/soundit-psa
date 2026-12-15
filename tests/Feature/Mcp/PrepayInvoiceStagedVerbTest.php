@@ -586,7 +586,7 @@ class PrepayInvoiceStagedVerbTest extends TestCase
         $response->assertSee('Prepaid-block invoice (create and push)');
         $response->assertSee(route('cockpit.approve', $run), false);
         $html = (string) $response->getContent();
-        $delivery = 'What the client receives: on approval this invoice is pushed to Stripe (the client&#039;s Stripe customer), and the PSA sends no email to the contact; if the push fails, staff get the usual push-failure alert.';
+        $delivery = 'What the client receives: on approval this invoice is pushed to Stripe (the client&#039;s Stripe customer), and the PSA sends no email to the contact; if the push throws an error or finds the client unmapped, staff get the usual push-failure alert, and a push that records no billing id is reported as failed with no alert.';
         $this->assertStringContainsString($delivery, $html);
         $this->assertLessThan(strpos($html, 'action="'.route('cockpit.approve', $run).'"'), strpos($html, $delivery), 'the delivery sentence renders above the approve button');
         // No tool text promises a send: the only "send" allowed is the negative "sends no email".
@@ -596,7 +596,8 @@ class PrepayInvoiceStagedVerbTest extends TestCase
             'Client: Example Studio Co. (#'.$f['client']->id.')',
             'Contact: Alex Example (#'.$f['person']->id.')',
             'Contact email: alex@example.test (on file and checked; not used for delivery: the PSA does not email it and does not push it to billing)',
-            'The contact is recorded only in the PSA (on the invoice note and the contract activity); the pushed invoice is addressed to the backend&#039;s own customer record for the client, not to the contact.',
+            'not on this action. The pushed invoice is addressed to the backend&#039;s own customer record for the client, not to the contact.',
+            'Approval reads every invoice value on this card again and refuses, with nothing created, if any changed (including the client, contact, contract and SKU names and the taxable flag). Deny and stage again then. Any warning above about another awaiting proposal is as of staging and is not re-checked at approval.',
             'Contract: Example Managed Services (#'.$f['contract']->id.')',
             'SKU: Example Prepaid Block (#'.$f['sku']->id.', the contract&#039;s prepay SKU)',
             'Quantity: 2 (4 prepaid hours)',
@@ -608,6 +609,14 @@ class PrepayInvoiceStagedVerbTest extends TestCase
         ] as $text) {
             $response->assertSee($text, false);
         }
+        // Retired sentences (r3 ruling B): none of them may come back on the card or in a description.
+        $all = $html.' '.implode(' ', array_column(StaffPrepayInvoiceToolExecutor::definitions(), 'description'));
+        foreach (['recorded only in the PSA', 'if the push fails, staff get', 'reads every value on this card', 're-reads every value', 'every call needs staged=true'] as $retired) {
+            $this->assertStringNotContainsString($retired, $all);
+        }
+        $canonical = StaffPrepayInvoiceToolExecutor::definitions()[0]['description'];
+        $this->assertStringContainsString('a call without staged=true under a staged grant is staged, never executed', $canonical);
+        $this->assertStringContainsString('a push that records no billing id is reported as failed with no alert', $canonical);
     }
 
     // ── F1: every value on the card is pinned (names and the taxable flag) ─────────
@@ -802,6 +811,29 @@ class PrepayInvoiceStagedVerbTest extends TestCase
         $this->assertStringContainsString('ticket_id is required and must belong to this client', $result['error'] ?? json_encode($result));
         $this->assertSame(0, TechnicianRun::count());
         $this->assertNothingWritten();
+    }
+
+    /** diff:10: a ticket moved to another client between staging and approval declines, nothing is created and the run is released. */
+    public function test_a_ticket_moved_to_another_client_after_staging_is_refused_at_approval_with_nothing_created(): void
+    {
+        $f = $this->fixture();
+        $other = $this->fixture(['name' => 'Other Example LLC', 'stripe_customer_id' => 'cus_synthetic2']);
+        $this->stripeOk();
+        $run = $this->stage($f);
+
+        // Positive control: before the move the ticket and the run agree on the client.
+        $this->assertSame((int) $f['client']->id, (int) $f['ticket']->fresh()->client_id);
+        $this->assertSame((int) $f['client']->id, (int) $run->client_id);
+
+        Ticket::whereKey($f['ticket']->id)->update(['client_id' => $other['client']->id]);
+
+        $result = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run, $this->admin()->id);
+
+        $this->assertSame('gate_declined', $result->status);
+        $this->assertStringContainsString('no longer matches its ticket and client', (string) $result->message);
+        $this->assertStringContainsString('Nothing was created', (string) $result->message);
+        $this->assertNothingWritten();
+        $this->assertSame(TechnicianRunState::AwaitingApproval, $run->fresh()->state, 'the claim was released');
     }
 
     /** Mock the QBO push the portal path reaches; $id null means the push returns without recording an id. */
