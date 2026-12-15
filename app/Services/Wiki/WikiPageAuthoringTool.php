@@ -25,6 +25,8 @@ class WikiPageAuthoringTool
 
     private const CHANGED_DURING_CALL = 'The page changed during this call: another write landed between this append reading the page and writing it. Retry the append. Nothing was written; the page was not changed.';
 
+    private const SCAN_WITHHELD = 'The page could not be safety-scanned: the credential redactor returned a single redaction mark in place of the whole joined body, as it does on a pattern-engine error, and storing that would replace the whole page. Nothing was written; the page was not changed.';
+
     private const READBACK_NOTE = 'body_sha256 and body_bytes describe the page body as stored after redaction and the AI-draft marker, read back after the write. They will not match a copy of the text you sent if anything was redacted or the marker line was added or rewritten.';
 
     public function __construct(
@@ -131,7 +133,19 @@ class WikiPageAuthoringTool
      * but never lost.
      *
      * The redactor runs on the JOINED body, never on the piece alone, so a
-     * credential split across two calls is still caught.
+     * credential split across two calls is caught in the live body once the pieces
+     * are joined. An earlier revision keeps what was stored at the time: the
+     * revision written by the first call holds the first piece as it was then.
+     *
+     * The locked re-read uses the same active() scope as the first lookup, so a page
+     * archived between that lookup and the lock is refused as not found.
+     *
+     * WikiRedactor::redact() returns the bare redaction mark for the WHOLE text when
+     * a pattern hits a PCRE engine error. On the joined body that would replace the
+     * whole page with one mark, so append refuses when the redacted result is the
+     * bare mark and the joined input was not, before anything is written. A body
+     * that is nothing but one credential-shaped string would be refused the same way
+     * (fail closed).
      *
      * @param  array<string, mixed>  $base
      * @return array<string, mixed>
@@ -143,8 +157,8 @@ class WikiPageAuthoringTool
         $changed = false;
 
         try {
-            $outcome = DB::transaction(function () use ($page, $base, $actor, &$changed): array {
-                $locked = WikiPage::query()->whereKey($page->id)->lockForUpdate()->first();
+            $outcome = DB::transaction(function () use ($page, $base, $actor, $unchanged, &$changed): array {
+                $locked = WikiPage::query()->whereKey($page->id)->active()->lockForUpdate()->first();
                 $refusal = $this->updateRefusal($locked, $base['slug']);
                 if ($refusal !== null) {
                     return ['error' => $refusal.$unchanged];
@@ -153,6 +167,9 @@ class WikiPageAuthoringTool
                 $existing = (string) $locked->body_md;
                 $joined = $existing.$base['raw_body_md'];
                 $redacted = $this->redactor->redact($joined);
+                if ($redacted === self::REDACTION_MARK && $joined !== self::REDACTION_MARK) {
+                    return ['error' => self::SCAN_WITHHELD];
+                }
                 $body = $this->withAiMarker($redacted, $actor);
 
                 if (strlen($body) > self::MAX_BODY_LENGTH) {

@@ -8,12 +8,17 @@ use App\Models\Setting;
 use App\Models\User;
 use App\Models\WikiPage;
 use App\Models\WikiPageRevision;
+use App\Services\Wiki\Mining\WikiRedactor;
 use App\Support\McpConfig;
 use Illuminate\Database\Events\TransactionRolledBack;
+use Illuminate\Foundation\Http\Events\RequestHandled;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
 
@@ -27,7 +32,8 @@ class WikiPageAppendModeTest extends TestCase
 
     private const MARKER = "> AI-authored draft by Chet.\n\n";
 
-    private const SECRET = 'Hunter2Xyzzy99';
+    /** Synthetic planted credential; matches the redactor's keyword form, nothing real. */
+    private const PLANTED_CREDENTIAL = 'Hunter2Xyzzy99';
 
     protected function setUp(): void
     {
@@ -264,10 +270,10 @@ class WikiPageAppendModeTest extends TestCase
         // Neither piece is credential-shaped on its own; only the joined text is.
         $first = $this->ok($this->append($token, 'runbooks/split-secret', "\nThe service account pass"));
         $this->assertArrayNotHasKey('redactions', $first);
-        $second = $this->ok($this->append($token, 'runbooks/split-secret', 'word is '.self::SECRET.", rotate nightly.\n"));
+        $second = $this->ok($this->append($token, 'runbooks/split-secret', 'word is '.self::PLANTED_CREDENTIAL.", rotate nightly.\n"));
 
         $stored = $this->storedBody($created['page_id']);
-        $this->assertStringNotContainsString(self::SECRET, $stored);
+        $this->assertStringNotContainsString(self::PLANTED_CREDENTIAL, $stored);
         $this->assertStringNotContainsString('ter2Xyzzy', $stored);
         $this->assertSame(self::MARKER."## Access\nThe service account [REDACTED:credential] rotate nightly.\n", $stored);
         $this->assertReadbackMatchesDb($second);
@@ -276,10 +282,10 @@ class WikiPageAppendModeTest extends TestCase
         $this->assertSame(1, $second['redactions'] ?? null);
         $this->assertSame(1, $second['stored_text_redactions'] ?? null);
         $this->assertStringContainsString('already stored on the page before this call', (string) ($second['stored_text_warning'] ?? ''));
-        $this->assertStringNotContainsString(self::SECRET, json_encode($second));
+        $this->assertStringNotContainsString(self::PLANTED_CREDENTIAL, json_encode($second));
 
         foreach (WikiPageRevision::where('page_id', $created['page_id'])->get() as $revision) {
-            $this->assertStringNotContainsString(self::SECRET, $revision->body_md);
+            $this->assertStringNotContainsString(self::PLANTED_CREDENTIAL, $revision->body_md);
         }
     }
 
@@ -289,7 +295,7 @@ class WikiPageAppendModeTest extends TestCase
         $token = $this->token();
         $page = $this->humanPage('runbooks/warned', "## Access\n");
 
-        $response = $this->append($token, 'runbooks/warned', "\nThe admin password is ".self::SECRET.".\nThe backup token: AltSecret4455.\n", [
+        $response = $this->append($token, 'runbooks/warned', "\nThe admin password is ".self::PLANTED_CREDENTIAL.".\nThe backup token: AltSecret4455.\n", [
             'title' => 'Warned secret: TitleSecret77',
             'change_summary' => 'summary pwd=SummarySecret88',
         ]);
@@ -305,7 +311,7 @@ class WikiPageAppendModeTest extends TestCase
         $this->assertArrayNotHasKey('stored_text_warning', $result);
 
         $raw = (string) $response->getContent();
-        foreach ([self::SECRET, 'AltSecret4455', 'TitleSecret77', 'SummarySecret88'] as $secret) {
+        foreach ([self::PLANTED_CREDENTIAL, 'AltSecret4455', 'TitleSecret77', 'SummarySecret88'] as $secret) {
             $this->assertStringNotContainsString($secret, $raw);
             $this->assertStringNotContainsString($secret, $this->storedBody($page->id).$page->fresh()->title);
         }
@@ -315,10 +321,10 @@ class WikiPageAppendModeTest extends TestCase
         $replace = $this->ok($this->callTool($token, 'wiki_update_page', [
             'slug' => 'runbooks/warned',
             'title' => 'Warned',
-            'body_md' => 'The admin password is '.self::SECRET.".\n",
+            'body_md' => 'The admin password is '.self::PLANTED_CREDENTIAL.".\n",
         ]));
         $this->assertSame(1, $replace['redactions']);
-        $this->assertStringNotContainsString(self::SECRET, json_encode($replace));
+        $this->assertStringNotContainsString(self::PLANTED_CREDENTIAL, json_encode($replace));
     }
 
     public function test_append_that_redacts_text_saved_earlier_in_the_editor_says_so_separately(): void
@@ -326,14 +332,14 @@ class WikiPageAppendModeTest extends TestCase
         $this->actor();
         $token = $this->token();
         // The web editor does not redact, so this credential is stored as typed.
-        $page = $this->humanPage('runbooks/editor-secret', "## Access\n\nThe admin password is ".self::SECRET."\n");
+        $page = $this->humanPage('runbooks/editor-secret', "## Access\n\nThe admin password is ".self::PLANTED_CREDENTIAL."\n");
 
         $result = $this->ok($this->append($token, 'runbooks/editor-secret', "\n## Notes\n\nNothing secret here.\n"));
 
         $this->assertSame(1, $result['redactions'] ?? null);
         $this->assertSame(1, $result['stored_text_redactions'] ?? null);
-        $this->assertStringNotContainsString(self::SECRET, $this->storedBody($page->id));
-        $this->assertStringNotContainsString(self::SECRET, json_encode($result));
+        $this->assertStringNotContainsString(self::PLANTED_CREDENTIAL, $this->storedBody($page->id));
+        $this->assertStringNotContainsString(self::PLANTED_CREDENTIAL, json_encode($result));
     }
 
     public function test_append_over_the_cap_after_join_is_refused_and_page_is_unchanged(): void
@@ -548,6 +554,127 @@ class WikiPageAppendModeTest extends TestCase
         $this->assertStringContainsString('the page was not changed', $text);
         $this->assertSame((array) $before, (array) DB::table('wiki_pages')->where('id', $page->id)->first());
         $this->assertSame(0, WikiPageRevision::where('page_id', $page->id)->count());
+    }
+
+    /** @return array<string, array{0: array<string, mixed>, 1: string}> */
+    public static function changesBetweenLookupAndLock(): array
+    {
+        return [
+            'moved to client scope' => [['scope' => WikiScope::Client->value], 'wiki_update_page can only update global SOP/runbook pages.'],
+            're-kinded' => [['kind' => WikiPageKind::Note->value], 'wiki_update_page can only update runbook/SOP pages.'],
+            'archived' => [['is_archived' => true], "Global wiki page 'runbooks/locked-refusal' not found."],
+        ];
+    }
+
+    /** @dataProvider changesBetweenLookupAndLock */
+    public function test_append_refuses_when_the_page_stops_qualifying_between_the_lookup_and_the_locked_read(array $change, string $reason): void
+    {
+        // The page passes the first (unlocked) lookup, then another request changes it
+        // just before the locked re-read. The locked re-read must refuse with the real
+        // reason, not throw: a normal refusal is not an error and is not reported.
+        Exceptions::fake();
+        $this->actor();
+        $token = $this->token();
+        $page = $this->humanPage('runbooks/locked-refusal', "## Start\n");
+        $revisionsBefore = WikiPageRevision::where('page_id', $page->id)->count();
+        $changed = false;
+        DB::connection()->beforeExecuting(function (string $sql) use ($page, $change, &$changed): void {
+            if (! $changed && preg_match('/^select \* from "wiki_pages" where "wiki_pages"\."id" = \?/', $sql)) {
+                $changed = true;
+                DB::table('wiki_pages')->where('id', $page->id)->update($change);
+            }
+        });
+
+        $text = $this->refused($this->append($token, 'runbooks/locked-refusal', "This append.\n"));
+
+        $this->assertTrue($changed, 'the page changed just before the locked re-read');
+        $this->assertSame($reason.' Nothing was written; the page was not changed.', json_decode($text, true)['error'] ?? null);
+        Exceptions::assertNothingReported();
+        $this->assertSame("## Start\n", $this->storedBody($page->id));
+        $this->assertSame($revisionsBefore, WikiPageRevision::where('page_id', $page->id)->count());
+    }
+
+    /**
+     * The redactor returns the bare mark for the WHOLE text when a PCRE pattern hits an
+     * engine error (backtrack or JIT stack limit). That cannot be forced reliably with a
+     * real body, so this seam stands in for the engine error: a WikiRedactor subclass
+     * bound in the container returns the bare mark for any text holding the trigger,
+     * exactly what redact() returns on an engine error. Other text is redacted normally.
+     */
+    public function test_append_refuses_when_the_redactor_withholds_the_whole_joined_body(): void
+    {
+        Exceptions::fake();
+        $this->actor();
+        $token = $this->token();
+        $page = $this->humanPage('runbooks/engine-error', "## Start\n\nENGINE-ERROR-TRIGGER\n");
+        $this->app->instance(WikiRedactor::class, new class extends WikiRedactor
+        {
+            public function redact(string $text): string
+            {
+                return str_contains($text, 'ENGINE-ERROR-TRIGGER') ? '[REDACTED:credential]' : parent::redact($text);
+            }
+        });
+
+        $text = $this->refused($this->append($token, 'runbooks/engine-error', "More.\n"));
+
+        $error = (string) (json_decode($text, true)['error'] ?? '');
+        $this->assertStringContainsString('could not be safety-scanned', $error);
+        $this->assertStringEndsWith('Nothing was written; the page was not changed.', $error);
+        Exceptions::assertNothingReported();
+        $this->assertSame("## Start\n\nENGINE-ERROR-TRIGGER\n", $this->storedBody($page->id));
+        $this->assertSame(0, WikiPageRevision::where('page_id', $page->id)->count());
+    }
+
+    public function test_mode_append_on_another_mcp_tool_is_still_trimmed(): void
+    {
+        // The trim exception is global middleware; it must match wiki_update_page only.
+        // Only wiki_update_page declares mode, so another tool refuses the argument;
+        // the row reads the request as the app saw it after the middleware ran.
+        $this->actor();
+        $token = $this->token();
+        $this->humanPage('runbooks/other-tool', "## Start\n");
+        $seen = [];
+        Event::listen(RequestHandled::class, function (RequestHandled $event) use (&$seen): void {
+            $seen[] = $event->request->input('params.arguments.body_md');
+        });
+        $padded = "\n\n## Piece\n\n";
+
+        // Positive control: the exempt call shape keeps its whitespace.
+        $this->ok($this->append($token, 'runbooks/other-tool', $padded));
+        $this->callTool($token, 'wiki_create_page', [
+            'slug' => 'runbooks/other-tool-2',
+            'title' => 'Other Tool',
+            'body_md' => $padded,
+            'mode' => 'append',
+        ])->assertOk();
+
+        $this->assertSame([$padded, '## Piece'], $seen);
+    }
+
+    public function test_append_shaped_payload_on_another_route_is_still_trimmed(): void
+    {
+        // Same append-shaped JSON-RPC body, posted to a route other than the MCP staff
+        // endpoint: the global trim still applies.
+        Route::post('/test-only/trim-probe', fn (Request $request) => response()->json([
+            'body_md' => $request->input('params.arguments.body_md'),
+            'title' => $request->input('params.arguments.title'),
+        ]));
+
+        $response = $this->postJson('/test-only/trim-probe', [
+            'jsonrpc' => '2.0',
+            'id' => 1,
+            'method' => 'tools/call',
+            'params' => ['name' => 'wiki_update_page', 'arguments' => [
+                'slug' => 'runbooks/x',
+                'title' => '  Padded  ',
+                'body_md' => "\nPiece.\n",
+                'mode' => 'append',
+            ]],
+        ]);
+
+        $response->assertOk();
+        $this->assertSame('Piece.', $response->json('body_md'));
+        $this->assertSame('Padded', $response->json('title'));
     }
 
     public function test_update_schema_lists_mode_enum_and_keeps_title_required(): void

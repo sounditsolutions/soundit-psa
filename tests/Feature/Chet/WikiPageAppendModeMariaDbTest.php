@@ -27,9 +27,26 @@ use Tests\TestCase;
  */
 class WikiPageAppendModeMariaDbTest extends TestCase
 {
-    use DatabaseTruncation;
+    use DatabaseTruncation {
+        truncateDatabaseTables as private truncateMySqlTables;
+    }
 
     private const MARKER = "> AI-authored draft by Chet.\n\n";
+
+    /**
+     * Truncation runs only on MySQL/MariaDB. On any other driver this class is
+     * skipped, and it must not touch the shared test-database state first: the
+     * trait's first run does migrate:fresh and sets RefreshDatabaseState::$migrated
+     * without caching the SQLite :memory: connection, so a RefreshDatabase class run
+     * after it in the same process would get a fresh, never-migrated :memory: DB
+     * ("no such table"). Doing nothing here keeps file order irrelevant.
+     */
+    protected function truncateDatabaseTables(): void
+    {
+        if (in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], true)) {
+            $this->truncateMySqlTables();
+        }
+    }
 
     protected function setUp(): void
     {
