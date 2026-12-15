@@ -10,7 +10,9 @@ use App\Models\WikiPage;
 use App\Models\WikiPageRevision;
 use App\Support\McpConfig;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Database\Events\TransactionRolledBack;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
@@ -421,6 +423,46 @@ class WikiPageAppendModeTest extends TestCase
         $this->assertTrue($raced);
         $this->assertSame(self::MARKER."## Start\nOther append.\nThis append.\n", $this->storedBody($page->id));
         $this->assertReadbackMatchesDb($result);
+    }
+
+    public function test_append_refuses_when_the_page_changes_between_the_locked_read_and_the_write(): void
+    {
+        // Simulates another writer committing after this append's locked read and just
+        // before its UPDATE (what can happen if the row lock is not taken or not
+        // honoured). The write is a compare-and-swap on the body read under the lock,
+        // so this append must refuse rather than overwrite the other writer's body.
+        $this->actor();
+        $token = $this->token();
+        $page = $this->humanPage('runbooks/cas', "## Start\n");
+        $other = "## Start\nOther writer.\n";
+        $revisionsBefore = WikiPageRevision::where('page_id', $page->id)->count();
+        $raced = false;
+        DB::connection()->beforeExecuting(function (string $sql) use ($page, $other, &$raced): void {
+            if (! $raced && preg_match('/^update "wiki_pages" set "body_md"/', $sql)) {
+                $raced = true;
+                DB::table('wiki_pages')->where('id', $page->id)->update(['body_md' => $other]);
+            }
+        });
+        // In the test the other writer shares this connection, so the append's rollback
+        // would undo its write too. A real other writer commits on its own connection,
+        // and its commit outlives this append's rollback: model that by re-applying it.
+        $reapplied = false;
+        Event::listen(TransactionRolledBack::class, function () use ($page, $other, &$raced, &$reapplied): void {
+            if ($raced && ! $reapplied) {
+                $reapplied = true;
+                DB::table('wiki_pages')->where('id', $page->id)->update(['body_md' => $other]);
+            }
+        });
+
+        $text = $this->refused($this->append($token, 'runbooks/cas', "This append.\n"));
+
+        $this->assertTrue($raced, 'the other write ran just before the append wrote the page');
+        $this->assertStringContainsString('The page changed during this call', $text);
+        $this->assertStringContainsString('Retry', $text);
+        $this->assertStringEndsWith('Nothing was written; the page was not changed.', (string) (json_decode($text, true)['error'] ?? ''));
+        $this->assertStringNotContainsString('compare-and-swap matched no row', $text);
+        $this->assertSame($other, $this->storedBody($page->id));
+        $this->assertSame($revisionsBefore, WikiPageRevision::where('page_id', $page->id)->count());
     }
 
     public function test_append_reads_the_page_inside_the_same_transaction_that_writes_it(): void

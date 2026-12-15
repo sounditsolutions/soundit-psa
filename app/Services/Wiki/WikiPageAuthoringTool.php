@@ -23,6 +23,8 @@ class WikiPageAuthoringTool
 
     private const MODE_APPEND = 'append';
 
+    private const CHANGED_DURING_CALL = 'The page changed during this call: another write landed between this append reading the page and writing it. Retry the append. Nothing was written; the page was not changed.';
+
     private const READBACK_NOTE = 'body_sha256 and body_bytes describe the page body as stored after redaction and the AI-draft marker, read back after the write. They will not match a copy of the text you sent if anything was redacted or the marker line was added or rewritten.';
 
     public function __construct(
@@ -121,6 +123,13 @@ class WikiPageAuthoringTool
      * write all happen in one transaction with the page row locked, so two appends
      * cannot both read the same old body, and a refused or failed call writes nothing.
      *
+     * The write is also a compare-and-swap: the UPDATE matches on the page id AND on
+     * the exact body read under the lock (byte-exact, not updated_at, whose one-second
+     * resolution lets two writes in the same second match). If no row matches, the
+     * page changed after the read; the call refuses and the transaction rolls back.
+     * So even if the row lock is not taken or not honoured, an append can be refused
+     * but never lost.
+     *
      * The redactor runs on the JOINED body, never on the piece alone, so a
      * credential split across two calls is still caught.
      *
@@ -131,9 +140,10 @@ class WikiPageAuthoringTool
     {
         /** @var User $actor */
         $actor = $base['actor'];
+        $changed = false;
 
         try {
-            $outcome = DB::transaction(function () use ($page, $base, $actor): array {
+            $outcome = DB::transaction(function () use ($page, $base, $actor, &$changed): array {
                 $locked = WikiPage::query()->whereKey($page->id)->lockForUpdate()->first();
                 $refusal = $this->updateRefusal($locked, $base['slug']);
                 if ($refusal !== null) {
@@ -147,6 +157,22 @@ class WikiPageAuthoringTool
 
                 if (strlen($body) > self::MAX_BODY_LENGTH) {
                     return ['error' => 'The appended page body would be '.strlen($body).' bytes, over the '.self::MAX_BODY_LENGTH.'-byte limit (measured after redaction and the AI-draft marker). Nothing was written; the page was not changed.'];
+                }
+
+                // Compare-and-swap. When the new body is byte-identical to the stored
+                // one there is nothing to swap: MySQL/MariaDB report 0 changed rows for
+                // such an UPDATE, which would read as a false refusal, and the save
+                // below does not write an unchanged body_md at all.
+                if ($body !== $existing) {
+                    if ($this->swapBody($locked, $existing, $body) !== 1) {
+                        $changed = true;
+
+                        throw new \RuntimeException('wiki append compare-and-swap matched no row');
+                    }
+                    // The body is now written; mark it clean so the save below writes
+                    // title, meta and the revision without writing body_md again.
+                    $locked->setAttribute('body_md', $body);
+                    $locked->syncOriginalAttribute('body_md');
                 }
 
                 $saved = $this->pages->updateContent(
@@ -169,6 +195,9 @@ class WikiPageAuthoringTool
                 ];
             });
         } catch (\Throwable $e) {
+            if ($changed) {
+                return ['error' => self::CHANGED_DURING_CALL];
+            }
             report($e);
 
             return ['error' => 'The append failed and was rolled back. Nothing was written; the page was not changed.'];
@@ -182,6 +211,24 @@ class WikiPageAuthoringTool
             + ['mode' => self::MODE_APPEND]
             + $outcome['readback']
             + $this->redactionReport($this->callRedactions($base, $outcome['body']), $outcome['stored_text']);
+    }
+
+    /**
+     * UPDATE wiki_pages SET body_md = new WHERE id = ? AND body_md = <body read under
+     * the lock>. Returns the affected row count. On MySQL/MariaDB the compare is
+     * binary: the column's case-insensitive, PAD SPACE collation would otherwise
+     * treat a body that changed only in letter case or trailing spaces as unchanged.
+     */
+    private function swapBody(WikiPage $page, string $expected, string $body): int
+    {
+        $query = WikiPage::query()->whereKey($page->id);
+        if (in_array($query->getConnection()->getDriverName(), ['mysql', 'mariadb'], true)) {
+            $query->whereRaw('CAST(`body_md` AS BINARY) = CAST(? AS BINARY)', [$expected]);
+        } else {
+            $query->where('body_md', $expected);
+        }
+
+        return $query->update(['body_md' => $body]);
     }
 
     /** @return string|null  null when mode is invalid */
