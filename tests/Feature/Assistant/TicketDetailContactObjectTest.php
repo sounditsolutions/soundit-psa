@@ -6,6 +6,7 @@ use App\Enums\PersonType;
 use App\Models\Client;
 use App\Models\Person;
 use App\Models\Ticket;
+use App\Services\Assistant\AssistantToolDefinitions;
 use App\Services\Assistant\AssistantToolExecutor;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -162,5 +163,19 @@ class TicketDetailContactObjectTest extends TestCase
         $this->assertSame($ticket->id, $out['id']);
         $this->assertArrayHasKey('contact_detail', $out);
         $this->assertNull($out['contact_detail']);
+    }
+
+    public function test_description_says_what_is_active_copies_and_drops_the_offboarded_claim(): void
+    {
+        // get_ticket_detail is served from the general (no-client) tool set.
+        $tools = array_column(AssistantToolDefinitions::getTools(false), null, 'name');
+        $this->assertArrayHasKey('get_ticket_detail', $tools);
+        $description = $tools['get_ticket_detail']['description'];
+
+        $this->assertStringContainsString(
+            "is_active false does not by itself mean the person has left: for a Microsoft 365-synced contact it copies the account's sign-in flag (false for an offboarded user, and also for a shared or resource mailbox), and it is also set false when the person is missing from a verified directory sync. Before writing to an inactive contact, check the notes and the ticket thread to see which it is.",
+            $description
+        );
+        $this->assertStringNotContainsString('has been offboarded: do not write to them', $description);
     }
 }
