@@ -464,14 +464,22 @@ class StaffPsaBillingToolExecutor
             QuantityType::Overage => ['usage_license_type_ids', 'base_license_type_ids'],
             default => [],
         };
-        $setFields = array_keys(self::SET_ARGUMENTS);
+        // Every changed set this line does not count is named as not changing
+        // the bill, whatever else the call changed.
         $changed = array_keys($diff);
-        $changedSets = array_values(array_intersect($changed, $setFields));
-        if ($changedSets !== [] && array_diff($changed, $setFields) === [] && array_intersect($changedSets, $counted) === []) {
-            return 'The stored '.implode(', ', $changedSets).' changed. This line is '.$quantityType->label().', which does not count that set, so what it bills does not change.';
+        $uncounted = array_values(array_diff(array_intersect($changed, array_keys(self::SET_ARGUMENTS)), $counted));
+        if ($uncounted === []) {
+            return 'Line pricing updated. It applies from the next invoice run.';
         }
 
-        return 'Line pricing updated. It applies from the next invoice run.';
+        $note = 'This line is '.$quantityType->label().', which does not count '.(count($uncounted) === 1 ? 'that set' : 'those sets');
+        if (array_diff($changed, $uncounted) === []) {
+            return 'The stored '.implode(', ', $uncounted).' changed. '.$note.', so what it bills does not change.';
+        }
+
+        $billed = array_values(array_diff($changed, $uncounted));
+
+        return 'Line pricing updated. The change to '.implode(', ', $billed).' applies from the next invoice run. The stored '.implode(', ', $uncounted).' also changed. '.$note.', so that part does not change what it bills.';
     }
 
     // ── guards ──────────────────────────────────────────────────────────────

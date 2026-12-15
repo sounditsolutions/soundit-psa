@@ -203,4 +203,153 @@ class LicenseTypeSetEqualityTest extends TestCase
             rmdir($dir);
         }
     }
+
+    /** Row counts of the two tables a write would touch. @return array<string, int> */
+    private function writableCounts(): array
+    {
+        return [
+            'set_rows' => DB::table(self::PIVOT)->count(),
+            'lines' => DB::table('recurring_invoice_profile_lines')->count(),
+            'set_rows_max_id' => (int) DB::table(self::PIVOT)->max('id'),
+            'lines_max_id' => (int) DB::table('recurring_invoice_profile_lines')->max('id'),
+        ];
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function modes(): array
+    {
+        return ['snapshot' => ['snapshot'], 'compare' => ['compare'], 'control' => ['control']];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('modes')]
+    public function test_every_mode_refuses_in_production_and_writes_nothing(string $mode): void
+    {
+        $this->book();
+        $this->runBackfill();
+        $dir = sys_get_temp_dir().'/billing-eq-prod-'.uniqid();
+        mkdir($dir);
+        // Two valid snapshots exist, so compare would otherwise answer EQUAL.
+        Artisan::call('billing:preview-snapshot', ['mode' => 'snapshot', '--at' => '2026-12-20T12:00:00Z', '--out' => "{$dir}/a.json"]);
+        copy("{$dir}/a.json", "{$dir}/b.json");
+        $before = $this->writableCounts();
+        $pivot = DB::table(self::PIVOT)->orderBy('id')->get()->toArray();
+        $args = match ($mode) {
+            'snapshot' => ['--at' => '2026-12-20T12:00:00Z', '--out' => "{$dir}/out.json"],
+            'compare' => ['files' => ["{$dir}/a.json", "{$dir}/b.json"]],
+            'control' => ['--at' => '2026-12-20T12:00:00Z'],
+        };
+
+        $env = $this->app['env'];
+        $this->app['env'] = 'production';
+        try {
+            $this->assertTrue(app()->environment('production'));
+            $exit = Artisan::call('billing:preview-snapshot', ['mode' => $mode] + $args);
+            $output = Artisan::output();
+        } finally {
+            $this->app['env'] = $env;
+            $outWritten = file_exists("{$dir}/out.json");
+            array_map('unlink', glob("{$dir}/*.json") ?: []);
+        }
+        $this->assertFalse($outWritten, 'no --out file in production');
+
+        $this->assertNotSame(0, $exit, "{$mode} must exit non-zero in production");
+        $this->assertStringContainsString('Refused: billing:preview-snapshot never runs in production', $output);
+        $this->assertStringNotContainsString('EQUAL', $output);
+        $this->assertStringNotContainsString('HIT', $output);
+        $this->assertSame($before, $this->writableCounts(), 'no rows written');
+        $this->assertEquals($pivot, DB::table(self::PIVOT)->orderBy('id')->get()->toArray(), 'set rows untouched');
+        rmdir($dir);
+    }
+
+    public function test_snapshot_and_compare_write_nothing_to_the_database(): void
+    {
+        $this->book();
+        $this->runBackfill();
+        $dir = sys_get_temp_dir().'/billing-eq-'.uniqid();
+        mkdir($dir);
+        $before = $this->writableCounts();
+        $pivot = DB::table(self::PIVOT)->orderBy('id')->get()->toArray();
+        $lines = DB::table('recurring_invoice_profile_lines')->orderBy('id')->get()->toArray();
+
+        try {
+            $this->assertSame(0, Artisan::call('billing:preview-snapshot', ['mode' => 'snapshot', '--at' => '2026-12-20T12:00:00Z', '--out' => "{$dir}/a.json"]));
+            $this->assertSame(0, Artisan::call('billing:preview-snapshot', ['mode' => 'snapshot', '--at' => '2026-12-20T12:00:00Z', '--out' => "{$dir}/b.json"]));
+            $this->assertSame(0, Artisan::call('billing:preview-snapshot', ['mode' => 'compare', 'files' => ["{$dir}/a.json", "{$dir}/b.json"]]));
+        } finally {
+            array_map('unlink', glob("{$dir}/*.json") ?: []);
+            rmdir($dir);
+        }
+
+        $this->assertGreaterThan(0, $before['set_rows'], 'non-vacuous: there are set rows to disturb');
+        $this->assertSame($before, $this->writableCounts());
+        $this->assertEquals($pivot, DB::table(self::PIVOT)->orderBy('id')->get()->toArray());
+        $this->assertEquals($lines, DB::table('recurring_invoice_profile_lines')->orderBy('id')->get()->toArray());
+    }
+
+    public function test_snapshot_exits_non_zero_and_prints_the_count_when_a_profile_errors(): void
+    {
+        $handles = $this->book();
+        // A profile whose contract is soft-deleted cannot be previewed.
+        $handles['wideProfile']->contract->delete();
+        $out = sys_get_temp_dir().'/billing-eq-'.uniqid().'.json';
+
+        try {
+            $exit = Artisan::call('billing:preview-snapshot', ['mode' => 'snapshot', '--at' => '2026-12-20T12:00:00Z', '--out' => $out]);
+            $output = Artisan::output();
+            $summary = json_decode((string) file_get_contents($out), true)['summary'];
+        } finally {
+            @unlink($out);
+        }
+
+        $this->assertSame(1, $summary['profile_errors'], 'exactly the one profile errored');
+        $this->assertSame(1, $exit, 'an errored profile is a failed snapshot');
+        $this->assertStringContainsString('FAILED: 1 profile(s) errored', $output);
+    }
+
+    public function test_compare_never_reports_equal_over_profile_errors_or_zero_rows(): void
+    {
+        $handles = $this->book();
+        $dir = sys_get_temp_dir().'/billing-eq-'.uniqid();
+        mkdir($dir);
+
+        try {
+            $this->assertSame(0, Artisan::call('billing:preview-snapshot', ['mode' => 'snapshot', '--at' => '2026-12-20T12:00:00Z', '--out' => "{$dir}/ok.json"]));
+            $ok = json_decode((string) file_get_contents("{$dir}/ok.json"), true);
+
+            // Errors in both runs, identical: once compared as EQUAL.
+            $handles['wideProfile']->contract->delete();
+            Artisan::call('billing:preview-snapshot', ['mode' => 'snapshot', '--at' => '2026-12-20T12:00:00Z', '--out' => "{$dir}/e1.json"]);
+            Artisan::call('billing:preview-snapshot', ['mode' => 'snapshot', '--at' => '2026-12-20T12:00:00Z', '--out' => "{$dir}/e2.json"]);
+            $this->assertSame(file_get_contents("{$dir}/e1.json"), file_get_contents("{$dir}/e2.json"), 'the two errored runs are byte-identical');
+
+            $exit = Artisan::call('billing:preview-snapshot', ['mode' => 'compare', 'files' => ["{$dir}/e1.json", "{$dir}/e2.json"]]);
+            $output = Artisan::output();
+            $this->assertNotSame(0, $exit, 'errors in both files');
+            $this->assertStringNotContainsString('EQUAL', $output);
+            $this->assertStringContainsString('snapshot A has 1 profile error(s)', $output);
+
+            // An error in one file only.
+            $exit = Artisan::call('billing:preview-snapshot', ['mode' => 'compare', 'files' => ["{$dir}/ok.json", "{$dir}/e1.json"]]);
+            $this->assertNotSame(0, $exit);
+            $this->assertStringNotContainsString('EQUAL', Artisan::output());
+
+            // Zero preview rows in both files, no errors.
+            $empty = $ok;
+            $empty['summary']['preview_rows'] = 0;
+            $empty['profiles'] = array_map(fn ($p) => ['profile_id' => $p['profile_id'], 'subtotal' => '0.00', 'lines' => []], $ok['profiles']);
+            file_put_contents("{$dir}/z.json", json_encode($empty));
+            $exit = Artisan::call('billing:preview-snapshot', ['mode' => 'compare', 'files' => ["{$dir}/z.json", "{$dir}/z.json"]]);
+            $output = Artisan::output();
+            $this->assertNotSame(0, $exit, 'zero preview rows');
+            $this->assertStringNotContainsString('EQUAL', $output);
+            $this->assertStringContainsString('zero preview rows', $output);
+
+            // Control: the clean file still compares EQUAL with itself.
+            $this->assertSame(0, Artisan::call('billing:preview-snapshot', ['mode' => 'compare', 'files' => ["{$dir}/ok.json", "{$dir}/ok.json"]]));
+            $this->assertStringContainsString('EQUAL', Artisan::output());
+        } finally {
+            array_map('unlink', glob("{$dir}/*.json") ?: []);
+            rmdir($dir);
+        }
+    }
 }

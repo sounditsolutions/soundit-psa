@@ -234,4 +234,61 @@ class PsaRecurringLineLicenseTypeSetToolTest extends TestCase
         $this->assertSame(0, DB::table(self::PIVOT)->where('profile_line_id', $line->id)->count());
         $this->assertSame([], $line->fresh()->licenseTypeSet('count'));
     }
+
+    public function test_a_mixed_call_still_names_the_uncounted_set_as_not_changing_the_bill(): void
+    {
+        [$client, $line, $ids] = $this->fixture();
+        $result = $this->decoded($this->callTool($this->token(), self::TOOL, $this->args($client, $line, ['unit_price' => 12, 'base_license_type_ids' => [$ids['b']]])));
+
+        $this->assertSame(['unit_price', 'base_license_type_ids'], $result['changed']);
+        $this->assertSame('Line pricing updated. The change to unit_price applies from the next invoice run. The stored base_license_type_ids also changed. This line is Per License Type, which does not count that set, so that part does not change what it bills.', $result['message']);
+        $this->assertSame('96.00', $result['preview_line_total_after'], 'the price moved the bill; the base set did not');
+    }
+
+    public function test_a_counted_and_an_uncounted_set_in_one_call_name_the_uncounted_one(): void
+    {
+        [$client, $line, $ids] = $this->fixture();
+        $result = $this->decoded($this->callTool($this->token(), self::TOOL, $this->args($client, $line, ['license_type_ids' => [$ids['a'], $ids['b']], 'usage_license_type_ids' => [$ids['c']]])));
+
+        $this->assertSame(['license_type_ids', 'usage_license_type_ids'], $result['changed']);
+        $this->assertSame('Line pricing updated. The change to license_type_ids applies from the next invoice run. The stored usage_license_type_ids also changed. This line is Per License Type, which does not count that set, so that part does not change what it bills.', $result['message']);
+    }
+
+    public function test_overage_counts_usage_and_base_but_not_the_count_set(): void
+    {
+        [$client, $line, $ids] = $this->fixture('overage');
+        $token = $this->token();
+
+        $usage = $this->decoded($this->callTool($token, self::TOOL, $this->args($client, $line, ['usage_license_type_ids' => [$ids['a'], $ids['b']]])));
+        $this->assertSame(['usage_license_type_ids'], $usage['changed']);
+        $this->assertSame('Line pricing updated. It applies from the next invoice run.', $usage['message'], 'usage is counted on an Overage line');
+        $this->assertNotSame($usage['preview_line_total_before'], $usage['preview_line_total_after']);
+
+        Carbon::setTestNow('2026-12-20 12:10:00');
+        $line = $line->fresh();
+        $base = $this->decoded($this->callTool($token, self::TOOL, $this->args($client, $line, ['base_license_type_ids' => [$ids['c'], $ids['b']]])));
+        $this->assertSame('Line pricing updated. It applies from the next invoice run.', $base['message'], 'base is counted on an Overage line');
+
+        Carbon::setTestNow('2026-12-20 12:15:00');
+        $line = $line->fresh();
+        $count = $this->decoded($this->callTool($token, self::TOOL, $this->args($client, $line, ['license_type_ids' => [$ids['b']]])));
+        $this->assertSame(['license_type_ids'], $count['changed']);
+        $this->assertSame('The stored license_type_ids changed. This line is Overage, which does not count that set, so what it bills does not change.', $count['message']);
+        $this->assertSame($count['preview_line_total_before'], $count['preview_line_total_after']);
+    }
+
+    public function test_per_reseller_license_type_counts_the_count_set_only(): void
+    {
+        [$client, $line, $ids] = $this->fixture('per_reseller_license_type');
+        $token = $this->token();
+
+        $count = $this->decoded($this->callTool($token, self::TOOL, $this->args($client, $line, ['license_type_ids' => [$ids['a'], $ids['b']]])));
+        $this->assertSame(['license_type_ids'], $count['changed']);
+        $this->assertSame('Line pricing updated. It applies from the next invoice run.', $count['message'], 'the count set is counted on a reseller line');
+
+        Carbon::setTestNow('2026-12-20 12:10:00');
+        $line = $line->fresh();
+        $usage = $this->decoded($this->callTool($token, self::TOOL, $this->args($client, $line, ['usage_license_type_ids' => [$ids['c']], 'base_license_type_ids' => [$ids['c']]])));
+        $this->assertSame('The stored usage_license_type_ids, base_license_type_ids changed. This line is Per Reseller License Type, which does not count those sets, so what it bills does not change.', $usage['message']);
+    }
 }

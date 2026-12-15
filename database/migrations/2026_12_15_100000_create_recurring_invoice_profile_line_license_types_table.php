@@ -23,8 +23,15 @@ use Illuminate\Support\Facades\Schema;
  * The data step backfills every line to a set of one from the three legacy
  * columns, so every existing line counts exactly what it counted before. It
  * is idempotent (a row that exists is never inserted twice). The legacy
- * columns are never touched here; every writer keeps them equal to the set's
- * first member, and a line with no rows for a role reads its legacy column
+ * columns are never touched here. The app's row writer,
+ * RecurringInvoiceProfileLine::writeLicenseTypeSetRows(), does not write
+ * them either; keeping each column equal to the set's first member is the
+ * caller's job. The profile form and the pricing tool save
+ * legacyColumnsForSets() beside it, and DevDataSeeder writes sets of one
+ * read from the columns it just saved. The billing:preview-snapshot control
+ * adds a member without updating the column, inside a transaction it always
+ * rolls back. A line with no rows
+ * for a role reads its legacy column
  * (RecurringInvoiceProfileLine::licenseTypeSet()).
  *
  * Rollback: down() drops the table. Lines go back to their legacy column, the

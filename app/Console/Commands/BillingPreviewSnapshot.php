@@ -10,23 +10,38 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * The billing equality harness (card peem3qD2, PR3, note B3): proves that a
- * change to how quantities are counted leaves every existing line billing
- * exactly what it billed before.
+ * The billing equality harness (card peem3qD2, PR3, note B3): compares every
+ * profile's invoice preview between two snapshots taken at one frozen instant.
+ *
+ * What an EQUAL proves depends on which code took each snapshot. Two runs of
+ * the SAME code (as in LicenseTypeSetEqualityTest: an empty set table, then
+ * the backfill) prove only that the set rows bill what that code's legacy
+ * fallback bills; a change made to a counting path shows in both runs and
+ * compares EQUAL. An EQUAL shows that existing lines bill what they billed
+ * before only when snapshot A is taken with the BASE code, before the
+ * migration, and snapshot B with the new code after it. The command does not
+ * exist at the base, so A is taken by copying this one file into
+ * app/Console/Commands/ of a base checkout pointed at the same database,
+ * running snapshot there, then removing the copy; B is taken from the new
+ * checkout after `php artisan migrate`.
  *
  *   billing:preview-snapshot snapshot --at=<ISO instant> --out=<file.json>
  *     Freezes time at --at, runs BillingService::previewInvoice() for EVERY
  *     recurring profile (active or not) and records each preview row
  *     (profile_id, description, quantity, unit_price, amount,
- *     quantity_source) and each profile's subtotal. Read-only: the preview
- *     persists nothing. Prints the profile and row counts and how many
+ *     quantity_source) and each profile's subtotal. The preview writes
+ *     nothing to the database. Prints the profile and row counts and how many
  *     Per License Type, Per Reseller License Type and Overage profile lines
- *     the run covered, so a zero shows as a gap rather than as a pass.
+ *     the run covered, so a zero shows as a gap rather than as a pass. A
+ *     profile whose preview throws is recorded as an error; the file is
+ *     still written, but the run exits 1 and prints how many errored.
  *
  *   billing:preview-snapshot compare <a.json> <b.json>
  *     Exit 0 only when the two snapshots are identical (same instant, same
  *     profiles, same rows, byte-equal quantity_source); else exit 1 and print
- *     the first differences.
+ *     the first differences. A snapshot with any profile error or with zero
+ *     preview rows is never reported EQUAL: compare prints a GAP and exits 2
+ *     without comparing, since rows that were never priced prove nothing.
  *
  *   billing:preview-snapshot control --at=<ISO instant>
  *     Positive control (needs the licence-type set table): inside a
@@ -36,8 +51,14 @@ use Illuminate\Support\Facades\Schema;
  *     independent query. Exit 0 on a hit, 1 on a miss, 2 when no line or no
  *     second type with seats exists (a gap, not a pass).
  *
- * Runs on any database the app is configured for. It never connects anywhere
- * else and writes only the --out file (and, for control, rows it rolls back).
+ * Refuses to run in production, in every mode, and writes nothing there (no
+ * --out file, no rows): the design note keeps this harness off production,
+ * and the control writes set rows on a live line. Elsewhere it runs on the
+ * database the app is configured for and connects nowhere else. Snapshot and
+ * compare write nothing to the database; the control writes set rows only
+ * inside a transaction it always rolls back. Files: snapshot writes its --out
+ * file. The preview can also write application log warnings (for example
+ * BillingService's stale licence data warning), as any preview does.
  */
 class BillingPreviewSnapshot extends Command
 {
@@ -53,6 +74,12 @@ class BillingPreviewSnapshot extends Command
 
     public function handle(BillingService $billing): int
     {
+        if (app()->environment('production')) {
+            $this->error('Refused: billing:preview-snapshot never runs in production. Run it on a copy of the data off production. Nothing was written.');
+
+            return self::FAILURE;
+        }
+
         return match ($this->argument('mode')) {
             'snapshot' => $this->snapshot($billing),
             'compare' => $this->compare(),
@@ -151,6 +178,12 @@ class BillingPreviewSnapshot extends Command
             }
         }
 
+        if ($errors > 0) {
+            $this->error("FAILED: {$errors} profile(s) errored and were not priced. Their entries in the file are errors, and compare will refuse this snapshot.");
+
+            return self::FAILURE;
+        }
+
         return self::SUCCESS;
     }
 
@@ -168,6 +201,23 @@ class BillingPreviewSnapshot extends Command
             $this->error('a snapshot file is not readable JSON.');
 
             return self::FAILURE;
+        }
+
+        $gaps = [];
+        foreach (['A' => $a, 'B' => $b] as $label => $snap) {
+            $errored = count(array_filter($snap['profiles'] ?? [], fn ($p) => is_array($p) && array_key_exists('error', $p)));
+            $errored = max($errored, (int) ($snap['summary']['profile_errors'] ?? 0));
+            if ($errored > 0) {
+                $gaps[] = "snapshot {$label} has {$errored} profile error(s)";
+            }
+            if ((int) ($snap['summary']['preview_rows'] ?? 0) === 0) {
+                $gaps[] = "snapshot {$label} has zero preview rows";
+            }
+        }
+        if ($gaps !== []) {
+            $this->error('GAP, not compared: '.implode('; ', $gaps).'. Rows that were never priced prove nothing, so no match is claimed.');
+
+            return 2;
         }
 
         $diffs = [];

@@ -112,6 +112,37 @@ class LicenseTypeSetBillingTest extends TestCase
         $this->assertSame('13 per license type set {Type A:8, Type B:5} (contract-scoped) as of 2026-12-01', $line->quantity_source);
     }
 
+    public function test_b3_generate_invoice_bills_an_overage_line_on_both_members_of_the_usage_and_base_sets(): void
+    {
+        $client = $this->setClient();
+        $u1 = $this->setType('Usage One');
+        $u2 = $this->setType('Usage Two');
+        $base = $this->setType('Base Seats');
+        $base2 = $this->setType('Base Extra');
+        $this->seats($client, $u1, 30);
+        $this->seats($client, $u2, 15);
+        $this->seats($client, $base, 2);
+        $this->seats($client, $base2, 1);
+        $profile = $this->setProfile($this->setContract($client));
+        $profile->update(['next_run_date' => '2026-12-01']);
+        $this->setLine($profile, [
+            'quantity_type' => 'overage', 'included_per_base_unit' => 5, 'overage_divisor' => 2,
+        ], ['usage' => [$u1->id, $u2->id], 'base' => [$base->id, $base2->id]]);
+
+        $result = app(BillingService::class)->generateInvoice($profile->fresh());
+
+        // usage 30+15 = 45, base 2+1 = 3, included 15, raw 30, /2 = 15.
+        // First members only would be usage 30, base 2: (30-10)/2 = 10.
+        $this->assertSame('created', $result['status']);
+        $line = Invoice::findOrFail($result['invoice']->id)->lines()->sole();
+        $this->assertSame(15, (int) $line->quantity);
+        $this->assertSame('150.00', number_format((float) $line->amount, 2, '.', ''));
+        $this->assertSame(
+            '15 overage (45 usage {Usage One:30, Usage Two:15} - 3 base {Base Seats:2, Base Extra:1} × 5 included = 30 raw / 2 divisor, contract-scoped) as of 2026-12-01',
+            $line->quantity_source,
+        );
+    }
+
     // ── T-B2 ──
 
     public function test_b2_a_set_of_one_bills_and_reads_exactly_like_the_legacy_id_for_every_counted_type(): void

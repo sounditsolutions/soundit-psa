@@ -459,7 +459,11 @@ class RecurringProfileController extends Controller
      * Rules for each line's licence-type sets (card peem3qD2, PR3), shared by
      * store() and update(). Each set is an optional list of existing licence
      * type ids: license_type_ids (count), usage_license_type_ids and
-     * base_license_type_ids. A repeated id is refused, never silently merged.
+     * base_license_type_ids. An id repeated inside ONE line's set is refused,
+     * never silently merged. Two lines may hold the same type: Laravel's
+     * `distinct` on lines.*.field.* compares across every line, so the repeat
+     * check is a per-element rule that reads only its own set (the context
+     * Rule::forEach passes is the element's parent array: that line's set).
      *
      * @return array<string, mixed>
      */
@@ -468,7 +472,20 @@ class RecurringProfileController extends Controller
         $rules = [];
         foreach (self::SET_FIELDS as $field => $role) {
             $rules["lines.*.{$field}"] = ['nullable', 'array', 'max:'.RecurringInvoiceProfileLine::MAX_LICENSE_TYPE_SET];
-            $rules["lines.*.{$field}.*"] = ['nullable', 'integer', 'distinct', 'exists:license_types,id'];
+            $rules["lines.*.{$field}.*"] = Rule::forEach(function (mixed $value, string $attribute, mixed $data, mixed $set): array {
+                $repeats = is_array($set) && $value !== null && $value !== ''
+                    && count(array_filter($set, fn ($id) => $id !== null && $id !== '' && (string) $id === (string) $value)) > 1;
+
+                return [
+                    'nullable', 'integer',
+                    function (string $attribute, mixed $value, \Closure $fail) use ($repeats): void {
+                        if ($repeats) {
+                            $fail('This licence type is already in this line\'s set.');
+                        }
+                    },
+                    'exists:license_types,id',
+                ];
+            });
         }
 
         // An Overage line needs a usage type, sent as the set or (an older

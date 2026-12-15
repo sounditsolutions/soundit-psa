@@ -245,4 +245,67 @@ class LicenseTypeSetFormTest extends TestCase
             $this->assertSame(1, (new DOMXPath($dom))->query('.//button[contains(@class,"add-license-type-btn")]', $set)->length, 'each set has its Add type control');
         }
     }
+
+    public function test_two_lines_sharing_a_type_save_unchanged_on_update(): void
+    {
+        $client = $this->setClient();
+        $a = $this->setType('Seat A');
+        $u = $this->setType('Usage One');
+        $base = $this->setType('Base One');
+        $this->seats($client, $a, 8);
+        $this->seats($client, $u, 300);
+        $this->seats($client, $base, 2);
+        $profile = $this->setProfile($this->setContract($client));
+        // Count set shared by a Per License Type and a Per Reseller License
+        // Type line; usage and base sets shared by two Overage lines.
+        $this->setLine($profile, ['quantity_type' => 'per_license_type', 'description' => 'Users Gold'], ['count' => [$a->id]], 0);
+        $this->setLine($profile, ['quantity_type' => 'per_reseller_license_type', 'description' => 'Users Resold'], ['count' => [$a->id]], 1);
+        $this->setLine($profile, ['quantity_type' => 'overage', 'description' => 'Storage one', 'included_per_base_unit' => 50, 'overage_divisor' => 10], ['usage' => [$u->id], 'base' => [$base->id]], 2);
+        $this->setLine($profile, ['quantity_type' => 'overage', 'description' => 'Storage two', 'included_per_base_unit' => 100, 'overage_divisor' => 1], ['usage' => [$u->id], 'base' => [$base->id]], 3);
+        $billBefore = $this->previewRows($profile);
+        $setsBefore = $profile->lines()->orderBy('sort_order')->get()->map->licenseTypeSets()->all();
+
+        $data = $this->submittedForm($this->get(route('profiles.show', $profile))->assertOk()->getContent());
+        $this->patch(route('profiles.update', $profile), $data)->assertSessionHasNoErrors()->assertRedirect();
+
+        $this->assertSame($setsBefore, $profile->fresh()->lines()->orderBy('sort_order')->get()->map->licenseTypeSets()->all(), 'every set unchanged');
+        $this->assertSame($billBefore, $this->previewRows($profile), 'the same bill');
+    }
+
+    public function test_two_lines_sharing_a_type_store(): void
+    {
+        $contract = $this->setContract($this->setClient());
+        $a = $this->setType('Seat A');
+        $u = $this->setType('Usage One');
+        $payload = $this->storePayload(['license_type_ids' => [(string) $a->id]]);
+        $payload['lines'][] = ['description' => 'Users Resold', 'unit_price' => 10, 'quantity_type' => 'per_reseller_license_type', 'is_taxable' => 1, 'license_type_ids' => [(string) $a->id]];
+        foreach ([0, 1] as $n) {
+            $payload['lines'][] = ['description' => "Storage {$n}", 'unit_price' => 1, 'quantity_type' => 'overage', 'is_taxable' => 1, 'included_per_base_unit' => 10,
+                'usage_license_type_ids' => [(string) $u->id], 'base_license_type_ids' => [(string) $a->id]];
+        }
+
+        $this->post(route('profiles.store', $contract), $payload)->assertSessionHasNoErrors()->assertRedirect();
+
+        $lines = RecurringInvoiceProfileLine::query()->orderBy('sort_order')->get();
+        $this->assertCount(4, $lines);
+        $this->assertSame([$a->id], $lines[0]->licenseTypeSet('count'));
+        $this->assertSame([$a->id], $lines[1]->licenseTypeSet('count'));
+        $this->assertSame([$u->id], $lines[2]->licenseTypeSet('usage'));
+        $this->assertSame([$u->id], $lines[3]->licenseTypeSet('usage'));
+        $this->assertSame([$a->id], $lines[3]->licenseTypeSet('base'));
+    }
+
+    public function test_a_repeat_inside_one_set_is_still_refused_on_update_and_nothing_is_written(): void
+    {
+        [$profile, $ids] = $this->profileWithSets();
+        $data = $this->submittedForm($this->get(route('profiles.show', $profile))->getContent());
+        $data['lines'][1]['usage_license_type_ids'] = [(string) $ids['u1'], (string) $ids['u2'], (string) $ids['u1']];
+        $linesBefore = DB::table('recurring_invoice_profile_lines')->orderBy('id')->get()->toArray();
+        $setRowsBefore = DB::table('recurring_invoice_profile_line_license_types')->orderBy('id')->get()->toArray();
+
+        $this->patch(route('profiles.update', $profile), $data)->assertSessionHasErrors('lines.1.usage_license_type_ids.0');
+
+        $this->assertEquals($linesBefore, DB::table('recurring_invoice_profile_lines')->orderBy('id')->get()->toArray());
+        $this->assertEquals($setRowsBefore, DB::table('recurring_invoice_profile_line_license_types')->orderBy('id')->get()->toArray());
+    }
 }
