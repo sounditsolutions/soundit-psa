@@ -100,7 +100,8 @@ class MeshCustomerMapTest extends TestCase
                 'results' => $this->failure === 'endless' ? [$this->customers[0]] : $page,
             ];
             if ($this->failure === 'malformed') {
-                $body['results'] = ['id' => self::A];
+                // count 1 and no next link: only the results-list guard can catch this page.
+                $body = ['count' => 1, 'next' => null, 'previous' => null, 'results' => ['id' => self::A]];
             } elseif ($this->failure === 'short') {
                 $body = ['count' => count($this->customers) + 5, 'next' => null, 'previous' => null, 'results' => $page];
             } elseif ($this->failure === 'nocount') {
@@ -120,13 +121,16 @@ class MeshCustomerMapTest extends TestCase
 
     protected function tearDown(): void
     {
-        Http::assertNothingSent();
-        // What MeshClient itself sent (Guzzle, not Laravel's HTTP client): only reads of the customer list.
-        foreach ($this->history as $i => $h) {
-            $this->assertSame('GET', $h['request']->getMethod(), "Mesh request {$i} was not a GET");
-            $this->assertSame('/api/customers/', $h['request']->getUri()->getPath(), "Mesh request {$i} was not api/customers/");
+        try {
+            Http::assertNothingSent();
+            // What MeshClient itself sent (Guzzle, not Laravel's HTTP client): only reads of the customer list.
+            foreach ($this->history as $i => $h) {
+                $this->assertSame('GET', $h['request']->getMethod(), "Mesh request {$i} was not a GET");
+                $this->assertSame('/api/customers/', $h['request']->getUri()->getPath(), "Mesh request {$i} was not api/customers/");
+            }
+        } finally {
+            parent::tearDown();
         }
-        parent::tearDown();
     }
 
     /** @return array<string, mixed> */

@@ -72,13 +72,16 @@ class ClientIntegrationsMeshLinkTest extends TestCase
 
     protected function tearDown(): void
     {
-        Http::assertNothingSent();
-        // What MeshClient itself sent (Guzzle, not Laravel's HTTP client): only reads of the customer list.
-        foreach ($this->history as $i => $h) {
-            $this->assertSame('GET', $h['request']->getMethod(), "Mesh request {$i} was not a GET");
-            $this->assertSame('/api/customers/', $h['request']->getUri()->getPath(), "Mesh request {$i} was not api/customers/");
+        try {
+            Http::assertNothingSent();
+            // What MeshClient itself sent (Guzzle, not Laravel's HTTP client): only reads of the customer list.
+            foreach ($this->history as $i => $h) {
+                $this->assertSame('GET', $h['request']->getMethod(), "Mesh request {$i} was not a GET");
+                $this->assertSame('/api/customers/', $h['request']->getUri()->getPath(), "Mesh request {$i} was not api/customers/");
+            }
+        } finally {
+            parent::tearDown();
         }
-        parent::tearDown();
     }
 
     public function test_an_unmapped_client_is_linked_to_its_mesh_customer_from_the_integrations_tab(): void
