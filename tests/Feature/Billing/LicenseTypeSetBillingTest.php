@@ -328,6 +328,59 @@ class LicenseTypeSetBillingTest extends TestCase
         $this->assertStringEndsWith('[STALE: license data is 144h old]', (string) $this->previewRows($profile)[0]['quantity_source']);
     }
 
+    public function test_staleness_ignores_an_older_licence_of_a_type_outside_the_set(): void
+    {
+        // Runs two Per License Type lines on a client that also holds an
+        // Outside type synced 144h ago: a fresh-only set, and a set whose own
+        // stalest member is 72h old.
+        $client = $this->setClient();
+        $fresh = $this->setType('Fresh A');
+        $stale = $this->setType('Stale B');
+        $outside = $this->setType('Outside C');
+        $this->seats($client, $fresh, 8, null, '2026-12-20 10:00:00');
+        $this->seats($client, $stale, 5, null, '2026-12-17 12:00:00');     // 72h
+        $this->seats($client, $outside, 30, null, '2026-12-14 12:00:00');  // 144h, in no set
+
+        $profile = $this->setProfile($this->setContract($client));
+        $this->setLine($profile, ['quantity_type' => 'per_license_type'], ['count' => [$fresh->id]], 0);
+        $this->setLine($profile, ['quantity_type' => 'per_license_type'], ['count' => [$fresh->id, $stale->id]], 1);
+        $this->setLine($profile, ['quantity_type' => 'overage', 'included_per_base_unit' => 1, 'overage_divisor' => 1], ['usage' => [$fresh->id]], 2);
+
+        $rows = $this->previewRows($profile);
+        $this->assertSame('8 per license type (contract-scoped) as of 2027-01-01', $rows[0]['quantity_source']);
+        $this->assertSame(
+            '13 per license type set {Fresh A:8, Stale B:5} (contract-scoped) as of 2027-01-01 [STALE: license data is 72h old]',
+            $rows[1]['quantity_source'],
+        );
+        $this->assertStringNotContainsString('STALE', (string) $rows[2]['quantity_source']);
+    }
+
+    public function test_reseller_staleness_ignores_an_older_licence_of_a_type_outside_the_set(): void
+    {
+        // Runs two Per Reseller License Type lines on a reseller whose child
+        // also holds an Outside type synced 144h ago: a fresh-only set, and a
+        // set whose own stalest member is 72h old.
+        $parent = $this->setClient();
+        $child = $this->setClient(['reseller_id' => $parent->id]);
+        $fresh = $this->setType('Fresh A');
+        $stale = $this->setType('Stale B');
+        $outside = $this->setType('Outside C');
+        $this->seats($child, $fresh, 3, null, '2026-12-20 10:00:00');
+        $this->seats($child, $stale, 2, null, '2026-12-17 12:00:00');     // 72h
+        $this->seats($child, $outside, 9, null, '2026-12-14 12:00:00');   // 144h, in no set
+
+        $profile = $this->setProfile($this->setContract($parent));
+        $this->setLine($profile, ['quantity_type' => 'per_reseller_license_type'], ['count' => [$fresh->id]], 0);
+        $this->setLine($profile, ['quantity_type' => 'per_reseller_license_type'], ['count' => [$fresh->id, $stale->id]], 1);
+
+        $rows = $this->previewRows($profile);
+        $this->assertSame('3 per reseller license type (across 1 child clients) as of 2027-01-01', $rows[0]['quantity_source']);
+        $this->assertSame(
+            '5 per reseller license type set {Fresh A:3, Stale B:2} (across 1 child clients) as of 2027-01-01 [STALE: license data is 72h old]',
+            $rows[1]['quantity_source'],
+        );
+    }
+
     // ── resolveQuantity keeps its int parameters ──
 
     public function test_resolve_quantity_still_takes_single_ids_and_takes_sets(): void

@@ -204,6 +204,166 @@ class LicenseTypeSetEqualityTest extends TestCase
         }
     }
 
+    /**
+     * Runs the control at the test instant and returns its exit code, its
+     * output and the result line it printed (null when it printed none).
+     *
+     * @return array{0: int, 1: string, 2: array<string, mixed>|null}
+     */
+    private function runTheControl(): array
+    {
+        $exit = Artisan::call('billing:preview-snapshot', ['mode' => 'control', '--at' => '2026-12-20T12:00:00Z']);
+        $output = Artisan::output();
+        $result = null;
+        foreach (preg_split('/\R/', $output) as $line) {
+            if (str_starts_with($line, '{')) {
+                $result = json_decode($line, true);
+            }
+        }
+
+        return [$exit, $output, $result];
+    }
+
+    public function test_the_control_counts_a_held_seat_of_the_added_type_as_not_billed(): void
+    {
+        // Runs the control on one client-wide Per License Type line {Seat A};
+        // the added type Seat B has 5 seats and 3 more vendor-held.
+        $client = $this->setClient();
+        $a = $this->setType('Seat A');
+        $b = $this->setType('Seat B');
+        $this->seats($client, $a, 8);
+        $this->seats($client, $b, 5);
+        $this->seats($client, $b, 3, 'Suspended');
+        $this->setLine($this->setProfile($this->setContract($client)), ['quantity_type' => 'per_license_type'], ['count' => [$a->id]]);
+
+        [$exit, $output, $result] = $this->runTheControl();
+
+        $this->assertSame(0, $exit, $output);
+        $this->assertStringContainsString('HIT', $output);
+        $this->assertSame($b->id, $result['added_type']);
+        $this->assertSame('client', $result['scope']);
+        $this->assertSame(5, $result['expected_seats']);
+        $this->assertSame(5, $result['moved_by']);
+    }
+
+    public function test_the_control_counts_only_the_contracts_assigned_seats_of_the_added_type(): void
+    {
+        // Runs the control on a Per License Type line {Seat A} whose contract
+        // has licence assignments: Seat B has 3 assigned seats and 40 more on
+        // the client that are not assigned.
+        $client = $this->setClient();
+        $a = $this->setType('Seat A');
+        $b = $this->setType('Seat B');
+        $a1 = $this->seats($client, $a, 6);
+        $b1 = $this->seats($client, $b, 3);
+        $this->seats($client, $b, 40);
+        $contract = $this->setContract($client);
+        $contract->licenses()->attach([$a1->id, $b1->id]);
+        $this->setLine($this->setProfile($contract), ['quantity_type' => 'per_license_type'], ['count' => [$a->id]]);
+
+        [$exit, $output, $result] = $this->runTheControl();
+
+        $this->assertSame(0, $exit, $output);
+        $this->assertStringContainsString('HIT', $output);
+        $this->assertSame($b->id, $result['added_type']);
+        $this->assertSame('contract', $result['scope']);
+        $this->assertSame(3, $result['expected_seats']);
+        $this->assertSame(3, $result['moved_by']);
+    }
+
+    public function test_the_control_reports_miss_and_exits_1_when_the_preview_does_not_move_by_the_added_seats(): void
+    {
+        // Runs the control with a BillingService whose preview counts only the
+        // first member of each line's set, so adding Seat B (5 seats) moves
+        // the line by 0.
+        $client = $this->setClient();
+        $a = $this->setType('Seat A');
+        $b = $this->setType('Seat B');
+        $this->seats($client, $a, 8);
+        $this->seats($client, $b, 5);
+        $this->setLine($this->setProfile($this->setContract($client)), ['quantity_type' => 'per_license_type'], ['count' => [$a->id]]);
+        $this->app->instance(BillingService::class, new class extends BillingService
+        {
+            public function previewInvoice(RecurringInvoiceProfile $profile): array
+            {
+                $profile->loadMissing('lines.licenseTypeSetRows');
+                foreach ($profile->lines as $line) {
+                    $line->setRelation('licenseTypeSetRows', $line->licenseTypeSetRows->take(1)->values());
+                }
+
+                return parent::previewInvoice($profile);
+            }
+        });
+
+        [$exit, $output, $result] = $this->runTheControl();
+
+        $this->assertSame(1, $exit, $output);
+        $this->assertStringContainsString('MISS', $output);
+        $this->assertStringNotContainsString('HIT', $output);
+        $this->assertSame(5, $result['expected_seats']);
+        $this->assertSame(0, $result['moved_by']);
+    }
+
+    public function test_the_control_reports_gap_and_exits_2_when_no_other_type_has_seats(): void
+    {
+        // Runs the control on a Per License Type line {Seat A} where Seat B
+        // exists but holds no billable seat in the line's scope.
+        $client = $this->setClient();
+        $a = $this->setType('Seat A');
+        $b = $this->setType('Seat B');
+        $this->seats($client, $a, 8);
+        $this->seats($client, $b, 4, 'Pending');
+        $this->setLine($this->setProfile($this->setContract($client)), ['quantity_type' => 'per_license_type'], ['count' => [$a->id]]);
+
+        [$exit, $output, $result] = $this->runTheControl();
+
+        $this->assertSame(2, $exit, $output);
+        $this->assertStringContainsString('GAP', $output);
+        $this->assertStringNotContainsString('HIT', $output);
+        $this->assertNull($result);
+    }
+
+    public function test_compare_exits_2_on_an_error_entry_alone_on_the_summary_error_count_alone_and_on_zero_rows(): void
+    {
+        // Runs compare on a clean snapshot edited three ways, each file
+        // compared with itself: one profile replaced by an error entry with
+        // the summary count left at 0; the summary count set to 1 with every
+        // profile still priced; zero preview rows.
+        $this->book();
+        $dir = sys_get_temp_dir().'/billing-eq-'.uniqid();
+        mkdir($dir);
+
+        try {
+            $this->assertSame(0, Artisan::call('billing:preview-snapshot', ['mode' => 'snapshot', '--at' => '2026-12-20T12:00:00Z', '--out' => "{$dir}/ok.json"]));
+            $ok = json_decode((string) file_get_contents("{$dir}/ok.json"), true);
+            $this->assertSame(0, $ok['summary']['profile_errors']);
+
+            $entryOnly = $ok;
+            $entryOnly['profiles'][0] = ['profile_id' => $ok['profiles'][0]['profile_id'], 'error' => 'RuntimeException: synthetic'];
+            file_put_contents("{$dir}/entry.json", json_encode($entryOnly));
+
+            $countOnly = $ok;
+            $countOnly['summary']['profile_errors'] = 1;
+            file_put_contents("{$dir}/count.json", json_encode($countOnly));
+
+            $zero = $ok;
+            $zero['summary']['preview_rows'] = 0;
+            file_put_contents("{$dir}/zero.json", json_encode($zero));
+
+            foreach (['entry' => 'snapshot A has 1 profile error(s)', 'count' => 'snapshot A has 1 profile error(s)', 'zero' => 'snapshot A has zero preview rows'] as $name => $says) {
+                $exit = Artisan::call('billing:preview-snapshot', ['mode' => 'compare', 'files' => ["{$dir}/{$name}.json", "{$dir}/{$name}.json"]]);
+                $output = Artisan::output();
+                $this->assertSame(2, $exit, "{$name}: {$output}");
+                $this->assertStringContainsString('GAP, not compared', $output);
+                $this->assertStringContainsString($says, $output);
+                $this->assertStringNotContainsString('EQUAL', $output);
+            }
+        } finally {
+            array_map('unlink', glob("{$dir}/*.json") ?: []);
+            rmdir($dir);
+        }
+    }
+
     /** Row counts of the two tables a write would touch. @return array<string, int> */
     private function writableCounts(): array
     {
