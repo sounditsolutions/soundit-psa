@@ -1,0 +1,163 @@
+<?php
+
+namespace App\Console\Commands;
+
+use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use RuntimeException;
+
+/**
+ * Restore rows removed by invoices:remove-surplus-qbo-lines (#8762) from its
+ * backup file.
+ *
+ * Each saved row is re-inserted with its original id and every saved column,
+ * through the query builder (no model events, no observers, no jobs, no
+ * QuickBooks call; no invoices column is written).
+ *
+ * A row is refused, reported and left out when its id already exists or its
+ * invoice is gone; the remaining rows still restore, and the command exits
+ * non-zero so the operator sees the refusal. A malformed backup refuses the
+ * whole run before anything is written.
+ *
+ * Dry run by default; --write opts in.
+ */
+class RestoreSurplusQboInvoiceLines extends Command
+{
+    protected $signature = 'invoices:restore-surplus-qbo-lines
+        {--backup= : Path of a backup file written by invoices:remove-surplus-qbo-lines.}
+        {--write : Re-insert the rows. Without this flag the command is a DRY RUN and changes nothing.}
+        {--yes : Skip the interactive confirmation before writing.}';
+
+    protected $description = 'Re-insert invoice line rows saved by invoices:remove-surplus-qbo-lines (dry-run by default; #8762)';
+
+    public function handle(): int
+    {
+        $path = (string) $this->option('backup');
+        $write = (bool) $this->option('write');
+
+        if ($path === '' || ! is_file($path) || ! is_readable($path)) {
+            $this->error('Refused: --backup must name a readable backup file. Nothing done.');
+
+            return self::FAILURE;
+        }
+
+        try {
+            $records = self::parseBackup((string) file_get_contents($path));
+        } catch (\Throwable $e) {
+            $this->error('Refused: the backup file is malformed ('.$e->getMessage().'). Nothing done.');
+
+            return self::FAILURE;
+        }
+
+        $this->info(sprintf('%s backup accepted: %d row(s). Mode: %s.', RemoveSurplusQboInvoiceLines::LOG_PREFIX, count($records), $write ? 'WRITE' : 'DRY RUN'));
+
+        if ($write && ! $this->option('yes')
+            && ! $this->confirm(sprintf('Re-insert %d saved row(s)?', count($records)))) {
+            $this->info('Refused at the prompt. Nothing done.');
+
+            return self::FAILURE;
+        }
+
+        $restored = 0;
+        $refused = [];
+        foreach ($records as $record) {
+            $row = $record['row'];
+            $label = sprintf('row %d (invoice %d)', $row['id'], $row['invoice_id']);
+
+            $reason = DB::transaction(function () use ($row, $write) {
+                $invoice = DB::table('invoices')->where('id', $row['invoice_id'])->lockForUpdate()->first(['id']);
+                if ($invoice === null) {
+                    return 'its invoice is gone';
+                }
+                if (DB::table('invoice_lines')->where('id', $row['id'])->lockForUpdate()->exists()) {
+                    return 'its id already exists';
+                }
+                if ($write) {
+                    DB::table('invoice_lines')->insert($row);
+                }
+
+                return null;
+            });
+
+            if ($reason !== null) {
+                $refused[] = $label.': '.$reason;
+                $this->warn("  {$label}: REFUSED: {$reason}");
+
+                continue;
+            }
+
+            $restored++;
+            $this->line(sprintf('  %s: %s', $label, $write ? 'restored' : 'would restore'));
+        }
+
+        $this->info(sprintf(
+            '%s %s %d row(s). Refused: %d.',
+            RemoveSurplusQboInvoiceLines::LOG_PREFIX,
+            $write ? 'Restored' : '[DRY RUN] Would restore',
+            $restored,
+            count($refused),
+        ));
+        foreach ($refused as $r) {
+            $this->warn('  refused: '.$r);
+        }
+
+        Log::info(sprintf(
+            '%s restore %s rows=%d refused=%d',
+            RemoveSurplusQboInvoiceLines::LOG_PREFIX,
+            $write ? 'write' : 'dry-run',
+            $restored,
+            count($refused),
+        ));
+
+        return $refused === [] ? self::SUCCESS : self::FAILURE;
+    }
+
+    /**
+     * @return list<array{invoice_id:int, row:array<string, mixed>}>
+     */
+    public static function parseBackup(string $bytes): array
+    {
+        $lines = explode("\n", $bytes);
+        if (end($lines) === '') {
+            array_pop($lines);
+        }
+        if ($lines === []) {
+            throw new RuntimeException('empty');
+        }
+
+        $header = json_decode(array_shift($lines), true, 512, JSON_THROW_ON_ERROR);
+        if (! is_array($header) || ($header['type'] ?? null) !== 'header'
+            || ($header['format'] ?? null) !== RemoveSurplusQboInvoiceLines::BACKUP_FORMAT) {
+            throw new RuntimeException('no valid header');
+        }
+
+        $records = [];
+        $seen = [];
+        foreach ($lines as $i => $text) {
+            $rec = json_decode($text, true, 512, JSON_THROW_ON_ERROR);
+            $row = is_array($rec) ? ($rec['row'] ?? null) : null;
+            // A driver may hand integer columns back as digit strings.
+            foreach (['id', 'invoice_id'] as $key) {
+                if (is_array($row) && is_string($row[$key] ?? null) && preg_match('/^[1-9]\d*$/', $row[$key]) === 1) {
+                    $row[$key] = (int) $row[$key];
+                }
+            }
+            if (is_array($rec) && is_string($rec['invoice_id'] ?? null) && preg_match('/^[1-9]\d*$/', $rec['invoice_id']) === 1) {
+                $rec['invoice_id'] = (int) $rec['invoice_id'];
+            }
+            if (($rec['type'] ?? null) !== 'row' || ! is_array($row)
+                || ! is_int($row['id'] ?? null) || ! is_int($row['invoice_id'] ?? null)
+                || ($rec['invoice_id'] ?? null) !== $row['invoice_id']) {
+                throw new RuntimeException('record '.($i + 2).' is not a saved row');
+            }
+            if (isset($seen[$row['id']])) {
+                throw new RuntimeException('record '.($i + 2).' repeats a row id');
+            }
+            $seen[$row['id']] = true;
+            $records[] = ['invoice_id' => $row['invoice_id'], 'row' => $row];
+        }
+
+        return $records;
+    }
+}
