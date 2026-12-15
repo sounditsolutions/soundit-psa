@@ -295,11 +295,14 @@ final class RequiredTicketStatus
      *
      * - send_email, stage_email, send_reply: when the email that was sent went to the ticket
      *   contact's own address (To or CC, compared case-insensitively), the portal notice is
-     *   NOT sent. When it went only to other people, the notice IS sent, so the contact is
-     *   never left with nothing.
-     * - write_public_note and stage_public_note send no email, so the notice IS sent.
-     * - Every other verb: the notice is sent, as before. set_ticket_status and the web UI
-     *   do not come through here and always send it.
+     *   NOT sent. When it went only to other people, the notice is allowed.
+     * - write_public_note and stage_public_note send no email, so the notice is allowed.
+     * - Every other verb: the notice is allowed, as before. set_ticket_status and the web UI
+     *   do not come through here and are never suppressed by it.
+     *
+     * "Allowed" is not "delivered": NotificationService::notifyPortalContact() and
+     * SendPortalNotification still send it only to a portal-enabled contact with an email,
+     * on a portal-visible ticket. A contact without portal access gets no notice either way.
      *
      * The notice goes only on a real move to pending_client. A restatement or a yielded
      * move sends nothing, whatever this returns (TicketService::applyStatusWithinTransaction()).

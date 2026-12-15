@@ -25,7 +25,8 @@ use Tests\TestCase;
  * (RequiredTicketStatus::portalNoticeFor()). Our email is the notice:
  * - send_email, stage_email, send_reply: an email that went to the ticket contact's own
  *   address (To or CC, any case) moves the ticket with no notice; one that went only to
- *   someone else moves it with exactly one notice, so the contact is never left with nothing;
+ *   someone else moves it with exactly one notice (which still reaches only a portal-enabled
+ *   contact with an email, on a portal-visible ticket);
  * - write_public_note, stage_public_note send no email: exactly one notice;
  * - a restatement sends nothing.
  * Covered on the direct call, the cockpit approval and the send_email / write_public_note
@@ -154,18 +155,22 @@ class RequiredTicketStatusNoticeRuleTest extends TestCase
      * the replay moves to pending_client with no second email, and the notice follows the
      * audience of the delivered send it matched.
      *
-     * @return array<string, array{0: list<string>, 1: int}>
+     * @return array<string, array{0: list<string>, 1: list<string>, 2: int}>
      */
     public static function replayAudiences(): array
     {
-        return ['to the contact' => [[], 0], 'to someone else (control)' => [[self::OTHER], 1]];
+        return [
+            'to the contact' => [[], [], 0],
+            'contact in CC only' => [[self::OTHER], ['contact@example.test'], 0],
+            'to someone else (control)' => [[self::OTHER], [], 1],
+        ];
     }
 
     #[DataProvider('replayAudiences')]
-    public function test_a_send_email_replay_moving_to_pending_client_follows_the_delivered_sends_audience(array $to, int $notices): void
+    public function test_a_send_email_replay_moving_to_pending_client_follows_the_delivered_sends_audience(array $to, array $cc, int $notices): void
     {
         $ticket = $this->ticketIn(TicketStatus::InProgress);
-        $args = $this->argsFor('send_email', $ticket) + ($to !== [] ? ['to' => $to] : []);
+        $args = $this->argsFor('send_email', $ticket) + array_filter(['to' => $to, 'cc' => $cc]);
         $first = $this->toolResult($this->callTool('send_email', $args + ['status' => 'in_progress']));
         $this->assertTrue($first['success'] ?? false, (string) json_encode($first));
 
@@ -209,8 +214,25 @@ class RequiredTicketStatusNoticeRuleTest extends TestCase
         $this->assertTrue(RequiredTicketStatus::portalNoticeFor('send_email', $ticket, [self::OTHER]));
         $this->assertTrue(RequiredTicketStatus::portalNoticeFor('send_email', $ticket, []), 'no address known to have gone: the notice goes');
         $this->assertTrue(RequiredTicketStatus::portalNoticeFor('write_public_note', $ticket, [$this->contact->email]), 'a note verb always notifies');
+        $former = $this->contact->email;
+        $this->assertFalse(RequiredTicketStatus::portalNoticeFor('send_email', $ticket->fresh(), [$former]), 'control: with the contact, their address suppresses');
         $ticket->forceFill(['contact_id' => null])->save();
-        $this->assertTrue(RequiredTicketStatus::portalNoticeFor('send_email', $ticket->fresh(), [self::OTHER]));
+        $this->assertTrue(RequiredTicketStatus::portalNoticeFor('send_email', $ticket->fresh(), [$former]), 'no contact: the former contact\'s address no longer suppresses');
+    }
+
+    public function test_the_decision_trims_the_contacts_stored_address(): void
+    {
+        $ticket = $this->ticketIn(TicketStatus::InProgress);
+        $this->contact->forceFill(['email' => '  contact@example.test  '])->save();
+        $this->assertSame('  contact@example.test  ', $this->contact->fresh()->email, 'the stored address keeps its whitespace');
+
+        $this->assertFalse(RequiredTicketStatus::portalNoticeFor('send_email', $ticket->fresh(), ['contact@example.test']));
+    }
+
+    public function test_an_email_verb_with_no_ticket_allows_the_notice(): void
+    {
+        $this->assertTrue(RequiredTicketStatus::portalNoticeFor('send_email', null, [$this->contact->email]));
+        $this->assertFalse(RequiredTicketStatus::portalNoticeFor('send_email', $this->ticketIn(TicketStatus::InProgress), [$this->contact->email]), 'control: the same address with the ticket suppresses');
     }
 
     private function ticketFor(string $verb, TicketStatus $status): Ticket
