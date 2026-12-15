@@ -145,8 +145,15 @@ class WikiPageAuthoringTool
      *   continues it. So when the stored body ends in the redaction mark and the
      *   piece starts with a non-whitespace character, the piece's leading
      *   non-whitespace run is dropped into that mark and counted as a redaction.
+     *   The same is done when a slash joins the mark and the piece, the two halves
+     *   of a "credentials are user / pass" value: the stored body ends in the mark
+     *   and the piece starts with optional whitespace, a slash and the value, or
+     *   the stored body ends in the mark and a slash and the piece starts with
+     *   optional whitespace and the value. See foldTailAfterMark() for the cases.
      *   This fails closed: a piece that merely starts right after a mark (no
-     *   whitespace) loses its first word. A piece starting with whitespace is kept.
+     *   whitespace), or right after or with such a slash, loses its first word. A
+     *   piece starting with whitespace and no slash, after a mark with no slash, is
+     *   kept, and so is any piece after a mark followed by whitespace alone.
      * An earlier revision keeps what was stored at the time: the revision written by
      * the first call holds what that call stored (for a value split, the mark), and a
      * split this rule and the redactor do not catch stays in the revisions that hold it.
@@ -247,21 +254,48 @@ class WikiPageAuthoringTool
     }
 
     /**
-     * Rule for a value split across two appends (see append()). When the stored body
-     * ends in the redaction mark and the piece starts with a non-whitespace
-     * character, the piece's leading non-whitespace run is dropped: it is folded
-     * into the mark that already ends the body. Returns the piece to join and 1 when
-     * the rule fired (counted as a redaction), else the piece unchanged and 0.
+     * Rule for a value split across two appends (see append()). The start of the
+     * piece is dropped (folded into the mark that already ends the body) in exactly
+     * three cases:
+     * 1. the stored body ends in the redaction mark and the piece starts with a
+     *    non-whitespace character: the piece's leading non-whitespace run;
+     * 2. the stored body ends in the mark and the piece starts with optional
+     *    whitespace, a slash and optional whitespace ("admin" then " / value"):
+     *    that slash part and the non-whitespace run after it;
+     * 3. the stored body ends in the mark, optional whitespace, a slash and optional
+     *    whitespace ("admin /" then "value"): the piece's optional leading
+     *    whitespace and the non-whitespace run after it.
+     * These are the slash-joined shapes of the redactor's "credentials are user /
+     * pass" pattern, whose "/ pass" half is optional. Nothing else is folded: a
+     * stored body ending in the mark and whitespace with no slash, or a piece
+     * starting with whitespace and no slash after a bare mark, keeps its words.
+     * Returns the piece to join and 1 when a case fired (counted as a redaction),
+     * else the piece unchanged and 0.
      *
      * @return array{0: string, 1: int}
      */
     private function foldTailAfterMark(string $existing, string $piece): array
     {
-        if (! str_ends_with($existing, self::REDACTION_MARK) || preg_match('/^\S+/', $piece, $run) !== 1) {
+        if (str_ends_with($existing, self::REDACTION_MARK)) {
+            // Case 2, checked before case 1: otherwise "/ value" would lose only its slash.
+            if (preg_match('/^\s*\/\s*\S+/', $piece, $run) === 1) {
+                return [substr($piece, strlen($run[0])), 1];
+            }
+            // Case 1.
+            if (preg_match('/^\S+/', $piece, $run) === 1) {
+                return [substr($piece, strlen($run[0])), 1];
+            }
+
             return [$piece, 0];
         }
 
-        return [substr($piece, strlen($run[0])), 1];
+        // Case 3.
+        if (preg_match('/'.preg_quote(self::REDACTION_MARK, '/').'\s*\/\s*\z/', $existing) === 1
+            && preg_match('/^\s*\S+/', $piece, $run) === 1) {
+            return [substr($piece, strlen($run[0])), 1];
+        }
+
+        return [$piece, 0];
     }
 
     /**
@@ -533,7 +567,7 @@ class WikiPageAuthoringTool
                 $sentences[] = "Across title, body and change summary, the text this call stored has {$count} more [REDACTED:credential] mark(s) than the same text before redaction (in append mode, the joined body). That is a count of marks, not of credentials found: it is net of any marks already in the text that a new mark replaced, and one mark can also stand for a whole field the redactor could not scan.";
             }
             if ($tail > 0) {
-                $sentences[] = 'The stored body ended in a [REDACTED:credential] mark and body_md started right after it with no whitespace, so the start of body_md up to its first whitespace may be the rest of a redacted value: it was dropped into that mark, not stored, and is counted as 1 redaction.';
+                $sentences[] = 'The stored body ended in a [REDACTED:credential] mark (or in that mark and a slash), and body_md went on from it with no whitespace first, or with a slash, or after that slash, so the start of body_md (any leading whitespace and slash, then the text up to the next whitespace) may be the rest of a redacted value: it was dropped into that mark, not stored, and is counted as 1 redaction.';
             }
             $sentences[] = 'The redacted text is not returned.';
             $report['redactions'] = $count + $tail;

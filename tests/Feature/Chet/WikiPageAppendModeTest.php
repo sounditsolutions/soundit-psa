@@ -479,6 +479,10 @@ class WikiPageAppendModeTest extends TestCase
             // diff:11: a padded mode must not be trimmed into a working append.
             'padded with a trailing space' => ['append '],
             'padded with a trailing newline' => ["append\n"],
+            // r3 diff:1: the trim middleware's Str::trim also strips NBSP and zero-width
+            // characters; the exemption must compare with the same trim.
+            'padded with a trailing NBSP' => ["append\u{00A0}"],
+            'padded with a leading zero-width space' => ["\u{200B}append"],
         ];
     }
 
@@ -857,6 +861,88 @@ class WikiPageAppendModeTest extends TestCase
         $before = $this->storedBody($pageId);
 
         $result = $this->ok($this->append($token, 'runbooks/after-mark', $piece));
+
+        $this->assertSame($before.$piece, $this->storedBody($pageId));
+        $this->assertArrayNotHasKey('redactions', $result);
+        $this->assertArrayNotHasKey('warning', $result);
+        $this->assertReadbackMatchesDb($result);
+    }
+
+    /** Synthetic second half of a slash-joined credential; nothing real. */
+    private const SLASH_VALUE = 'Qv7Synthetic44';
+
+    /**
+     * r3 contract:1. The redactor's "credentials are user / pass" pattern makes the
+     * "/ pass" half optional, so a first call can store the mark for the user half
+     * alone. $firstTail is what follows "admin" in the first piece.
+     */
+    private function slashSplitFirstCall(string $token, string $slug, string $firstTail): int
+    {
+        $page = $this->humanPage($slug, "## Access\n");
+        $first = $this->ok($this->append($token, $slug, "\nThe cred".'entials are admin'.$firstTail));
+        $this->assertSame(1, $first['redactions'] ?? null);
+        $this->assertSame(self::MARKER."## Access\n\nThe [REDACTED:credential]".$firstTail, $this->storedBody($page->id));
+
+        return $page->id;
+    }
+
+    /** @return array<string, array{0: string, 1: string, 2: string}> */
+    public static function slashJoinedSplits(): array
+    {
+        return [
+            // R1: body ends in the mark, piece starts " / value".
+            'R1 mark then piece " / value"' => ['', ' / '.self::SLASH_VALUE." rest of line.\n", " rest of line.\n"],
+            // R2: body ends in the mark and a slash, piece starts with the value.
+            'R2 mark and "/" then piece "value"' => [' /', self::SLASH_VALUE." rest of line.\n", " rest of line.\n"],
+            // R3: body ends in the mark, a slash and a space, piece starts with the value.
+            'R3 mark and "/ " then piece "value"' => [' / ', self::SLASH_VALUE." rest of line.\n", " rest of line.\n"],
+        ];
+    }
+
+    #[DataProvider('slashJoinedSplits')]
+    public function test_slash_joined_credential_split_across_two_appends_drops_the_value_and_says_so(string $firstTail, string $piece, string $kept): void
+    {
+        $this->actor();
+        $token = $this->token();
+        $pageId = $this->slashSplitFirstCall($token, 'runbooks/slash-split', $firstTail);
+        $before = $this->storedBody($pageId);
+
+        $second = $this->ok($this->append($token, 'runbooks/slash-split', $piece));
+
+        $stored = $this->storedBody($pageId);
+        $this->assertStringNotContainsString(self::SLASH_VALUE, $stored);
+        $this->assertSame($before.$kept, $stored);
+        $latest = WikiPageRevision::where('page_id', $pageId)->latest('id')->firstOrFail();
+        $this->assertSame($stored, $latest->body_md);
+        foreach (WikiPageRevision::where('page_id', $pageId)->get() as $revision) {
+            $this->assertStringNotContainsString(self::SLASH_VALUE, $revision->body_md);
+        }
+        $this->assertSame(1, $second['redactions'] ?? null);
+        $this->assertStringContainsString('it was dropped into that mark, not stored, and is counted as 1 redaction', (string) ($second['warning'] ?? ''));
+        $this->assertStringNotContainsString(self::SLASH_VALUE, json_encode($second));
+        $this->assertReadbackMatchesDb($second);
+    }
+
+    /** @return array<string, array{0: string, 1: string}> */
+    public static function noSlashAfterMark(): array
+    {
+        return [
+            // C: body ends in the mark and a space (no slash), piece starts with a word.
+            'C mark and space then piece "next words"' => [' ', "next words stay.\n"],
+            // C: body ends in the bare mark, piece starts with spaces and no slash.
+            'C mark then piece "  next words"' => ['', "  next words stay.\n"],
+        ];
+    }
+
+    #[DataProvider('noSlashAfterMark')]
+    public function test_piece_after_a_mark_with_no_slash_and_whitespace_between_is_stored_verbatim(string $firstTail, string $piece): void
+    {
+        $this->actor();
+        $token = $this->token();
+        $pageId = $this->slashSplitFirstCall($token, 'runbooks/no-slash', $firstTail);
+        $before = $this->storedBody($pageId);
+
+        $result = $this->ok($this->append($token, 'runbooks/no-slash', $piece));
 
         $this->assertSame($before.$piece, $this->storedBody($pageId));
         $this->assertArrayNotHasKey('redactions', $result);
