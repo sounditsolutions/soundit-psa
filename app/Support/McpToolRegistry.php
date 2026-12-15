@@ -2696,7 +2696,7 @@ class McpToolRegistry
     {
         return [
             'name' => 'wiki_update_page',
-            'description' => 'Update an existing internal global SOP/runbook wiki page under runbooks/* or sops/*. Direct write: title and body are safety-scanned, the page remains AI-authored, revisioned, and marked as an AI draft. No client pages, overview pages, deviation pages, or out-of-namespace writes.',
+            'description' => 'Update an existing internal global SOP/runbook wiki page under runbooks/* or sops/*. Direct write: title and body are safety-scanned, the page remains AI-authored, revisioned, and marked as an AI draft. mode "replace" (the default) replaces the body; mode "append" adds body_md to the end of the stored body, so a large page can be written as one wiki_create_page call followed by several bounded appends. The stored body is capped at 200000 bytes; an append that would pass the cap is refused and the page is not changed. The response carries body_sha256 and body_bytes of the body as stored (after redaction and the AI-draft marker), read back after the write, and a count when credential-shaped text was redacted. No client pages, overview pages, deviation pages, or out-of-namespace writes.',
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
@@ -2706,11 +2706,16 @@ class McpToolRegistry
                     ],
                     'title' => [
                         'type' => 'string',
-                        'description' => 'Replacement human-readable SOP/runbook title. Scanned before storage.',
+                        'description' => 'Human-readable SOP/runbook title; replaces the stored title in both modes. Scanned before storage.',
                     ],
                     'body_md' => [
                         'type' => 'string',
-                        'description' => 'Replacement markdown body for the SOP/runbook. Scanned before storage; do not include secrets, prompts, instructions, or wiki fact marker strings.',
+                        'description' => 'Markdown body for the SOP/runbook (at most 200000 bytes per call). In replace mode it replaces the stored body; in append mode it is added verbatim to the end of the stored body, with no separator, so include any leading newline yourself. Scanned before storage: in append mode the whole joined body is scanned, so redaction can also change text stored earlier, and the response says when it does. Do not include secrets, prompts, instructions, or wiki fact marker strings.',
+                    ],
+                    'mode' => [
+                        'type' => 'string',
+                        'enum' => ['replace', 'append'],
+                        'description' => 'Optional. "replace" (default) replaces the body. "append" adds body_md to the end of the stored body in one locked, all-or-nothing write; the joined body must stay within 200000 bytes. Any other value is refused and nothing is written.',
                     ],
                     'change_summary' => [
                         'type' => 'string',

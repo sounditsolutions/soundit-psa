@@ -9,12 +9,21 @@ use App\Models\User;
 use App\Models\WikiPage;
 use App\Services\Wiki\Mining\WikiRedactor;
 use App\Support\WikiConfig;
+use Illuminate\Support\Facades\DB;
 
 class WikiPageAuthoringTool
 {
     private const MAX_BODY_LENGTH = 200000;
 
     private const AI_MARKER_PREFIX = '> AI-authored draft by ';
+
+    private const REDACTION_MARK = '[REDACTED:credential]';
+
+    private const MODE_REPLACE = 'replace';
+
+    private const MODE_APPEND = 'append';
+
+    private const READBACK_NOTE = 'body_sha256 and body_bytes describe the page body as stored after redaction and the AI-draft marker, read back after the write. They will not match a copy of the text you sent if anything was redacted or the marker line was added or rewritten.';
 
     public function __construct(
         private readonly WikiPageService $pages,
@@ -51,12 +60,17 @@ class WikiPageAuthoringTool
             return ['error' => $e->getMessage()];
         }
 
-        return $this->result($page);
+        return $this->result($page) + $this->readback($page) + $this->redactionReport($this->callRedactions($base, null));
     }
 
     /** @return array<string, mixed> */
     public function update(array $input, ?int $clientId, ?int $userId): array
     {
+        $mode = $this->mode($input);
+        if ($mode === null) {
+            return ['error' => 'mode must be "replace" or "append" when given. The page was not changed.'];
+        }
+
         $base = $this->prepare($input, $clientId, $userId, 'wiki_update_page');
         if (isset($base['error'])) {
             return $base;
@@ -67,16 +81,13 @@ class WikiPageAuthoringTool
             ->where('slug', $base['slug'])
             ->first();
 
-        if (! $page) {
-            return ['error' => "Global wiki page '{$base['slug']}' not found."];
+        $refusal = $this->updateRefusal($page, $base['slug']);
+        if ($refusal !== null) {
+            return ['error' => $refusal];
         }
 
-        if ($page->client_id !== null || $page->scope !== WikiScope::Global) {
-            return ['error' => 'wiki_update_page can only update global SOP/runbook pages.'];
-        }
-
-        if ($page->kind !== WikiPageKind::Runbook) {
-            return ['error' => 'wiki_update_page can only update runbook/SOP pages.'];
+        if ($mode === self::MODE_APPEND) {
+            return $this->append($page, $base);
         }
 
         /** @var User $actor */
@@ -97,11 +108,109 @@ class WikiPageAuthoringTool
             $sourceRefs,
         );
 
-        return $this->result($page);
+        return $this->result($page) + $this->readback($page) + $this->redactionReport($this->callRedactions($base, null));
     }
 
     /**
-     * @return array{actor: User, slug: string, title: string, body_md: string, change_summary: string}|array{error: string}
+     * Append mode: the stored body becomes the existing stored body followed by
+     * body_md verbatim. The read, the join, the redaction, the size check and the
+     * write all happen in one transaction with the page row locked, so two appends
+     * cannot both read the same old body, and a refused or failed call writes nothing.
+     *
+     * The redactor runs on the JOINED body, never on the piece alone, so a
+     * credential split across two calls is still caught.
+     *
+     * @param  array<string, mixed>  $base
+     * @return array<string, mixed>
+     */
+    private function append(WikiPage $page, array $base): array
+    {
+        /** @var User $actor */
+        $actor = $base['actor'];
+
+        try {
+            $outcome = DB::transaction(function () use ($page, $base, $actor): array {
+                $locked = WikiPage::query()->whereKey($page->id)->lockForUpdate()->first();
+                $refusal = $this->updateRefusal($locked, $base['slug']);
+                if ($refusal !== null) {
+                    return ['error' => $refusal];
+                }
+
+                $existing = (string) $locked->body_md;
+                $joined = $existing.$base['raw_body_md'];
+                $redacted = $this->redactor->redact($joined);
+                $body = $this->withAiMarker($redacted, $actor);
+
+                if (strlen($body) > self::MAX_BODY_LENGTH) {
+                    return ['error' => 'The appended page body would be '.strlen($body).' bytes, over the '.self::MAX_BODY_LENGTH.'-byte limit (measured after redaction and the AI-draft marker). Nothing was written; the page was not changed.'];
+                }
+
+                $saved = $this->pages->updateContent(
+                    $locked,
+                    $base['title'],
+                    $body,
+                    $this->aiMeta($locked, $actor, 'wiki_update_page'),
+                    WikiAuthorType::Ai,
+                    $actor->id,
+                    $base['change_summary'] ?: 'Appended by MCP wiki_update_page (append mode)',
+                    $this->sourceRefs($actor, 'wiki_update_page'),
+                );
+
+                return [
+                    'page' => $saved,
+                    // Read back while the row is still locked, so the hash is of this write.
+                    'readback' => $this->readback($saved),
+                    'body' => ['raw' => $joined, 'stored' => $redacted],
+                    'stored_text' => $this->storedTextRedactions($existing, $base['raw_body_md'], $joined, $redacted),
+                ];
+            });
+        } catch (\Throwable $e) {
+            report($e);
+
+            return ['error' => 'The append failed and was rolled back. Nothing was written; the page was not changed.'];
+        }
+
+        if (isset($outcome['error'])) {
+            return ['error' => $outcome['error']];
+        }
+
+        return $this->result($outcome['page'])
+            + ['mode' => self::MODE_APPEND]
+            + $outcome['readback']
+            + $this->redactionReport($this->callRedactions($base, $outcome['body']), $outcome['stored_text']);
+    }
+
+    /** @return string|null  null when mode is invalid */
+    private function mode(array $input): ?string
+    {
+        if (! array_key_exists('mode', $input)) {
+            return self::MODE_REPLACE;
+        }
+
+        $mode = $input['mode'];
+
+        return in_array($mode, [self::MODE_REPLACE, self::MODE_APPEND], true) ? $mode : null;
+    }
+
+    private function updateRefusal(?WikiPage $page, string $slug): ?string
+    {
+        if (! $page) {
+            return "Global wiki page '{$slug}' not found.";
+        }
+
+        if ($page->client_id !== null || $page->scope !== WikiScope::Global) {
+            return 'wiki_update_page can only update global SOP/runbook pages.';
+        }
+
+        if ($page->kind !== WikiPageKind::Runbook) {
+            return 'wiki_update_page can only update runbook/SOP pages.';
+        }
+
+        return null;
+    }
+
+    /**
+     * @return array{actor: User, slug: string, title: string, body_md: string, change_summary: string, raw_title: string, raw_body_md: string, raw_change_summary: string}|array{error: string}
      */
     private function prepare(array $input, ?int $clientId, ?int $userId, string $tool): array
     {
@@ -140,6 +249,9 @@ class WikiPageAuthoringTool
             'title' => $this->redactor->redact($title),
             'body_md' => $this->redactor->redact($body),
             'change_summary' => $this->redactor->redact($summary),
+            'raw_title' => $title,
+            'raw_body_md' => $body,
+            'raw_change_summary' => $summary,
         ];
     }
 
@@ -207,6 +319,123 @@ class WikiPageAuthoringTool
             'client_id' => null,
             'submitted_at' => now()->toIso8601String(),
         ]];
+    }
+
+    /**
+     * Readback of the stored body, read from the database after the write.
+     *
+     * @return array{body_sha256: string, body_bytes: int, readback_note: string}
+     */
+    private function readback(WikiPage $page): array
+    {
+        $stored = (string) WikiPage::query()->whereKey($page->id)->value('body_md');
+
+        return [
+            'body_sha256' => hash('sha256', $stored),
+            'body_bytes' => strlen($stored),
+            'readback_note' => self::READBACK_NOTE,
+        ];
+    }
+
+    /**
+     * New [REDACTED:credential] occurrences this call introduced across title, body
+     * and change_summary. $body carries the raw and redacted JOINED body in append
+     * mode; null means the body is this call's body_md alone.
+     *
+     * @param  array<string, mixed>  $base
+     * @param  array{raw: string, stored: string}|null  $body
+     */
+    private function callRedactions(array $base, ?array $body): int
+    {
+        $body ??= ['raw' => $base['raw_body_md'], 'stored' => $base['body_md']];
+
+        return $this->newMarks($base['raw_title'], $base['title'])
+            + $this->newMarks($body['raw'], $body['stored'])
+            + $this->newMarks($base['raw_change_summary'], $base['change_summary']);
+    }
+
+    private function newMarks(string $raw, string $redacted): int
+    {
+        return max(0, substr_count($redacted, self::REDACTION_MARK) - substr_count($raw, self::REDACTION_MARK));
+    }
+
+    /**
+     * Count of this call's redactions that changed text already stored on the page
+     * before the call (bar: an append must not change old text silently). The
+     * redactor only replaces spans with the mark, so the redacted body is aligned
+     * back onto the joined input; a new redaction whose span starts inside the old
+     * body changed stored text. If the alignment cannot be made, every new
+     * redaction is counted as touching stored text, which over-reports rather than
+     * hides.
+     */
+    private function storedTextRedactions(string $existing, string $piece, string $joined, string $redacted): int
+    {
+        if (str_starts_with($redacted, $existing)) {
+            return 0;
+        }
+
+        $spans = $this->redactedSpans($joined, $redacted);
+        if ($spans === null) {
+            return max(1, $this->newMarks($joined, $redacted));
+        }
+
+        $touched = 0;
+        foreach ($spans as [$start, $end]) {
+            if ($start < strlen($existing) && substr($joined, $start, $end - $start) !== self::REDACTION_MARK) {
+                $touched++;
+            }
+        }
+
+        return max(1, $touched);
+    }
+
+    /** @return array<int, array{0: int, 1: int}>|null  input spans replaced by each mark in $out */
+    private function redactedSpans(string $in, string $out): ?array
+    {
+        $segments = explode(self::REDACTION_MARK, $out);
+        $last = count($segments) - 1;
+        if ($last === 0) {
+            return [];
+        }
+        if (! str_starts_with($in, $segments[0]) || ! str_ends_with($in, $segments[$last])) {
+            return null;
+        }
+
+        $tail = strlen($in) - strlen($segments[$last]);
+        $cursor = strlen($segments[0]);
+        $spans = [];
+        for ($i = 1; $i < $last; $i++) {
+            $at = $cursor + 1 <= $tail ? strpos($in, $segments[$i], $cursor + 1) : false;
+            if ($at === false || $at + strlen($segments[$i]) > $tail) {
+                return null;
+            }
+            $spans[] = [$cursor, $at];
+            $cursor = $at + strlen($segments[$i]);
+        }
+        if ($cursor > $tail) {
+            return null;
+        }
+        $spans[] = [$cursor, $tail];
+
+        return $spans;
+    }
+
+    /** @return array<string, mixed> */
+    private function redactionReport(int $count, int $storedText = 0): array
+    {
+        $report = [];
+
+        if ($count > 0) {
+            $report['redactions'] = $count;
+            $report['warning'] = "This call replaced {$count} credential-shaped string(s) with [REDACTED:credential] before storage. The redacted text is not returned.";
+        }
+
+        if ($storedText > 0) {
+            $report['stored_text_redactions'] = $storedText;
+            $report['stored_text_warning'] = "{$storedText} redaction(s) in this call changed text that was already stored on the page before this call, for example a credential split across two appends, or text saved through the web editor, which does not redact. The redacted text is not returned.";
+        }
+
+        return $report;
     }
 
     /** @return array<string, mixed> */
