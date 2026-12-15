@@ -22,9 +22,10 @@ use Tests\TestCase;
 
 /**
  * Card lA3Go3Sb: one definitions source; the parameter descriptions equal what
- * list_ticket_statuses returns; the portal and Teams surfaces are unchanged; the portal
- * "pending client" notice for a status change riding a client communication is decided
- * in ONE place. Synthetic data only.
+ * list_ticket_statuses returns; the portal and Teams surfaces are unchanged;
+ * set_ticket_status still sends the portal "pending client" notice (the rule for the verbs
+ * that ride a client communication is pinned in RequiredTicketStatusNoticeRuleTest).
+ * Synthetic data only.
  */
 class RequiredTicketStatusSurfaceTest extends TestCase
 {
@@ -180,70 +181,9 @@ class RequiredTicketStatusSurfaceTest extends TestCase
         $this->assertSame((new ListTicketStatusesTool)->execute()['statuses'], RequiredTicketStatus::catalog());
     }
 
-    /** @return array<string, array{0: string}> */
-    public static function clientCommunicationVerbs(): array
-    {
-        return ['send_email' => ['send_email'], 'write_public_note' => ['write_public_note']];
-    }
-
-    #[DataProvider('clientCommunicationVerbs')]
-    public function test_the_notice_seam_on_sends_the_portal_pending_client_notice(string $verb): void
+    public function test_set_ticket_status_to_pending_client_sends_the_portal_notice(): void
     {
         Bus::fake([SendPortalNotification::class]);
-        $this->sendsSucceed();
-        $this->assertTrue(RequiredTicketStatus::portalNoticeWhenRidingClientCommunication(), 'today: the notice is sent');
-        $ticket = $this->ticketIn(TicketStatus::InProgress);
-
-        $result = $this->toolResult($this->callTool($verb, $this->argsFor($verb, $ticket) + ['status' => 'pending_client']));
-
-        $this->assertTrue($result['success'] ?? false, json_encode($result));
-        $this->assertSame(TicketStatus::PendingClient, $ticket->fresh()->status);
-        Bus::assertDispatched(SendPortalNotification::class, fn (SendPortalNotification $job): bool => self::portalEvent($job) === 'status_pending_client');
-    }
-
-    #[DataProvider('clientCommunicationVerbs')]
-    public function test_the_notice_seam_off_suppresses_only_that_notice(string $verb): void
-    {
-        Bus::fake([SendPortalNotification::class]);
-        $this->sendsSucceed();
-        config(['tickets.portal_notice_when_status_rides_client_communication' => false]);
-        $ticket = $this->ticketIn(TicketStatus::InProgress);
-
-        $result = $this->toolResult($this->callTool($verb, $this->argsFor($verb, $ticket) + ['status' => 'pending_client']));
-
-        $this->assertTrue($result['success'] ?? false, json_encode($result));
-        $this->assertSame(TicketStatus::PendingClient, $ticket->fresh()->status, 'the status still moves');
-        Bus::assertNotDispatched(SendPortalNotification::class, fn (SendPortalNotification $job): bool => self::portalEvent($job) === 'status_pending_client');
-    }
-
-    /** @return array<string, array{0: bool}> */
-    public static function noticeWays(): array
-    {
-        return ['on' => [true], 'off' => [false]];
-    }
-
-    #[DataProvider('noticeWays')]
-    public function test_the_notice_seam_governs_an_approved_staged_run_too(bool $on): void
-    {
-        Bus::fake([SendPortalNotification::class]);
-        $this->sendsSucceed();
-        config(['tickets.portal_notice_when_status_rides_client_communication' => $on]);
-        $ticket = $this->ticketIn(TicketStatus::InProgress);
-        $this->toolResult($this->callTool('stage_email', $this->argsFor('stage_email', $ticket) + ['status' => 'pending_client']));
-        $run = \App\Models\TechnicianRun::where('ticket_id', $ticket->id)->sole();
-
-        $result = app(\App\Services\Technician\TechnicianApprovalService::class)->approveStagedEmail($run, 'Synthetic.', $this->actor->id);
-
-        $this->assertSame('sent', $result->status, (string) $result->message);
-        $this->assertSame(TicketStatus::PendingClient, $ticket->fresh()->status);
-        $notice = fn (SendPortalNotification $job): bool => self::portalEvent($job) === 'status_pending_client';
-        $on ? Bus::assertDispatched(SendPortalNotification::class, $notice) : Bus::assertNotDispatched(SendPortalNotification::class, $notice);
-    }
-
-    public function test_the_notice_seam_does_not_touch_set_ticket_status(): void
-    {
-        Bus::fake([SendPortalNotification::class]);
-        config(['tickets.portal_notice_when_status_rides_client_communication' => false]);
         $ticket = $this->ticketIn(TicketStatus::InProgress);
 
         $result = $this->toolResult($this->callTool('set_ticket_status', ['ticket_id' => $ticket->id, 'status' => 'pending_client']));

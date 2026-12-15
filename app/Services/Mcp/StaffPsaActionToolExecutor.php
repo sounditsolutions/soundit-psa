@@ -2811,7 +2811,7 @@ class StaffPsaActionToolExecutor
             $delivered = $this->deliveredToSameAudience($ticket, $body, $resolved);
 
             return $this->idempotentResult('send_email', $ticket)
-                + $this->statusOnReplay($ticket, $status, 'send_email', $delivered ? null : 'delivery of the earlier identical email to these recipients could not be confirmed, and a status rides only a confirmed send');
+                + $this->statusOnReplay($ticket, $status, 'send_email', $delivered ? null : 'delivery of the earlier identical email to these recipients could not be confirmed, and a status rides only a confirmed send', [$resolved->to, ...$resolved->cc]);
         }
 
         if ($this->rateLimited('send_email', $ticket->id, $this->cooldownSeconds('mcp_direct_send_email_cooldown_seconds', 300))) {
@@ -2847,17 +2847,19 @@ class StaffPsaActionToolExecutor
             'note_id' => $note->id,
             'email_id' => $email?->id,
             'message' => 'Email sent.',
-        ], $this->statusAfterClientSend($ticket, $status, $outcome, 'send_email'));
+        ], $this->statusAfterClientSend($ticket, $status, $outcome, 'send_email', [$resolved->to, ...$resolved->cc]));
     }
 
     /**
      * Card lA3Go3Sb, client sends (send_email): the required status is applied only after
      * the send returned success. A failed send leaves the status unchanged; a status write
      * that fails after a good send says the email went and the status did not. No retry.
+     * $sentTo (the To and CC the email went to) decides the portal notice (portalNoticeFor()).
      *
+     * @param  list<string>  $sentTo
      * @return array<string, mixed>
      */
-    private function statusAfterClientSend(Ticket $ticket, TicketStatus $status, ClientSendOutcome $outcome, string $verb): array
+    private function statusAfterClientSend(Ticket $ticket, TicketStatus $status, ClientSendOutcome $outcome, string $verb, array $sentTo): array
     {
         // The status the caller saw when it chose $status (the model is not refreshed by the send).
         $seen = $ticket->status;
@@ -2876,7 +2878,7 @@ class StaffPsaActionToolExecutor
 
         try {
             $applied = DB::transaction(fn (): StatusApplyOutcome => $this->ticketService->applyStatusWithinTransaction(
-                $ticket, $status, TechnicianConfig::requiredAiActorUserId(), RequiredTicketStatus::portalNoticeFor($verb), $verb, $seen,
+                $ticket, $status, TechnicianConfig::requiredAiActorUserId(), RequiredTicketStatus::portalNoticeFor($verb, $ticket, $sentTo), $verb, $seen,
             ));
         } catch (\Throwable $e) {
             Log::warning('[MCP] Status write failed after a successful client send', [
@@ -4098,10 +4100,13 @@ class StaffPsaActionToolExecutor
      * the first call (applyStatusWithinTransaction: locked re-read, permits(), the ticket's
      * own status = no change), unless $notApplied names why it must not be. The block always
      * reports the status in effect after the call, so a replay never drops a status silently.
+     * For send_email, $sentTo is the To and CC of the earlier delivered send the replay matched;
+     * it decides the portal notice as on the first call (portalNoticeFor()).
      *
+     * @param  list<string>  $sentTo
      * @return array{status: ?string, status_changed: bool, status_message: string, status_error?: string}
      */
-    private function statusOnReplay(Ticket $ticket, TicketStatus $status, string $verb, ?string $notApplied = null): array
+    private function statusOnReplay(Ticket $ticket, TicketStatus $status, string $verb, ?string $notApplied = null, array $sentTo = []): array
     {
         if ($notApplied !== null) {
             $current = $ticket->fresh()?->status?->value ?? $ticket->status->value;
@@ -4115,7 +4120,7 @@ class StaffPsaActionToolExecutor
 
         try {
             $applied = DB::transaction(fn (): StatusApplyOutcome => $this->ticketService->applyStatusWithinTransaction(
-                $ticket, $status, TechnicianConfig::requiredAiActorUserId(), RequiredTicketStatus::portalNoticeFor($verb), $verb,
+                $ticket, $status, TechnicianConfig::requiredAiActorUserId(), RequiredTicketStatus::portalNoticeFor($verb, $ticket, $sentTo), $verb,
             ));
         } catch (TicketStatusMoveRefused $e) {
             $current = $ticket->fresh()?->status?->value;

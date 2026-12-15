@@ -200,8 +200,9 @@ class NotificationService
     /**
      * $portalPendingClientNotice false suppresses only the portal "pending client" notice;
      * every other notice is unchanged. Only the required-status MCP verbs pass it, from
-     * RequiredTicketStatus::portalNoticeFor() (card lA3Go3Sb); every other caller keeps today's
-     * behaviour through the default.
+     * RequiredTicketStatus::portalNoticeFor() (card lA3Go3Sb): false when the move rode an
+     * email we sent to the ticket contact's address, which is the notice. Every other caller
+     * keeps the notice through the default.
      */
     public function notifyStatusChanged(Ticket $ticket, TicketStatus $oldStatus, TicketStatus $newStatus, ?int $changedByUserId, bool $portalPendingClientNotice = true): void
     {

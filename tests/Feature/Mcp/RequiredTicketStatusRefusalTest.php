@@ -335,20 +335,34 @@ class RequiredTicketStatusRefusalTest extends TestCase
         Bus::assertNotDispatched(SendPortalNotification::class);
 
         // Positive control: the same verb moving another ticket TO pending_client does notify.
+        // An email verb sends to someone other than the contact, since an email to the
+        // contact is itself the notice (RequiredTicketStatusNoticeRuleTest).
         $other = $this->ticketIn(TicketStatus::InProgress);
         if ($verb === 'send_reply') {
             $this->withClientReply($other);
         }
-        $this->toolResult($this->callTool($verb, $this->argsFor($verb, $other) + ['status' => 'pending_client']));
+        $elsewhere = [];
+        if (in_array($verb, ['send_email', 'stage_email', 'send_reply'], true)) {
+            \App\Models\Person::create([
+                'client_id' => $this->client->id, 'person_type' => \App\Enums\PersonType::User,
+                'first_name' => 'Other', 'last_name' => 'Person', 'email' => 'other.person@example.test',
+                'is_active' => true, 'portal_enabled' => false,
+            ]);
+            \App\Models\Setting::setValue('direct_email_new_recipients', '1');
+            $elsewhere = ['other.person@example.test'];
+        }
+        $args = $this->argsFor($verb, $other) + ['status' => 'pending_client'] + ($verb === 'send_email' ? ['to' => $elsewhere] : []);
+        $this->toolResult($this->callTool($verb, $args));
         if (in_array($verb, ['stage_email', 'stage_public_note', 'send_reply'], true)) {
             $run = \App\Models\TechnicianRun::where('ticket_id', $other->id)->where('action_type', $verb)->sole();
             $service = app(\App\Services\Technician\TechnicianApprovalService::class);
             match ($verb) {
-                'stage_email' => $service->approveStagedEmail($run, 'Synthetic.', $this->actor->id),
+                'stage_email' => $service->approveStagedEmail($run, 'Synthetic.', $this->actor->id, $elsewhere),
                 'stage_public_note' => $service->approveStagedPublicNote($run, 'Synthetic.', $this->actor->id),
-                'send_reply' => $service->approveAndSend($run, 'Synthetic.', $this->actor->id),
+                'send_reply' => $service->approveAndSend($run, 'Synthetic.', $this->actor->id, $elsewhere),
             };
         }
+        $this->assertSame(TicketStatus::PendingClient, $other->fresh()->status, 'the control must move its ticket');
         Bus::assertDispatched(SendPortalNotification::class);
     }
 }

@@ -6,10 +6,8 @@ use App\Enums\NoteType;
 use App\Enums\TicketStatus;
 use App\Jobs\SendPortalNotification;
 use App\Jobs\SendTicketNotification;
-use App\Models\TechnicianRun;
 use App\Models\Ticket;
 use App\Models\TicketNote;
-use App\Services\Technician\TechnicianApprovalService;
 use App\Support\RequiredTicketStatus;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
@@ -19,16 +17,14 @@ use Tests\Feature\Mcp\Concerns\RequiredTicketStatusFixtures;
 use Tests\TestCase;
 
 /**
- * Card lA3Go3Sb (ruled 10:04Z 12/12, must-fix 3): tests that pin three guards no other
- * test held, each of which could be loosened with every test green.
+ * Card lA3Go3Sb: tests that pin two guards no other test held, each of which could be
+ * loosened with every test green.
  *
  * - permits(): resolved and closed are never a target from a non-terminal status, and
  *   resolved to closed is refused (that move belongs to close_ticket); a ticket already
  *   resolved or closed may restate its own status as "no change".
  * - update_ticket passes the status it saw: a person closes the ticket while the field
  *   update runs, the restated status yields, and no status_change row is written.
- * - send_reply rides the client-communication notice seam: with the flag off, an approved
- *   send_reply that moves the ticket to pending_client sends no portal notice.
  *
  * These pin today's behaviour, so they pass on the commit before them. Synthetic data only.
  */
@@ -107,32 +103,5 @@ class RequiredTicketStatusGuardPinsTest extends TestCase
         $this->assertSame(0, TicketNote::where('ticket_id', $ticket->id)->where('note_type', NoteType::StatusChange->value)->count(), 'no status_change row: '.$raw);
         $this->assertSame('closed', $result['status'] ?? null);
         $this->assertStringContainsString('someone else moved the ticket to closed', (string) ($result['message'] ?? ''), $raw);
-    }
-
-    // ── send_reply rides the notice seam ──
-
-    /** @return array<string, array{0: bool}> */
-    public static function noticeWays(): array
-    {
-        return ['flag off' => [false], 'flag on (control)' => [true]];
-    }
-
-    #[DataProvider('noticeWays')]
-    public function test_an_approved_send_reply_moving_to_pending_client_follows_the_notice_seam(bool $on): void
-    {
-        Bus::fake([SendPortalNotification::class]);
-        $this->sendsSucceed();
-        config(['tickets.portal_notice_when_status_rides_client_communication' => $on]);
-        $ticket = $this->withClientReply($this->ticketIn(TicketStatus::InProgress));
-        $staged = $this->toolResult($this->callTool('send_reply', $this->argsFor('send_reply', $ticket) + ['status' => 'pending_client']));
-        $this->assertTrue($staged['success'] ?? false, (string) json_encode($staged));
-        $run = TechnicianRun::where('ticket_id', $ticket->id)->where('action_type', 'send_reply')->sole();
-
-        $result = app(TechnicianApprovalService::class)->approveAndSend($run, 'Synthetic approved body.', $this->actor->id);
-
-        $this->assertSame('sent', $result->status, (string) $result->message);
-        $this->assertSame(TicketStatus::PendingClient, $ticket->fresh()->status, 'the status still moves');
-        $notice = fn (SendPortalNotification $job): bool => (string) (new \ReflectionProperty($job, 'eventType'))->getValue($job) === 'status_pending_client';
-        $on ? Bus::assertDispatched(SendPortalNotification::class, $notice) : Bus::assertNotDispatched(SendPortalNotification::class, $notice);
     }
 }

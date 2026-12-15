@@ -13,8 +13,8 @@ use App\Models\Ticket;
  *
  * ONE place for: the choosable values, the parameter schema (its description is built
  * from TicketStatus::definition()), the list_ticket_statuses catalog, the refusals, the
- * proposed_meta key a staged run carries its status in, and the portal-notice decision
- * for a status change that rides a client communication.
+ * proposed_meta key a staged run carries its status in, and the portal pending-client
+ * notice decision (portalNoticeFor()).
  *
  * Refusals happen before anything is written. A missing or unknown status is never
  * defaulted to the current one; a move that is not the current status and not in
@@ -54,12 +54,10 @@ final class RequiredTicketStatus
         'create_ticket',
     ];
 
-    /** The verbs whose status change rides a client communication (see portalNoticeWhenRidingClientCommunication()). */
-    public const CLIENT_COMMUNICATION_VERBS = [
+    /** The verbs whose status change rides an email we send to the client (see portalNoticeFor()). */
+    public const CLIENT_EMAIL_VERBS = [
         'send_email',
         'stage_email',
-        'write_public_note',
-        'stage_public_note',
         'send_reply',
     ];
 
@@ -292,24 +290,46 @@ final class RequiredTicketStatus
     }
 
     /**
-     * THE portal "pending client" notice decision for a status change that rides a client
-     * communication (send_email, stage_email, write_public_note, stage_public_note,
-     * send_reply). The product owner has not yet ruled whether the client should get that
-     * notice in the same minute as our message; until then it behaves as today: the notice
-     * is sent. One flag, config('tickets.portal_notice_when_status_rides_client_communication').
-     * set_ticket_status and the web UI never read it.
+     * THE portal "pending client" notice decision for a status change made by a staff MCP
+     * verb. The product owner's rule: our email is the notice.
+     *
+     * - send_email, stage_email, send_reply: when the email that was sent went to the ticket
+     *   contact's own address (To or CC, compared case-insensitively), the portal notice is
+     *   NOT sent. When it went only to other people, the notice IS sent, so the contact is
+     *   never left with nothing.
+     * - write_public_note and stage_public_note send no email, so the notice IS sent.
+     * - Every other verb: the notice is sent, as before. set_ticket_status and the web UI
+     *   do not come through here and always send it.
+     *
+     * The notice goes only on a real move to pending_client. A restatement or a yielded
+     * move sends nothing, whatever this returns (TicketService::applyStatusWithinTransaction()).
+     *
+     * @param  list<string>  $sentTo  the addresses the sent email went to (To and CC); an email verb passes them
      */
-    public static function portalNoticeWhenRidingClientCommunication(): bool
+    public static function portalNoticeFor(string $verb, ?Ticket $ticket = null, array $sentTo = []): bool
     {
-        return (bool) config('tickets.portal_notice_when_status_rides_client_communication', true);
+        if (! in_array($verb, self::CLIENT_EMAIL_VERBS, true) || $ticket === null) {
+            return true;
+        }
+
+        return ! self::sentToContact($ticket, $sentTo);
     }
 
-    /** Whether a status change made by $verb sends the portal pending-client notice. */
-    public static function portalNoticeFor(string $verb): bool
+    /** Whether $sentTo includes the address of the ticket's contact (the address the portal notice goes to). */
+    private static function sentToContact(Ticket $ticket, array $sentTo): bool
     {
-        return in_array($verb, self::CLIENT_COMMUNICATION_VERBS, true)
-            ? self::portalNoticeWhenRidingClientCommunication()
-            : true;
+        $contact = $ticket->contact_id ? \App\Models\Person::find($ticket->contact_id) : null;
+        $address = mb_strtolower(trim((string) $contact?->email));
+        if ($address === '') {
+            return false;
+        }
+        foreach ($sentTo as $sent) {
+            if (mb_strtolower(trim((string) $sent)) === $address) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

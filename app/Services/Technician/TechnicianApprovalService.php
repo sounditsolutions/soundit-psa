@@ -229,7 +229,7 @@ class TechnicianApprovalService
         // Recipients are the operator-approved, server-validated set (resolved above). Sent after the gate tx.
         $sent = $this->sendEmail($ticket, $createdNote, $resolved);
 
-        return $this->sentResult($ticket, $createdNote, $statusOnApproval, $seenAtStaging, $sent, 'send_reply', 'sent');
+        return $this->sentResult($ticket, $createdNote, $statusOnApproval, $seenAtStaging, $sent, 'send_reply', 'sent', $resolved);
     }
 
     /**
@@ -815,7 +815,7 @@ class TechnicianApprovalService
         if ($sendsEmail) {
             $sent = $this->sendEmail($ticket, $createdNote, $resolved);
 
-            return $this->sentResult($ticket, $createdNote, $statusOnApproval, $seenAtStaging, $sent, $actionType, $successStatus);
+            return $this->sentResult($ticket, $createdNote, $statusOnApproval, $seenAtStaging, $sent, $actionType, $successStatus, $resolved);
         }
 
         if ($applied === StatusApplyOutcome::Yielded) {
@@ -917,8 +917,9 @@ class TechnicianApprovalService
      * unchanged; a status write that fails after a good send says the email went and the
      * status did not. Both go out on the error channel (executed_with_fault); nothing is
      * retried. A run with no carried status (staged before this shipped) is unchanged.
+     * $resolved (the To and CC the email went to) decides the portal notice (portalNoticeFor()).
      */
-    private function sentResult(Ticket $ticket, TicketNote $note, ?TicketStatus $statusOnApproval, ?TicketStatus $seenAtStaging, ClientSendOutcome $outcome, string $verb, string $successStatus): TechnicianApprovalResult
+    private function sentResult(Ticket $ticket, TicketNote $note, ?TicketStatus $statusOnApproval, ?TicketStatus $seenAtStaging, ClientSendOutcome $outcome, string $verb, string $successStatus, ResolvedRecipients $resolved): TechnicianApprovalResult
     {
         if ($statusOnApproval === null) {
             return new TechnicianApprovalResult($successStatus, $note->id);
@@ -942,7 +943,7 @@ class TechnicianApprovalService
 
         try {
             $applied = \Illuminate\Support\Facades\DB::transaction(fn (): StatusApplyOutcome => app(TicketService::class)->applyStatusWithinTransaction(
-                $ticket, $statusOnApproval, TechnicianConfig::aiActorUserId(), RequiredTicketStatus::portalNoticeFor($verb), $verb, $seen,
+                $ticket, $statusOnApproval, TechnicianConfig::aiActorUserId(), RequiredTicketStatus::portalNoticeFor($verb, $ticket, [$resolved->to, ...$resolved->cc]), $verb, $seen,
             ));
         } catch (\Throwable $e) {
             Log::warning('[Technician] Status write failed after a successful approved send', ['ticket_id' => $ticket->id, 'verb' => $verb, 'exception' => $e::class]);
