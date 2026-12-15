@@ -50,10 +50,15 @@ class MeshAllowRule extends Model
     /**
      * What the rule DOES (column `kind`). The ledger holds both: an allow rule
      * weakens filtering for its sender, a block rule stops that sender's mail.
-     * Every allow-verb query is scoped to KIND_ALLOW and every block-verb
-     * query to KIND_BLOCK, so neither verb family can read, answer from or
-     * remove the other's rows. Rows written before the column existed are
-     * allow rows (the allow verb was the only writer).
+     * Each verb family writes, answers for and removes only rows of its own
+     * kind. Reads that are NOT scoped by kind: the allow/block conflict check
+     * (MeshBlockRuleVerbs::ruleConflict()) reads the OTHER kind's open rows
+     * to refuse an overlapping create, and names that row in its refusal;
+     * the expiry job (MeshAllowRuleReaper) reads and reaps both kinds;
+     * lookups keyed on a technician run id (a run belongs to one verb); and
+     * the Mesh attribution label, taken from the newest row of either kind.
+     * Rows written before the column existed are allow rows (the allow verb
+     * was the only writer).
      */
     public const KIND_ALLOW = 'allow';
 
@@ -101,6 +106,12 @@ class MeshAllowRule extends Model
         return $this->belongsTo(Ticket::class);
     }
 
+    /** A row recording a BLOCK rule (column `kind`). */
+    public function isBlock(): bool
+    {
+        return $this->kind === self::KIND_BLOCK;
+    }
+
     /**
      * A permanent rule (#1133): one whose caller passed `never`, or, since the
      * owner's 2026-10-05 ruling, simply gave no expiry (permanent is the
@@ -110,11 +121,6 @@ class MeshAllowRule extends Model
      * day act on, and it would read as an ordinary expiry on the approval
      * card.
      */
-    public function isBlock(): bool
-    {
-        return $this->kind === self::KIND_BLOCK;
-    }
-
     public function isPermanent(): bool
     {
         return $this->expires_at === null;

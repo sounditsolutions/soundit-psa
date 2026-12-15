@@ -879,9 +879,10 @@ class StaffMeshAdminToolExecutor
             ];
         }
 
-        // The block lane's mirror: an allow and a block never apply to the
-        // same sender at once. Checked against the PSA ledger and the live
-        // tenant list (MeshBlockRuleVerbs::ruleConflict()).
+        // The block lane's mirror: no allow rule is created while a block
+        // rule covers the same sender. Checked against the PSA ledger and
+        // this customer's Mesh rule list (MeshBlockRuleVerbs::ruleConflict());
+        // partner-wide and global rules are not read.
         $conflict = $this->ruleConflict(MeshAllowRule::KIND_ALLOW, $clientId, $target['mesh_customer_id'], $target['sender'], false);
         if ($conflict !== null) {
             $this->auditAttempt($tool, 'blocked', $clientId, $ticket, $baseHash, $conflict, $actorLabel);
@@ -2224,7 +2225,10 @@ class StaffMeshAdminToolExecutor
             // SQL with its bindings, i.e. the row's client data. The context
             // keeps the ids and the comment (the PSA's own match key), which
             // is what a human needs to find the rule in the portal.
-            \Illuminate\Support\Facades\Log::error('[Mesh] Allow rule is live upstream but its PSA record could not be written ('.$e::class.')', [
+            // The kind comes from the row being written: block creates use
+            // this helper too, and an untracked block rule deletes mail.
+            $kind = ($attributes['kind'] ?? MeshAllowRule::KIND_ALLOW) === MeshAllowRule::KIND_BLOCK ? 'Block' : 'Allow';
+            \Illuminate\Support\Facades\Log::error('[Mesh] '.$kind.' rule is live upstream but its PSA record could not be written ('.$e::class.')', [
                 'client_id' => $attributes['client_id'] ?? null,
                 'mesh_customer_id' => $attributes['mesh_customer_id'] ?? null,
                 'comment' => $attributes['comment'] ?? null,

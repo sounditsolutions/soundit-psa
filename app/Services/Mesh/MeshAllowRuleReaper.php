@@ -262,7 +262,14 @@ class MeshAllowRuleReaper
             $which = $permanent ? 'is permanent' : 'is unexpired';
 
             if ($settled) {
-                Log::info("[MeshAllowRuleReaper] mesh_allow_rules#{$rule->id} {$which} and now identified; it is recorded active and no longer blocks new {$kindWord} rules for this sender. {$note}");
+                // A block row: active is still an open state, so it keeps
+                // refusing a second block rule (openBlockRecord()) and any
+                // allow rule (ruleConflict()) for this sender until a removal
+                // or a reap proves it gone. The allow wording is unchanged.
+                $settledEffect = $rule->isBlock()
+                    ? 'it is recorded active, and while it stays open the PSA refuses new block and allow rules for this sender'
+                    : 'it is recorded active and no longer blocks new allow rules for this sender';
+                Log::info("[MeshAllowRuleReaper] mesh_allow_rules#{$rule->id} {$which} and now identified; {$settledEffect}. {$note}");
 
                 continue;
             }

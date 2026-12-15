@@ -14,9 +14,11 @@ use Illuminate\Support\Facades\Schema;
  * kinds in one place.
  *
  * NOT NULL with default 'allow': every row written before this column existed
- * was written by the allow verb, which was the only writer. Every query that
- * answers a question about allow rules is scoped to kind 'allow', so a block
- * row can never be read as an allow (or the reverse).
+ * was written by the allow verb, which was the only writer. Every query with
+ * which a verb answers for, or removes, its own kind of rule is scoped to
+ * that kind, so a block row is never answered for as an allow (or the
+ * reverse). The conflict check deliberately reads the other kind's rows, and
+ * the expiry job reads both kinds.
  */
 return new class extends Migration
 {
@@ -42,6 +44,22 @@ return new class extends Migration
                 "Cannot roll back: {$blocks} mesh_allow_rules row(s) record BLOCK rules. "
                 .'Without the kind column they would read as allow rules. Remove or archive them first; that is a decision for a human.'
             );
+        }
+
+        // On MariaDB/MySQL the foreign key on client_id needs an index whose
+        // first column is client_id. The FK's own index was created implicitly
+        // by InnoDB, and up()'s composite index replaced it (measured on
+        // MariaDB 10.11: after up() SHOW CREATE TABLE no longer lists
+        // mesh_allow_rules_client_id_foreign as a KEY), so dropping the
+        // composite first fails with errno 1553. Restore the FK's index under
+        // its original name, then drop the composite. Skipped where that
+        // index still exists, and on drivers that need none (SQLite).
+        $fkIndex = 'mesh_allow_rules_client_id_foreign';
+        if (in_array(Schema::getConnection()->getDriverName(), ['mysql', 'mariadb'], true)
+            && ! Schema::hasIndex('mesh_allow_rules', $fkIndex)) {
+            Schema::table('mesh_allow_rules', function (Blueprint $table) use ($fkIndex) {
+                $table->index(['client_id'], $fkIndex);
+            });
         }
 
         Schema::table('mesh_allow_rules', function (Blueprint $table) {

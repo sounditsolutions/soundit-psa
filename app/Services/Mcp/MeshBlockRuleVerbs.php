@@ -31,11 +31,16 @@ use Illuminate\Support\Facades\Crypt;
  *  - ONE RULE PER APPROVAL. A run that already produced a create (a ledger
  *    row or an audit row carrying its id) never creates again, however the
  *    approval is replayed.
- *  - CONFLICT. An allow and a block on the same sender never coexist: checked
- *    against the PSA ledger and the live tenant list at staging and again at
- *    approval, for both verbs.
- *  - LEDGER KIND. The block verbs read and write only rows of kind block; the
- *    allow verbs only rows of kind allow.
+ *  - CONFLICT. Neither verb creates its rule while a rule of the other kind
+ *    covers the same sender: checked against the PSA ledger and the rules
+ *    Mesh lists for this customer (listCustomerRules(): rows whose customer
+ *    is this tenant) at staging and again at approval, for both verbs.
+ *    Partner-wide and global rules are not read, so this is not a guarantee
+ *    about every rule in Mesh.
+ *  - LEDGER KIND. The block verbs write, answer for and remove only rows of
+ *    kind block; the allow verbs only rows of kind allow. The one deliberate
+ *    cross-read is the conflict check, which reads the OTHER kind's open
+ *    rows to refuse an overlap.
  */
 trait MeshBlockRuleVerbs
 {
@@ -80,14 +85,17 @@ trait MeshBlockRuleVerbs
      * kind whose sender overlaps this one, in either of two places:
      *  1. the PSA ledger: an open record (OPEN_STATES) of the other kind for
      *     this client or on this tenant;
-     *  2. the live tenant list (MeshWriteClient::listCustomerRules()), which
-     *     also sees rules made outside the PSA. A row whose `ab` is not a
-     *     boolean does not say which kind it is, so an overlapping one is a
-     *     refusal too. A list that cannot be read is a refusal: the check
-     *     was not made, so it did not pass.
+     *  2. the rules Mesh lists for this customer
+     *     (MeshWriteClient::listCustomerRules()), which also sees rules made
+     *     in the portal for this customer. Partner-wide and global rules are
+     *     not read. A row whose `ab` is not a boolean does not say which kind it is, so
+     *     an overlapping one is a refusal too. A list that cannot be read is
+     *     a refusal: the check was not made, so it did not pass.
      *
      * The refusal names the existing rule (PSA record id, or Mesh rule id),
-     * its kind and its sender.
+     * its kind and its sender. At approval its last sentence says what was
+     * and was not sent: the ledger arm runs before any Mesh call; the list
+     * arms run after the list read was attempted, and no create follows.
      */
     private function ruleConflict(string $kind, int $clientId, string $tenant, string $sender, bool $atApproval): ?string
     {
@@ -95,7 +103,13 @@ trait MeshBlockRuleVerbs
         $verb = $kind === MeshAllowRule::KIND_BLOCK ? 'block' : 'allow';
         $otherArticle = $other === MeshAllowRule::KIND_ALLOW ? 'an' : 'a';
         $verbArticle = $verb === 'allow' ? 'an' : 'a';
-        $tail = $atApproval ? ' No upstream call was made.' : ' No proposal was staged.';
+        // What was sent, per arm (G-14). At staging no proposal is written on
+        // any arm. At approval the ledger arm is reached before any Mesh
+        // call; the list arms only after listCustomerRules() was called.
+        $ledgerTail = $atApproval ? ' No upstream call was made.' : ' No proposal was staged.';
+        $listReadTail = $atApproval ? " Mesh's rule list was read; no create was sent." : ' No proposal was staged.';
+        $listFailedTail = $atApproval ? ' No create was sent.' : ' No proposal was staged.';
+        $refuses = "This verb does not create {$verbArticle} {$verb} rule while {$otherArticle} {$other} rule covers the same sender; remove the {$other} rule first.";
 
         $records = MeshAllowRule::query()
             ->where('kind', $other)
@@ -106,9 +120,17 @@ trait MeshBlockRuleVerbs
 
         foreach ($records as $record) {
             if (self::sendersOverlap((string) $record->sender, $sender)) {
-                return "Refused: '{$sender}' cannot be given {$verbArticle} {$verb} rule because PSA record #{$record->id} records {$otherArticle} {$other} rule for '{$record->sender}' on this client"
+                // The query matches this client OR this tenant, so the row
+                // may belong to another PSA client (a remap) or to none.
+                $owner = match (true) {
+                    $record->client_id !== null && (int) $record->client_id === $clientId => 'on this client',
+                    $record->client_id === null => "stored against this client's Mesh tenant, on no PSA client",
+                    default => "stored against this client's Mesh tenant, on another PSA client (#{$record->client_id})",
+                };
+
+                return "Refused: '{$sender}' cannot be given {$verbArticle} {$verb} rule because PSA record #{$record->id} records {$otherArticle} {$other} rule for '{$record->sender}' {$owner}"
                     .($record->mesh_rule_id ? " (Mesh rule '{$record->mesh_rule_id}')" : '')
-                    ." in state '{$record->state}'. An allow rule and a block rule never apply to the same sender at once; remove the {$other} rule first.{$tail}";
+                    ." in state '{$record->state}'. {$refuses}{$ledgerTail}";
             }
         }
 
@@ -116,7 +138,7 @@ trait MeshBlockRuleVerbs
             $rows = $this->client->listCustomerRules($tenant);
         } catch (MeshClientException $e) {
             return "Refused: this client's Mesh rules could not be read, so the check for {$otherArticle} {$other} rule on '{$sender}' was not made: "
-                .rtrim($e->statusPhrase('the rule list read'), '.').'.'.$tail;
+                .rtrim($e->statusPhrase('the rule list read'), '.').'.'.$listFailedTail;
         }
 
         $otherAb = $other === MeshAllowRule::KIND_ALLOW ? MeshWriteClient::ALLOW_RULE : MeshWriteClient::BLOCK_RULE;
@@ -128,12 +150,12 @@ trait MeshBlockRuleVerbs
             $rowId = is_scalar($row['id'] ?? null) ? trim((string) $row['id']) : '';
             $ab = $row['ab'] ?? null;
             if (! is_bool($ab)) {
-                return "Refused: Mesh holds rule '{$rowId}' for '{$rowSender}' on this client's tenant and does not state whether it is an allow or a block rule, so {$verbArticle} {$verb} rule for '{$sender}' cannot be shown not to conflict with it.{$tail}";
+                return "Refused: Mesh holds rule '{$rowId}' for '{$rowSender}' on this client's tenant and does not state whether it is an allow or a block rule, so {$verbArticle} {$verb} rule for '{$sender}' cannot be shown not to conflict with it.{$listReadTail}";
             }
             if ($ab === $otherAb) {
                 return "Refused: '{$sender}' cannot be given {$verbArticle} {$verb} rule because Mesh already holds {$otherArticle} {$other} rule '{$rowId}' for '{$rowSender}' on this client's tenant"
                     .(($row['active'] ?? null) === false ? ' (marked inactive in Mesh)' : '')
-                    .". An allow rule and a block rule never apply to the same sender at once; remove the {$other} rule first.{$tail}";
+                    .". {$refuses}{$listReadTail}";
             }
         }
 
@@ -771,7 +793,7 @@ trait MeshBlockRuleVerbs
             : "mail from every address at '{$target['sender']}' (and at its subdomains)";
 
         return "Remove the Mesh Email Security BLOCK rule '{$target['rule_id']}' for {$target['client_name']}.\n"
-            ."Approving UNBLOCKS {$who} to {$target['client_name']}: Mesh stops deleting it under this rule, and it is filtered like any other mail again.\n"
+            ."Approving removes this one rule, which blocks {$who} to {$target['client_name']}. Any other rule that covers this sender still applies after it is removed (another block rule, for example a block on its domain, or any rule made in the Mesh portal); this card does not check for them.\n"
             ."This rule is PSA-created (record #{$record->id}, ".self::expiryPhrase($record->expires_at)."); removing it closes that record.\n"
             ."Removal is immediate and is proved by re-reading the rule: if it is still readable afterwards the removal is reported as a fault, never as done.\n"
             .'Reason: '.$reason;
@@ -932,7 +954,7 @@ trait MeshBlockRuleVerbs
             'card_sha256' => hash('sha256', self::removeBlockCardText($target, $reason)),
         ]);
         if ($drift !== []) {
-            $message = 'What this card showed has changed since it was staged ('.implode(', ', $drift).'), so nothing was removed. No upstream call was made. '.$this->closeSpentCard($run);
+            $message = 'What this card showed has changed since it was staged ('.implode(', ', $drift).'), so nothing was removed. Mesh\'s rule list was read; no DELETE was sent. '.$this->closeSpentCard($run);
             $this->auditAttempt($tool, 'blocked', $clientId, null, $contentHash, $message, $actorLabel, $run?->id, $approverId);
 
             return ['error' => $message, 'close_card' => true];
@@ -1065,8 +1087,8 @@ trait MeshBlockRuleVerbs
             'expires_at' => ['type' => 'string', 'description' => 'Optional, same grammar as mesh_add_allow_rule: an ISO-8601 date or datetime makes the block TEMPORARY and the PSA removes it after that moment; omit it, or give "'.self::EXPIRY_NEVER.'", for a PERMANENT block. Empty, unreadable or past values are refused.'],
         ];
         $addDescription = 'Block mail from one sender (a single address, or a whole domain) in Mesh Email Security for ONE customer tenant, resolved server-side from the PSA client\'s Mesh mapping. '
-            .'STAGED ONLY: every call is held as a cockpit approval proposal; a bare (immediate) grant is refused with a pointer to `mesh_add_block_rule:staged`. Approval re-checks everything against live state and declines if anything on the card changed. '
-            .'Never partner-wide, never global, never connection-level. Refused when an ALLOW rule (in the PSA ledger or in Mesh) covers the same sender or its domain. '
+            .'STAGED ONLY: every call is held as a cockpit approval proposal. A bare grant is held as `mesh_add_block_rule:staged`; an explicit `:immediate` grant is refused. Approval re-checks everything against live state and declines if anything on the card changed. '
+            .'Never partner-wide, never global, never connection-level. Refused when an open PSA allow record for this client or its Mesh tenant, or an allow rule in this customer\'s Mesh rule list, covers the same sender or its domain. Only this customer\'s rule list is read: partner-wide and global rules are not, so an allow there is not checked. '
             .'Requires reason, ticket_id, and confirm_domain for a whole-domain block.';
         $removeProps = [
             'rule_id' => ['type' => 'string', 'description' => 'The Mesh id of a block rule the PSA created for this client (see mesh_list_block_rules).'],
@@ -1074,8 +1096,8 @@ trait MeshBlockRuleVerbs
             'reason' => ['type' => 'string', 'description' => 'Specific operational reason for removing this block.'],
             'ticket_id' => ['type' => 'integer', 'description' => 'PSA ticket this removal belongs to.'],
         ];
-        $removeDescription = 'Remove ONE Mesh Email Security BLOCK rule that the PSA created for this client (the undo of mesh_add_block_rule). This UNBLOCKS the sender. '
-            .'STAGED ONLY: a bare (immediate) grant is refused with a pointer to `mesh_remove_block_rule:staged`. '
+        $removeDescription = 'Remove ONE Mesh Email Security BLOCK rule that the PSA created for this client (the undo of mesh_add_block_rule). Only that rule is removed: any other rule covering the sender (another block, a domain block, a rule made in the Mesh portal) still applies, and none is checked. '
+            .'STAGED ONLY: every call is held as a cockpit approval proposal. A bare grant is held as `mesh_remove_block_rule:staged`; an explicit `:immediate` grant is refused. '
             .'PSA-CREATED BLOCK RULES ONLY: a rule with no PSA block record for this client, or one Mesh holds as an allow rule, is refused. '
             .'Success is proved by re-reading the rule and requiring a 404. Requires reason, ticket_id and the sender typed back.';
 
