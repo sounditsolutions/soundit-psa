@@ -13,6 +13,7 @@ use Tests\TestCase;
 /**
  * xjROXtak: get_ticket_detail carries contact_detail (id, name, email, notes,
  * is_active) on a client-scoped read, null when the ticket has no contact,
+ * when the contact is deleted, or when the contact is not this client's;
  * withheld on the unscoped staff read. All data synthetic.
  */
 class TicketDetailContactObjectTest extends TestCase
@@ -76,22 +77,78 @@ class TicketDetailContactObjectTest extends TestCase
         $this->assertStringContainsString('contact_detail', $out['client_scoped_detail']);
     }
 
-    public function test_other_clients_ticket_stays_not_found_through_a_scoped_executor(): void
+    public function test_contact_of_another_client_gives_null_contact_detail_and_no_email_or_notes(): void
     {
+        // The ticket is the scoped client's, but its contact_id names a person
+        // of another client (a moved contact, or any existing person accepted
+        // by the ticket request rules). get_person would refuse that person.
         $mine = Client::factory()->create();
         $theirs = Client::factory()->create();
         $person = $this->contact($theirs);
-        $foreign = Ticket::factory()->create(['client_id' => $theirs->id, 'contact_id' => $person->id]);
+        $ticket = Ticket::factory()->create(['client_id' => $mine->id, 'contact_id' => $person->id]);
 
-        $executor = new AssistantToolExecutor(clientId: $mine->id);
-        $out = $executor->execute('get_ticket_detail', ['ticket_id' => $foreign->id]);
-        $unknown = $executor->execute('get_ticket_detail', ['ticket_id' => $foreign->id + 100000]);
+        $out = (new AssistantToolExecutor(clientId: $mine->id))
+            ->execute('get_ticket_detail', ['ticket_id' => $ticket->id]);
 
-        $this->assertSame(['error' => 'Ticket not found'], $unknown);
-        $this->assertSame($unknown, $out);
+        $this->assertSame($ticket->id, $out['id']);
+        $this->assertArrayHasKey('contact_detail', $out);
+        $this->assertNull($out['contact_detail']);
         $json = json_encode($out);
         $this->assertStringNotContainsString(self::EMAIL, $json);
         $this->assertStringNotContainsString(self::NOTES, $json);
+    }
+
+    public function test_contact_with_null_client_gives_null_contact_detail(): void
+    {
+        // people.client_id is nullable (create_people_table :14); a contact on
+        // no client is not this client's, so the fence refuses it.
+        $client = Client::factory()->create();
+        $person = $this->contact($client);
+        $person->forceFill(['client_id' => null])->save();
+        $ticket = Ticket::factory()->create(['client_id' => $client->id, 'contact_id' => $person->id]);
+
+        $out = (new AssistantToolExecutor(clientId: $client->id))
+            ->execute('get_ticket_detail', ['ticket_id' => $ticket->id]);
+
+        $this->assertSame($ticket->id, $out['id']);
+        $this->assertNull($person->fresh()->client_id);
+        $this->assertArrayHasKey('contact_detail', $out);
+        $this->assertNull($out['contact_detail']);
+        $json = json_encode($out);
+        $this->assertStringNotContainsString(self::EMAIL, $json);
+        $this->assertStringNotContainsString(self::NOTES, $json);
+    }
+
+    public function test_inactive_contact_is_served_with_is_active_false_and_email_as_stored(): void
+    {
+        $client = Client::factory()->create();
+        $person = $this->contact($client);
+        $person->forceFill(['is_active' => false])->save();
+        $ticket = Ticket::factory()->create(['client_id' => $client->id, 'contact_id' => $person->id]);
+
+        $out = (new AssistantToolExecutor(clientId: $client->id))
+            ->execute('get_ticket_detail', ['ticket_id' => $ticket->id]);
+
+        $this->assertIsArray($out['contact_detail']);
+        $this->assertSame($person->id, $out['contact_detail']['id']);
+        $this->assertFalse($out['contact_detail']['is_active']);
+        $this->assertSame(self::EMAIL, $out['contact_detail']['email']);
+    }
+
+    public function test_soft_deleted_contact_gives_null_contact_detail(): void
+    {
+        $client = Client::factory()->create();
+        $person = $this->contact($client);
+        $ticket = Ticket::factory()->create(['client_id' => $client->id, 'contact_id' => $person->id]);
+        $person->delete();
+
+        $out = (new AssistantToolExecutor(clientId: $client->id))
+            ->execute('get_ticket_detail', ['ticket_id' => $ticket->id]);
+
+        $this->assertTrue($person->trashed());
+        $this->assertSame($ticket->id, $out['id']);
+        $this->assertArrayHasKey('contact_detail', $out);
+        $this->assertNull($out['contact_detail']);
     }
 
     public function test_ticket_without_contact_gives_null_contact_detail(): void

@@ -619,19 +619,23 @@ class AssistantToolExecutor
                 'contact' => $ticket->contact ? ['id' => $ticket->contact->id, 'name' => $ticket->contact->fullName] : null,
                 'assignee' => $ticket->assignee ? ['id' => $ticket->assignee->id, 'name' => $ticket->assignee->name] : null,
             ],
-            // xjROXtak: the ticket's contact with the same email/notes/is_active
-            // get_person serves on a client-scoped read, so a reply is not
-            // written blind to the contact's notes. Its own key because the
-            // top-level `contact` is the name scalar, which stays. null (not an
-            // empty object) when the ticket has no contact. Withheld below on
-            // the unscoped staff read with the rest of the client detail.
-            'contact_detail' => $ticket->contact ? [
-                'id' => $ticket->contact->id,
-                'name' => $ticket->contact->fullName,
-                'email' => $ticket->contact->email,
-                'notes' => $ticket->contact->notes,
-                'is_active' => (bool) $ticket->contact->is_active,
-            ] : null,
+            // xjROXtak: the ticket's contact (email/notes/is_active), so a reply
+            // is not written blind to the contact's notes. Fenced to this
+            // client, as get_person is: built only when the contact's client_id
+            // equals the scoped client (integer compare; a null on either side
+            // gives null), because a ticket's contact_id can name another
+            // client's person. null (not an empty object) when the ticket has no
+            // contact, the contact is soft-deleted, or it is not this client's.
+            // Its own key because the top-level `contact` is the name scalar,
+            // which stays. Withheld below on the unscoped staff read.
+            'contact_detail' => ($c = $ticket->contact) && $c->client_id !== null && $this->clientId !== null
+                && (int) $c->client_id === (int) $this->clientId ? [
+                    'id' => $c->id,
+                    'name' => $c->fullName,
+                    'email' => $c->email,
+                    'notes' => $c->notes,
+                    'is_active' => (bool) $c->is_active,
+                ] : null,
             'applicable_sop' => $this->applicableSopBlock($ticket),
             // Ticket-level attachments only; note-level ones ride on their note
             // below, preserving which message each file arrived with.
