@@ -25,11 +25,19 @@ use Illuminate\Support\Facades\DB;
  *
  * An archived client is refused as archived: this verb never maps one.
  *
- * Audit: every outcome inside mapMeshClient() (its argument, reason and
- * kill-switch refusals included, and a failed database write) and every
- * success is audited through auditAttempt(), with the client's old
- * mesh_customer_id, the requested uuid and the requested client_id. The
- * row's client_id is the client found, or null when none was found. An
+ * Audit: every refusal this verb makes (its argument, reason and
+ * kill-switch refusals included), the three write-failure cases and every
+ * success that returns are audited through auditAttempt(), with the
+ * client's old mesh_customer_id, the requested uuid and the requested
+ * client_id. The row's client_id is the client found, or null when none
+ * was found. A call that ends in an exception leaving mapMeshClient() is
+ * not audited: the first client read, the kill-switch read, the Mesh list
+ * read failing with anything other than MeshClientException, and the cache
+ * clears. On the success path the cache clear runs after the transaction
+ * has committed and before the audit, so if it throws, the mapping IS
+ * saved and there is no audit row: a call with no audit row may still have
+ * written the mapping. On the write-failure arm that reads the requested
+ * uuid back, the cache clear also runs before the audit. An
  * audit write that itself fails is logged (exception class only) and not
  * retried, so that call has no audit row. A call refused before this verb
  * runs (the MCP controller's grant, argument-schema and client_id checks,
@@ -120,11 +128,16 @@ trait MeshCustomerMapVerbs
      * WRITE: map ONE unmapped client to one live, unmapped Mesh customer.
      * The client is loaded first, archived rows included, so every refusal
      * can name its old value. Every return path goes through $refuse, the
-     * write-failure audit or the success audit, so each call that reaches
-     * this method makes one audit write with the client's old
-     * mesh_customer_id, the requested uuid and the requested client_id; the
-     * row's client_id is the found client's, or null (the column is a
-     * foreign key to clients). The argument, reason and kill-switch checks
+     * write-failure audit or the success audit, so each call that returns
+     * makes one audit write with the client's old mesh_customer_id, the
+     * requested uuid and the requested client_id; the row's client_id is the
+     * found client's, or null (the column is a foreign key to clients). A
+     * call that ends in an exception leaving this method makes no audit
+     * write: the first client read, the kill-switch read, the Mesh list read
+     * failing with anything other than MeshClientException, or a cache
+     * clear. The success-path cache clear runs after the commit and before
+     * the audit, so an exception there leaves the mapping saved with no
+     * audit row. The argument, reason and kill-switch checks
      * are baseGuard()'s, made here so their rows carry those values too.
      *
      * @return array<string, mixed>
