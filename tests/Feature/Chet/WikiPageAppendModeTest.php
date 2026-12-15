@@ -271,9 +271,9 @@ class WikiPageAppendModeTest extends TestCase
         $this->assertReadbackMatchesDb($second);
 
         // The redaction began inside text stored by the earlier call, so the response says so.
-        $this->assertSame(1, $second['redactions']);
-        $this->assertSame(1, $second['stored_text_redactions']);
-        $this->assertStringContainsString('already stored on the page before this call', $second['stored_text_warning']);
+        $this->assertSame(1, $second['redactions'] ?? null);
+        $this->assertSame(1, $second['stored_text_redactions'] ?? null);
+        $this->assertStringContainsString('already stored on the page before this call', (string) ($second['stored_text_warning'] ?? ''));
         $this->assertStringNotContainsString(self::SECRET, json_encode($second));
 
         foreach (WikiPageRevision::where('page_id', $created['page_id'])->get() as $revision) {
@@ -328,8 +328,8 @@ class WikiPageAppendModeTest extends TestCase
 
         $result = $this->ok($this->append($token, 'runbooks/editor-secret', "\n## Notes\n\nNothing secret here.\n"));
 
-        $this->assertSame(1, $result['redactions']);
-        $this->assertSame(1, $result['stored_text_redactions']);
+        $this->assertSame(1, $result['redactions'] ?? null);
+        $this->assertSame(1, $result['stored_text_redactions'] ?? null);
         $this->assertStringNotContainsString(self::SECRET, $this->storedBody($page->id));
         $this->assertStringNotContainsString(self::SECRET, json_encode($result));
     }
@@ -423,6 +423,45 @@ class WikiPageAppendModeTest extends TestCase
         $this->assertReadbackMatchesDb($result);
     }
 
+    public function test_append_reads_the_page_inside_the_same_transaction_that_writes_it(): void
+    {
+        // The read that the join uses must sit in the same transaction as the write,
+        // or the row lock is released before the write and two appends can both
+        // join onto the same old body. SQLite drops the FOR UPDATE clause itself, so
+        // this row pins the transaction boundary, not the lock.
+        $this->actor();
+        $token = $this->token();
+        $page = $this->humanPage('runbooks/txn', "## Start\n");
+        $baseline = DB::transactionLevel();
+        $queries = [];
+        DB::listen(function ($query) use (&$queries): void {
+            $queries[] = ['sql' => $query->sql, 'level' => DB::transactionLevel()];
+        });
+
+        $this->ok($this->append($token, 'runbooks/txn', "More.\n"));
+
+        $update = null;
+        foreach ($queries as $i => $q) {
+            if (preg_match('/^update "wiki_pages"/', $q['sql'])) {
+                $update = $i;
+                break;
+            }
+        }
+        $this->assertNotNull($update, 'the append wrote the page');
+        $read = null;
+        for ($i = $update - 1; $i >= 0; $i--) {
+            if (preg_match('/^select \* from "wiki_pages" where "wiki_pages"\."id" = \?/', $queries[$i]['sql'])) {
+                $read = $queries[$i];
+                break;
+            }
+        }
+        $this->assertNotNull($read, 'the append re-read the page by id before writing');
+        // The locked read runs inside a transaction the tool opened (above the test's
+        // own wrapper), and the write is nested inside that same transaction.
+        $this->assertGreaterThan($baseline, $read['level']);
+        $this->assertGreaterThanOrEqual($read['level'], $queries[$update]['level']);
+    }
+
     public function test_append_that_fails_mid_write_leaves_page_and_revisions_unchanged_and_says_so(): void
     {
         $this->actor();
@@ -450,7 +489,23 @@ class WikiPageAppendModeTest extends TestCase
         $text = $this->refused($this->append($token, 'runbooks/not-there', "More.\n"));
 
         $this->assertStringContainsString("Global wiki page 'runbooks/not-there' not found.", $text);
+        $this->assertStringContainsString('the page was not changed', $text);
         $this->assertSame(0, WikiPage::count());
+    }
+
+    public function test_append_refused_by_validation_says_page_unchanged_and_writes_nothing(): void
+    {
+        $this->actor();
+        $token = $this->token();
+        $page = $this->humanPage('runbooks/blank-title', "## Start\n");
+        $before = DB::table('wiki_pages')->where('id', $page->id)->first();
+
+        $text = $this->refused($this->append($token, 'runbooks/blank-title', "More.\n", ['title' => '   ']));
+
+        $this->assertStringContainsString('title is required', $text);
+        $this->assertStringContainsString('the page was not changed', $text);
+        $this->assertSame((array) $before, (array) DB::table('wiki_pages')->where('id', $page->id)->first());
+        $this->assertSame(0, WikiPageRevision::where('page_id', $page->id)->count());
     }
 
     public function test_update_schema_lists_mode_enum_and_keeps_title_required(): void

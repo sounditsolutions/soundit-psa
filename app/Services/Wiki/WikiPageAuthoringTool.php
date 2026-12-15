@@ -71,9 +71,13 @@ class WikiPageAuthoringTool
             return ['error' => 'mode must be "replace" or "append" when given. The page was not changed.'];
         }
 
+        // Append-mode refusals all end by saying the page was not changed; replace
+        // mode keeps its existing messages unchanged.
+        $unchanged = $mode === self::MODE_APPEND ? ' Nothing was written; the page was not changed.' : '';
+
         $base = $this->prepare($input, $clientId, $userId, 'wiki_update_page');
         if (isset($base['error'])) {
-            return $base;
+            return ['error' => $base['error'].$unchanged];
         }
 
         $page = WikiPage::active()
@@ -83,11 +87,11 @@ class WikiPageAuthoringTool
 
         $refusal = $this->updateRefusal($page, $base['slug']);
         if ($refusal !== null) {
-            return ['error' => $refusal];
+            return ['error' => $refusal.$unchanged];
         }
 
         if ($mode === self::MODE_APPEND) {
-            return $this->append($page, $base);
+            return $this->append($page, $base, $unchanged);
         }
 
         /** @var User $actor */
@@ -123,7 +127,7 @@ class WikiPageAuthoringTool
      * @param  array<string, mixed>  $base
      * @return array<string, mixed>
      */
-    private function append(WikiPage $page, array $base): array
+    private function append(WikiPage $page, array $base, string $unchanged): array
     {
         /** @var User $actor */
         $actor = $base['actor'];
@@ -133,7 +137,7 @@ class WikiPageAuthoringTool
                 $locked = WikiPage::query()->whereKey($page->id)->lockForUpdate()->first();
                 $refusal = $this->updateRefusal($locked, $base['slug']);
                 if ($refusal !== null) {
-                    return ['error' => $refusal];
+                    return ['error' => $refusal.$unchanged];
                 }
 
                 $existing = (string) $locked->body_md;
