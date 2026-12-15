@@ -896,6 +896,9 @@ class WikiPageAppendModeTest extends TestCase
             'R2 mark and "/" then piece "value"' => [' /', self::SLASH_VALUE." rest of line.\n", " rest of line.\n"],
             // R3: body ends in the mark, a slash and a space, piece starts with the value.
             'R3 mark and "/ " then piece "value"' => [' / ', self::SLASH_VALUE." rest of line.\n", " rest of line.\n"],
+            // R4 (arm order): body ends in the bare mark, piece starts "/ value". A
+            // leading-run-first fold would drop only the slash and keep the value.
+            'R4 mark then piece "/ value"' => ['', '/ '.self::SLASH_VALUE." rest of line.\n", " rest of line.\n"],
         ];
     }
 
@@ -948,6 +951,177 @@ class WikiPageAppendModeTest extends TestCase
         $this->assertArrayNotHasKey('redactions', $result);
         $this->assertArrayNotHasKey('warning', $result);
         $this->assertReadbackMatchesDb($result);
+    }
+
+    /**
+     * r4 (ruling 6b212e08, amended 6b213016): every split point. Each spacing of a
+     * "credentials are admin / <value>" line is sent as two appends split at every
+     * byte offset. The value's characters appear nowhere else in the text, the mark,
+     * the AI marker or the warning, so after the second call no character of it may
+     * be in the page body or in any revision. "admin/ v" is not here: the redactor
+     * leaves it in clear even in one call (pinned below).
+     */
+    private const SPLIT_VALUE = '%~^';
+
+    /** @return array<string, string> */
+    private static function everySplitSpacings(): array
+    {
+        $v = self::SPLIT_VALUE;
+
+        return [
+            'admin/v' => "admin/{$v}",
+            'admin /v' => "admin /{$v}",
+            'admin / v' => "admin / {$v}",
+            'admin NL / v' => "admin\n/ {$v}",
+            'admin / NL v' => "admin /\n{$v}",
+        ];
+    }
+
+    private static function everySplitText(string $spacing): string
+    {
+        return "Intro.\nThe cred".'entials are '.$spacing." rest of line.\nEnd.";
+    }
+
+    private function bodyHasSplitValue(string $text): bool
+    {
+        return strpbrk($text, self::SPLIT_VALUE) !== false;
+    }
+
+    /** @return array<string, array{0: string, 1: int}> */
+    public static function everySplitPoint(): array
+    {
+        $rows = [];
+        foreach (self::everySplitSpacings() as $label => $spacing) {
+            $text = self::everySplitText($spacing);
+            for ($offset = 1; $offset < strlen($text); $offset++) {
+                $rows["{$label} @{$offset}"] = [$spacing, $offset];
+            }
+        }
+
+        return $rows;
+    }
+
+    public function test_every_split_point_table_has_the_expected_size_and_value_characters_are_unique(): void
+    {
+        $this->assertCount(277, self::everySplitPoint());
+        $warning = 'The stored body ended in a [REDACTED:credential] mark, so the start of body_md may be the rest of a redacted value.';
+        foreach (self::everySplitSpacings() as $spacing) {
+            $rest = str_replace(self::SPLIT_VALUE, '', self::everySplitText($spacing));
+            $this->assertFalse($this->bodyHasSplitValue($rest.self::MARKER."Intro page.\n".$warning));
+        }
+    }
+
+    /** Premise: each spacing sent in one call is redacted whole. */
+    public function test_every_split_spacing_is_redacted_whole_in_one_call(): void
+    {
+        $this->actor();
+        $token = $this->token();
+        foreach (array_values(self::everySplitSpacings()) as $index => $spacing) {
+            $page = $this->humanPage("runbooks/split-whole-{$index}", "Intro page.\n");
+            $this->ok($this->append($token, "runbooks/split-whole-{$index}", self::everySplitText($spacing)));
+            $this->assertFalse($this->bodyHasSplitValue($this->storedBody($page->id)), $spacing);
+        }
+    }
+
+    #[DataProvider('everySplitPoint')]
+    public function test_every_split_point_of_a_slash_joined_credential_stores_no_character_of_the_value(string $spacing, int $offset): void
+    {
+        $this->actor();
+        $token = $this->token();
+        $text = self::everySplitText($spacing);
+        $page = $this->humanPage('runbooks/every-split', "Intro page.\n");
+
+        $this->ok($this->append($token, 'runbooks/every-split', substr($text, 0, $offset)));
+        $this->ok($this->append($token, 'runbooks/every-split', substr($text, $offset)));
+
+        $stored = $this->storedBody($page->id);
+        $this->assertFalse($this->bodyHasSplitValue($stored), json_encode($stored));
+        $this->assertSame(2, WikiPageRevision::where('page_id', $page->id)->count());
+        foreach (WikiPageRevision::where('page_id', $page->id)->get() as $revision) {
+            $this->assertFalse($this->bodyHasSplitValue($revision->body_md), json_encode($revision->body_md));
+        }
+    }
+
+    /** @return array<string, array{0: array<int, string>, 1: string}> */
+    public static function loneSlashMiddlePiece(): array
+    {
+        $v = self::SPLIT_VALUE;
+        $first = "Intro.\nThe cred".'entials are admin';
+
+        return [
+            'bare mark, "/", " value"' => [[$first, '/', " {$v} rest of line.\nEnd."], "/ rest of line.\nEnd."],
+            'bare mark, "/ ", "value"' => [[$first, '/ ', "{$v} rest of line.\nEnd."], "/  rest of line.\nEnd."],
+            'mark and space, " / ", "value"' => [[$first.' ', ' / ', "{$v} rest of line.\nEnd."], "  /  rest of line.\nEnd."],
+        ];
+    }
+
+    /** r3 diff:1: a slash-only middle piece is kept, so the third call meets the slash arm. */
+    #[DataProvider('loneSlashMiddlePiece')]
+    public function test_lone_slash_middle_piece_is_kept_and_the_next_value_is_dropped(array $pieces, string $tail): void
+    {
+        $this->actor();
+        $token = $this->token();
+        $page = $this->humanPage('runbooks/lone-slash', "Intro page.\n");
+        $results = [];
+        foreach ($pieces as $piece) {
+            $results[] = $this->ok($this->append($token, 'runbooks/lone-slash', $piece));
+        }
+
+        $stored = $this->storedBody($page->id);
+        $this->assertSame(self::MARKER."Intro page.\nIntro.\nThe [REDACTED:credential]".$tail, $stored);
+        foreach (WikiPageRevision::where('page_id', $page->id)->get() as $revision) {
+            $this->assertFalse($this->bodyHasSplitValue($revision->body_md));
+        }
+        $this->assertArrayNotHasKey('redactions', $results[1]);
+        $this->assertSame(1, $results[2]['redactions'] ?? null);
+        $this->assertReadbackMatchesDb($results[2]);
+    }
+
+    /**
+     * r3 diff:2 and diff:6: "admin " then "/ value" (case 4). The whole warning is
+     * asserted, including the clause rewritten in r4, not only its unchanged tail.
+     */
+    public function test_slash_led_piece_after_mark_and_whitespace_drops_the_value_with_the_full_warning(): void
+    {
+        $this->actor();
+        $token = $this->token();
+        $pageId = $this->slashSplitFirstCall($token, 'runbooks/case-four', ' ');
+        $before = $this->storedBody($pageId);
+
+        $second = $this->ok($this->append($token, 'runbooks/case-four', '/ '.self::SLASH_VALUE." rest of line.\n"));
+
+        $this->assertSame($before." rest of line.\n", $this->storedBody($pageId));
+        $this->assertSame(1, $second['redactions'] ?? null);
+        $this->assertSame(
+            'The stored body ended in a [REDACTED:credential] mark, so the start of body_md may be the rest of a redacted value. '
+            .'After the bare mark, that start is a leading slash and the text after it up to the next whitespace, or else the text up to the first whitespace, plus one more slash and the text after it if one follows; '
+            .'after the mark and a slash, any leading whitespace and the text up to the next whitespace; '
+            .'after the mark and whitespace, only a leading slash and the text after it up to the next whitespace. '
+            .'Whitespace round a slash may include line breaks. '
+            ."This call's body_md started that way: it was dropped into that mark, not stored, and is counted as 1 redaction. "
+            .'The redacted text is not returned.',
+            $second['warning'] ?? null,
+        );
+        $this->assertReadbackMatchesDb($second);
+    }
+
+    /**
+     * PINNED TODAY'S REDACTOR MISS (ruling 6b213016). WikiRedactor's "credentials are"
+     * pattern leaves "user/ pass" (slash against the user, whitespace before the
+     * password) in clear even in ONE call, in any mode. Redactor ticket, filed at land
+     * of #9009: the "credentials are" pattern misses "user/ pass" and "user/" newline
+     * "pass". This row asserts the miss on purpose; when the redactor is fixed it goes
+     * red, and it and the docs sentence on "user/ pass" are removed together.
+     */
+    public function test_pinned_redactor_miss_user_slash_space_pass_is_stored_in_one_call(): void
+    {
+        $this->actor();
+        $token = $this->token();
+        $page = $this->humanPage('runbooks/redactor-miss', "Intro page.\n");
+
+        $this->ok($this->append($token, 'runbooks/redactor-miss', "\nThe cred".'entials are admin/ '.self::SPLIT_VALUE.' rest of line.'));
+
+        $this->assertSame(self::MARKER."Intro page.\n\nThe [REDACTED:credential] ".self::SPLIT_VALUE.' rest of line.', $this->storedBody($page->id));
     }
 
     public function test_update_schema_lists_mode_enum_and_keeps_title_required(): void
