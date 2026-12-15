@@ -94,6 +94,9 @@ class McpToolSurface
             // on, so publication is unconditional and the executor's only refusal
             // (the kill switch, writes only) is runtime state, not liveness.
             McpToolRegistry::taxonomyTools(),
+            // Recurring line pricing write (card peem3qD2 PR2): PSA-native, no integration
+            // to gate on. It declares its own required client_id, as get_contract does.
+            McpToolRegistry::billingWriteTools(),
             // Calendar/scheduling (psa-abl0i) — UPN-scoped, so it lives on the general
             // (no-client) surface. OFF=OFF: gated on CalendarConfig::isAvailable() (switched
             // on AND Graph configured), the same predicate list_tool_surface classifies against.
