@@ -590,10 +590,12 @@ class RemoveSurplusQboInvoiceLinesTest extends TestCase
         $this->throwAfterQuery(fn ($sql, $bind) => str_starts_with($sql, 'delete from "invoice_lines"') && ($bind[0] ?? null) === $bId);
 
         $this->runWrite($list, $sha, $backup)
-            ->expectsOutput('Aborted on an error (RuntimeException). Earlier invoices stand: their rows were removed and are in the backup.'
-                .' The invoice in progress was rolled back, but its rows may already be in the backup while still in the table;'
-                .' restore will refuse those as already present.')
+            ->expectsOutput(sprintf('Aborted on an error (RuntimeException) at invoice %d (%s).', $bId, preg_replace('/\D/', '', $b['invoice']->invoice_number))
+                .' Removed before the error: 1 invoice(s), 2 row(s), all in the backup. Refused invoices (0) and flagged invoices (0) were not touched.'
+                .' The invoice in progress may or may not have been changed: check it by number against the backup and the table;'
+                .' restore refuses any of its rows still in the table as already present.')
             ->doesntExpectOutputToContain('Nothing was removed')
+            ->doesntExpectOutputToContain('rolled back')
             ->assertExitCode(1);
 
         // a's go rows are gone and saved; b's row is still in the table AND in the backup.
@@ -617,6 +619,35 @@ class RemoveSurplusQboInvoiceLinesTest extends TestCase
             ->expectsOutputToContain('Restored 2 row(s). Refused: 1.')
             ->assertExitCode(1);
         $this->assertSame($before, $this->lineSnapshot());
+    }
+
+    public function test_abort_in_write_mode_after_only_refused_and_flagged_entries_says_nothing_was_removed(): void
+    {
+        \Illuminate\Support\Facades\Log::spy();
+        $refused = $this->makeCase(['100.00', '50.00'], ['100.00']);
+        $refusedLine = str_replace(' subtotal=150.00 ', ' subtotal=150.01 ', $this->listLine($refused));
+        $this->assertStringContainsString(' subtotal=150.01 ', $refusedLine);
+        $flagged = $this->makeCase(['30.00'], ['30.00']);
+        $c = $this->makeCase(['20.00'], ['20.00']);
+        [$list, $sha] = $this->writeList([$refusedLine, $this->listLine($flagged, flagged: true), $this->listLine($c)]);
+        $before = $this->lineSnapshot();
+        $backup = $this->newBackupPath();
+        $cId = $c['invoice']->id;
+        $this->throwAfterQuery(fn ($sql, $bind) => str_starts_with($sql, 'delete from "invoice_lines"') && ($bind[0] ?? null) === $cId);
+
+        $this->runWrite($list, $sha, $backup)
+            ->expectsOutput(sprintf('Aborted on an error (RuntimeException) at invoice %d (%s).', $cId, preg_replace('/\D/', '', $c['invoice']->invoice_number))
+                .' Nothing was removed before the error. Refused invoices (1) and flagged invoices (1) were not touched.'
+                .' The invoice in progress may or may not have been changed: check it by number against the backup and the table;'
+                .' restore refuses any of its rows still in the table as already present.')
+            ->doesntExpectOutputToContain('Removed before the error')
+            ->doesntExpectOutputToContain('Earlier invoices stand')
+            ->assertExitCode(1);
+
+        $this->assertSame($before, $this->lineSnapshot());
+        \Illuminate\Support\Facades\Log::shouldHaveReceived('error')->once()->with('[QboLineRepair] aborted', [
+            'mode' => 'write', 'error_class' => 'RuntimeException', 'removed_invoices' => 0,
+        ]);
     }
 
     public function test_list_subtotal_differing_from_the_table_is_refused(): void

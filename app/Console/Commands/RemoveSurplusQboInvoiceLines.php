@@ -193,14 +193,22 @@ class RemoveSurplusQboInvoiceLines extends Command
                 ));
             }
         } catch (\Throwable $e) {
-            // The current invoice's transaction has rolled back. Stop the run:
-            // a failing backup write or delete must not be retried blindly.
+            // Stop the run: a failing backup write or delete must not be retried
+            // blindly. Whether the invoice in progress was changed is not known
+            // here (the error may come at or after its commit), so the message
+            // says only what the counts prove.
             if ($write) {
                 $this->error(sprintf(
-                    'Aborted on an error (%s). Earlier invoices stand: their rows were removed and are in the backup.'
-                    .' The invoice in progress was rolled back, but its rows may already be in the backup while still in the table;'
-                    .' restore will refuse those as already present.',
+                    'Aborted on an error (%s) at %s. %s Refused invoices (%d) and flagged invoices (%d) were not touched.'
+                    .' The invoice in progress may or may not have been changed: check it by number against the backup and the table;'
+                    .' restore refuses any of its rows still in the table as already present.',
                     $e::class,
+                    $label ?? 'the first list entry',
+                    $totals['invoices'] === 0
+                        ? 'Nothing was removed before the error.'
+                        : sprintf('Removed before the error: %d invoice(s), %d row(s), all in the backup.', $totals['invoices'], $totals['rows']),
+                    count($refused),
+                    count($flagged),
                 ));
                 Log::error(self::LOG_PREFIX.' aborted', ['mode' => 'write', 'error_class' => $e::class, 'removed_invoices' => $totals['invoices']]);
             } else {
