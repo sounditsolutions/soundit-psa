@@ -186,7 +186,10 @@ class LicenseTypeSetEqualityTest extends TestCase
             $this->runBackfill();
             $this->assertSame(0, Artisan::call('billing:preview-snapshot', ['mode' => 'snapshot', '--at' => '2026-12-20T12:00:00Z', '--out' => "{$dir}/b.json"]));
             $this->assertSame(0, Artisan::call('billing:preview-snapshot', ['mode' => 'compare', 'files' => ["{$dir}/a.json", "{$dir}/b.json"]]));
-            $this->assertStringContainsString('EQUAL', Artisan::output());
+            $equal = Artisan::output();
+            $this->assertStringContainsString('EQUAL', $equal);
+            $this->assertStringContainsString('every recorded field equal (description, quantity, unit price and amount to 2 decimals, quantity_source, and each subtotal to 2 decimals)', $equal);
+            $this->assertStringNotContainsString('byte-identical', $equal);
 
             // The compare can fail: one byte of one quantity_source.
             $tampered = json_decode((string) file_get_contents("{$dir}/b.json"), true);
@@ -364,7 +367,37 @@ class LicenseTypeSetEqualityTest extends TestCase
         }
     }
 
-    /** Row counts of the two tables a write would touch. @return array<string, int> */
+    public function test_compare_reports_a_gap_naming_snapshot_b_when_only_b_has_an_error_entry(): void
+    {
+        // Runs compare on a clean snapshot A and a copy B whose first profile
+        // is replaced by an error entry, summary count left at 0.
+        $this->book();
+        $dir = sys_get_temp_dir().'/billing-eq-'.uniqid();
+        mkdir($dir);
+
+        try {
+            $this->assertSame(0, Artisan::call('billing:preview-snapshot', ['mode' => 'snapshot', '--at' => '2026-12-20T12:00:00Z', '--out' => "{$dir}/a.json"]));
+            $b = json_decode((string) file_get_contents("{$dir}/a.json"), true);
+            $this->assertSame(0, $b['summary']['profile_errors']);
+            $b['profiles'][0] = ['profile_id' => $b['profiles'][0]['profile_id'], 'error' => 'RuntimeException: synthetic'];
+            file_put_contents("{$dir}/b.json", json_encode($b));
+
+            $exit = Artisan::call('billing:preview-snapshot', ['mode' => 'compare', 'files' => ["{$dir}/a.json", "{$dir}/b.json"]]);
+            $output = Artisan::output();
+
+            $this->assertSame(2, $exit, $output);
+            $this->assertStringContainsString('GAP, not compared', $output);
+            $this->assertStringContainsString('snapshot B has 1 profile error(s)', $output);
+            $this->assertStringNotContainsString('snapshot A has', $output);
+            $this->assertStringNotContainsString('EQUAL', $output);
+            $this->assertStringNotContainsString('DIFFERENT', $output);
+        } finally {
+            array_map('unlink', glob("{$dir}/*.json") ?: []);
+            rmdir($dir);
+        }
+    }
+
+    /** Row counts and max ids of the set table and the line table. @return array<string, int> */
     private function writableCounts(): array
     {
         return [
@@ -421,8 +454,12 @@ class LicenseTypeSetEqualityTest extends TestCase
         rmdir($dir);
     }
 
-    public function test_snapshot_and_compare_write_nothing_to_the_database(): void
+    public function test_snapshot_and_compare_leave_the_set_table_and_the_line_table_unchanged(): void
     {
+        // Checks two tables only: the licence-type set table and
+        // recurring_invoice_profile_lines (counts, max ids and full contents)
+        // before and after two snapshots and a compare. No other table is
+        // compared.
         $this->book();
         $this->runBackfill();
         $dir = sys_get_temp_dir().'/billing-eq-'.uniqid();

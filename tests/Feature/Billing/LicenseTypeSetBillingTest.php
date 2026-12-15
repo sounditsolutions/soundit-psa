@@ -223,6 +223,42 @@ class LicenseTypeSetBillingTest extends TestCase
         $this->assertSame('5 overage (15 usage {Usage One:12, Usage Two:3} - 1 base × 10 included = 5 raw / 1 divisor, contract-scoped) as of 2027-01-01', $row['quantity_source']);
     }
 
+    public function test_b3_contract_scoped_overage_breakdown_counts_only_this_contracts_seats_and_adds_up(): void
+    {
+        // A contract-scoped Overage line with a usage set of two and a base
+        // set of two. The client also holds seats of all four types assigned
+        // to another contract; the breakdown must leave them out.
+        $client = $this->setClient();
+        $u1 = $this->setType('Usage One');
+        $u2 = $this->setType('Usage Two');
+        $base = $this->setType('Base Seats');
+        $base2 = $this->setType('Base Extra');
+        $mine = [$this->seats($client, $u1, 30), $this->seats($client, $u2, 15), $this->seats($client, $base, 2), $this->seats($client, $base2, 1)];
+        $theirs = [$this->seats($client, $u1, 50), $this->seats($client, $u2, 20), $this->seats($client, $base, 7), $this->seats($client, $base2, 4)];
+
+        $contract = $this->setContract($client);
+        $contract->licenses()->attach(array_map(fn ($l) => $l->id, $mine));
+        $this->setContract($client)->licenses()->attach(array_map(fn ($l) => $l->id, $theirs));
+        $profile = $this->setProfile($contract);
+        $this->setLine($profile, [
+            'quantity_type' => 'overage', 'included_per_base_unit' => 5, 'overage_divisor' => 1,
+        ], ['usage' => [$u1->id, $u2->id], 'base' => [$base->id, $base2->id]]);
+
+        // usage 30+15 = 45, base 2+1 = 3, included 15, raw 30, /1 = 30.
+        $row = $this->previewRows($profile)[0];
+        $this->assertSame(30, $row['quantity']);
+        $this->assertSame(
+            '30 overage (45 usage {Usage One:30, Usage Two:15} - 3 base {Base Seats:2, Base Extra:1} × 5 included = 30 raw / 1 divisor, contract-scoped) as of 2027-01-01',
+            $row['quantity_source'],
+        );
+
+        // Each breakdown adds up to the figure it explains.
+        $this->assertSame(1, preg_match('/\((\d+) usage \{([^}]*)\} - (\d+) base \{([^}]*)\}/', (string) $row['quantity_source'], $m));
+        $sum = fn (string $parts) => array_sum(array_map(fn ($p) => (int) substr($p, strrpos($p, ':') + 1), explode(', ', $parts)));
+        $this->assertSame((int) $m[1], $sum($m[2]), 'usage breakdown adds up to the usage figure');
+        $this->assertSame((int) $m[3], $sum($m[4]), 'base breakdown adds up to the base figure');
+    }
+
     // ── T-B4 ──
 
     public function test_b4_reseller_set_sums_every_member_across_children_and_excludes_held_rows(): void
@@ -416,6 +452,14 @@ class LicenseTypeSetBillingTest extends TestCase
 
         $profile->lines()->delete();
         $this->assertSame(0, DB::table('recurring_invoice_profile_line_license_types')->count(), 'CASCADE on the line');
+    }
+
+    public function test_the_read_tool_description_says_billing_counts_only_the_set_the_quantity_type_reads(): void
+    {
+        $description = \App\Support\McpToolRegistry::getRecurringProfileTool()['description'];
+
+        $this->assertStringContainsString("are the stored sets; billing counts only the set(s) the line's quantity_type reads: license_type_ids for per_license_type and per_reseller_license_type, usage and base for overage, none for other types", $description);
+        $this->assertStringNotContainsString('the full sets billing counts', $description);
     }
 
     public function test_an_unknown_role_is_refused(): void
