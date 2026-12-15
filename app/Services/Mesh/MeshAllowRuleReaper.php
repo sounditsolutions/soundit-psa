@@ -262,12 +262,19 @@ class MeshAllowRuleReaper
             $which = $permanent ? 'is permanent' : 'is unexpired';
 
             if ($settled) {
-                // A block row: active is still an open state, so it keeps
-                // refusing a second block rule (openBlockRecord()) and any
-                // allow rule (ruleConflict()) for this sender until a removal
-                // or a reap proves it gone. The allow wording is unchanged.
+                // A block row: active is still an open state, so until a
+                // removal or a reap proves it gone it keeps refusing
+                //  - an allow rule for an overlapping sender: ruleConflict()
+                //    reads open rows WHERE client_id = the asking client OR
+                //    mesh_customer_id = its tenant, so a row with no client
+                //    is matched by its tenant alone;
+                //  - a second block rule: openBlockRecord() is the asking
+                //    client's id AND the exact sender, so only the row's own
+                //    client is refused, and a row with no client refuses no
+                //    block at all.
+                // The allow wording is unchanged.
                 $settledEffect = $rule->isBlock()
-                    ? 'it is recorded active, and while it stays open the PSA refuses new block and allow rules for this sender'
+                    ? 'it is recorded active, and while it stays open the PSA refuses a new allow rule for an overlapping sender on its PSA client or on a PSA client mapped to its Mesh tenant, and a new block rule for the same sender on its PSA client (a row with no PSA client stops no new block rule)'
                     : 'it is recorded active and no longer blocks new allow rules for this sender';
                 Log::info("[MeshAllowRuleReaper] mesh_allow_rules#{$rule->id} {$which} and now identified; {$settledEffect}. {$note}");
 

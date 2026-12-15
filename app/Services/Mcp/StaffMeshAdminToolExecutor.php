@@ -880,9 +880,11 @@ class StaffMeshAdminToolExecutor
         }
 
         // The block lane's mirror: no allow rule is created while a block
-        // rule covers the same sender. Checked against the PSA ledger and
-        // this customer's Mesh rule list (MeshBlockRuleVerbs::ruleConflict());
-        // partner-wide and global rules are not read.
+        // rule has an overlapping sender. Checked against the PSA ledger and
+        // the rules Mesh lists for this customer
+        // (MeshBlockRuleVerbs::ruleConflict()); Mesh's whole list is read
+        // and other rows are dropped unchecked; partner-wide and global
+        // rules are not checked.
         $conflict = $this->ruleConflict(MeshAllowRule::KIND_ALLOW, $clientId, $target['mesh_customer_id'], $target['sender'], false);
         if ($conflict !== null) {
             $this->auditAttempt($tool, 'blocked', $clientId, $ticket, $baseHash, $conflict, $actorLabel);

@@ -32,11 +32,13 @@ use Illuminate\Support\Facades\Crypt;
  *    row or an audit row carrying its id) never creates again, however the
  *    approval is replayed.
  *  - CONFLICT. Neither verb creates its rule while a rule of the other kind
- *    covers the same sender: checked against the PSA ledger and the rules
- *    Mesh lists for this customer (listCustomerRules(): rows whose customer
- *    is this tenant) at staging and again at approval, for both verbs.
- *    Partner-wide and global rules are not read, so this is not a guarantee
- *    about every rule in Mesh.
+ *    has an overlapping sender (sendersOverlap()): checked against the PSA
+ *    ledger and the rules Mesh lists for this customer (listCustomerRules():
+ *    rows whose customer is this tenant) at staging and again at approval,
+ *    for both verbs. listCustomerRules() reads every page of Mesh's rule
+ *    list and drops each row not tied to this tenant unchecked.
+ *    Partner-wide and global rules are not checked, so this is not a
+ *    guarantee about every rule in Mesh.
  *  - LEDGER KIND. The block verbs write, answer for and remove only rows of
  *    kind block; the allow verbs only rows of kind allow. The one deliberate
  *    cross-read is the conflict check, which reads the OTHER kind's open
@@ -87,8 +89,10 @@ trait MeshBlockRuleVerbs
      *     this client or on this tenant;
      *  2. the rules Mesh lists for this customer
      *     (MeshWriteClient::listCustomerRules()), which also sees rules made
-     *     in the portal for this customer. Partner-wide and global rules are
-     *     not read. A row whose `ab` is not a boolean does not say which kind it is, so
+     *     in the portal for this customer. Every page of Mesh's list is read
+     *     and rows not tied to this tenant are dropped unchecked;
+     *     partner-wide and global rules are not checked. A row whose `ab` is
+     *     not a boolean does not say which kind it is, so
      *     an overlapping one is a refusal too. A list that cannot be read is
      *     a refusal: the check was not made, so it did not pass.
      *
@@ -109,7 +113,11 @@ trait MeshBlockRuleVerbs
         $ledgerTail = $atApproval ? ' No upstream call was made.' : ' No proposal was staged.';
         $listReadTail = $atApproval ? " Mesh's rule list was read; no create was sent." : ' No proposal was staged.';
         $listFailedTail = $atApproval ? ' No create was sent.' : ' No proposal was staged.';
-        $refuses = "This verb does not create {$verbArticle} {$verb} rule while {$otherArticle} {$other} rule covers the same sender; remove the {$other} rule first.";
+        // True on every arm that uses it (G-14): the ledger arm (an open
+        // record, of this client or on this tenant), the list arm (a row
+        // Mesh lists for this tenant, whatever its `active`), and either
+        // direction of sendersOverlap().
+        $refuses = "This verb does not create {$verbArticle} {$verb} rule while {$otherArticle} {$other} rule for an overlapping sender (the same sender, a domain that covers it, or, when this sender is a domain, any address or subdomain it covers) is open in the PSA ledger for this client or its Mesh tenant, or is listed in Mesh for this customer, even if Mesh marks it inactive; remove the {$other} rule first.";
 
         $records = MeshAllowRule::query()
             ->where('kind', $other)
@@ -1088,7 +1096,8 @@ trait MeshBlockRuleVerbs
         ];
         $addDescription = 'Block mail from one sender (a single address, or a whole domain) in Mesh Email Security for ONE customer tenant, resolved server-side from the PSA client\'s Mesh mapping. '
             .'STAGED ONLY: every call is held as a cockpit approval proposal. A bare grant is held as `mesh_add_block_rule:staged`; an explicit `:immediate` grant is refused. Approval re-checks everything against live state and declines if anything on the card changed. '
-            .'Never partner-wide, never global, never connection-level. Refused when an open PSA allow record for this client or its Mesh tenant, or an allow rule in this customer\'s Mesh rule list, covers the same sender or its domain. Only this customer\'s rule list is read: partner-wide and global rules are not, so an allow there is not checked. '
+            .'Never partner-wide, never global, never connection-level. Refused when an allow rule for an overlapping sender (the same sender, a domain that covers it, or, for a domain block, any address or subdomain it covers) is open in the PSA ledger for this client or its Mesh tenant, or is listed in Mesh for this customer, even if Mesh marks it inactive. '
+            .'Of Mesh\'s rules, only those Mesh lists for this customer are checked: the PSA reads every page of Mesh\'s rule list and drops each row not tied to this customer unchecked, and partner-wide and global rules are not checked, so an allow there is not caught. '
             .'Requires reason, ticket_id, and confirm_domain for a whole-domain block.';
         $removeProps = [
             'rule_id' => ['type' => 'string', 'description' => 'The Mesh id of a block rule the PSA created for this client (see mesh_list_block_rules).'],
