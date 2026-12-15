@@ -9,9 +9,12 @@ use App\Models\User;
 use App\Models\WikiPage;
 use App\Models\WikiPageRevision;
 use App\Support\McpConfig;
+use Illuminate\Database\Events\TransactionRolledBack;
 use Illuminate\Foundation\Testing\DatabaseTruncation;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
@@ -123,6 +126,88 @@ class WikiPageAppendModeMariaDbTest extends TestCase
         $this->assertSame(1, WikiPageRevision::where('page_id', $page->id)->count());
         $this->assertSame(hash('sha256', $stored), json_decode($text, true)['body_sha256'] ?? null);
         fwrite(STDERR, sprintf("[mariadb-lane] append returned after %.2fs; child: %s\n", $elapsed, trim($child)));
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function collationOnlyChanges(): array
+    {
+        return [
+            'letter case only' => ["## START\n"],
+            'trailing spaces only' => ["## Start\n   "],
+        ];
+    }
+
+    /**
+     * diff:3. Another writer lands a body that differs from the one this append read
+     * ONLY in letter case or trailing spaces, just before the compare-and-swap UPDATE.
+     * Under the row lock this cannot happen (no other writer can change the locked row);
+     * the hook stands in for a lock that is not taken or not honoured, as the SQLite CAS
+     * row does. The column's collation (utf8mb4_unicode_ci, PAD SPACE) treats both
+     * bodies as equal, so only the binary compare makes the swap match 0 rows: the
+     * append must refuse and write nothing.
+     */
+    #[DataProvider('collationOnlyChanges')]
+    public function test_swap_refuses_a_body_that_changed_only_in_case_or_trailing_spaces(string $other): void
+    {
+        User::factory()->create(['name' => 'Human First']);
+        $chet = User::factory()->create(['name' => 'Chet']);
+        Setting::setValue('triage_system_user_id', (string) $chet->id);
+        $token = McpConfig::rotateStaffToken(
+            allowedTools: ['wiki_create_page', 'wiki_update_page'],
+            label: 'chet',
+            aiActor: true,
+            requireExplicitClientScope: true,
+        );
+        $page = WikiPage::factory()->create([
+            'scope' => WikiScope::Global,
+            'client_id' => null,
+            'slug' => 'runbooks/collation',
+            'title' => 'Large Page',
+            'kind' => WikiPageKind::Runbook,
+            'body_md' => "## Start\n",
+        ]);
+        // Precondition: on this lane a plain compare treats the two bodies as equal, so
+        // the row can tell the binary compare from a plain one.
+        $this->assertSame(1, DB::table('wiki_pages')->where('id', $page->id)->where('body_md', $other)->count(), 'collation treats the change as equal');
+
+        $raced = false;
+        DB::connection()->beforeExecuting(function (string $sql) use ($page, $other, &$raced): void {
+            if (! $raced && preg_match('/^update `wiki_pages` set `body_md`/', $sql)) {
+                $raced = true;
+                DB::table('wiki_pages')->where('id', $page->id)->update(['body_md' => $other]);
+            }
+        });
+        // The other writer shares this connection here, so the append's rollback would
+        // undo its write too; a real one commits on its own connection. Re-apply it.
+        $reapplied = false;
+        Event::listen(TransactionRolledBack::class, function () use ($page, $other, &$raced, &$reapplied): void {
+            if ($raced && ! $reapplied) {
+                $reapplied = true;
+                DB::table('wiki_pages')->where('id', $page->id)->update(['body_md' => $other]);
+            }
+        });
+
+        $response = $this->withHeaders(['Authorization' => 'Bearer '.$token])
+            ->postJson('/api/mcp/staff', [
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'method' => 'tools/call',
+                'params' => ['name' => 'wiki_update_page', 'arguments' => [
+                    'slug' => 'runbooks/collation',
+                    'title' => 'Large Page',
+                    'body_md' => "This append.\n",
+                    'mode' => 'append',
+                ]],
+            ]);
+
+        $response->assertOk();
+        $text = (string) $response->json('result.content.0.text');
+        $this->assertTrue($raced, 'the other write ran just before the swap');
+        $this->assertSame($other, (string) DB::table('wiki_pages')->where('id', $page->id)->value('body_md'), $text);
+        $this->assertTrue((bool) $response->json('result.isError'), $text);
+        $this->assertStringContainsString('The page changed during this call', $text);
+        $this->assertSame(0, WikiPageRevision::where('page_id', $page->id)->count());
+        fwrite(STDERR, sprintf("[mariadb-lane] diff:3 %s: refused, stored body unchanged\n", json_encode($other)));
     }
 
     /** Child process: never returns. Ends with SIGKILL so no shared parent resource is torn down. */

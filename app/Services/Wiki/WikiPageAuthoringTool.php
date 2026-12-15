@@ -25,7 +25,9 @@ class WikiPageAuthoringTool
 
     private const CHANGED_DURING_CALL = 'The page changed during this call: another write landed between this append reading the page and writing it. Retry the append. Nothing was written; the page was not changed.';
 
-    private const SCAN_WITHHELD = 'The page could not be safety-scanned: the credential redactor returned a single redaction mark in place of the whole joined body, as it does on a pattern-engine error, and storing that would replace the whole page. Nothing was written; the page was not changed.';
+    private const SCAN_WITHHELD = 'The append was refused: the credential redactor returned a single redaction mark in place of the whole joined body. It does that when it hits a pattern-engine error (the body was then not scanned), and also when the whole joined body is one credential-shaped string (the body was scanned). Either way, storing it would replace the whole page with one mark. Nothing was written; the page was not changed.';
+
+    private const APPEND_FAILED = 'The append failed with an error. The page may or may not have changed: if the error came while the change was being committed, the write may have gone through. Read the page back before you retry, or the piece may be stored twice.';
 
     private const READBACK_NOTE = 'body_sha256 and body_bytes describe the page body as stored after redaction and the AI-draft marker, read back after the write. They will not match a copy of the text you sent if anything was redacted or the marker line was added or rewritten.';
 
@@ -130,12 +132,24 @@ class WikiPageAuthoringTool
      * resolution lets two writes in the same second match). If no row matches, the
      * page changed after the read; the call refuses and the transaction rolls back.
      * So even if the row lock is not taken or not honoured, an append can be refused
-     * but never lost.
+     * but not lost to ANOTHER APPEND. That holds only between appends: other wiki
+     * writers (wiki_add_fact and the fact composer, the web editor) read and write
+     * without this lock or compare, and one of them can overwrite a committed append.
      *
-     * The redactor runs on the JOINED body, never on the piece alone, so a
-     * credential split across two calls is caught in the live body once the pieces
-     * are joined. An earlier revision keeps what was stored at the time: the
-     * revision written by the first call holds the first piece as it was then.
+     * The redactor runs on the JOINED body, never on the piece alone. That catches a
+     * credential split across two calls in two ways:
+     * - split inside the keyword or before the value starts ("pass" + "word is X"):
+     *   the redactor matches once the pieces are joined;
+     * - split inside the value ("password is Hunt" + "er2 ..."): the first call
+     *   already stored the mark, and the redactor cannot see that the next piece
+     *   continues it. So when the stored body ends in the redaction mark and the
+     *   piece starts with a non-whitespace character, the piece's leading
+     *   non-whitespace run is dropped into that mark and counted as a redaction.
+     *   This fails closed: a piece that merely starts right after a mark (no
+     *   whitespace) loses its first word. A piece starting with whitespace is kept.
+     * An earlier revision keeps what was stored at the time: the revision written by
+     * the first call holds what that call stored (for a value split, the mark), and a
+     * split this rule and the redactor do not catch stays in the revisions that hold it.
      *
      * The locked re-read uses the same active() scope as the first lookup, so a page
      * archived between that lookup and the lock is refused as not found.
@@ -165,7 +179,8 @@ class WikiPageAuthoringTool
                 }
 
                 $existing = (string) $locked->body_md;
-                $joined = $existing.$base['raw_body_md'];
+                [$piece, $tail] = $this->foldTailAfterMark($existing, $base['raw_body_md']);
+                $joined = $existing.$piece;
                 $redacted = $this->redactor->redact($joined);
                 if ($redacted === self::REDACTION_MARK && $joined !== self::REDACTION_MARK) {
                     return ['error' => self::SCAN_WITHHELD];
@@ -208,7 +223,8 @@ class WikiPageAuthoringTool
                     // Read back while the row is still locked, so the hash is of this write.
                     'readback' => $this->readback($saved),
                     'body' => ['raw' => $joined, 'stored' => $redacted],
-                    'stored_text' => $this->storedTextRedactions($existing, $base['raw_body_md'], $joined, $redacted),
+                    'stored_text' => $this->storedTextRedactions($existing, $piece, $joined, $redacted),
+                    'tail' => $tail,
                 ];
             });
         } catch (\Throwable $e) {
@@ -217,7 +233,7 @@ class WikiPageAuthoringTool
             }
             report($e);
 
-            return ['error' => 'The append failed and was rolled back. Nothing was written; the page was not changed.'];
+            return ['error' => self::APPEND_FAILED];
         }
 
         if (isset($outcome['error'])) {
@@ -227,7 +243,25 @@ class WikiPageAuthoringTool
         return $this->result($outcome['page'])
             + ['mode' => self::MODE_APPEND]
             + $outcome['readback']
-            + $this->redactionReport($this->callRedactions($base, $outcome['body']), $outcome['stored_text']);
+            + $this->redactionReport($this->callRedactions($base, $outcome['body']), $outcome['stored_text'], $outcome['tail']);
+    }
+
+    /**
+     * Rule for a value split across two appends (see append()). When the stored body
+     * ends in the redaction mark and the piece starts with a non-whitespace
+     * character, the piece's leading non-whitespace run is dropped: it is folded
+     * into the mark that already ends the body. Returns the piece to join and 1 when
+     * the rule fired (counted as a redaction), else the piece unchanged and 0.
+     *
+     * @return array{0: string, 1: int}
+     */
+    private function foldTailAfterMark(string $existing, string $piece): array
+    {
+        if (! str_ends_with($existing, self::REDACTION_MARK) || preg_match('/^\S+/', $piece, $run) !== 1) {
+            return [$piece, 0];
+        }
+
+        return [substr($piece, strlen($run[0])), 1];
     }
 
     /**
@@ -489,18 +523,26 @@ class WikiPageAuthoringTool
     }
 
     /** @return array<string, mixed> */
-    private function redactionReport(int $count, int $storedText = 0): array
+    private function redactionReport(int $count, int $storedText = 0, int $tail = 0): array
     {
         $report = [];
 
-        if ($count > 0) {
-            $report['redactions'] = $count;
-            $report['warning'] = "This call replaced {$count} credential-shaped string(s) with [REDACTED:credential] before storage. The redacted text is not returned.";
+        if ($count + $tail > 0) {
+            $sentences = [];
+            if ($count > 0) {
+                $sentences[] = "Across title, body and change summary, the text this call stored has {$count} more [REDACTED:credential] mark(s) than the same text before redaction (in append mode, the joined body). That is a count of marks, not of credentials found: it is net of any marks already in the text that a new mark replaced, and one mark can also stand for a whole field the redactor could not scan.";
+            }
+            if ($tail > 0) {
+                $sentences[] = 'The stored body ended in a [REDACTED:credential] mark and body_md started right after it with no whitespace, so the start of body_md up to its first whitespace may be the rest of a redacted value: it was dropped into that mark, not stored, and is counted as 1 redaction.';
+            }
+            $sentences[] = 'The redacted text is not returned.';
+            $report['redactions'] = $count + $tail;
+            $report['warning'] = implode(' ', $sentences);
         }
 
         if ($storedText > 0) {
             $report['stored_text_redactions'] = $storedText;
-            $report['stored_text_warning'] = "{$storedText} redaction(s) in this call changed text that was already stored on the page before this call, for example a credential split across two appends, or text saved through the web editor, which does not redact. The redacted text is not returned.";
+            $report['stored_text_warning'] = "Up to {$storedText} redaction(s) in this call changed text that was already stored on the page before this call, for example a credential split across two appends, or text saved through the web editor, which does not redact. The redacted text is not returned.";
         }
 
         return $report;

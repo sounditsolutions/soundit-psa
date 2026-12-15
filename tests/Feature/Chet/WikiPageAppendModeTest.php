@@ -20,6 +20,7 @@ use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Testing\TestResponse;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
@@ -282,6 +283,8 @@ class WikiPageAppendModeTest extends TestCase
         $this->assertSame(1, $second['redactions'] ?? null);
         $this->assertSame(1, $second['stored_text_redactions'] ?? null);
         $this->assertStringContainsString('already stored on the page before this call', (string) ($second['stored_text_warning'] ?? ''));
+        // contract:6: the count is an upper bound, and the sentence says so.
+        $this->assertStringStartsWith('Up to 1 redaction(s) in this call changed text', (string) ($second['stored_text_warning'] ?? ''));
         $this->assertStringNotContainsString(self::PLANTED_CREDENTIAL, json_encode($second));
 
         foreach (WikiPageRevision::where('page_id', $created['page_id'])->get() as $revision) {
@@ -303,7 +306,7 @@ class WikiPageAppendModeTest extends TestCase
 
         $this->assertSame(4, $result['redactions']);
         $this->assertSame(
-            'This call replaced 4 credential-shaped string(s) with [REDACTED:credential] before storage. The redacted text is not returned.',
+            'Across title, body and change summary, the text this call stored has 4 more [REDACTED:credential] mark(s) than the same text before redaction (in append mode, the joined body). That is a count of marks, not of credentials found: it is net of any marks already in the text that a new mark replaced, and one mark can also stand for a whole field the redactor could not scan. The redacted text is not returned.',
             $result['warning'],
         );
         // Only the added piece was redacted, so nothing stored earlier changed.
@@ -376,6 +379,95 @@ class WikiPageAppendModeTest extends TestCase
         $this->assertReadbackMatchesDb($result);
     }
 
+    /** ASCII prose padded to exactly $bytes bytes. */
+    private function proseOfExactly(int $bytes): string
+    {
+        $text = $this->prose(1, $bytes - 200);
+
+        return $text.str_repeat('b', $bytes - strlen($text));
+    }
+
+    /** @param  array<string, mixed>  $before */
+    private function assertCapRefusalWroteNothing(string $text, int $wouldBe, int $pageId, object $before): void
+    {
+        $this->assertSame(
+            'The appended page body would be '.$wouldBe.' bytes, over the 200000-byte limit (measured after redaction and the AI-draft marker). Nothing was written; the page was not changed.',
+            json_decode($text, true)['error'] ?? null,
+        );
+        $this->assertSame((array) $before, (array) DB::table('wiki_pages')->where('id', $pageId)->first());
+        $this->assertSame(0, WikiPageRevision::where('page_id', $pageId)->count());
+    }
+
+    public function test_append_whose_joined_body_fits_but_the_marker_pushes_it_over_the_cap_is_refused(): void
+    {
+        // diff:1. A page saved in the editor has no marker. The joined body is 10 bytes
+        // under the cap; the stored body (marker added) is over it.
+        $this->actor();
+        $token = $this->token();
+        $existing = $this->proseOfExactly(199980);
+        $page = $this->humanPage('runbooks/marker-over-cap', $existing);
+        $before = DB::table('wiki_pages')->where('id', $page->id)->first();
+        $piece = "\nTen more.";
+        $this->assertSame(199990, strlen($existing.$piece));
+
+        $text = $this->refused($this->append($token, 'runbooks/marker-over-cap', $piece));
+
+        $this->assertCapRefusalWroteNothing($text, 199990 + strlen(self::MARKER), $page->id, $before);
+    }
+
+    public function test_append_whose_joined_body_fits_but_redaction_pushes_it_over_the_cap_is_refused(): void
+    {
+        // diff:1. The page already carries the marker, so the marker adds no bytes. The
+        // joined body is under the cap; the redaction mark is longer than the short value
+        // it replaces and takes the stored body over it.
+        $this->actor();
+        $token = $this->token();
+        // Text right after the marker, so re-applying the marker keeps every byte.
+        $existing = self::MARKER.'#'.$this->proseOfExactly(199989 - strlen(self::MARKER));
+        $page = $this->humanPage('runbooks/redaction-over-cap', $existing);
+        $before = DB::table('wiki_pages')->where('id', $page->id)->first();
+        $piece = "\np".'w=ab';
+        $this->assertSame(199996, strlen($existing.$piece));
+
+        $text = $this->refused($this->append($token, 'runbooks/redaction-over-cap', $piece));
+
+        $this->assertCapRefusalWroteNothing($text, 199990 + strlen("\n[REDACTED:credential]"), $page->id, $before);
+    }
+
+    public function test_cap_counts_bytes_not_characters_for_multibyte_text(): void
+    {
+        // diff:2. Two-byte characters: 100100 characters but 200200 bytes, so the page is
+        // over the byte cap while a character count would pass it.
+        $this->actor();
+        $token = $this->token();
+        $existing = self::MARKER.str_repeat('é', 100000);
+        $page = $this->humanPage('runbooks/multibyte-over-cap', $existing);
+        $before = DB::table('wiki_pages')->where('id', $page->id)->first();
+        $piece = str_repeat('ü', 100);
+        $this->assertLessThan(200000, mb_strlen($existing.$piece));
+
+        $text = $this->refused($this->append($token, 'runbooks/multibyte-over-cap', $piece));
+
+        $this->assertCapRefusalWroteNothing($text, strlen($existing.$piece), $page->id, $before);
+    }
+
+    public function test_body_bytes_counts_bytes_for_multibyte_text(): void
+    {
+        // diff:2. body_bytes is the byte length of the stored body, not its character count.
+        $this->actor();
+        $token = $this->token();
+        $page = $this->humanPage('runbooks/multibyte-bytes', "## Zürich office\n");
+        $piece = "\nCafé — résumé, naïve façade.\n";
+
+        $result = $this->ok($this->append($token, 'runbooks/multibyte-bytes', $piece));
+
+        $stored = self::MARKER."## Zürich office\n".$piece;
+        $this->assertSame($stored, $this->storedBody($page->id));
+        $this->assertSame(strlen($stored), $result['body_bytes']);
+        $this->assertNotSame(mb_strlen($stored), $result['body_bytes']);
+        $this->assertSame(hash('sha256', $stored), $result['body_sha256']);
+    }
+
     /** @return array<string, array{0: mixed}> */
     public static function unknownModes(): array
     {
@@ -384,6 +476,9 @@ class WikiPageAppendModeTest extends TestCase
             'upper case' => ['APPEND'],
             'empty' => [''],
             'array' => [['append']],
+            // diff:11: a padded mode must not be trimmed into a working append.
+            'padded with a trailing space' => ['append '],
+            'padded with a trailing newline' => ["append\n"],
         ];
     }
 
@@ -522,8 +617,12 @@ class WikiPageAppendModeTest extends TestCase
 
         $text = $this->refused($this->append($token, 'runbooks/fails', "More.\n"));
 
-        $this->assertStringContainsString('rolled back', $text);
-        $this->assertStringContainsString('the page was not changed', $text);
+        // The commit itself may fail after the server applied it, so the message must
+        // not promise nothing was written; it says to read the page back.
+        $this->assertSame(
+            'The append failed with an error. The page may or may not have changed: if the error came while the change was being committed, the write may have gone through. Read the page back before you retry, or the piece may be stored twice.',
+            json_decode($text, true)['error'] ?? null,
+        );
         $this->assertStringNotContainsString('synthetic revision failure', $text);
         $this->assertSame((array) $before, (array) DB::table('wiki_pages')->where('id', $page->id)->first());
         $this->assertSame(0, DB::table('wiki_page_revisions')->where('page_id', $page->id)->count());
@@ -618,7 +717,9 @@ class WikiPageAppendModeTest extends TestCase
         $text = $this->refused($this->append($token, 'runbooks/engine-error', "More.\n"));
 
         $error = (string) (json_decode($text, true)['error'] ?? '');
-        $this->assertStringContainsString('could not be safety-scanned', $error);
+        $this->assertStringContainsString('returned a single redaction mark in place of the whole joined body', $error);
+        $this->assertStringContainsString('pattern-engine error (the body was then not scanned)', $error);
+        $this->assertStringContainsString('one credential-shaped string (the body was scanned)', $error);
         $this->assertStringEndsWith('Nothing was written; the page was not changed.', $error);
         Exceptions::assertNothingReported();
         $this->assertSame("## Start\n\nENGINE-ERROR-TRIGGER\n", $this->storedBody($page->id));
@@ -675,6 +776,92 @@ class WikiPageAppendModeTest extends TestCase
         $response->assertOk();
         $this->assertSame('Piece.', $response->json('body_md'));
         $this->assertSame('Padded', $response->json('title'));
+    }
+
+    /**
+     * contract:1. A value split across two appends: the first call stores the mark, the
+     * second piece carries the rest of the value straight after it. Strings are built in
+     * pieces so no source line pairs a keyword with an assignment.
+     */
+    private function splitValueFirstCall(string $token, string $slug): int
+    {
+        $page = $this->humanPage($slug, "## Access\n");
+        $first = $this->ok($this->append($token, $slug, "\nThe admin pass".'word is Hunter2X'));
+        $this->assertSame(1, $first['redactions'] ?? null);
+        $this->assertSame(self::MARKER."## Access\n\nThe admin [REDACTED:credential]", $this->storedBody($page->id));
+
+        return $page->id;
+    }
+
+    public function test_value_split_across_two_appends_drops_the_tail_after_the_mark_and_says_so(): void
+    {
+        $this->actor();
+        $token = $this->token();
+        $pageId = $this->splitValueFirstCall($token, 'runbooks/value-split');
+
+        $second = $this->ok($this->append($token, 'runbooks/value-split', "yzzy99, rotate nightly.\n"));
+
+        $stored = $this->storedBody($pageId);
+        $this->assertSame(self::MARKER."## Access\n\nThe admin [REDACTED:credential] rotate nightly.\n", $stored);
+        $this->assertStringNotContainsString('yzzy99', $stored);
+        $latest = WikiPageRevision::where('page_id', $pageId)->latest('id')->firstOrFail();
+        $this->assertSame($stored, $latest->body_md);
+        foreach (WikiPageRevision::where('page_id', $pageId)->get() as $revision) {
+            $this->assertStringNotContainsString('yzzy99', $revision->body_md);
+        }
+        $this->assertSame(1, $second['redactions'] ?? null);
+        $this->assertStringContainsString('it was dropped into that mark, not stored, and is counted as 1 redaction', (string) ($second['warning'] ?? ''));
+        $this->assertArrayNotHasKey('stored_text_redactions', $second);
+        $this->assertStringNotContainsString('yzzy99', json_encode($second));
+        $this->assertReadbackMatchesDb($second);
+    }
+
+    public function test_piece_that_is_only_the_tail_of_a_split_value_reports_the_redaction_not_a_plain_success(): void
+    {
+        $this->actor();
+        $token = $this->token();
+        $pageId = $this->splitValueFirstCall($token, 'runbooks/tail-only');
+        $before = $this->storedBody($pageId);
+        $revisionsBefore = WikiPageRevision::where('page_id', $pageId)->count();
+
+        // The whole piece is the tail: the stored body is byte-identical afterwards, so
+        // the identical-body branch runs. It must neither refuse nor report a plain success.
+        $second = $this->ok($this->append($token, 'runbooks/tail-only', 'yzzy99'));
+
+        $this->assertSame($before, $this->storedBody($pageId));
+        $this->assertStringNotContainsString('yzzy99', $this->storedBody($pageId));
+        $this->assertSame(1, $second['redactions'] ?? null);
+        $this->assertStringContainsString('it was dropped into that mark, not stored, and is counted as 1 redaction', (string) ($second['warning'] ?? ''));
+        $this->assertSame($revisionsBefore + 1, WikiPageRevision::where('page_id', $pageId)->count());
+        foreach (WikiPageRevision::where('page_id', $pageId)->get() as $revision) {
+            $this->assertStringNotContainsString('yzzy99', $revision->body_md);
+        }
+        $this->assertReadbackMatchesDb($second);
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function whitespaceAfterMark(): array
+    {
+        return [
+            'space' => [" rotate nightly.\n"],
+            'newline' => ["\n## Next\n\nRotate nightly.\n"],
+        ];
+    }
+
+    #[DataProvider('whitespaceAfterMark')]
+    public function test_piece_starting_with_whitespace_after_a_mark_is_stored_verbatim(string $piece): void
+    {
+        $this->actor();
+        $token = $this->token();
+        $pageId = $this->splitValueFirstCall($token, 'runbooks/after-mark');
+        $before = $this->storedBody($pageId);
+
+        $result = $this->ok($this->append($token, 'runbooks/after-mark', $piece));
+
+        $this->assertSame($before.$piece, $this->storedBody($pageId));
+        $this->assertArrayNotHasKey('redactions', $result);
+        $this->assertArrayNotHasKey('warning', $result);
+        $this->assertReadbackMatchesDb($result);
     }
 
     public function test_update_schema_lists_mode_enum_and_keeps_title_required(): void

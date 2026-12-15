@@ -36,12 +36,15 @@ return Application::configure(basePath: dirname(__DIR__))
         // The global trim would drop it and run two pieces together. Only that one
         // call shape skips the trim; replace mode and every other request are
         // trimmed exactly as before. The tool trims slug, title and change_summary
-        // itself.
+        // itself. The mode is compared trimmed, so a padded mode ("append ") also
+        // skips the trim: the tool then sees the padded value and refuses it as an
+        // unknown mode, instead of the trim turning it into a working append.
         $middleware->trimStrings(except: [
             fn (\Illuminate\Http\Request $request): bool => $request->is('api/mcp/staff')
                 && $request->input('method') === 'tools/call'
                 && $request->input('params.name') === 'wiki_update_page'
-                && $request->input('params.arguments.mode') === 'append',
+                && is_string($mode = $request->input('params.arguments.mode'))
+                && trim($mode) === 'append',
         ]);
         $middleware->alias([
             'admin' => \App\Http\Middleware\RequireAdmin::class,
