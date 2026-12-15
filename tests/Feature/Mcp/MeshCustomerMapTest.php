@@ -469,6 +469,24 @@ class MeshCustomerMapTest extends TestCase
         $this->assertStringNotContainsStringIgnoringCase('synthetic trigger fault', $audits[0]->summary);
     }
 
+    public function test_a_write_that_misses_because_the_row_changed_audits_the_value_the_row_holds_now(): void
+    {
+        $client = Client::factory()->create(['mesh_customer_id' => null]);
+        // Forced: a SQLite trigger stands in for a concurrent writer. When the
+        // targeted update reaches the row it sets another uuid itself and
+        // drops the verb's write, so the update reports 0 rows and the row
+        // now holds a value the lock read did not see.
+        \Illuminate\Support\Facades\DB::unprepared("CREATE TRIGGER synthetic_mesh_race BEFORE UPDATE OF mesh_customer_id ON clients WHEN NEW.mesh_customer_id = '".self::A."' BEGIN UPDATE clients SET mesh_customer_id = '".self::B."' WHERE id = OLD.id; SELECT RAISE(IGNORE); END");
+
+        $result = $this->map($client, self::A);
+
+        $this->assertStringContainsString('mapping changed while this call ran', $result['error'] ?? '');
+        $this->assertSame(self::B, $client->fresh()->mesh_customer_id);
+        $audits = $this->audits();
+        $this->assertSame(['rejected'], $audits->pluck('result_status')->all());
+        $this->assertStringContainsString('Old mesh_customer_id: '.self::B.'; requested: '.self::A, $audits[0]->summary);
+    }
+
     public function test_every_mesh_admin_verb_but_the_customer_list_requires_a_client_in_both_controller_places(): void
     {
         $names = StaffMeshAdminToolExecutor::toolNames();
