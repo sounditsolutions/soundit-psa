@@ -1293,6 +1293,9 @@ class WikiPageAppendModeTest extends TestCase
             'mark on an earlier line, LF' => ["The [REDACTED:credential] i\nNext line", false],
             'mark on an earlier line, CR only' => ["The [REDACTED:credential] i\rNext line", false],
             'mark on an earlier line, LF after CR' => ["The [REDACTED:credential] i\r\nNext\nline", false],
+            // Mixed break types: the LAST break wins, whichever kind it is.
+            'mark between a CR and a later LF' => ["Intro.\rThe [REDACTED:credential] i\nNext", false],
+            'mark between an LF and a later CR' => ["Intro.\nThe [REDACTED:credential] i\rNext", false],
         ];
     }
 
