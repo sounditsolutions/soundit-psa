@@ -151,6 +151,120 @@ class WikiPageClientScopeAuthoringTest extends TestCase
         $this->assertSame(0, WikiPage::count());
     }
 
+    public function test_update_refuses_a_soft_deleted_client(): void
+    {
+        $token = $this->token();
+        $client = Client::factory()->create();
+        $page = $this->page('runbooks/printer-reset', $client);
+        $before = $this->snapshot($page);
+        $client->delete();
+
+        $response = $this->callTool($token, 'wiki_update_page', [
+            'client_id' => $client->id,
+            'slug' => 'runbooks/printer-reset',
+            'title' => 'Printer Reset',
+            'body_md' => "## Steps\n\nPower cycle.\n",
+        ]);
+
+        $this->assertRefused($response, "Client {$client->id} not found for wiki_update_page.");
+        $this->assertSame($before, $this->snapshot($page));
+        $this->assertSame(1, WikiPage::count());
+    }
+
+    // ── client_id forms: the shared positive-integer parser ───────────────
+
+    public function test_a_digit_string_client_id_with_or_without_outer_whitespace_writes_that_clients_page_and_audits_the_integer(): void
+    {
+        $token = $this->token();
+        $client = Client::factory()->create();
+
+        // The framework trims request strings before the controller reads them,
+        // so padded digits name the same client as the bare digit string.
+        $forms = ['bare' => (string) $client->id, 'padded' => ' '.$client->id.' '];
+        foreach ($forms as $name => $form) {
+            $response = $this->callTool($token, 'wiki_create_page', [
+                'client_id' => $form,
+                'slug' => 'runbooks/digit-string-'.$name,
+                'title' => 'Digit String',
+                'body_md' => "## Steps\n\nBody.\n",
+            ]);
+
+            $this->assertOkResult($response);
+            $page = WikiPage::where('slug', 'runbooks/digit-string-'.$name)->firstOrFail();
+            $this->assertSame(WikiScope::Client, $page->scope, $name);
+            $this->assertSame($client->id, $page->client_id, $name);
+        }
+
+        $audits = McpAuditLog::where('method', 'tools/call')->get();
+        $this->assertCount(2, $audits);
+        foreach ($audits as $audit) {
+            $this->assertSame($client->id, $audit->arguments['client_id']);
+        }
+    }
+
+    public function test_non_canonical_client_id_forms_are_refused_and_write_nothing(): void
+    {
+        $token = $this->token();
+        $client = Client::factory()->create();
+        $page = $this->page('runbooks/forms', $client);
+        $before = $this->snapshot($page);
+
+        // 5.0 is sent as the raw JSON literal: postJson would encode it as 5.
+        $float = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wiki_create_page","arguments":{"client_id":5.0,"slug":"runbooks/forms","title":"Forms","body_md":"## Steps\\n\\nBody.\\n"}}}';
+        $raw = $this->call('POST', '/api/mcp/staff', [], [], [], [
+            'HTTP_AUTHORIZATION' => 'Bearer '.$token,
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_ACCEPT' => 'application/json',
+        ], $float);
+        $this->assertRefused($raw, 'client_id 5 is not a positive integer');
+
+        foreach (['0', '-5', '5.0', 'abc'] as $bad) {
+            foreach (['wiki_create_page', 'wiki_update_page'] as $tool) {
+                $response = $this->callTool($token, $tool, [
+                    'client_id' => $bad,
+                    'slug' => 'runbooks/forms',
+                    'title' => 'Forms',
+                    'body_md' => "## Steps\n\nBody.\n",
+                ]);
+
+                $this->assertRefused($response, 'is not a positive integer');
+            }
+        }
+
+        $this->assertSame(1, WikiPage::count());
+        $this->assertSame($before, $this->snapshot($page));
+
+        // A refused malformed client_id leaves no client_id key on its audit row.
+        $audits = McpAuditLog::where('method', 'tools/call')->get();
+        $this->assertCount(9, $audits);
+        foreach ($audits as $audit) {
+            $this->assertArrayNotHasKey('client_id', (array) $audit->arguments);
+        }
+    }
+
+    public function test_a_case_variant_client_id_key_puts_no_client_id_on_the_audit_row_and_writes_no_client_page(): void
+    {
+        $token = $this->token();
+        $client = Client::factory()->create();
+
+        foreach (['Client_ID', 'CLIENT_ID'] as $key) {
+            $r = $this->callTool($token, 'wiki_create_page', [
+                $key => $client->id,
+                'slug' => 'runbooks/case-variant',
+                'title' => 'Case Variant',
+                'body_md' => "## Steps\n\nBody.\n",
+            ]);
+            $this->assertTrue((bool) $r->json('result.isError'), $this->text($r));
+        }
+
+        $this->assertSame(0, WikiPage::where('client_id', $client->id)->count());
+        $audits = McpAuditLog::where('method', 'tools/call')->get();
+        $this->assertCount(2, $audits);
+        foreach ($audits as $audit) {
+            $this->assertArrayNotHasKey('client_id', (array) $audit->arguments);
+        }
+    }
+
     // ── Create on the client path: scope, marker, revision, refs, result ─
 
     public function test_create_with_client_id_writes_a_client_runbook_with_marker_revision_refs_and_result(): void
@@ -219,21 +333,21 @@ class WikiPageClientScopeAuthoringTest extends TestCase
     {
         $token = $this->token();
         $client = Client::factory()->create();
-        $secret = 'Hunter2Xyzzy99';
+        $planted = 'Hunter2Xyzzy99';
 
         $response = $this->callTool($token, 'wiki_create_page', [
             'client_id' => $client->id,
             'slug' => 'runbooks/vault-access',
-            'title' => "Vault password is {$secret}",
-            'body_md' => "## Access\n\nThe service account password is {$secret}, rotate nightly.\n",
+            'title' => "Vault password is {$planted}",
+            'body_md' => "## Access\n\nThe service account password is {$planted}, rotate nightly.\n",
         ]);
 
         $this->assertOkResult($response);
         $page = WikiPage::firstOrFail();
         $this->assertSame($client->id, $page->client_id);
         $this->assertStringContainsString('[REDACTED:credential]', $page->body_md);
-        $this->assertStringNotContainsString($secret, $page->body_md);
-        $this->assertStringNotContainsString($secret, $page->title);
+        $this->assertStringNotContainsString($planted, $page->body_md);
+        $this->assertStringNotContainsString($planted, $page->title);
         $this->assertStringContainsString('rotate nightly', $page->body_md);
 
         // Same slug rule as the global path: out-of-namespace and overview slugs refused.
@@ -495,7 +609,9 @@ class WikiPageClientScopeAuthoringTest extends TestCase
         ]], $latest->source_refs);
 
         // The audit row of a no-client call carries no client_id key.
-        foreach (McpAuditLog::where('method', 'tools/call')->get() as $audit) {
+        $audits = McpAuditLog::where('method', 'tools/call')->get();
+        $this->assertCount(2, $audits);
+        foreach ($audits as $audit) {
             $this->assertArrayNotHasKey('client_id', $audit->arguments);
         }
     }

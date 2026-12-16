@@ -2792,8 +2792,14 @@ class McpStaffController extends Controller
         foreach ($arguments as $key => $value) {
             $normalized = mb_strtolower((string) $key);
 
-            if (in_array($normalized, ['slug', 'change_summary', 'client_id'], true)) {
+            if (in_array($normalized, ['slug', 'change_summary'], true)) {
                 $safe[$normalized] = $value;
+            }
+
+            // client_id only under its exact key, which callTool sets from the
+            // parsed integer; a case-variant key never names a client here.
+            if ($key === 'client_id' && is_int($value)) {
+                $safe['client_id'] = $value;
             }
 
             if ($normalized === 'title') {
