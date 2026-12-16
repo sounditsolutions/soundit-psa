@@ -723,9 +723,12 @@ class WikiPageClientScopeAuthoringTest extends TestCase
         $granted = $this->token();
         $factsOnly = McpConfig::rotateStaffToken(allowedTools: ['wiki_add_fact'], label: 'facts-only', aiActor: true);
 
-        // Numeric strings the parser refuses must not reach the audit row on
-        // the arms that run before parsing; the same rows for update as for
-        // create, plus the positive integer that both arms keep.
+        // On the arms that run before parsing, only a raw positive integer
+        // reaches the audit row. '01', '1e3' and '1.5' are strings the parser
+        // refuses. The 20-digit string is one the parser accepts (it casts to
+        // PHP_INT_MAX); here it is kept off the audit row only by the raw
+        // is_int filter. The same rows for update as for create, plus the
+        // positive integer that both arms keep.
         foreach (['wiki_create_page', 'wiki_update_page'] as $tool) {
             $arms = [
                 'denial' => [$factsOnly, [], 'not allowed for this token'],
