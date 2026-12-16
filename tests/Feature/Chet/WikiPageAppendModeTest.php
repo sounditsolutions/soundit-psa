@@ -1124,8 +1124,75 @@ class WikiPageAppendModeTest extends TestCase
         $response = $this->append($token, 'runbooks/tail-state', $piece);
         $text = $this->refused($response);
 
+        // No-echo first, on the decoded message and on each line of the piece: the raw
+        // response is JSON, where a newline is escaped, so a multi-line needle could
+        // never match it.
+        $this->assertStringNotContainsString(trim($piece), $text);
+        $this->assertStringNotContainsString(trim($piece), (string) json_decode($text, true)['error']);
+        foreach (array_filter(array_map('trim', explode("\n", $piece)), 'strlen') as $line) {
+            $this->assertStringNotContainsString($line, (string) $response->getContent());
+        }
         $this->assertSame(self::TAIL_REFUSED, json_decode($text, true)['error'] ?? null);
-        $this->assertStringNotContainsString(trim($piece), (string) $response->getContent());
+        $this->assertSame($before, (array) DB::table('wiki_pages')->where('id', $page->id)->first());
+        $this->assertSame(0, WikiPageRevision::where('page_id', $page->id)->count());
+    }
+
+    public function test_append_refuses_when_another_writer_moves_the_body_into_the_tail_state_before_the_lock(): void
+    {
+        // Another writer commits between the first lookup and the locked re-read and
+        // leaves the body ending in the mark. The tail check must read the locked row,
+        // not the first lookup, so this append is refused and nothing is written.
+        $this->actor();
+        $token = $this->token();
+        $page = $this->humanPage('runbooks/tail-race', "## Start\n");
+        $other = "## Start\nThe [REDACTED:credential]";
+        $raced = false;
+        WikiPage::retrieved(function (WikiPage $retrieved) use ($page, $other, &$raced): void {
+            if (! $raced && $retrieved->id === $page->id) {
+                $raced = true;
+                DB::table('wiki_pages')->where('id', $page->id)->update(['body_md' => $other]);
+            }
+        });
+
+        $text = $this->refused($this->append($token, 'runbooks/tail-race', ' next words.'));
+
+        $this->assertTrue($raced);
+        $this->assertSame(self::TAIL_REFUSED, json_decode($text, true)['error'] ?? null);
+        $this->assertSame($other, $this->storedBody($page->id));
+        $this->assertSame(0, WikiPageRevision::where('page_id', $page->id)->count());
+    }
+
+    public function test_tail_check_refuses_when_the_pattern_engine_errors(): void
+    {
+        // Forces a PCRE engine error (backtrack limit 1, JIT off) from the locked re-read
+        // onward. The tail check must then count as the tail state and refuse, with
+        // nothing written, rather than append to a body it could not check.
+        $this->actor();
+        $token = $this->token();
+        // A mark earlier in the body is not the tail state, so without the forced
+        // error this append would be accepted. With it, the tail pattern cannot finish.
+        $page = $this->humanPage('runbooks/tail-engine', "## Start\nThe [REDACTED:credential] / later text.\n");
+        $before = (array) DB::table('wiki_pages')->where('id', $page->id)->first();
+        $limit = ini_get('pcre.backtrack_limit');
+        $jit = ini_get('pcre.jit');
+        $seen = 0;
+        WikiPage::retrieved(function (WikiPage $retrieved) use ($page, &$seen): void {
+            if ($retrieved->id === $page->id && ++$seen === 2) {
+                ini_set('pcre.jit', '0');
+                ini_set('pcre.backtrack_limit', '1');
+            }
+        });
+
+        try {
+            $response = $this->append($token, 'runbooks/tail-engine', ' next words.');
+        } finally {
+            ini_set('pcre.backtrack_limit', (string) $limit);
+            ini_set('pcre.jit', (string) $jit);
+        }
+        $text = $this->refused($response);
+
+        $this->assertSame(2, $seen);
+        $this->assertSame(self::TAIL_REFUSED, json_decode($text, true)['error'] ?? null);
         $this->assertSame($before, (array) DB::table('wiki_pages')->where('id', $page->id)->first());
         $this->assertSame(0, WikiPageRevision::where('page_id', $page->id)->count());
     }
