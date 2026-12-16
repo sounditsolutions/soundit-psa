@@ -126,6 +126,7 @@ class McpToolsListObjectShapeTest extends TestCase
                 'opts' => ['type' => 'object', 'properties' => []],
                 'rows' => ['type' => 'array', 'items' => ['type' => 'object', 'properties' => []]],
                 'wrapped' => (object) ['type' => 'object', 'properties' => []],
+                'blank' => (object) [],
             ],
         ];
         $objectRoot = (object) [
@@ -134,7 +135,7 @@ class McpToolsListObjectShapeTest extends TestCase
         ];
 
         $this->assertSame(
-            '{"type":"object","properties":{"opts":{"type":"object","properties":{}},"rows":{"type":"array","items":{"type":"object","properties":{}}},"wrapped":{"type":"object","properties":{}}}}',
+            '{"type":"object","properties":{"opts":{"type":"object","properties":{}},"rows":{"type":"array","items":{"type":"object","properties":{}}},"wrapped":{"type":"object","properties":{}},"blank":{}}}',
             json_encode(McpInputSchema::objectShaped($schema), JSON_THROW_ON_ERROR),
         );
         $this->assertSame(
