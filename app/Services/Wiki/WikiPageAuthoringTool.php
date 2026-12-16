@@ -29,6 +29,13 @@ class WikiPageAuthoringTool
 
     private const APPEND_FAILED = 'The append failed with an error. The page may or may not have changed: if the error came while the change was being committed, the write may have gone through. Read the page back before you retry, or the piece may be stored twice.';
 
+    private const TAIL_WARNING = 'The stored body ended in a [REDACTED:credential] mark, alone or followed by whitespace or slashes, so the start of body_md may be the rest of a redacted value. '
+        .'After the bare mark, that start is a leading slash part (one or more slashes, whitespace allowed round each, and the text after them up to the next whitespace), or else the text up to the first whitespace, plus any further slash parts that follow; '
+        .'after the mark and one or more slashes, any further slashes, any leading whitespace and the text up to the next whitespace; '
+        .'after the mark and whitespace, only leading slash parts. '
+        .'Whitespace round a slash may include line breaks. '
+        ."This call's body_md started that way: it was dropped into that mark, not stored, and is counted as 1 redaction.";
+
     private const READBACK_NOTE = 'body_sha256 and body_bytes describe the page body as stored after redaction and the AI-draft marker, read back after the write. They will not match a copy of the text you sent if anything was redacted or the marker line was added or rewritten.';
 
     public function __construct(
@@ -143,27 +150,37 @@ class WikiPageAuthoringTool
      * - split inside the value ("password is Hunt" + "er2 ..."): the first call
      *   already stored the mark, and the redactor cannot see that the next piece
      *   continues it. So the start of the piece is dropped into that mark and
-     *   counted as a redaction, on three arms (see foldTailAfterMark()):
-     *   - stored body ends in the bare mark: the piece's leading slash part
-     *     (whitespace, slash, whitespace, value) or else its leading
-     *     non-whitespace run, plus one more optional slash part after it;
-     *   - stored body ends in the mark and a slash (whitespace allowed round the
-     *     slash): the piece's leading whitespace and the value;
+     *   counted as a redaction, on three arms (see foldTailAfterMark()). A slash
+     *   part is one or more slashes, whitespace allowed round each, then the value:
+     *   - stored body ends in the bare mark: the piece's leading slash part or
+     *     else its leading non-whitespace run, plus any further slash parts;
+     *   - stored body ends in the mark and one or more slashes (whitespace allowed
+     *     round each): the piece's further slashes, leading whitespace and value;
      *   - stored body ends in the mark and whitespace: only a slash-led piece's
-     *     slash part.
+     *     slash parts.
      *   The slash arms are the two halves of a "credentials are user / pass" value.
      *   Whitespace round a slash may span a line break. A piece of only whitespace
-     *   and slashes is kept, so the next call meets the slash arm. This fails
-     *   closed: a piece that merely starts right after a mark (no whitespace), or
-     *   after or with such a slash, loses its first word, and with it any blank
-     *   line or heading marker between that slash and that word. A piece starting
-     *   with whitespace and no slash after a bare mark is kept, and so is a piece
-     *   with no leading slash after the mark and whitespace. A "user/ pass" value
-     *   is left in clear by the redactor even in one call; this rule does not
-     *   change that.
+     *   and slashes is kept on the first and third arms, so the next call meets the
+     *   slash arm; on the slash arm such a piece is itself dropped as the value.
+     *   When the slash arm or the mark-and-whitespace arm drops the whole piece, or
+     *   all of it but trailing whitespace, the whitespace and slashes stored after
+     *   the final mark are removed and that trailing whitespace is stored after the
+     *   mark, so the body ends as one call would have left it and the next call
+     *   meets the right arm. Nothing before the final mark moves, and when any
+     *   non-whitespace is left after the dropped run no stored byte changes. That
+     *   removal is reported in the warning and counted in stored_text_redactions.
+     *   This fails closed: a piece that merely starts right after a mark (no
+     *   whitespace), or after or with such a slash, loses its first word and every
+     *   slash part after it, and with them any blank line or heading marker between
+     *   a slash and its word. A piece starting with whitespace and no slash after a
+     *   bare mark is kept, and so is a piece with no leading slash after the mark
+     *   and whitespace. Some slash forms are left in clear by the redactor even in
+     *   one call, for example "user/ pass", "user // pass" and "user / / pass";
+     *   this rule does not change that.
      * An earlier revision keeps what was stored at the time: the revision written by
-     * the first call holds what that call stored (for a value split, the mark), and a
-     * split this rule and the redactor do not catch stays in the revisions that hold it.
+     * the first call holds what that call stored (for a value split, the mark, and
+     * any whitespace or slashes after it that a later call removed), and a split
+     * this rule and the redactor do not catch stays in the revisions that hold it.
      *
      * The locked re-read uses the same active() scope as the first lookup, so a page
      * archived between that lookup and the lock is refused as not found.
@@ -193,8 +210,8 @@ class WikiPageAuthoringTool
                 }
 
                 $existing = (string) $locked->body_md;
-                [$piece, $tail] = $this->foldTailAfterMark($existing, $base['raw_body_md']);
-                $joined = $existing.$piece;
+                [$kept, $piece, $tail, $trimmed] = $this->foldTailAfterMark($existing, $base['raw_body_md']);
+                $joined = $kept.$piece;
                 $redacted = $this->redactor->redact($joined);
                 if ($redacted === self::REDACTION_MARK && $joined !== self::REDACTION_MARK) {
                     return ['error' => self::SCAN_WITHHELD];
@@ -237,8 +254,10 @@ class WikiPageAuthoringTool
                     // Read back while the row is still locked, so the hash is of this write.
                     'readback' => $this->readback($saved),
                     'body' => ['raw' => $joined, 'stored' => $redacted],
-                    'stored_text' => $this->storedTextRedactions($existing, $piece, $joined, $redacted),
+                    // The trim after the final mark changed stored text: counted here too.
+                    'stored_text' => $this->storedTextRedactions($kept, $piece, $joined, $redacted) + ($trimmed > 0 ? 1 : 0),
                     'tail' => $tail,
+                    'trimmed' => $trimmed,
                 ];
             });
         } catch (\Throwable $e) {
@@ -257,7 +276,7 @@ class WikiPageAuthoringTool
         return $this->result($outcome['page'])
             + ['mode' => self::MODE_APPEND]
             + $outcome['readback']
-            + $this->redactionReport($this->callRedactions($base, $outcome['body']), $outcome['stored_text'], $outcome['tail']);
+            + $this->redactionReport($this->callRedactions($base, $outcome['body']), $outcome['stored_text'], $outcome['tail'], $outcome['trimmed']);
     }
 
     /**
@@ -265,62 +284,104 @@ class WikiPageAuthoringTool
      * piece is dropped (folded into the mark that already ends the body) in exactly
      * these cases. "Whitespace" is \s, so it includes line breaks: whitespace round a
      * slash may span a line break, and a blank line or heading marker there is
-     * dropped with the value.
+     * dropped with the value. A slash part is one or more slashes, whitespace
+     * allowed round each, then the non-whitespace run after them.
      * 1. the stored body ends in the bare redaction mark: the piece's leading
-     *    slash part (optional whitespace, a slash, optional whitespace and the
-     *    non-whitespace run after it) or, failing that, its leading non-whitespace
-     *    run; then, after either, one more optional slash part ("ad" then
-     *    "min / value" drops "min / value"). Earlier revisions' case 2, the slash
-     *    part after a bare mark, is now this case's first alternative;
-     * 3. the stored body ends in the mark, optional whitespace, a slash and optional
-     *    whitespace ("admin /" then "value"): the piece's optional leading
-     *    whitespace and the non-whitespace run after it;
+     *    slash part or, failing that, its leading non-whitespace run; then, after
+     *    either, any further slash parts ("ad" then "min / value" drops
+     *    "min / value"; "/ / value" drops it whole). Earlier revisions' case 2,
+     *    the slash part after a bare mark, is now this case's first alternative;
+     * 3. the stored body ends in the mark and one or more slashes, whitespace
+     *    allowed round each ("admin /" or "admin//" then "value"): the piece's
+     *    further slashes, optional leading whitespace and the non-whitespace run
+     *    after them;
      * 4. the stored body ends in the mark and whitespace ("admin " then
-     *    "/ value"): only a piece that starts with a slash part, and only that
-     *    slash part.
+     *    "/ value"): only a piece that starts with a slash part, and only its
+     *    slash parts.
      * On cases 1 and 4 a piece made only of whitespace and slashes is kept as sent,
-     * so that the next call meets case 3. These are the slash-joined shapes of the
+     * so that the next call meets case 3. When case 3 or case 4 dropped the whole
+     * piece, or all of it but trailing whitespace, the whitespace and slashes
+     * stored after the FINAL mark are removed and that trailing whitespace is
+     * joined after the mark (see afterFold()): the body then ends in the bare mark
+     * or the mark and whitespace, as one call would have left it, so the next call
+     * still drops the rest of a value and still keeps an ordinary word. Nothing
+     * before the final mark moves; with any non-whitespace left after the dropped
+     * run no stored byte changes. These are the slash-joined shapes of the
      * redactor's "credentials are user / pass" pattern, whose "/ pass" half is
      * optional. Nothing else is folded: after the mark and whitespace, a piece with
      * no leading slash keeps its words, and so does a piece starting with whitespace
      * and no slash after a bare mark. Not closed here: the redactor itself leaves
-     * "user/ pass" in clear even in one call. Returns the piece to join and 1 when a
-     * case fired (counted as a redaction), else the piece unchanged and 0.
+     * some slash forms in clear even in one call ("user/ pass", "user // pass",
+     * "user / / pass"). Returns the
+     * stored body to join onto (trimmed or as it was), the piece to join, 1 when a
+     * case fired (counted as a redaction) else 0, and the number of stored bytes
+     * removed after the final mark.
      *
-     * @return array{0: string, 1: int}
+     * @return array{0: string, 1: string, 2: int, 3: int}
      */
     private function foldTailAfterMark(string $existing, string $piece): array
     {
         $mark = preg_quote(self::REDACTION_MARK, '/');
+        // A slash part: one or more slashes, whitespace allowed round each, then the
+        // non-whitespace run after them.
+        $slashPart = '(?:(?:\s*\/)+\s*\S+)';
 
-        // Case 3: mark, optional whitespace, slash, optional whitespace.
-        if (preg_match('/'.$mark.'\s*\/\s*\z/', $existing) === 1) {
-            return preg_match('/^\s*\S+/', $piece, $run) === 1
-                ? [substr($piece, strlen($run[0])), 1]
-                : [$piece, 0];
+        // Case 3: mark, then one or more slashes, whitespace allowed round each.
+        if (preg_match('/'.$mark.'(?:\s*\/)+\s*\z/', $existing) === 1) {
+            if (preg_match('/^(?:\s*\/)*\s*\S+/', $piece, $run) !== 1) {
+                return [$existing, $piece, 0, 0];
+            }
+
+            return $this->afterFold($existing, substr($piece, strlen($run[0])));
         }
 
         $bare = str_ends_with($existing, self::REDACTION_MARK);
         if (! $bare && preg_match('/'.$mark.'\s+\z/', $existing) !== 1) {
-            return [$piece, 0];
+            return [$existing, $piece, 0, 0];
         }
 
         // A slash-only piece is kept, so the next call meets case 3.
         if (preg_match('/^[\s\/]*\z/', $piece) === 1) {
-            return [$piece, 0];
+            return [$existing, $piece, 0, 0];
         }
 
         // Case 1 (bare mark): the slash part is tried before the run, otherwise
         // "/ value" would lose only its slash. Case 4 (mark and whitespace): only a
-        // slash-led piece.
+        // slash-led piece. Both then take further slash parts.
         $pattern = $bare
-            ? '/^(?:\s*\/\s*\S+|\S+)(?:\s*\/\s*\S+)?/'
-            : '/^\s*\/\s*\S+/';
-        if (preg_match($pattern, $piece, $run) === 1) {
-            return [substr($piece, strlen($run[0])), 1];
+            ? '/^(?:'.$slashPart.'|\S+)'.$slashPart.'*/'
+            : '/^'.$slashPart.'+/';
+        if (preg_match($pattern, $piece, $run) !== 1) {
+            return [$existing, $piece, 0, 0];
+        }
+        $rest = substr($piece, strlen($run[0]));
+
+        // Case 1 leaves the bare mark already: nothing to trim.
+        return $bare ? [$existing, $rest, 1, 0] : $this->afterFold($existing, $rest);
+    }
+
+    /**
+     * Cases 3 and 4 after the fold. When the fold took the whole piece, or all of it
+     * but trailing whitespace, the value has ended or may go on in the next call, and
+     * the stored body must not stay in a state that eats the next call's first word.
+     * So the whitespace and slashes stored after the FINAL mark are removed and the
+     * trailing whitespace (if any) is joined after it: the body then ends in the bare
+     * mark, or the mark and whitespace, the state one call would have left. Nothing
+     * before the final mark moves. When any non-whitespace is left after the folded
+     * run, the stored body is kept as it is.
+     *
+     * @return array{0: string, 1: string, 2: int, 3: int}
+     */
+    private function afterFold(string $existing, string $rest): array
+    {
+        if (preg_match('/^\s*\z/', $rest) !== 1) {
+            return [$existing, $rest, 1, 0];
         }
 
-        return [$piece, 0];
+        $mark = preg_quote(self::REDACTION_MARK, '/');
+        $kept = (string) preg_replace('/(?<='.$mark.')[\s\/]*\z/', '', $existing);
+
+        return [$kept, $rest, 1, strlen($existing) - strlen($kept)];
     }
 
     /**
@@ -582,7 +643,7 @@ class WikiPageAuthoringTool
     }
 
     /** @return array<string, mixed> */
-    private function redactionReport(int $count, int $storedText = 0, int $tail = 0): array
+    private function redactionReport(int $count, int $storedText = 0, int $tail = 0, int $trimmed = 0): array
     {
         $report = [];
 
@@ -592,7 +653,10 @@ class WikiPageAuthoringTool
                 $sentences[] = "Across title, body and change summary, the text this call stored has {$count} more [REDACTED:credential] mark(s) than the same text before redaction (in append mode, the joined body). That is a count of marks, not of credentials found: it is net of any marks already in the text that a new mark replaced, and one mark can also stand for a whole field the redactor could not scan.";
             }
             if ($tail > 0) {
-                $sentences[] = 'The stored body ended in a [REDACTED:credential] mark, so the start of body_md may be the rest of a redacted value. After the bare mark, that start is a leading slash and the text after it up to the next whitespace, or else the text up to the first whitespace, plus one more slash and the text after it if one follows; after the mark and a slash, any leading whitespace and the text up to the next whitespace; after the mark and whitespace, only a leading slash and the text after it up to the next whitespace. Whitespace round a slash may include line breaks. This call\'s body_md started that way: it was dropped into that mark, not stored, and is counted as 1 redaction.';
+                $sentences[] = self::TAIL_WARNING;
+            }
+            if ($trimmed > 0) {
+                $sentences[] = "That took the whole piece, or all of it but trailing whitespace, so the {$trimmed} byte(s) of whitespace and slashes stored after that mark were removed and any trailing whitespace of the piece was stored after the mark. Nothing before the mark changed; the earlier revision keeps those bytes. This is counted in stored_text_redactions.";
             }
             $sentences[] = 'The redacted text is not returned.';
             $report['redactions'] = $count + $tail;
@@ -601,7 +665,7 @@ class WikiPageAuthoringTool
 
         if ($storedText > 0) {
             $report['stored_text_redactions'] = $storedText;
-            $report['stored_text_warning'] = "Up to {$storedText} redaction(s) in this call changed text that was already stored on the page before this call, for example a credential split across two appends, or text saved through the web editor, which does not redact. The redacted text is not returned.";
+            $report['stored_text_warning'] = "Up to {$storedText} redaction(s) in this call changed text that was already stored on the page before this call, for example a credential split across two appends (including whitespace and slashes stored after a [REDACTED:credential] mark, removed when the start of body_md dropped into that mark was the whole piece, or all of it but trailing whitespace), or text saved through the web editor, which does not redact. The redacted text is not returned.";
         }
 
         return $report;
