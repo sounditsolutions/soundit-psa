@@ -23,6 +23,7 @@ use App\Services\PhoneCallActionService;
 use App\Services\PhoneCallResolutionService;
 use App\Services\Technician\TechnicianApprovalService;
 use App\Services\TimeEntryContractMoveService;
+use App\Support\StagedApprover;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Routing\Middleware\SubstituteBindings;
 use Illuminate\Routing\Middleware\ThrottleRequests;
@@ -276,10 +277,50 @@ class CockpitApproveAdminOnlyTest extends TestCase
     #[DataProvider('denyRoutes')]
     public function test_deny_still_refuses_contractor_and_inactive_technician(string $route): void
     {
-        foreach ([$this->user(UserRole::Contractor), $this->user(UserRole::Tech, active: false)] as $user) {
+        foreach ([$this->user(UserRole::Billing), $this->user(UserRole::Contractor), $this->user(UserRole::Tech, active: false)] as $user) {
             $subject = $this->subject($route);
             $this->actingAs($user)->post($subject['url'], $subject['body'])->assertForbidden();
-            $this->assertSame('pending', ($subject['state'])()['state']);
+            $this->assertSame('pending', ($subject['state'])()['state'], $route.' as '.$user->role->value);
+        }
+    }
+
+    public function test_staged_approver_refuses_an_admin_whose_row_is_gone_at_the_re_read(): void
+    {
+        // The User object still says active Admin; its row no longer exists.
+        $admin = $this->user(UserRole::Admin);
+        $this->assertTrue(StagedApprover::allows($admin), 'control: the same admin is allowed while the row exists');
+        User::query()->whereKey($admin->id)->delete();
+        $this->assertTrue($admin->isAdmin() && $admin->is_active, 'the in-memory object is unchanged');
+
+        $this->assertFalse(StagedApprover::allows($admin));
+    }
+
+    /** @return array<string, array{0: string, 1: class-string}> */
+    public static function proposalServices(): array
+    {
+        return [
+            'phone-call resolution' => ['phone-call-resolutions.approve', PhoneCallResolutionService::class],
+            'phone-call action' => ['phone-call-actions.approve', PhoneCallActionService::class],
+            'email resolution' => ['email-resolutions.approve', EmailResolutionService::class],
+        ];
+    }
+
+    #[DataProvider('proposalServices')]
+    public function test_proposal_service_approve_refuses_an_inactive_or_since_demoted_admin(string $route, string $class): void
+    {
+        // Both objects say Admin in memory; the stored row says inactive, or Tech.
+        $inactive = $this->user(UserRole::Admin, active: false);
+        $demoted = $this->user(UserRole::Admin);
+        User::whereKey($demoted->id)->update(['role' => UserRole::Tech->value]);
+        $this->assertTrue($demoted->isAdmin(), 'the loaded object still says Admin');
+
+        foreach (['inactive admin' => $inactive, 'since-demoted admin' => $demoted] as $label => $approver) {
+            $subject = $this->subject($route);
+            $id = (int) basename(dirname(parse_url($subject['url'], PHP_URL_PATH)));
+            $before = ($subject['state'])();
+            $result = app($class)->approve($id, $approver);
+            $this->assertSame('Active administrator permission required.', $result['error'] ?? null, $class.' / '.$label);
+            $this->assertSame($before, ($subject['state'])(), $class.' changed state for an '.$label);
         }
     }
 
@@ -334,8 +375,13 @@ class CockpitApproveAdminOnlyTest extends TestCase
         $older = Ticket::factory()->for($this->client)->create();
         $intake = $this->stagedRun('intake_route', ['decision' => 'attach', 'attached' => false,
             'created_ticket_id' => $this->ticket->id, 'suggested_ticket_id' => $older->id]);
-        $approveUrls = [route('cockpit.approve', $close), route('cockpit.intake-merge', $intake)];
-        $denyUrls = [route('cockpit.deny', $close)];
+        // A staged reply draft and a staged endpoint/account action render their own
+        // Approve forms, separate from the closure card's.
+        $reply = $this->stagedRun('send_reply');
+        $endpoint = $this->stagedRun('tactical_stage_script');
+        $approveUrls = [route('cockpit.approve', $close), route('cockpit.intake-merge', $intake),
+            route('cockpit.approve', $reply), route('cockpit.approve', $endpoint)];
+        $denyUrls = [route('cockpit.deny', $close), route('cockpit.deny', $reply), route('cockpit.deny', $endpoint)];
         foreach (array_keys(self::DENY_ROUTES) as $deny) {
             $url = $this->subject($deny)['url'];
             $denyUrls[] = $url;

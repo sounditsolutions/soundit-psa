@@ -48,6 +48,14 @@ class MicrosoftCallbackRealProviderTest extends TestCase
     private array $requested = [];
 
     /**
+     * Extra fields on the synthetic Graph profile. Graph's /me carries no tid; a
+     * test sets one here to prove the controller never reads it from the profile.
+     *
+     * @var array<string, mixed>
+     */
+    private array $profileExtra = [];
+
+    /**
      * The issuer the synthetic discovery document publishes. A tenant-specific
      * document names the tenant; the multi-tenant shape carries the {tenantid}
      * placeholder, which the provider fills with the token's own tid. Under that
@@ -249,6 +257,61 @@ class MicrosoftCallbackRealProviderTest extends TestCase
         Log::shouldHaveReceived('warning')->withArgs(fn ($message) => str_contains((string) $message, 'Tenant ID'))->once();
     }
 
+    public function test_own_tenant_tid_on_the_profile_without_an_id_token_is_refused(): void
+    {
+        $admin = $this->existingAdmin();
+        $this->profileExtra = ['tid' => self::TENANT];
+
+        $response = $this->signInThroughProvider([]);
+
+        $this->assertRefused($response, $admin, self::NOT_AUTHORIZED);
+    }
+
+    public function test_own_tenant_tid_on_the_profile_with_an_unreadable_id_token_payload_is_refused(): void
+    {
+        $admin = $this->existingAdmin();
+        $this->profileExtra = ['tid' => self::TENANT];
+        // A token signed over a payload segment carrying characters outside the
+        // base64url alphabet. The provider's lenient decoder skips them, so the
+        // signature, issuer, audience and expiry all pass; the controller's strict
+        // decode cannot read the payload, so no tenant id is accepted from it.
+        [, $payload] = explode('.', $this->idToken());
+        $header = self::b64url((string) json_encode(['typ' => 'JWT', 'alg' => 'RS256', 'kid' => self::KID]));
+        $body = substr($payload, 0, 8).'!!!!'.substr($payload, 8);
+        $token = $header.'.'.$body.'.'.self::b64url(JWT::sign($header.'.'.$body, $this->signingKey, 'RS256'));
+
+        $response = $this->signInThroughProvider(['id_token' => $token]);
+
+        $this->assertRefused($response, $admin, self::NOT_AUTHORIZED);
+        $this->assertContains('GET https://login.microsoftonline.com/'.self::TENANT.'/discovery/v2.0/keys', $this->requested, 'the provider validated the token');
+    }
+
+    public function test_existing_inactive_account_is_refused_stays_inactive_and_gets_no_session(): void
+    {
+        $inactive = User::factory()->create(['email' => self::EMAIL, 'role' => UserRole::Admin, 'is_active' => false]);
+
+        $response = $this->signInThroughProvider(['id_token' => $this->idToken()]);
+
+        $response->assertRedirect(route('login'));
+        $response->assertSessionHasErrors(['sso' => 'Your account has been deactivated. Contact an administrator.']);
+        $this->assertGuest();
+        $this->assertFalse($inactive->fresh()->is_active, 'a sign-in must not re-activate the account');
+        $this->assertSame(UserRole::Admin, $inactive->fresh()->role);
+        $this->assertSame(1, User::count());
+    }
+
+    public function test_existing_account_in_the_contractor_time_pool_stays_in_it_after_sign_in(): void
+    {
+        $pooled = User::factory()->create(['email' => self::EMAIL, 'role' => UserRole::Tech, 'is_active' => true, 'is_contractor' => true]);
+
+        $response = $this->signInThroughProvider(['id_token' => $this->idToken()]);
+
+        $response->assertRedirect(route('dashboard'));
+        $this->assertAuthenticatedAs($pooled->fresh());
+        $this->assertTrue($pooled->fresh()->is_contractor, 'a sign-in must not clear the time-pool flag');
+        $this->assertSame(UserRole::Tech, $pooled->fresh()->role);
+    }
+
     /** The synthetic transport: one answer per endpoint, anything else fails. */
     private function answer(RequestInterface $request)
     {
@@ -261,7 +324,7 @@ class MicrosoftCallbackRealProviderTest extends TestCase
             return $json($this->tokenResponse ?? []);
         }
         if (str_starts_with($uri, 'https://graph.microsoft.com/v1.0/me?')) {
-            return $json(['id' => 'synthetic-oid-1', 'displayName' => 'Synthetic Person', 'userPrincipalName' => self::EMAIL, 'mail' => self::EMAIL]);
+            return $json(['id' => 'synthetic-oid-1', 'displayName' => 'Synthetic Person', 'userPrincipalName' => self::EMAIL, 'mail' => self::EMAIL] + $this->profileExtra);
         }
         if ($uri === $base.'/v2.0/.well-known/openid-configuration') {
             return $json(['issuer' => $this->discoveryIssuer, 'jwks_uri' => $base.'/discovery/v2.0/keys', 'id_token_signing_alg_values_supported' => ['RS256']]);
