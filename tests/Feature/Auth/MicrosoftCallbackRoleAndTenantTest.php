@@ -1,0 +1,132 @@
+<?php
+
+namespace Tests\Feature\Auth;
+
+use App\Enums\UserRole;
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use Laravel\Socialite\Facades\Socialite;
+use Laravel\Socialite\Two\User as SocialiteUser;
+use Tests\TestCase;
+
+/**
+ * The Microsoft sign-in callback: a first sign-in creates a non-admin
+ * (Contractor) account, an existing account's role is never changed by a
+ * sign-in, and a token whose tenant id is missing, empty or foreign is refused
+ * while a tenant is configured. Synthetic identities only.
+ */
+class MicrosoftCallbackRoleAndTenantTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const TENANT = '00000000-0000-4000-8000-00000000000a';
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Http::preventStrayRequests();
+        Http::fake();
+        config(['services.microsoft.tenant' => self::TENANT]);
+    }
+
+    /** @param  array<string, mixed>  $raw */
+    private function fakeMicrosoftUser(string $email, array $raw): void
+    {
+        $user = (new SocialiteUser)->setRaw($raw)->map([
+            'id' => 'synthetic-oid-'.md5($email),
+            'name' => 'Synthetic Person',
+            'email' => $email,
+        ]);
+        Socialite::shouldReceive('driver->user')->andReturn($user);
+    }
+
+    private function signInCallback()
+    {
+        return $this->get('/auth/microsoft/callback');
+    }
+
+    public function test_first_sign_in_creates_a_contractor_role_account_without_the_time_pool_flag(): void
+    {
+        $this->fakeMicrosoftUser('new.person@example.test', ['tid' => self::TENANT]);
+
+        $this->signInCallback();
+
+        $user = User::where('email', 'new.person@example.test')->sole();
+        $this->assertSame(UserRole::Contractor, $user->role);
+        $this->assertFalse($user->isAdmin());
+        $this->assertFalse($user->is_contractor, 'a new account joins no contractor time pool');
+        $this->assertTrue($user->is_active);
+        $this->assertSame('Synthetic Person', $user->name);
+    }
+
+    public function test_existing_admin_signing_in_stays_admin_and_profile_is_refreshed(): void
+    {
+        $admin = User::factory()->create(['email' => 'admin.person@example.test', 'role' => UserRole::Admin, 'name' => 'Old Name']);
+        $this->fakeMicrosoftUser('admin.person@example.test', ['tid' => self::TENANT]);
+
+        $this->signInCallback()->assertRedirect(route('dashboard'));
+
+        $fresh = $admin->fresh();
+        $this->assertSame(UserRole::Admin, $fresh->role);
+        $this->assertSame('Synthetic Person', $fresh->name);
+        $this->assertSame('synthetic-oid-'.md5('admin.person@example.test'), $fresh->microsoft_id);
+        $this->assertAuthenticatedAs($fresh);
+    }
+
+    public function test_existing_non_admin_roles_are_unchanged_by_sign_in(): void
+    {
+        foreach ([UserRole::Tech, UserRole::Billing, UserRole::Contractor] as $role) {
+            $email = $role->value.'.person@example.test';
+            $user = User::factory()->create(['email' => $email, 'role' => $role, 'is_contractor' => false]);
+            $this->fakeMicrosoftUser($email, ['tid' => self::TENANT]);
+            $this->signInCallback();
+            $this->assertSame($role, $user->fresh()->role, $role->value.' must not change on sign-in');
+            $this->assertFalse($user->fresh()->is_contractor);
+            auth()->logout();
+        }
+    }
+
+    public function test_missing_tenant_id_is_refused_without_login_or_account(): void
+    {
+        $this->assertTenantRefused([]);
+    }
+
+    public function test_empty_tenant_id_is_refused_without_login_or_account(): void
+    {
+        $this->assertTenantRefused(['tid' => '']);
+    }
+
+    public function test_foreign_tenant_id_is_still_refused(): void
+    {
+        $this->assertTenantRefused(['tid' => '00000000-0000-4000-8000-00000000000b']);
+    }
+
+    public function test_missing_tenant_id_does_not_log_in_an_existing_admin(): void
+    {
+        $admin = User::factory()->create(['email' => 'admin.person@example.test', 'role' => UserRole::Admin]);
+        Log::spy();
+        $this->fakeMicrosoftUser('admin.person@example.test', []);
+
+        $this->signInCallback()->assertRedirect(route('login'))->assertSessionHasErrors('sso');
+
+        $this->assertGuest();
+        $this->assertNull($admin->fresh()->microsoft_id);
+    }
+
+    /** @param  array<string, mixed>  $raw */
+    private function assertTenantRefused(array $raw): void
+    {
+        Log::spy();
+        $this->fakeMicrosoftUser('outsider@example.test', $raw);
+
+        $response = $this->signInCallback();
+
+        $response->assertRedirect(route('login'));
+        $response->assertSessionHasErrors(['sso' => 'Your Microsoft account is not authorized for this application.']);
+        $this->assertGuest();
+        $this->assertDatabaseMissing('users', ['email' => 'outsider@example.test']);
+        Log::shouldHaveReceived('warning')->withArgs(fn ($message) => str_contains((string) $message, 'Tenant ID'))->once();
+    }
+}

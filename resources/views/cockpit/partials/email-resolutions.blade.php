@@ -12,10 +12,13 @@
                 <p class="small text-muted">Any backlog change refuses this approval and requires a new proposal. This resolves client matching only; it does not create a ticket or contact.</p>
                 <a href="{{ route('emails.show', $proposal->email_id) }}">Review source email</a>
                 @if($canApproveEmailResolution ?? false)
-                    <form method="POST" action="{{ route('email-resolutions.approve', $proposal->id) }}" class="d-inline">
-                        @csrf
-                        <button type="submit" class="btn btn-sm btn-primary">Approve {{ $proposal->email_count }} email(s)</button>
-                    </form>
+                    {{-- Approve is admin-only; Deny keeps the wider check above. --}}
+                    @if($canApproveStaged ?? \App\Support\StagedApprover::allows(auth()->user()))
+                        <form method="POST" action="{{ route('email-resolutions.approve', $proposal->id) }}" class="d-inline">
+                            @csrf
+                            <button type="submit" class="btn btn-sm btn-primary">Approve {{ $proposal->email_count }} email(s)</button>
+                        </form>
+                    @endif
                     <form method="POST" action="{{ route('email-resolutions.deny', $proposal->id) }}" class="d-inline">
                         @csrf
                         <button type="submit" class="btn btn-sm btn-outline-secondary">Deny</button>

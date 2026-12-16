@@ -9,6 +9,7 @@ use App\Models\PhoneCallResolutionProposal;
 use App\Models\TechnicianActionLog;
 use App\Models\Ticket;
 use App\Models\User;
+use App\Support\StagedApprover;
 use App\Support\TechnicianConfig;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -68,8 +69,9 @@ class PhoneCallResolutionService
 
     public function approve(int $id, User $approver): array
     {
-        if (! $this->canApprove($approver)) {
-            return ['error' => 'Active administrator or technician permission required.'];
+        // Approve is admin-only (StagedApprover); deny() below keeps canApprove().
+        if (! StagedApprover::allows($approver)) {
+            return ['error' => 'Active administrator permission required.'];
         }
         if (TechnicianConfig::killSwitchEngaged()) {
             return ['error' => 'Technician kill-switch engaged.'];

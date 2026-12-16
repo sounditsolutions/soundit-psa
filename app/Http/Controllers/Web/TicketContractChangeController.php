@@ -7,6 +7,7 @@ use App\Models\Ticket;
 use App\Models\TimeEntryMoveProposal;
 use App\Services\PhoneCallActionService;
 use App\Services\TimeEntryContractMoveService;
+use App\Support\StagedApprover;
 use Illuminate\Http\Request;
 
 /**
@@ -49,7 +50,7 @@ class TicketContractChangeController extends Controller
 
     public function approve(Request $request, TimeEntryMoveProposal $proposal, TimeEntryContractMoveService $moves)
     {
-        abort_unless(app(PhoneCallActionService::class)->canApprove($request->user()), 403);
+        abort_unless(StagedApprover::allows($request->user()), 403);
         $result = $moves->approve($proposal, $request->user());
         if (($result['status'] ?? null) === 'executed_with_fault') {
             return back()->with('error', $result['message']);
