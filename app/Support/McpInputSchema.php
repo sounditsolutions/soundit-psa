@@ -35,34 +35,55 @@ class McpInputSchema
      * The MCP spec requires every properties map in an inputSchema to be a
      * JSON object. PHP encodes an empty array as [] rather than {}, and a
      * strict client refuses the WHOLE server when one tool publishes that, so
-     * tools/list passes every schema through here: an empty properties map,
-     * at any depth (properties and items), becomes {} whatever a definition
-     * passed. Nothing else changes; a schema that is itself not an object, or
+     * tools/list passes every schema through here: an empty properties map
+     * reached through properties and items, from the root down, becomes {},
+     * whether the definition wrote its nodes as arrays or as stdClass objects.
+     * Other keywords (anyOf, oneOf, allOf, additionalProperties) are not
+     * walked. Nothing else changes; a schema that is itself not an object, or
      * a non-empty list, is still caught by validationErrors().
      */
     public static function objectShaped(mixed $node): mixed
     {
-        if (! is_array($node) || array_is_list($node)) {
+        $isObject = $node instanceof \stdClass;
+        if (! $isObject && (! is_array($node) || array_is_list($node))) {
             return $node;
         }
 
-        if (array_key_exists('properties', $node)) {
-            $properties = $node['properties'];
-            if ($properties === []) {
-                $node['properties'] = new \stdClass;
-            } elseif (is_array($properties) && ! array_is_list($properties)) {
-                foreach ($properties as $name => $child) {
-                    $properties[$name] = self::objectShaped($child);
-                }
-                $node['properties'] = $properties;
+        $fields = $isObject ? get_object_vars($node) : $node;
+
+        if (array_key_exists('properties', $fields)) {
+            $fields['properties'] = self::objectShapedProperties($fields['properties']);
+        }
+
+        if (array_key_exists('items', $fields)) {
+            $fields['items'] = self::objectShaped($fields['items']);
+        }
+
+        return $isObject ? (object) $fields : $fields;
+    }
+
+    private static function objectShapedProperties(mixed $properties): mixed
+    {
+        if ($properties === []) {
+            return new \stdClass;
+        }
+
+        if ($properties instanceof \stdClass) {
+            $shaped = new \stdClass;
+            foreach (get_object_vars($properties) as $name => $child) {
+                $shaped->{$name} = self::objectShaped($child);
+            }
+
+            return $shaped;
+        }
+
+        if (is_array($properties) && ! array_is_list($properties)) {
+            foreach ($properties as $name => $child) {
+                $properties[$name] = self::objectShaped($child);
             }
         }
 
-        if (array_key_exists('items', $node)) {
-            $node['items'] = self::objectShaped($node['items']);
-        }
-
-        return $node;
+        return $properties;
     }
 
     /** @return array<int, string> */

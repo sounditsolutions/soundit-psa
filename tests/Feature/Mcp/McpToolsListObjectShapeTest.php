@@ -101,6 +101,65 @@ class McpToolsListObjectShapeTest extends TestCase
             array_keys(get_object_vars($schema->properties)),
         );
         $this->assertSame(['mesh_customer_uuid', 'reason', 'client_id'], $schema->required);
+
+        $definition = array_values(array_filter(
+            McpToolRegistry::meshAdminTools(),
+            static fn (array $t): bool => ($t['name'] ?? null) === 'mesh_map_client',
+        ));
+        $this->assertCount(1, $definition);
+        $declared = json_decode(json_encode($definition[0]['input_schema']['properties'], JSON_THROW_ON_ERROR), false, flags: JSON_THROW_ON_ERROR);
+        foreach (['mesh_customer_uuid', 'reason'] as $name) {
+            $this->assertEquals($declared->{$name}, $schema->properties->{$name}, $name.' child schema is published as declared');
+        }
+    }
+
+    /**
+     * No live definition has these shapes today, so the arms are pinned on
+     * synthetic schemas: an empty properties map nested under a property,
+     * under items, inside a stdClass node and as a stdClass map child.
+     */
+    public function test_nested_items_and_stdclass_empty_properties_publish_as_objects(): void
+    {
+        $schema = [
+            'type' => 'object',
+            'properties' => [
+                'opts' => ['type' => 'object', 'properties' => []],
+                'rows' => ['type' => 'array', 'items' => ['type' => 'object', 'properties' => []]],
+                'wrapped' => (object) ['type' => 'object', 'properties' => []],
+            ],
+        ];
+        $objectRoot = (object) [
+            'type' => 'object',
+            'properties' => (object) ['inner' => ['type' => 'object', 'properties' => []]],
+        ];
+
+        $this->assertSame(
+            '{"type":"object","properties":{"opts":{"type":"object","properties":{}},"rows":{"type":"array","items":{"type":"object","properties":{}}},"wrapped":{"type":"object","properties":{}}}}',
+            json_encode(McpInputSchema::objectShaped($schema), JSON_THROW_ON_ERROR),
+        );
+        $this->assertSame(
+            '{"type":"object","properties":{"inner":{"type":"object","properties":{}}}}',
+            json_encode(McpInputSchema::objectShaped($objectRoot), JSON_THROW_ON_ERROR),
+        );
+    }
+
+    public function test_a_schema_with_no_empty_map_is_published_byte_for_byte_as_written(): void
+    {
+        $schema = [
+            'type' => 'object',
+            'properties' => [
+                'name' => ['type' => 'string', 'description' => 'A name.', 'maxLength' => 40],
+                'tags' => ['type' => 'array', 'items' => ['type' => 'string', 'enum' => ['a', 'b']]],
+                'meta' => (object) ['type' => 'object', 'properties' => (object) ['k' => ['type' => 'integer']]],
+            ],
+            'required' => ['name'],
+            'additionalProperties' => false,
+        ];
+
+        $this->assertSame(
+            json_encode($schema, JSON_THROW_ON_ERROR),
+            json_encode(McpInputSchema::objectShaped($schema), JSON_THROW_ON_ERROR),
+        );
     }
 
     /** @return array<int, mixed> */
