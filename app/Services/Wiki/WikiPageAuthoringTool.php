@@ -29,7 +29,7 @@ class WikiPageAuthoringTool
 
     private const APPEND_FAILED = 'The append failed with an error. The page may or may not have changed: if the error came while the change was being committed, the write may have gone through. Read the page back before you retry, or the piece may be stored twice.';
 
-    private const TAIL_REFUSED = 'The append was refused: the stored page body ends in a redacted value (a [REDACTED:credential] mark, alone or followed only by whitespace or slashes), and text appended there could be read as the rest of that value. Append refuses at that point whatever the text. To go on, use replace mode to send the whole body, so that it no longer ends that way; appends then work again. Nothing was written; the page was not changed.';
+    private const TAIL_REFUSED = 'The append was refused: the last line of the stored page body holds a redacted value (a [REDACTED:credential] mark stands on it, or the body ends in one followed only by whitespace or slashes), and text appended there could be read as part of that value. Append refuses at that point whatever the text. To go on, use replace mode to send the whole body, so that its last line holds no redaction mark; appends then work again. Nothing was written; the page was not changed.';
 
     private const READBACK_NOTE = 'body_sha256 and body_bytes describe the page body as stored after redaction and the AI-draft marker, read back after the write. They will not match a copy of the text you sent if anything was redacted or the marker line was added or rewritten.';
 
@@ -138,22 +138,27 @@ class WikiPageAuthoringTool
      * writers (wiki_add_fact and the fact composer, the web editor) read and write
      * without this lock or compare, and one of them can overwrite a committed append.
      *
-     * The redactor runs on the JOINED body, never on the piece alone, so a
-     * credential split inside the keyword or before the value starts ("pass" then
-     * "word is X") is caught once the pieces are joined. That pass runs over the
-     * whole joined body, so it can also change text stored earlier (for example
-     * text saved through the web editor, which does not redact); the response then
-     * says so (stored_text_redactions).
+     * The redactor runs on the JOINED body, never on the piece alone. A split made
+     * before the first call stored any redaction mark ("pass" then "word is X": the
+     * first piece alone holds nothing the redactor matches) is joined and caught.
+     * That pass runs over the whole joined body, so it can also change text stored
+     * earlier (for example text saved through the web editor, which does not
+     * redact); the response then says so (stored_text_redactions).
      *
-     * A split inside the value ("password is Hunt" then "er2") is different: the
-     * first call already stored the mark, and the redactor cannot see that the next
-     * piece continues it. So append refuses when the stored body, as read under the
-     * lock, ends in the redaction mark followed only by whitespace and slashes, or
-     * by nothing (see endsInRedactedValue()). It refuses whatever the piece is:
-     * nothing is written, no revision is added and the piece is not echoed. The
-     * message says to use replace mode so the body no longer ends that way. No
-     * stored byte is moved and nothing is dropped from a piece. Outside that state
-     * append joins the piece as sent.
+     * A split made after the first call stored a mark is different: the mark has
+     * already replaced the text the redactor would need to see that the next piece
+     * continues a credential. That covers a split inside the value ("password is
+     * Hunt" then "er2"), and also a split right after a mark that ate the start of
+     * a phrase ("...are token i" stored as "[mark] i", then "s VALUE"; or "[mark]="
+     * then "VALUE"). So append refuses, as read under the lock, when the stored
+     * body ends in the redaction mark followed only by whitespace and slashes, or
+     * by nothing (see endsInRedactedValue()), and when a redaction mark stands
+     * anywhere on the stored body's last line, whatever follows it on that line
+     * (see lastLineHoldsMark()). It refuses whatever the piece is: nothing is
+     * written, no revision is added and the piece is not echoed. The message says
+     * to use replace mode so the last line holds no mark. No stored byte is moved
+     * and nothing is dropped from a piece. Outside those states append joins the
+     * piece as sent.
      *
      * An earlier revision keeps what was stored at the time, and a split the
      * redactor does not catch stays in the revisions that hold it.
@@ -186,7 +191,7 @@ class WikiPageAuthoringTool
                 }
 
                 $existing = (string) $locked->body_md;
-                if ($this->endsInRedactedValue($existing)) {
+                if ($this->endsInRedactedValue($existing) || $this->lastLineHoldsMark($existing)) {
                     return ['error' => self::TAIL_REFUSED];
                 }
                 $piece = $base['raw_body_md'];
@@ -264,6 +269,27 @@ class WikiPageAuthoringTool
     private function endsInRedactedValue(string $existing): bool
     {
         return preg_match('/'.preg_quote(self::REDACTION_MARK, '/').'[\s\/]*\z/', $existing) !== 0;
+    }
+
+    /**
+     * True when the redaction mark stands anywhere after the last line break of
+     * the stored body (\n and \r both count; with no line break the whole body is
+     * the last line), whatever follows it on that line. The first call's mark may
+     * have eaten text the redactor needs ("[mark] i" then "s VALUE"), so append
+     * refuses (see append()). Plain string search: no pattern engine, so no engine
+     * error to fail open on.
+     */
+    private function lastLineHoldsMark(string $existing): bool
+    {
+        $start = 0;
+        foreach (["\n", "\r"] as $break) {
+            $at = strrpos($existing, $break);
+            if ($at !== false && $at + 1 > $start) {
+                $start = $at + 1;
+            }
+        }
+
+        return strpos($existing, self::REDACTION_MARK, $start) !== false;
     }
 
     /**

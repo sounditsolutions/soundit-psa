@@ -25,7 +25,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
- * wiki_update_page append mode, readback hash and redaction warning (card 2CI0uMZF).
+ * wiki_update_page append mode, readback hash and redaction warning.
  * Every call goes through the real MCP staff entry point. Synthetic data only.
  */
 class WikiPageAppendModeTest extends TestCase
@@ -484,6 +484,10 @@ class WikiPageAppendModeTest extends TestCase
             // characters; the exemption must compare with the same trim.
             'padded with a trailing NBSP' => ["append\u{00A0}"],
             'padded with a leading zero-width space' => ["\u{200B}append"],
+            // A loose compare would read true as "replace" and write the body.
+            'boolean true' => [true],
+            'integer 1' => [1],
+            'null' => [null],
         ];
     }
 
@@ -510,9 +514,11 @@ class WikiPageAppendModeTest extends TestCase
 
     public function test_append_joins_onto_the_body_read_under_the_lock_not_an_earlier_read(): void
     {
-        // Simulates a second append committing between the tool's first lookup of the
-        // page and its locked re-read. The join must use the locked read, or that
-        // other append is lost. (SQLite cannot show the row lock itself; see the PR.)
+        // Stands in for a second append landing between the tool's first lookup of the
+        // page and its locked re-read. In the test that is an uncommitted write on the
+        // same connection, made when the first lookup loads the page; it models
+        // another writer's committed change. The join must use the locked read, or
+        // that other append is lost. (SQLite cannot show the row lock itself; see the PR.)
         $this->actor();
         $token = $this->token();
         $page = $this->humanPage('runbooks/race', "## Start\n");
@@ -533,8 +539,9 @@ class WikiPageAppendModeTest extends TestCase
 
     public function test_append_refuses_when_the_page_changes_between_the_locked_read_and_the_write(): void
     {
-        // Simulates another writer committing after this append's locked read and just
-        // before its UPDATE (what can happen if the row lock is not taken or not
+        // Stands in for another writer's change landing after this append's locked
+        // read and just before its UPDATE (an uncommitted write on the same connection
+        // in the test) (what can happen if the row lock is not taken or not
         // honoured). The write is a compare-and-swap on the body read under the lock,
         // so this append must refuse rather than overwrite the other writer's body.
         $this->actor();
@@ -796,7 +803,7 @@ class WikiPageAppendModeTest extends TestCase
      */
 
     /** The tail refusal, pinned byte for byte. */
-    private const TAIL_REFUSED = 'The append was refused: the stored page body ends in a redacted value (a [REDACTED:credential] mark, alone or followed only by whitespace or slashes), and text appended there could be read as the rest of that value. Append refuses at that point whatever the text. To go on, use replace mode to send the whole body, so that it no longer ends that way; appends then work again. Nothing was written; the page was not changed.';
+    private const TAIL_REFUSED = 'The append was refused: the last line of the stored page body holds a redacted value (a [REDACTED:credential] mark stands on it, or the body ends in one followed only by whitespace or slashes), and text appended there could be read as part of that value. Append refuses at that point whatever the text. To go on, use replace mode to send the whole body, so that its last line holds no redaction mark; appends then work again. Nothing was written; the page was not changed.';
 
     /** Synthetic value; its characters appear nowhere else in the text, the marker or any message. */
     private const SPLIT_VALUE = '%~^';
@@ -1069,16 +1076,20 @@ class WikiPageAppendModeTest extends TestCase
         $this->assertReadbackMatchesDb($result);
     }
 
-    /** Control: after a mark that is followed by a word, a " word" piece is stored as one call would store it. */
-    public function test_word_piece_after_a_mark_followed_by_text_equals_one_call(): void
+    /**
+     * Positive control: a mark on an EARLIER line, then a line break, then text. The
+     * check reads only the last line, so the next piece is stored as one call would
+     * store it.
+     */
+    public function test_piece_after_a_mark_on_an_earlier_line_equals_one_call(): void
     {
         $actor = $this->actor();
         $token = $this->token();
-        $first = self::LEAD.'admin / '.self::SPLIT_VALUE.' rest';
-        $piece = " of line.\nEnd.";
+        $first = self::LEAD.'admin / '.self::SPLIT_VALUE." rest of line.\nNext";
+        $piece = " line.\nEnd.";
         $page = $this->humanPage('runbooks/word-after-mark', "Intro page.\n");
         $this->ok($this->append($token, 'runbooks/word-after-mark', $first));
-        $this->assertStringEndsWith('[REDACTED:credential] rest', $this->storedBody($page->id));
+        $this->assertStringEndsWith("[REDACTED:credential] rest of line.\nNext", $this->storedBody($page->id));
 
         $result = $this->ok($this->append($token, 'runbooks/word-after-mark', $piece));
 
@@ -1139,8 +1150,9 @@ class WikiPageAppendModeTest extends TestCase
 
     public function test_append_refuses_when_another_writer_moves_the_body_into_the_tail_state_before_the_lock(): void
     {
-        // Another writer commits between the first lookup and the locked re-read and
-        // leaves the body ending in the mark. The tail check must read the locked row,
+        // Stands in for another writer changing the page between the first lookup and
+        // the locked re-read (in the test, an uncommitted write on the same connection,
+        // made when the first lookup loads the page), leaving the body ending in the mark. The tail check must read the locked row,
         // not the first lookup, so this append is refused and nothing is written.
         $this->actor();
         $token = $this->token();
@@ -1164,8 +1176,8 @@ class WikiPageAppendModeTest extends TestCase
 
     public function test_tail_check_refuses_when_the_pattern_engine_errors(): void
     {
-        // Forces a PCRE engine error (backtrack limit 1, JIT off) from the locked re-read
-        // onward. The tail check must then count as the tail state and refuse, with
+        // Forces a PCRE engine error (backtrack limit 1) from the locked re-read onward.
+        // The backtrack limit alone makes the match fail; the JIT setting is not needed. The tail check must then count as the tail state and refuse, with
         // nothing written, rather than append to a body it could not check.
         $this->actor();
         $token = $this->token();
@@ -1174,11 +1186,9 @@ class WikiPageAppendModeTest extends TestCase
         $page = $this->humanPage('runbooks/tail-engine', "## Start\nThe [REDACTED:credential] / later text.\n");
         $before = (array) DB::table('wiki_pages')->where('id', $page->id)->first();
         $limit = ini_get('pcre.backtrack_limit');
-        $jit = ini_get('pcre.jit');
         $seen = 0;
         WikiPage::retrieved(function (WikiPage $retrieved) use ($page, &$seen): void {
             if ($retrieved->id === $page->id && ++$seen === 2) {
-                ini_set('pcre.jit', '0');
                 ini_set('pcre.backtrack_limit', '1');
             }
         });
@@ -1187,7 +1197,6 @@ class WikiPageAppendModeTest extends TestCase
             $response = $this->append($token, 'runbooks/tail-engine', ' next words.');
         } finally {
             ini_set('pcre.backtrack_limit', (string) $limit);
-            ini_set('pcre.jit', (string) $jit);
         }
         $text = $this->refused($response);
 
@@ -1210,7 +1219,118 @@ class WikiPageAppendModeTest extends TestCase
         $this->assertArrayNotHasKey('redactions', $result);
     }
 
-    /** Replace mode clears the tail state; appends then work again, as the message says. */
+    /**
+     * The mark-on-the-last-line classes. In each, the first piece alone is redacted to
+     * a mark that has eaten text the redactor needs, and one more byte after the mark
+     * takes the body out of the end-of-body state. The second piece must be refused:
+     * nothing written, no revision, no value character in the body or any revision.
+     * Strings are built in pieces so no source line pairs a keyword with a value. The
+     * second-dot row's value must be base64url characters (the JWT pattern matches only
+     * those), so that row looks for its own synthetic segment instead of SPLIT_VALUE.
+     *
+     * @return array<string, array{0: string, 1: string, 2: string}>
+     */
+    public static function lastLineMarkRows(): array
+    {
+        $v = self::SPLIT_VALUE;
+        $l = self::LEAD;
+        $run = "Intro.\nRun AbcDef12/GhiJkl34/MnoPqr5/x-";
+
+        return [
+            '"[mark] i" + "s VALUE"' => [$l.'tok'.'en i', "s {$v} rest.\nEnd.", $v],
+            '"[mark] key" + ": VALUE"' => [$l.'api key', ": {$v} rest.\nEnd.", $v],
+            '"[mark] to" + " VALUE"' => [$l.'admin / pin to', " {$v} rest.\nEnd.", $v],
+            '"[mark]=" + "VALUE"' => [$run.'p'.'w=', "{$v} rest.\nEnd.", $v],
+            '"[mark]:" + " VALUE"' => [$run.'tok'.'en:', " {$v} rest.\nEnd.", $v],
+            '"[mark]." + last segment' => ["Intro.\nJWT ey".'JhbGciOiJIUzI1NiJ9.ey'.'JzdWIiOiJzeW50aGV0aWMifQ.', "Qz9SyntheticSegment_42 rest.\nEnd.", 'Qz9SyntheticSegment_42'],
+        ];
+    }
+
+    #[DataProvider('lastLineMarkRows')]
+    public function test_append_after_a_mark_on_the_last_line_is_refused_and_writes_nothing(string $first, string $second, string $value): void
+    {
+        $leaks = fn (string $text): bool => $value === self::SPLIT_VALUE ? $this->bodyHasSplitValue($text) : str_contains($text, $value);
+        $actor = $this->actor();
+        $token = $this->token();
+        // Premise: ONE call of the whole text stores no value character.
+        $this->assertFalse($leaks($this->oneCallBody($actor, $first.$second)));
+        $page = $this->humanPage('runbooks/last-line-mark', "Intro page.\n");
+        $this->ok($this->append($token, 'runbooks/last-line-mark', $first));
+        $stored = $this->storedBody($page->id);
+        $lastLine = substr($stored, (int) strrpos($stored, "\n") + 1);
+        $this->assertStringContainsString('[REDACTED:credential]', $lastLine);
+        $this->assertNotSame('', rtrim(substr($lastLine, strrpos($lastLine, '[REDACTED:credential]') + 21), " \t/"));
+        $before = (array) DB::table('wiki_pages')->where('id', $page->id)->first();
+        $revisions = WikiPageRevision::where('page_id', $page->id)->count();
+
+        $response = $this->append($token, 'runbooks/last-line-mark', $second);
+        $text = $this->refused($response);
+
+        $this->assertSame(self::TAIL_REFUSED, json_decode($text, true)['error'] ?? null);
+        $this->assertFalse($leaks((string) $response->getContent()));
+        $this->assertSame($before, (array) DB::table('wiki_pages')->where('id', $page->id)->first());
+        $this->assertSame($revisions, WikiPageRevision::where('page_id', $page->id)->count());
+        $this->assertFalse($leaks($this->storedBody($page->id)));
+        foreach (WikiPageRevision::where('page_id', $page->id)->pluck('body_md') as $revision) {
+            $this->assertFalse($leaks((string) $revision));
+        }
+    }
+
+    /**
+     * Line breaks: \r counts as one as well as \n, and only text after the LAST one
+     * is the last line. Each body is stored directly (as the web editor would), so the
+     * row tests the check alone.
+     *
+     * @return array<string, array{0: string, 1: bool}>
+     */
+    public static function lastLineBodies(): array
+    {
+        return [
+            'mark then text, no line break' => ['The [REDACTED:credential] i', true],
+            'mark then text after LF' => ["Intro.\nThe [REDACTED:credential] i", true],
+            'mark then text after CR only' => ["Intro.\rThe [REDACTED:credential] i", true],
+            'mark then text after CRLF' => ["Intro.\r\nThe [REDACTED:credential] i", true],
+            'mark on an earlier line, LF' => ["The [REDACTED:credential] i\nNext line", false],
+            'mark on an earlier line, CR only' => ["The [REDACTED:credential] i\rNext line", false],
+            'mark on an earlier line, LF after CR' => ["The [REDACTED:credential] i\r\nNext\nline", false],
+        ];
+    }
+
+    #[DataProvider('lastLineBodies')]
+    public function test_last_line_check_counts_lf_and_cr_and_reads_only_the_last_line(string $body, bool $refuses): void
+    {
+        $this->actor();
+        $token = $this->token();
+        $page = $this->humanPage('runbooks/last-line-body', $body);
+        $before = (array) DB::table('wiki_pages')->where('id', $page->id)->first();
+
+        $response = $this->append($token, 'runbooks/last-line-body', ' more words.');
+
+        if ($refuses) {
+            $this->assertSame(self::TAIL_REFUSED, json_decode($this->refused($response), true)['error'] ?? null);
+            $this->assertSame($before, (array) DB::table('wiki_pages')->where('id', $page->id)->first());
+            $this->assertSame(0, WikiPageRevision::where('page_id', $page->id)->count());
+        } else {
+            $this->ok($response);
+            $this->assertSame(self::MARKER.$body.' more words.', $this->storedBody($page->id));
+        }
+    }
+
+    public function test_append_one_byte_over_the_cap_is_refused_and_writes_nothing(): void
+    {
+        $this->actor();
+        $token = $this->token();
+        $existing = $this->prose(1, 190000);
+        $page = $this->humanPage('runbooks/cap-plus-one', $existing);
+        $before = DB::table('wiki_pages')->where('id', $page->id)->first();
+        $piece = str_repeat('a', 200001 - strlen(self::MARKER) - strlen($existing));
+
+        $text = $this->refused($this->append($token, 'runbooks/cap-plus-one', $piece));
+
+        $this->assertCapRefusalWroteNothing($text, 200001, $page->id, $before);
+    }
+
+    /** Replace mode to a body whose last line holds no mark clears the state; appends then work again, as the message says. */
     public function test_replace_mode_then_append_works_after_a_tail_refusal(): void
     {
         $this->actor();
@@ -1219,15 +1339,15 @@ class WikiPageAppendModeTest extends TestCase
         $this->refused($this->append($token, 'runbooks/tail-recover', ' next words.'));
 
         // Replace mode is trimmed like every request, so the newline goes on the append.
-        $this->ok($this->append($token, 'runbooks/tail-recover', "Intro page.\nThe [REDACTED:credential] (rotated).", ['mode' => 'replace']));
+        $this->ok($this->append($token, 'runbooks/tail-recover', "Intro page.\nThe [REDACTED:credential] (rotated).\nRotated nightly.", ['mode' => 'replace']));
         $result = $this->ok($this->append($token, 'runbooks/tail-recover', "\nNext words.\n"));
 
-        $this->assertSame(self::MARKER."Intro page.\nThe [REDACTED:credential] (rotated).\nNext words.\n", $this->storedBody($page->id));
+        $this->assertSame(self::MARKER."Intro page.\nThe [REDACTED:credential] (rotated).\nRotated nightly.\nNext words.\n", $this->storedBody($page->id));
         $this->assertReadbackMatchesDb($result);
     }
 
     /**
-     * PINNED TODAY'S REDACTOR MISS (ruling 6b213016). WikiRedactor's "credentials are"
+     * PINNED TODAY'S REDACTOR MISS. WikiRedactor's "credentials are"
      * pattern leaves "user/ pass" (slash against the user, whitespace before the
      * password) in clear even in ONE call, in any mode. Redactor ticket, filed at land
      * of #9009: the "credentials are" pattern misses "user/ pass" and "user/" newline

@@ -18,7 +18,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
- * wiki_update_page append mode under a real row lock (card 2CI0uMZF). Runs only on a
+ * wiki_update_page append mode under a real row lock. Runs only on a
  * MySQL/MariaDB connection; on SQLite (the default suite) it is skipped, because SQLite
  * has no FOR UPDATE. Uses committed rows (no wrapping test transaction) so a second
  * connection can see and lock them.
