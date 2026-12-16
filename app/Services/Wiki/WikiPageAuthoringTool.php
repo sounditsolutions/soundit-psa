@@ -140,8 +140,10 @@ class WikiPageAuthoringTool
      *
      * The redactor runs on the JOINED body, never on the piece alone. A split made
      * before the first call stored any redaction mark ("pass" then "word is X": the
-     * first piece alone holds nothing the redactor matches) is joined and caught.
-     * That pass runs over the whole joined body, so it can also change text stored
+     * first piece alone holds nothing the redactor matches) is joined and caught,
+     * provided the piece is joined at all: if the stored body is already in one of
+     * the refused states below (for example a mark from an earlier call or the web
+     * editor stands on its last line), the piece is refused instead. That pass runs over the whole joined body, so it can also change text stored
      * earlier (for example text saved through the web editor, which does not
      * redact); the response then says so (stored_text_redactions).
      *
@@ -150,16 +152,30 @@ class WikiPageAuthoringTool
      * continues a credential. That covers a split inside the value ("password is
      * Hunt" then "er2"), and also a split right after a mark that ate the start of
      * a phrase ("...are token i" stored as "[mark] i", then "s VALUE"; or "[mark]="
-     * then "VALUE"). So append refuses, as read under the lock, when the stored
-     * body ends in the redaction mark followed only by whitespace and slashes, or
-     * by nothing (see endsInRedactedValue()), and when a redaction mark stands
-     * anywhere on the stored body's last line, whatever follows it on that line
-     * (see lastLineHoldsMark()). It refuses whatever the piece is: nothing is
-     * written, no revision is added and the piece is not echoed. The message says
-     * to use replace mode so that no mark stands on the last line and the body does
-     * not end in one followed only by whitespace or slashes. No stored byte is moved
-     * and nothing is dropped from a piece. Outside those states append joins the
-     * piece as sent.
+     * then "VALUE"). Append refuses, as read under the lock, in the two states
+     * TAIL_REFUSED names: when a redaction mark stands anywhere on the stored body's
+     * last line, whatever follows it on that line (see lastLineHoldsMark()), and
+     * when the stored body ends in the redaction mark followed only by whitespace
+     * and slashes, or by nothing (see endsInRedactedValue()). It refuses whatever
+     * the piece is: nothing is written, no revision is added and the piece is not
+     * echoed. The message says to use replace mode to send the whole body, so that
+     * no mark stands on the last line and the body does not end in one followed
+     * only by whitespace or slashes. No stored byte is moved and nothing is dropped
+     * from a piece. Outside those states append joins the piece as sent, with one
+     * more refusal: a pattern-engine error in the end-of-body check counts as the
+     * end-of-body state, so the call refuses even when the only mark is on an
+     * earlier line.
+     *
+     * Known limit: those two states do not cover every split made after a mark. A
+     * mark on an EARLIER line is not refused. The redactor's patterns read across a
+     * line break, so if that mark swallowed the start of a credential phrase and
+     * the phrase goes on past a line break ("...are token is" and a line break,
+     * stored as "[mark] is" and the break, then a piece that starts with the
+     * value), the continuation in a later piece is stored as sent, where one call
+     * would have redacted it. Advice to the caller, in the docs and the tool
+     * description: never end a piece inside or right after a credential phrase;
+     * send such a passage in one piece; when a call reports a redaction, read the
+     * page back after the next piece.
      *
      * An earlier revision keeps what was stored at the time, and a split the
      * redactor does not catch stays in the revisions that hold it.
@@ -277,7 +293,8 @@ class WikiPageAuthoringTool
      * the stored body (\n and \r both count; with no line break the whole body is
      * the last line), whatever follows it on that line. The first call's mark may
      * have eaten text the redactor needs ("[mark] i" then "s VALUE"), so append
-     * refuses (see append()). Plain string search: no pattern engine, so no engine
+     * refuses (see append()). A mark on an earlier line is not seen here; see the
+     * known limit in append(). Plain string search: no pattern engine, so no engine
      * error to fail open on.
      */
     private function lastLineHoldsMark(string $existing): bool

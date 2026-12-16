@@ -484,7 +484,13 @@ class WikiPageAppendModeTest extends TestCase
             // characters; the exemption must compare with the same trim.
             'padded with a trailing NBSP' => ["append\u{00A0}"],
             'padded with a leading zero-width space' => ["\u{200B}append"],
-            // A loose compare would read true as "replace" and write the body.
+            // A loose compare (in_array without the strict flag) would read true as
+            // "replace" and write the body; this row is red under that mutant. On PHP 8,
+            // 1 and null are not loosely equal to "replace" or "append", so no row with
+            // them can be red under that mutant. They still reach the tool's mode check:
+            // the integer 1 row is red if mode() returns the value unchecked, and the
+            // null row is red if array_key_exists() becomes isset() (null would read as
+            // absent, so the default replace would write the body).
             'boolean true' => [true],
             'integer 1' => [1],
             'null' => [null],
@@ -1174,6 +1180,34 @@ class WikiPageAppendModeTest extends TestCase
         $this->assertSame(0, WikiPageRevision::where('page_id', $page->id)->count());
     }
 
+    /**
+     * diff:2. Same race, but the other writer leaves a mark on the LAST LINE with text
+     * after it, so the body does not end in the mark and only the last-line check can
+     * refuse. That check must read the locked row: run on the first lookup's body
+     * ("## Start\n", no mark), it would let the piece through.
+     */
+    public function test_last_line_check_reads_the_locked_row_not_the_first_lookup(): void
+    {
+        $this->actor();
+        $token = $this->token();
+        $page = $this->humanPage('runbooks/last-line-race', "## Start\n");
+        $other = "## Start\nThe [REDACTED:credential] i";
+        $raced = false;
+        WikiPage::retrieved(function (WikiPage $retrieved) use ($page, $other, &$raced): void {
+            if (! $raced && $retrieved->id === $page->id) {
+                $raced = true;
+                DB::table('wiki_pages')->where('id', $page->id)->update(['body_md' => $other]);
+            }
+        });
+
+        $text = $this->refused($this->append($token, 'runbooks/last-line-race', 's next words.'));
+
+        $this->assertTrue($raced);
+        $this->assertSame(self::TAIL_REFUSED, json_decode($text, true)['error'] ?? null);
+        $this->assertSame($other, $this->storedBody($page->id));
+        $this->assertSame(0, WikiPageRevision::where('page_id', $page->id)->count());
+    }
+
     public function test_tail_check_refuses_when_the_pattern_engine_errors(): void
     {
         // Forces a PCRE engine error (backtrack limit 1) from the locked re-read onward.
@@ -1206,6 +1240,36 @@ class WikiPageAppendModeTest extends TestCase
         $this->assertSame(0, WikiPageRevision::where('page_id', $page->id)->count());
     }
 
+    /**
+     * KNOWN LIMIT, pinned as it behaves today; the docs, the append() docblock and the
+     * tool description state it. A mark on an EARLIER line is not refused. The first
+     * piece ends with the start of a credential phrase and a line break, so the mark
+     * swallows the keyword and the stored last line is empty. The redactor reads
+     * across a line break, so ONE call of the whole text would redact the value; the
+     * split stores it as sent. This test asserts that leak. A later redactor or tool
+     * change that closes the limit turns it red: then update it and the stated limit
+     * together. Synthetic value, nothing real.
+     */
+    public function test_known_limit_value_after_a_mark_and_a_line_break_is_stored_as_sent(): void
+    {
+        $actor = $this->actor();
+        $token = $this->token();
+        $first = self::LEAD.'tok'."en is\n";
+        $second = self::SPLIT_VALUE." rest.\nEnd.";
+        // One call of the whole text redacts the value.
+        $this->assertFalse($this->bodyHasSplitValue($this->oneCallBody($actor, $first.$second)));
+        $page = $this->humanPage('runbooks/known-limit', "Intro page.\n");
+
+        $this->ok($this->append($token, 'runbooks/known-limit', $first));
+        $this->assertStringEndsWith("The [REDACTED:credential] is\n", $this->storedBody($page->id));
+        $result = $this->ok($this->append($token, 'runbooks/known-limit', $second));
+
+        $this->assertSame(self::MARKER."Intro page.\nIntro.\nThe [REDACTED:credential] is\n".self::SPLIT_VALUE." rest.\nEnd.", $this->storedBody($page->id));
+        $this->assertTrue($this->bodyHasSplitValue($this->storedBody($page->id)));
+        $this->assertArrayNotHasKey('redactions', $result);
+        $this->assertReadbackMatchesDb($result);
+    }
+
     /** A mark earlier in the body, or one followed by other text, is not the tail state. */
     public function test_mark_not_at_the_end_of_the_body_does_not_refuse(): void
     {
@@ -1221,8 +1285,9 @@ class WikiPageAppendModeTest extends TestCase
 
     /**
      * The mark-on-the-last-line classes. In each, the first piece alone is redacted to
-     * a mark that has eaten text the redactor needs, and one more byte after the mark
-     * takes the body out of the end-of-body state. The second piece must be refused:
+     * a mark that has eaten text the redactor needs, and the text after the mark
+     * (one to four bytes: "=", ":", ".", " to", " i", " key") takes the body out of
+     * the end-of-body state, so only the last-line check refuses. The second piece must be refused:
      * nothing written, no revision, no value character in the body or any revision.
      * Strings are built in pieces so no source line pairs a keyword with a value. The
      * second-dot row's value must be base64url characters (the JWT pattern matches only
@@ -1290,6 +1355,13 @@ class WikiPageAppendModeTest extends TestCase
             'mark then text after LF' => ["Intro.\nThe [REDACTED:credential] i", true],
             'mark then text after CR only' => ["Intro.\rThe [REDACTED:credential] i", true],
             'mark then text after CRLF' => ["Intro.\r\nThe [REDACTED:credential] i", true],
+            // contract:3: no line break and the mark at byte 0. Red if the `$at !== false`
+            // guard is dropped (false + 1 = 1 would skip byte 0).
+            'mark at byte 0, no line break' => ['[REDACTED:credential] i', true],
+            // diff:4: the mark at column 0 of the last line, right after the break. Red
+            // under a line-start off by one ($at + 2).
+            'mark at column 0 after LF' => ["Intro.\n[REDACTED:credential] i", true],
+            'mark at column 0 after CR' => ["Intro.\r[REDACTED:credential] i", true],
             'mark on an earlier line, LF' => ["The [REDACTED:credential] i\nNext line", false],
             'mark on an earlier line, CR only' => ["The [REDACTED:credential] i\rNext line", false],
             'mark on an earlier line, LF after CR' => ["The [REDACTED:credential] i\r\nNext\nline", false],
@@ -1468,7 +1540,9 @@ class WikiPageAppendModeTest extends TestCase
         $update = collect($tools)->firstWhere('name', 'wiki_update_page');
         $description = $update['inputSchema']['properties']['body_md']['description'];
 
-        $this->assertStringContainsString('(exception: if the stored body ends in a [REDACTED:credential] mark, alone or followed only by whitespace or slashes, the append is refused whatever body_md is, nothing is written, and the message says so; use replace mode to send a body that does not end that way)', $description);
+        $this->assertStringContainsString('(exception: if the last line of the stored body holds a redacted value (a [REDACTED:credential] mark stands on it, or the body ends in one followed only by whitespace or slashes), the append is refused whatever body_md is, nothing is written, and the message says so; use replace mode to send the whole body, so that no redaction mark stands on its last line and it does not end in one followed only by whitespace or slashes).', $description);
+        $this->assertStringContainsString('Known limit: a mark on an EARLIER line is not refused. If that mark swallowed the start of a credential phrase and the phrase goes on past a line break, the continuation in a later piece is stored as sent, where one call would have redacted it. So never end a piece inside or right after a credential phrase, send such a passage in one piece, and when a call reports a redaction, read the page back after the next piece.', $description);
+        $this->assertStringNotContainsString('use replace mode to send a body that does not end that way', $description);
         $this->assertStringNotContainsString('rest of the redacted value and not stored', $description);
         $this->assertStringNotContainsString('are also removed', $description);
         $this->assertStringNotContainsString('followed by whitespace or a slash,', $description);
