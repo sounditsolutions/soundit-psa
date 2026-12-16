@@ -75,17 +75,28 @@ class MicrosoftCallbackRoleAndTenantTest extends TestCase
         $this->assertAuthenticatedAs($fresh);
     }
 
-    public function test_existing_non_admin_roles_are_unchanged_by_sign_in(): void
+    /** @return array<string, array{UserRole}> */
+    public static function nonAdminRoles(): array
     {
-        foreach ([UserRole::Tech, UserRole::Billing, UserRole::Contractor] as $role) {
-            $email = $role->value.'.person@example.test';
-            $user = User::factory()->create(['email' => $email, 'role' => $role, 'is_contractor' => false]);
-            $this->fakeMicrosoftUser($email, ['tid' => self::TENANT]);
-            $this->signInCallback();
-            $this->assertSame($role, $user->fresh()->role, $role->value.' must not change on sign-in');
-            $this->assertFalse($user->fresh()->is_contractor);
-            auth()->logout();
-        }
+        return [
+            'tech' => [UserRole::Tech],
+            'billing' => [UserRole::Billing],
+            'contractor' => [UserRole::Contractor],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('nonAdminRoles')]
+    public function test_existing_non_admin_role_is_unchanged_by_sign_in(UserRole $role): void
+    {
+        $email = $role->value.'.person@example.test';
+        $user = User::factory()->create(['email' => $email, 'role' => $role, 'is_contractor' => false]);
+        $this->fakeMicrosoftUser($email, ['tid' => self::TENANT]);
+
+        $this->signInCallback()->assertRedirect(route('dashboard'));
+
+        $this->assertAuthenticatedAs($user->fresh());
+        $this->assertSame($role, $user->fresh()->role, $role->value.' must not change on sign-in');
+        $this->assertFalse($user->fresh()->is_contractor);
     }
 
     public function test_missing_tenant_id_is_refused_without_login_or_account(): void
@@ -96,6 +107,16 @@ class MicrosoftCallbackRoleAndTenantTest extends TestCase
     public function test_empty_tenant_id_is_refused_without_login_or_account(): void
     {
         $this->assertTenantRefused(['tid' => '']);
+    }
+
+    public function test_whitespace_padded_tenant_id_is_refused_without_login_or_account(): void
+    {
+        $this->assertTenantRefused(['tid' => ' '.self::TENANT.' ']);
+    }
+
+    public function test_whitespace_only_tenant_id_is_refused_without_login_or_account(): void
+    {
+        $this->assertTenantRefused(['tid' => '   ']);
     }
 
     public function test_foreign_tenant_id_is_still_refused(): void

@@ -14,12 +14,15 @@ use App\Models\User;
  * time-entry move and email resolution proposals), and by the approve() bodies
  * of the proposal services that re-check their caller.
  *
- * The user is re-read from the database, so a role change or a deactivation
- * takes effect on the next request even if the session still holds the old
- * model.
+ * The user is re-read from the database, so the check uses the role and
+ * active flag stored now, not those of the User object the caller passes
+ * (which may have been loaded earlier in the same request or job).
  *
- * DENY is not decided here: the proposal denies keep their own services'
- * canApprove() check, which also admits an active technician.
+ * DENY is not decided here. The proposal denies use a canApprove() check that
+ * also admits an active technician: the phone-call resolution and email
+ * resolution denies call their own service's canApprove(); the phone-call
+ * action, time-entry billing and time-entry move denies all call
+ * PhoneCallActionService::canApprove().
  */
 final class StagedApprover
 {
