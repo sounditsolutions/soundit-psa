@@ -718,7 +718,7 @@ class McpStaffController extends Controller
             return $this->publishableTool([
                 'name' => $t['name'],
                 'description' => McpToolInstructions::appendToDescription((string) $t['name'], (string) ($t['description'] ?? ''), $toolInstructions),
-                'inputSchema' => $schema,
+                'inputSchema' => McpInputSchema::objectShaped($schema),
             ]);
         }, $allTools), static fn (?array $tool): bool => $tool !== null));
 
