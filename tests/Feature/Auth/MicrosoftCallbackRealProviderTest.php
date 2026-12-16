@@ -50,8 +50,8 @@ class MicrosoftCallbackRealProviderTest extends TestCase
     /**
      * The issuer the synthetic discovery document publishes. A tenant-specific
      * document names the tenant; the multi-tenant shape carries the {tenantid}
-     * placeholder, which the provider fills with the token's own tid, so the
-     * issuer check then admits any tenant and only the controller can refuse.
+     * placeholder, which the provider fills with the token's own tid. Under that
+     * shape the foreign-tenant refusal under test is the controller's.
      */
     private string $discoveryIssuer;
 
@@ -187,8 +187,8 @@ class MicrosoftCallbackRealProviderTest extends TestCase
         $admin = $this->existingAdmin();
         $this->discoveryIssuer = 'https://login.microsoftonline.com/{tenantid}/v2.0';
 
-        // With the placeholder the provider fills in the token's own tid, so its
-        // issuer check admits any tenant; the controller must refuse.
+        // With the placeholder the provider fills in the token's own tid; the
+        // refusal under test is the controller's.
         $response = $this->signInThroughProvider(['id_token' => $this->idToken(['tid' => self::FOREIGN_TENANT])]);
 
         $this->assertRefused($response, $admin, self::NOT_AUTHORIZED);

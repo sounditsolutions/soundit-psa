@@ -36,14 +36,15 @@ class AuthController extends Controller
 
         // Defense-in-depth: the tenant id is the tid claim of the id_token in the token
         // response; the raw profile (Graph /me) has no tid. The provider attaches that
-        // token response to the user in the user() call above, and in that same call,
-        // when an id_token is present, it validates this exact string: the signature
-        // against the key set named by the configured tenant's discovery document, the
-        // issuer, the audience (a substring match on the client id) and expiry. Any
-        // failure throws and is answered above. The payload is therefore decoded here
-        // without a second check. With no id_token nothing was validated and there is
-        // no tenant id. With a tenant configured, a missing id_token, or a tenant id
-        // that is missing, empty, not a string or another tenant's, is refused.
+        // token response to the user in the user() call above, and in that same call it
+        // validates a non-empty id_token: the signature against the key set named by the
+        // configured tenant's discovery document, the issuer, the audience and expiry. A
+        // validation failure raised as an exception is answered above; any other error
+        // ends the request as a server error, with no session and no account. The payload
+        // is therefore decoded here without a second check. An id_token the provider did
+        // not validate carries no accepted tenant id here: it has no payload segment to
+        // read. With a tenant configured, a missing id_token, or a tenant id that is
+        // missing, empty, not a string or another tenant's, is refused.
         $expectedTenant = config('services.microsoft.tenant');
         $tokenResponse = $microsoftUser->accessTokenResponseBody ?? null;
         $idToken = is_array($tokenResponse) ? ($tokenResponse['id_token'] ?? null) : null;
