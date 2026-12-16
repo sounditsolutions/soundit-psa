@@ -101,7 +101,8 @@ class ScheduledMailboxTest extends TestCase
 
             return Http::response($this->result, $this->status);
         });
-        $this->user = User::factory()->create(['role' => 'tech', 'is_active' => true]);
+        // The approver: cockpit approve is admin-only, so the fixture approver is an admin.
+        $this->user = User::factory()->create(['role' => 'admin', 'is_active' => true]);
         $this->client = Client::factory()->create(['cipp_tenant_domain' => 'synthetic.onmicrosoft.com']);
         $this->ticket = Ticket::factory()->create(['client_id' => $this->client->id]);
         $this->owner = $this->person('11111111-1111-4111-8111-111111111111', 'owner@synthetic.test');
@@ -390,9 +391,10 @@ class ScheduledMailboxTest extends TestCase
             $this->actingAs($this->user)->post(route('cockpit.approve', $this->run), [$key => $value])->assertStatus(422);
         }
         $this->withExecuteAt('+00:00', []);
-        foreach (['billing', 'contractor'] as $role) {
+        // Every non-admin role is refused by the admin-only approve check (403), before admission.
+        foreach (['tech', 'billing', 'contractor'] as $role) {
             $this->user->update(['role' => $role]);
-            $this->actingAs($this->user->fresh())->post(route('cockpit.approve', $this->run))->assertRedirect()->assertSessionHas('error');
+            $this->actingAs($this->user->fresh())->post(route('cockpit.approve', $this->run))->assertForbidden();
         }
         $this->assertCount(0, $this->wire);
         $this->assertDatabaseCount('scheduled_authorizations', 0);

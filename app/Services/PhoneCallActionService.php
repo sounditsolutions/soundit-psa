@@ -12,6 +12,7 @@ use App\Models\TechnicianActionLog;
 use App\Models\Ticket;
 use App\Models\User;
 use App\Support\PhoneNumber;
+use App\Support\StagedApprover;
 use App\Support\TechnicianConfig;
 use App\Support\TranscriptionConfig;
 use Illuminate\Support\Facades\DB;
@@ -134,8 +135,9 @@ class PhoneCallActionService
     /** @return array<string, mixed> */
     public function approve(int $id, User $approver): array
     {
-        if (! $this->canApprove($approver)) {
-            return ['error' => 'Active administrator or technician permission required.'];
+        // Approve is admin-only (StagedApprover); deny() below keeps canApprove().
+        if (! StagedApprover::allows($approver)) {
+            return ['error' => 'Active administrator permission required.'];
         }
         if (TechnicianConfig::killSwitchEngaged()) {
             return ['error' => 'Technician kill-switch engaged.'];

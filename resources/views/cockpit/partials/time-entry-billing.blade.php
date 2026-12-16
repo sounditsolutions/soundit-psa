@@ -17,9 +17,12 @@
             <p>{{ $proposal->reason }}</p>
             <small>Proposed by {{ $proposal->actor_label }}.</small>
             @if($canApproveBilling)
-                <form method="POST" action="{{ route('time-entry-billing.approve', $proposal) }}" class="d-inline">
-                    @csrf <button class="btn btn-sm btn-outline-success">Approve</button>
-                </form>
+                {{-- Approve is admin-only; Deny keeps the wider check above. --}}
+                @if($canApproveStaged ?? \App\Support\StagedApprover::allows(auth()->user()))
+                    <form method="POST" action="{{ route('time-entry-billing.approve', $proposal) }}" class="d-inline">
+                        @csrf <button class="btn btn-sm btn-outline-success">Approve</button>
+                    </form>
+                @endif
                 <form method="POST" action="{{ route('time-entry-billing.deny', $proposal) }}" class="d-inline">
                     @csrf <button class="btn btn-sm btn-outline-danger">Deny</button>
                 </form>

@@ -81,7 +81,8 @@ trait ScheduledExecuteAtFixture
             return Create::promiseFor(new Response(200, [], json_encode('The agent was updated successfully')));
         })]);
         $this->app->instance(TacticalClient::class, new TacticalClient($http));
-        $this->user = User::factory()->create(['role' => 'tech', 'is_active' => true]);
+        // The approver: cockpit approve is admin-only, so the fixture approver is an admin.
+        $this->user = User::factory()->create(['role' => 'admin', 'is_active' => true]);
         $this->client = Client::factory()->create(['tactical_site_id' => 'Fixture Client|Main Site']);
         $this->asset = Asset::factory()->create(['client_id' => $this->client->id, 'hostname' => 'fixture-device']);
         TacticalAsset::create(['asset_id' => $this->asset->id, 'agent_id' => 'fixture-agent', 'hostname' => 'fixture-device', 'status' => 'online']);

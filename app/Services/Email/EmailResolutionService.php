@@ -7,6 +7,7 @@ use App\Models\Email;
 use App\Models\EmailResolutionProposal;
 use App\Models\User;
 use App\Services\EmailService;
+use App\Support\StagedApprover;
 use App\Support\TechnicianConfig;
 use Illuminate\Support\Facades\DB;
 
@@ -54,8 +55,9 @@ class EmailResolutionService
 
     public function approve(int $id, User $approver): array
     {
-        if (! $this->canApprove($approver)) {
-            return ['error' => 'Active administrator or technician permission required.'];
+        // Approve is admin-only (StagedApprover); deny() below keeps canApprove().
+        if (! StagedApprover::allows($approver)) {
+            return ['error' => 'Active administrator permission required.'];
         }
         if (TechnicianConfig::killSwitchEngaged()) {
             return ['error' => 'Technician kill-switch engaged.'];

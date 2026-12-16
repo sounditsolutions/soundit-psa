@@ -352,10 +352,12 @@
                         @endif
 
                         <div class="d-flex flex-wrap gap-2 align-items-center">
-                            <form id="approve-{{ $run->id }}" method="POST" action="{{ route('cockpit.approve', $run) }}" data-cockpit-form data-mode="confirmed" data-keybind="approve">
-                                @csrf
-                                <button type="submit" class="btn btn-success"><i class="bi {{ $sendIcon }} me-1"></i>{{ $sendLabel }}</button>
-                            </form>
+                            @if($canApproveStaged ?? false)
+                                <form id="approve-{{ $run->id }}" method="POST" action="{{ route('cockpit.approve', $run) }}" data-cockpit-form data-mode="confirmed" data-keybind="approve">
+                                    @csrf
+                                    <button type="submit" class="btn btn-success"><i class="bi {{ $sendIcon }} me-1"></i>{{ $sendLabel }}</button>
+                                </form>
+                            @endif
                             <form method="POST" action="{{ route('cockpit.deny', $run) }}" data-cockpit-form data-mode="optimistic" data-keybind="hold" data-undo-action="hold" data-target-type="run" data-target-id="{{ $run->id }}">
                                 @csrf
                                 <button type="submit" class="btn btn-outline-secondary"><i class="bi bi-x-lg me-1"></i>Hold it</button>
@@ -424,10 +426,12 @@
                                 <span class="badge rounded-pill text-bg-{{ $confidenceClass($run) }}">{{ $confidenceLabel($run) }}</span>
                             @endif
                             <div class="d-flex flex-wrap gap-2 align-items-center">
-                                <form id="approve-{{ $run->id }}" method="POST" action="{{ route('cockpit.approve', $run) }}" data-cockpit-form data-mode="{{ $isClose ? 'optimistic' : 'confirmed' }}" data-keybind="approve" data-arm="true" @if($isClose) data-undo-action="approve-close" data-target-type="run" data-target-id="{{ $run->id }}" @endif>
-                                    @csrf
-                                    <button type="submit" class="btn btn-sm {{ $isClose ? 'btn-accent' : 'btn-primary' }}"><i class="bi {{ $isClose ? 'bi-check2' : 'bi-intersect' }} me-1"></i>{{ $isClose ? ($isResolve ? 'Resolve' : 'Close') : 'Approve merge' }}</button>
-                                </form>
+                                @if($canApproveStaged ?? false)
+                                    <form id="approve-{{ $run->id }}" method="POST" action="{{ route('cockpit.approve', $run) }}" data-cockpit-form data-mode="{{ $isClose ? 'optimistic' : 'confirmed' }}" data-keybind="approve" data-arm="true" @if($isClose) data-undo-action="approve-close" data-target-type="run" data-target-id="{{ $run->id }}" @endif>
+                                        @csrf
+                                        <button type="submit" class="btn btn-sm {{ $isClose ? 'btn-accent' : 'btn-primary' }}"><i class="bi {{ $isClose ? 'bi-check2' : 'bi-intersect' }} me-1"></i>{{ $isClose ? ($isResolve ? 'Resolve' : 'Close') : 'Approve merge' }}</button>
+                                    </form>
+                                @endif
                                 <form method="POST" action="{{ route('cockpit.deny', $run) }}" data-cockpit-form data-mode="optimistic" data-keybind="hold" data-undo-action="hold" data-target-type="run" data-target-id="{{ $run->id }}">
                                     @csrf
                                     <button type="submit" class="btn btn-sm btn-outline-secondary"><i class="bi bi-x-lg me-1"></i>Hold it</button>
@@ -522,10 +526,12 @@
                         @endif
 
                         <div class="d-flex flex-wrap gap-2 align-items-center cockpit-action-bar rounded p-2">
-                            <form id="approve-{{ $run->id }}" method="POST" action="{{ route('cockpit.approve', $run) }}" data-cockpit-form data-mode="confirmed" data-keybind="approve" data-arm="true">
-                                @csrf
-                                <button type="submit" class="btn btn-danger"><i class="bi bi-check2-circle me-1"></i>Approve action</button>
-                            </form>
+                            @if($canApproveStaged ?? false)
+                                <form id="approve-{{ $run->id }}" method="POST" action="{{ route('cockpit.approve', $run) }}" data-cockpit-form data-mode="confirmed" data-keybind="approve" data-arm="true">
+                                    @csrf
+                                    <button type="submit" class="btn btn-danger"><i class="bi bi-check2-circle me-1"></i>Approve action</button>
+                                </form>
+                            @endif
                             <form method="POST" action="{{ route('cockpit.deny', $run) }}" data-cockpit-form data-mode="optimistic" data-keybind="hold" data-undo-action="hold" data-target-type="run" data-target-id="{{ $run->id }}">
                                 @csrf
                                 <button type="submit" class="btn btn-outline-secondary"><i class="bi bi-x-lg me-1"></i>Hold it</button>
@@ -564,7 +570,8 @@
                                 <div class="fw-semibold small">{{ $isCall ? '📞 Call → ticket' : 'New ticket' }} @if($run->ticket_id)<a href="{{ route('tickets.show', $run->ticket_id) }}" class="text-decoration-none">#{{ $run->ticket_id }}</a>@else<span>#?</span>@endif looks like open ticket @if(! empty($meta['suggested_ticket_id']))<a href="{{ route('tickets.show', $meta['suggested_ticket_id']) }}" class="text-decoration-none">#{{ $meta['suggested_ticket_id'] }}</a>@else<span>#?</span>@endif</div>
                                 <div class="text-muted small text-truncate">{{ $run->proposed_content }} @if(isset($meta['confidence']))({{ (int) round(((float) $meta['confidence']) * 100) }}% confidence)@endif</div>
                             </div>
-                            @if ($run->intake_merge_options->count() === 2)
+                            {{-- Confirming the merge is an approval: admin-only, so no merge control for anyone else. --}}
+                            @if (($canApproveStaged ?? false) && $run->intake_merge_options->count() === 2)
                                 <details>
                                     <summary class="btn btn-sm btn-outline-primary">Merge…</summary>
                                     <form method="POST" action="{{ route('cockpit.intake-merge', $run) }}" class="mt-2">
@@ -580,7 +587,7 @@
                                         <button type="submit" class="btn btn-sm btn-primary" name="confirmed" value="1">Confirm merge into selected survivor</button>
                                     </form>
                                 </details>
-                            @else
+                            @elseif ($canApproveStaged ?? false)
                                 <span class="small text-muted">Merge unavailable: refresh and review the ticket pair.</span>
                             @endif
                             <form method="POST" action="{{ route('cockpit.intake-dismiss', $run) }}" data-cockpit-form data-mode="optimistic" data-keybind="hold" data-undo-action="dismiss-intake" data-target-type="run" data-target-id="{{ $run->id }}">

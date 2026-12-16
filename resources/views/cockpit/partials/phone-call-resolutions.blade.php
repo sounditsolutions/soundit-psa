@@ -13,9 +13,12 @@
             <p>{{ $proposal->payload['reason'] ?? '' }}</p>
             <small>Proposed by {{ $proposal->drafted_by }}</small>
             @if($canApprovePhoneCallResolution ?? false)
-                <form method="POST" action="{{ route('phone-call-resolutions.approve', $proposal->id) }}" class="d-inline">
-                    @csrf <button class="btn btn-sm btn-success">Approve caller identity</button>
-                </form>
+                {{-- Approve is admin-only; Deny keeps the wider check above. --}}
+                @if($canApproveStaged ?? \App\Support\StagedApprover::allows(auth()->user()))
+                    <form method="POST" action="{{ route('phone-call-resolutions.approve', $proposal->id) }}" class="d-inline">
+                        @csrf <button class="btn btn-sm btn-success">Approve caller identity</button>
+                    </form>
+                @endif
                 <form method="POST" action="{{ route('phone-call-resolutions.deny', $proposal->id) }}" class="d-inline">
                     @csrf <button class="btn btn-sm btn-outline-danger">Deny</button>
                 </form>
