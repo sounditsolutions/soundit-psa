@@ -7,9 +7,24 @@ use App\Enums\QuantityType;
 use App\Support\TieredPricing;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class RecurringInvoiceProfileLine extends Model
 {
+    /**
+     * The licence-type set roles (card peem3qD2, PR3) and the legacy column
+     * each one shadows. count: Per License Type and Per Reseller License Type;
+     * usage and base: Overage.
+     */
+    public const LICENSE_TYPE_SET_COLUMNS = [
+        'count' => 'license_type_id',
+        'usage' => 'usage_license_type_id',
+        'base' => 'base_license_type_id',
+    ];
+
+    /** The most types one set may hold (web form and MCP tool). */
+    public const MAX_LICENSE_TYPE_SET = 20;
+
     protected $fillable = [
         'halo_id',
         'profile_id',
@@ -84,7 +99,102 @@ class RecurringInvoiceProfileLine extends Model
         return PricingMode::fromStored($this->getAttributes()['pricing_mode'] ?? null);
     }
 
+    // ── Licence-type sets ──
+
+    /**
+     * The licence types this line counts for one role, in the order they were
+     * written (the first is the one the legacy column holds).
+     *
+     * Falls back to [legacy column] (or [] when it is null) when the pivot has
+     * no rows for that role, so a line written by a path that has not learned
+     * the pivot, or before the backfill, counts exactly what it did before.
+     *
+     * @return array<int, int>
+     */
+    public function licenseTypeSet(string $role): array
+    {
+        $column = self::LICENSE_TYPE_SET_COLUMNS[$role] ?? throw new \InvalidArgumentException("Unknown licence-type set role: {$role}");
+
+        $ids = $this->exists
+            ? $this->licenseTypeSetRows
+                ->where('role', $role)
+                ->pluck('license_type_id')
+                ->map(fn ($id) => (int) $id)
+                ->values()
+                ->all()
+            : [];
+
+        if ($ids !== []) {
+            return $ids;
+        }
+
+        $legacy = $this->getAttribute($column);
+
+        return $legacy ? [(int) $legacy] : [];
+    }
+
+    /**
+     * The legacy column values for the given sets: each column holds its
+     * set's first member, or null for an empty set. Roles not named are left
+     * out, so the caller changes only the columns it writes sets for.
+     *
+     * @param  array<string, array<int, int>>  $sets  role => ids
+     * @return array<string, int|null>
+     */
+    public static function legacyColumnsForSets(array $sets): array
+    {
+        $columns = [];
+        foreach ($sets as $role => $ids) {
+            $column = self::LICENSE_TYPE_SET_COLUMNS[$role] ?? throw new \InvalidArgumentException("Unknown licence-type set role: {$role}");
+            $columns[$column] = $ids !== [] ? (int) array_values($ids)[0] : null;
+        }
+
+        return $columns;
+    }
+
+    /**
+     * Replace this line's pivot rows for each role named in $sets (a role not
+     * named keeps its rows). The caller writes the legacy columns in the same
+     * save (legacyColumnsForSets()), so they stay equal to the first member.
+     * An empty set deletes the role's rows; the legacy column, null, then
+     * reads as the empty set.
+     *
+     * @param  array<string, array<int, int>>  $sets  role => ids, in order, no repeats
+     */
+    public function writeLicenseTypeSetRows(array $sets): void
+    {
+        foreach ($sets as $role => $ids) {
+            if (! array_key_exists($role, self::LICENSE_TYPE_SET_COLUMNS)) {
+                throw new \InvalidArgumentException("Unknown licence-type set role: {$role}");
+            }
+
+            $this->licenseTypeSetRows()->where('role', $role)->delete();
+            foreach (array_values($ids) as $id) {
+                $this->licenseTypeSetRows()->create(['role' => $role, 'license_type_id' => (int) $id]);
+            }
+        }
+
+        $this->unsetRelation('licenseTypeSetRows');
+    }
+
+    /** Every role's set, as stored and read by billing. @return array<string, array<int, int>> */
+    public function licenseTypeSets(): array
+    {
+        $sets = [];
+        foreach (array_keys(self::LICENSE_TYPE_SET_COLUMNS) as $role) {
+            $sets[$role] = $this->licenseTypeSet($role);
+        }
+
+        return $sets;
+    }
+
     // ── Relations ──
+
+    /** The pivot rows of every licence-type set on this line, in written order. */
+    public function licenseTypeSetRows(): HasMany
+    {
+        return $this->hasMany(RecurringInvoiceProfileLineLicenseType::class, 'profile_line_id')->orderBy('id');
+    }
 
     public function profile(): BelongsTo
     {

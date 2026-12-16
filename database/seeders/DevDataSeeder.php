@@ -114,6 +114,7 @@ class DevDataSeeder extends Seeder
             'asset_person',
             'assets',
             'invoice_lines', 'invoices',
+            'recurring_invoice_profile_line_license_types',
             'recurring_invoice_profile_lines', 'recurring_invoice_profiles',
             'prepay_transactions',
             'licenses', 'license_types',
@@ -733,7 +734,7 @@ class DevDataSeeder extends Seeder
                 // despite the same contract's historical invoices billing in
                 // full (psa-sg3l).
                 $sku = Sku::find($this->ctx['skus'][$l['sku']]);
-                RecurringInvoiceProfileLine::create([
+                $line = RecurringInvoiceProfileLine::create([
                     'profile_id' => $profile->id,
                     'sku_id' => $sku->id,
                     'description' => $sku->name,
@@ -749,6 +750,12 @@ class DevDataSeeder extends Seeder
                     'is_taxable' => true,
                     'sort_order' => $i,
                 ]);
+                // Licence-type sets of one, as the backfill writes for every
+                // existing line (card peem3qD2, PR3).
+                $line->writeLicenseTypeSetRows(array_map(
+                    fn (string $column) => $line->{$column} ? [(int) $line->{$column}] : [],
+                    RecurringInvoiceProfileLine::LICENSE_TYPE_SET_COLUMNS,
+                ));
             }
         }
     }

@@ -3,7 +3,9 @@
 namespace App\Services\Mcp;
 
 use App\Enums\PricingMode;
+use App\Enums\QuantityType;
 use App\Enums\TechnicianTier;
+use App\Models\LicenseType;
 use App\Models\RecurringInvoiceProfile;
 use App\Models\RecurringInvoiceProfileLine;
 use App\Models\TechnicianActionLog;
@@ -56,7 +58,14 @@ class StaffPsaBillingToolExecutor
 
     public const NOT_FOUND = 'Recurring profile line not found';
 
-    private const ALLOWED_KEYS = ['client_id', 'profile_id', 'line_id', 'expected_updated_at', 'pricing_mode', 'pricing_tiers', 'unit_price', 'reason'];
+    private const ALLOWED_KEYS = ['client_id', 'profile_id', 'line_id', 'expected_updated_at', 'pricing_mode', 'pricing_tiers', 'unit_price', 'license_type_ids', 'usage_license_type_ids', 'base_license_type_ids', 'reason'];
+
+    /** Tool argument => licence-type set role (card peem3qD2, PR3). */
+    private const SET_ARGUMENTS = [
+        'license_type_ids' => 'count',
+        'usage_license_type_ids' => 'usage',
+        'base_license_type_ids' => 'base',
+    ];
 
     private const MAX_TIERS = 50;
 
@@ -80,7 +89,8 @@ class StaffPsaBillingToolExecutor
                 .'Omitting pricing_mode leaves the stored mode unchanged, even when the tiers change. pricing_tiers replaces the whole list and must be exactly what billing will store: ascending up_to bounds, no repeated bound, exactly one unbounded tier (up_to null) and it last, prices with at most two decimals; anything that would be reordered, merged or rounded is refused, never rewritten. '
                 .'pricing_tiers [] makes the line flat and then requires unit_price (and, on a volume line, pricing_mode graduated in the same call: an untiered line stores graduated), except on a Backup Storage (GB) line whose SKU has a backup-storage rate card (below); a tiered line takes its unit_price from its first tier, so unit_price is refused beside tiers. Volume needs tiers. '
                 .'A Backup Storage (GB) line whose SKU has a backup-storage rate card is billed by that SKU card whenever the line has no tiers of its own, so on such a line a write that leaves it without tiers (unit_price alone, or pricing_tiers []) is refused and only pricing_tiers, which win over the SKU card, can change its price. '
-                .'Returns before/after (mode, normalized tiers, unit price), the changed fields, and the line\'s total from the read-only invoice preview before and after the write. '
+                .'license_type_ids (the types a Per License Type or Per Reseller License Type line counts), usage_license_type_ids and base_license_type_ids (an Overage line\'s usage and base) each REPLACE that whole licence-type set; billing sums purchased licence quantity across the set, so a seat held under two types in one set counts twice, and the invoice line\'s staff audit text shows the per-type breakdown. Each id must be an existing licence type, at most '.RecurringInvoiceProfileLine::MAX_LICENSE_TYPE_SET.' per set; a repeated id is refused, never merged. [] empties a set (refused for usage on an Overage line, which needs a usage type). Omitting an array leaves that set unchanged. The line\'s scalar license_type_id, usage_license_type_id and base_license_type_id are kept equal to each set\'s first member. A set the line\'s quantity type does not count is stored, and the result says it does not change the bill. '
+                .'Returns before/after (mode, normalized tiers, unit price, and each set the call names), the changed fields, and the line\'s total from the read-only invoice preview before and after the write. '
                 .'Writes an action-log row carrying client_id, the field diff (rate cards included) and the reason. Refused while the technician kill switch is engaged. Requires an explicit token grant.',
             'input_schema' => [
                 'type' => 'object',
@@ -103,6 +113,9 @@ class StaffPsaBillingToolExecutor
                         ],
                     ],
                     'unit_price' => ['type' => 'number', 'description' => 'Optional. Flat price per unit, >= 0, at most two decimals. Only for a line with no tiers (or with pricing_tiers []). Refused on a Backup Storage (GB) line whose SKU has a backup-storage rate card: only pricing_tiers changes that line\'s price.'],
+                    'license_type_ids' => ['type' => 'array', 'items' => ['type' => 'integer'], 'description' => 'Optional. The complete set of licence type ids a Per License Type or Per Reseller License Type line counts (purchased quantity summed across them). No repeats. Omitted = unchanged.'],
+                    'usage_license_type_ids' => ['type' => 'array', 'items' => ['type' => 'integer'], 'description' => 'Optional. The complete usage set of an Overage line. No repeats; not [] on an Overage line. Omitted = unchanged.'],
+                    'base_license_type_ids' => ['type' => 'array', 'items' => ['type' => 'integer'], 'description' => 'Optional. The complete base set of an Overage line ([] = no base: 1 base unit). No repeats. Omitted = unchanged.'],
                     'reason' => ['type' => 'string', 'description' => 'Why (e.g. the ticket number). Recorded in the action log.'],
                 ],
                 'required' => ['client_id', 'profile_id', 'line_id', 'expected_updated_at', 'reason'],
@@ -186,11 +199,24 @@ class StaffPsaBillingToolExecutor
             }
         }
 
-        if (! $modeGiven && ! $tiersGiven && ! $priceGiven) {
-            return ['error' => self::TOOL.' needs at least one of pricing_mode, pricing_tiers, unit_price.'];
+        $sets = [];
+        foreach (self::SET_ARGUMENTS as $argument => $role) {
+            if (! array_key_exists($argument, $arguments)) {
+                continue;
+            }
+            $set = $this->validatedSet($argument, $arguments[$argument]);
+            if (is_string($set)) {
+                return ['error' => $set.' Nothing was written.'];
+            }
+            $sets[$role] = $set;
         }
 
-        $outcome = DB::transaction(function () use ($clientId, $profileId, $lineId, $expectedUpdatedAt, $reason, $mode, $tiers, $tiersGiven, $unitPrice, $priceGiven, $actorLabel): array {
+        $pricingGiven = $modeGiven || $tiersGiven || $priceGiven;
+        if (! $pricingGiven && $sets === []) {
+            return ['error' => self::TOOL.' needs at least one of pricing_mode, pricing_tiers, unit_price, license_type_ids, usage_license_type_ids, base_license_type_ids.'];
+        }
+
+        $outcome = DB::transaction(function () use ($clientId, $profileId, $lineId, $expectedUpdatedAt, $reason, $mode, $tiers, $tiersGiven, $unitPrice, $priceGiven, $pricingGiven, $sets, $actorLabel): array {
             $line = RecurringInvoiceProfileLine::query()->whereKey($lineId)->lockForUpdate()->first();
             $profile = $line !== null ? $this->fencedProfile($line, $profileId, $clientId) : null;
             if ($line === null || $profile === null) {
@@ -201,8 +227,27 @@ class StaffPsaBillingToolExecutor
                 return ['error' => 'This line changed since you read it (updated_at is now '.($line->updated_at?->toIso8601String() ?? 'unset').'). Re-read it with get_recurring_profile and retry. Nothing was written.'];
             }
 
-            $before = $this->snapshot($line);
+            // Checked under the lock, beside the write: every id must exist.
+            $missing = $this->missingLicenseTypes($sets);
+            if ($missing !== []) {
+                return ['error' => 'No licence type with id '.implode(', ', $missing).'. Nothing was written.'];
+            }
+            if (($sets['usage'] ?? null) === [] && $line->quantity_type === QuantityType::Overage) {
+                return ['error' => 'usage_license_type_ids [] is refused on an Overage line: it needs at least one usage licence type. Nothing was written.'];
+            }
+
+            $roles = array_keys($sets);
+            $before = $this->snapshot($line, $roles);
             $storedMode = $line->pricingMode();
+
+            if (! $pricingGiven) {
+                $intended = array_merge(array_intersect_key($before, array_flip(['pricing_mode', 'pricing_tiers', 'unit_price'])), $this->setSnapshot($sets));
+                if ($intended === $before) {
+                    return $this->unchangedOutcome($profile, $line, $before);
+                }
+
+                return $this->write($line, $profile, $clientId, $actorLabel, $reason, $before, $roles, [], $sets);
+            }
 
             $newTiers = $tiersGiven ? $tiers : $line->pricingTiers();
             $newMode = $mode ?? $storedMode;
@@ -274,68 +319,18 @@ class StaffPsaBillingToolExecutor
             // Judged on the snapshot, not isDirty(): the array cast sees a stored
             // 144 and a sent 144.0 as different, and an identical call must
             // write nothing and log nothing.
-            $intended = [
+            $intended = array_merge([
                 'pricing_mode' => $newMode->value,
                 'pricing_tiers' => $newTiers,
                 'unit_price' => array_key_exists('unit_price', $attributes)
                     ? number_format((float) $attributes['unit_price'], 2, '.', '')
                     : $before['unit_price'],
-            ];
+            ], $this->setSnapshot($sets));
             if ($intended === $before) {
-                return [
-                    'unchanged' => true,
-                    'before' => $before,
-                    'after' => $before,
-                    'diff' => [],
-                    'total_before' => $totalBefore,
-                    'total_after' => $totalBefore,
-                    'updated_at' => $line->updated_at->toIso8601String(),
-                ];
+                return $this->unchangedOutcome($profile, $line, $before, $totalBefore);
             }
 
-            $line->fill($attributes);
-            // updated_at is the concurrency token and is stored to the second.
-            // A write must move it, or a caller holding the pre-write value
-            // could still pass the check after a write in the same second.
-            $stamp = now();
-            if ($stamp->copy()->startOfSecond()->lessThanOrEqualTo($line->updated_at)) {
-                $stamp = $line->updated_at->copy()->addSecond();
-            }
-            $line->updated_at = $stamp;
-            $line->save();
-            $line->refresh();
-
-            $after = $this->snapshot($line);
-            $diff = $this->fieldDiff($before, $after);
-
-            $this->audit(
-                $line,
-                $profile,
-                $clientId,
-                $actorLabel,
-                hash('sha256', (string) json_encode([
-                    'action' => self::ACTION_TYPE,
-                    'line_id' => $line->id,
-                    'profile_id' => $profile->id,
-                    'client_id' => $clientId,
-                    'payload' => $after,
-                    'reason' => $reason,
-                ])),
-                'profile '.$profile->id.'. Reason: '.$reason.'. Changes: '.$this->stringifyDiff($diff),
-            );
-
-            // The response is built here, from the row this transaction locked,
-            // wrote and refreshed: the stamp, the after snapshot and the after
-            // total are this write's own, never a later writer's.
-            return [
-                'unchanged' => false,
-                'before' => $before,
-                'after' => $after,
-                'diff' => $diff,
-                'total_before' => $totalBefore,
-                'total_after' => $this->previewLineTotal($profile, $line),
-                'updated_at' => $line->updated_at->toIso8601String(),
-            ];
+            return $this->write($line, $profile, $clientId, $actorLabel, $reason, $before, $roles, $attributes, $sets, $totalBefore);
         });
 
         if (isset($outcome['error'])) {
@@ -360,7 +355,89 @@ class StaffPsaBillingToolExecutor
             'updated_at' => $outcome['updated_at'],
             'message' => $unchanged
                 ? 'The line already had this pricing. Nothing was written.'
-                : $this->writtenMessage($outcome['diff'], $outcome['after']),
+                : $this->writtenMessage($outcome['diff'], $outcome['after'], $outcome['quantity_type']),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $before
+     * @return array<string, mixed>
+     */
+    private function unchangedOutcome(RecurringInvoiceProfile $profile, RecurringInvoiceProfileLine $line, array $before, ?string $totalBefore = null): array
+    {
+        $totalBefore ??= $this->previewLineTotal($profile, $line);
+
+        return [
+            'unchanged' => true,
+            'before' => $before,
+            'after' => $before,
+            'diff' => [],
+            'total_before' => $totalBefore,
+            'total_after' => $totalBefore,
+            'updated_at' => $line->updated_at->toIso8601String(),
+            'quantity_type' => $line->quantity_type,
+        ];
+    }
+
+    /**
+     * The write, inside the caller's transaction and under its row lock: the
+     * pricing attributes, the legacy licence-type columns (each set's first
+     * member) and the set rows, then the audit row.
+     *
+     * @param  array<string, mixed>  $before
+     * @param  array<int, string>  $roles  the set roles this call names
+     * @param  array<string, mixed>  $attributes  pricing attributes ([] when the call sets no pricing)
+     * @param  array<string, array<int, int>>  $sets
+     * @return array<string, mixed>
+     */
+    private function write(RecurringInvoiceProfileLine $line, RecurringInvoiceProfile $profile, int $clientId, string $actorLabel, string $reason, array $before, array $roles, array $attributes, array $sets, ?string $totalBefore = null): array
+    {
+        $totalBefore ??= $this->previewLineTotal($profile, $line);
+
+        $line->fill($attributes + RecurringInvoiceProfileLine::legacyColumnsForSets($sets));
+        // updated_at is the concurrency token and is stored to the second.
+        // A write must move it, or a caller holding the pre-write value
+        // could still pass the check after a write in the same second.
+        $stamp = now();
+        if ($stamp->copy()->startOfSecond()->lessThanOrEqualTo($line->updated_at)) {
+            $stamp = $line->updated_at->copy()->addSecond();
+        }
+        $line->updated_at = $stamp;
+        $line->save();
+        $line->writeLicenseTypeSetRows($sets);
+        $line->refresh();
+
+        $after = $this->snapshot($line, $roles);
+        $diff = $this->fieldDiff($before, $after);
+
+        $this->audit(
+            $line,
+            $profile,
+            $clientId,
+            $actorLabel,
+            hash('sha256', (string) json_encode([
+                'action' => self::ACTION_TYPE,
+                'line_id' => $line->id,
+                'profile_id' => $profile->id,
+                'client_id' => $clientId,
+                'payload' => $after,
+                'reason' => $reason,
+            ])),
+            'profile '.$profile->id.'. Reason: '.$reason.'. Changes: '.$this->stringifyDiff($diff),
+        );
+
+        // The response is built here, from the row this transaction locked,
+        // wrote and refreshed: the stamp, the after snapshot and the after
+        // total are this write's own, never a later writer's.
+        return [
+            'unchanged' => false,
+            'before' => $before,
+            'after' => $after,
+            'diff' => $diff,
+            'total_before' => $totalBefore,
+            'total_after' => $this->previewLineTotal($profile, $line),
+            'updated_at' => $line->updated_at->toIso8601String(),
+            'quantity_type' => $line->quantity_type,
         ];
     }
 
@@ -373,13 +450,36 @@ class StaffPsaBillingToolExecutor
      * @param  array<string, array{before: mixed, after: mixed}>  $diff
      * @param  array<string, mixed>  $after
      */
-    private function writtenMessage(array $diff, array $after): string
+    private function writtenMessage(array $diff, array $after, QuantityType $quantityType): string
     {
         if (array_keys($diff) === ['pricing_mode'] && $after['pricing_tiers'] === []) {
             return 'The stored pricing_mode was set to '.$after['pricing_mode'].'. The line has no tiers, so billing does not read its mode and what it bills does not change.';
         }
 
-        return 'Line pricing updated. It applies from the next invoice run.';
+        // A licence-type set reaches a bill only on the quantity types that
+        // count it: count on Per License Type / Per Reseller License Type,
+        // usage and base on Overage.
+        $counted = match ($quantityType) {
+            QuantityType::PerLicenseType, QuantityType::PerResellerLicenseType => ['license_type_ids'],
+            QuantityType::Overage => ['usage_license_type_ids', 'base_license_type_ids'],
+            default => [],
+        };
+        // Every changed set this line does not count is named as not changing
+        // the bill, whatever else the call changed.
+        $changed = array_keys($diff);
+        $uncounted = array_values(array_diff(array_intersect($changed, array_keys(self::SET_ARGUMENTS)), $counted));
+        if ($uncounted === []) {
+            return 'Line pricing updated. It applies from the next invoice run.';
+        }
+
+        $note = 'This line is '.$quantityType->label().', which does not count '.(count($uncounted) === 1 ? 'that set' : 'those sets');
+        if (array_diff($changed, $uncounted) === []) {
+            return 'The stored '.implode(', ', $uncounted).' changed. '.$note.', so what it bills does not change.';
+        }
+
+        $billed = array_values(array_diff($changed, $uncounted));
+
+        return 'Line pricing updated. The change to '.implode(', ', $billed).' applies from the next invoice run. The stored '.implode(', ', $uncounted).' also changed. '.$note.', so that part does not change what it bills.';
     }
 
     // ── guards ──────────────────────────────────────────────────────────────
@@ -560,14 +660,89 @@ class StaffPsaBillingToolExecutor
         return number_format((float) $this->billing->previewInvoice($single)['subtotal'], 2, '.', '');
     }
 
-    /** @return array{pricing_mode: string, pricing_tiers: array<int, array{up_to: int|null, unit_price: float}>, unit_price: string|null} */
-    private function snapshot(RecurringInvoiceProfileLine $line): array
+    /**
+     * The line's pricing, plus each licence-type set the call names (as
+     * billing reads it), keyed by its tool argument. A set the call does not
+     * name is left out, so a pricing-only call answers exactly as before sets.
+     *
+     * @param  array<int, string>  $roles
+     * @return array<string, mixed>
+     */
+    private function snapshot(RecurringInvoiceProfileLine $line, array $roles = []): array
     {
-        return [
+        $line->loadMissing('licenseTypeSetRows');
+        $sets = [];
+        foreach ($roles as $role) {
+            $sets[$role] = $line->licenseTypeSet($role);
+        }
+
+        return array_merge([
             'pricing_mode' => $line->pricingMode()->value,
             'pricing_tiers' => $line->pricingTiers(),
             'unit_price' => $line->unit_price !== null ? number_format((float) $line->unit_price, 2, '.', '') : null,
-        ];
+        ], $this->setSnapshot($sets));
+    }
+
+    /**
+     * @param  array<string, array<int, int>>  $sets  role => ids
+     * @return array<string, array<int, int>> tool argument => ids
+     */
+    private function setSnapshot(array $sets): array
+    {
+        $out = [];
+        foreach (self::SET_ARGUMENTS as $argument => $role) {
+            if (array_key_exists($role, $sets)) {
+                $out[$argument] = array_values(array_map('intval', $sets[$role]));
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * One licence-type set exactly as sent, or a refusal: a list of positive
+     * whole numbers, no repeats (refused, never merged), at most
+     * MAX_LICENSE_TYPE_SET. Existence is checked under the row lock.
+     *
+     * @return array<int, int>|string
+     */
+    private function validatedSet(string $argument, mixed $raw): array|string
+    {
+        if (! is_array($raw) || ! array_is_list($raw)) {
+            return $argument.' must be a list of licence type ids ([] empties the set).';
+        }
+        if (count($raw) > RecurringInvoiceProfileLine::MAX_LICENSE_TYPE_SET) {
+            return $argument.' may hold at most '.RecurringInvoiceProfileLine::MAX_LICENSE_TYPE_SET.' licence types.';
+        }
+
+        $ids = [];
+        foreach ($raw as $index => $id) {
+            if (! is_int($id) || $id < 1) {
+                return $argument.'['.$index.'] must be a licence type id (a whole number >= 1).';
+            }
+            if (in_array($id, $ids, true)) {
+                return $argument.' repeats licence type '.$id.'. Each type may appear once: a repeat would not count twice, so it is refused rather than merged.';
+            }
+            $ids[] = $id;
+        }
+
+        return $ids;
+    }
+
+    /**
+     * @param  array<string, array<int, int>>  $sets
+     * @return array<int, int> ids that are not a licence type
+     */
+    private function missingLicenseTypes(array $sets): array
+    {
+        $ids = array_values(array_unique(array_merge([], ...array_values($sets))));
+        if ($ids === []) {
+            return [];
+        }
+
+        $found = LicenseType::query()->whereIn('id', $ids)->pluck('id')->map(fn ($id) => (int) $id)->all();
+
+        return array_values(array_diff($ids, $found));
     }
 
     /**

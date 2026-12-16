@@ -3034,7 +3034,7 @@ class AssistantToolExecutor
      */
     private function getRecurringProfile(array $input): array
     {
-        $profile = $this->findScopedRecurringProfile($input, ['contract.client', 'lines.sku:id,name,prepaid_time_minutes']);
+        $profile = $this->findScopedRecurringProfile($input, ['contract.client', 'lines.sku:id,name,prepaid_time_minutes', 'lines.licenseTypeSetRows']);
 
         if (is_array($profile)) {
             return $profile;
@@ -3056,6 +3056,15 @@ class AssistantToolExecutor
                 'license_type_id' => $line->license_type_id,
                 'usage_license_type_id' => $line->usage_license_type_id,
                 'base_license_type_id' => $line->base_license_type_id,
+                // The stored licence-type sets (card peem3qD2, PR3). Billing
+                // counts only the set(s) the line's quantity type reads: the
+                // count set for Per License Type and Per Reseller License
+                // Type, usage and base for Overage, none for other types;
+                // the figure is purchased quantity summed across that set.
+                // The scalar fields above hold each set's first member.
+                'license_type_ids' => $line->licenseTypeSet('count'),
+                'usage_license_type_ids' => $line->licenseTypeSet('usage'),
+                'base_license_type_ids' => $line->licenseTypeSet('base'),
                 'included_per_base_unit' => $line->included_per_base_unit,
                 'overage_divisor' => $line->overage_divisor,
                 'unit_price' => $line->unit_price,

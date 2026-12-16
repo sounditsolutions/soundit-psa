@@ -11,6 +11,7 @@ use App\Models\Contract;
 use App\Models\Invoice;
 use App\Models\InvoiceLine;
 use App\Models\License;
+use App\Models\LicenseType;
 use App\Models\RecurringInvoiceProfile;
 use App\Models\RecurringInvoiceProfileLine;
 use App\Models\Setting;
@@ -32,6 +33,19 @@ class BillingService
      * skip_zero_invoices' "something to bill". Only a missing value (null)
      * defaults to 1. A stored fraction is rounded down by the int cast (0.5
      * bills 0, 2.5 bills 2); none existed in production when this landed.
+     *
+     * Licence-type SETS (card peem3qD2, PR3, option B4-a): a Per License Type,
+     * Per Reseller License Type or Overage line counts a set of licence types,
+     * and the count is the sum of purchased licence quantity across the set,
+     * the same unit as for one type. The three array parameters carry the
+     * sets (billing passes RecurringInvoiceProfileLine::licenseTypeSet()); a
+     * null array falls back to its int parameter as a set of one, so callers
+     * that pass one id keep working. An empty set counts 0 (usage, count) or
+     * uses 1 as the base, exactly as a null id does.
+     *
+     * @param  array<int, int>|null  $licenseTypeIds
+     * @param  array<int, int>|null  $usageLicenseTypeIds
+     * @param  array<int, int>|null  $baseLicenseTypeIds
      */
     public function resolveQuantity(
         QuantityType $type,
@@ -43,10 +57,17 @@ class BillingService
         ?int $baseLicenseTypeId = null,
         int $includedPerBaseUnit = 0,
         int $overageDivisor = 1,
+        ?array $licenseTypeIds = null,
+        ?array $usageLicenseTypeIds = null,
+        ?array $baseLicenseTypeIds = null,
     ): int {
         if ($type === QuantityType::Fixed) {
             return $fixedQuantity === null ? 1 : max(0, (int) $fixedQuantity);
         }
+
+        $countSet = $licenseTypeIds ?? self::setOfOne($licenseTypeId);
+        $usageSet = $usageLicenseTypeIds ?? self::setOfOne($usageLicenseTypeId);
+        $baseSet = $baseLicenseTypeIds ?? self::setOfOne($baseLicenseTypeId);
 
         return match ($type) {
             QuantityType::PerWorkstation => $this->countAssets(
@@ -66,15 +87,15 @@ class BillingService
             QuantityType::PerLicense => $this->countLicenses($client, $contract),
 
             QuantityType::PerLicenseType => $this->countLicensesByType(
-                $client, $contract, $licenseTypeId,
+                $client, $contract, $countSet,
             ),
 
             QuantityType::PerResellerLicenseType => $this->countResellerLicensesByType(
-                $client, $licenseTypeId,
+                $client, $countSet,
             ),
 
             QuantityType::Overage => $this->countOverage(
-                $client, $contract, $usageLicenseTypeId, $baseLicenseTypeId,
+                $client, $contract, $usageSet, $baseSet,
                 $includedPerBaseUnit, $overageDivisor,
             ),
 
@@ -82,6 +103,16 @@ class BillingService
 
             default => 1,
         };
+    }
+
+    /**
+     * A single legacy id as a set: [id], or [] for null or 0.
+     *
+     * @return array<int, int>
+     */
+    private static function setOfOne(?int $id): array
+    {
+        return $id ? [$id] : [];
     }
 
     /**
@@ -142,16 +173,19 @@ class BillingService
     }
 
     /**
-     * Count active licenses of a specific type — contract-scoped if possible.
+     * Count active licenses of a set of types — contract-scoped if possible.
+     * The sum of purchased quantity across every type in the set; an empty
+     * set counts 0. A licence row has one type, so no row is counted twice.
      *
      * $vendorBillableOnly is TRUE at every site that counts seats TO BILL. It is false
      * only where the count is an ALLOWANCE subtracted from a billed quantity (the
      * Overage base), because there the predicate would ADD billing rather than withhold
      * it — see countOverage().
      */
-    private function countLicensesByType(Client $client, ?Contract $contract, ?int $licenseTypeId, bool $vendorBillableOnly = true): int
+    /** @param  array<int, int>  $licenseTypeIds */
+    private function countLicensesByType(Client $client, ?Contract $contract, array $licenseTypeIds, bool $vendorBillableOnly = true): int
     {
-        if (! $licenseTypeId) {
+        if ($licenseTypeIds === []) {
             return 0;
         }
 
@@ -160,7 +194,7 @@ class BillingService
 
             return ($vendorBillableOnly ? License::vendorBillable($scoped, 'licenses') : $scoped)
                 ->where('licenses.status', 'active')
-                ->where('licenses.license_type_id', $licenseTypeId)
+                ->whereIn('licenses.license_type_id', $licenseTypeIds)
                 ->sum('licenses.quantity');
         }
 
@@ -168,16 +202,18 @@ class BillingService
 
         return ($vendorBillableOnly ? License::vendorBillable($clientWide) : $clientWide)
             ->where('status', 'active')
-            ->where('license_type_id', $licenseTypeId)
+            ->whereIn('license_type_id', $licenseTypeIds)
             ->sum('quantity');
     }
 
     /**
-     * Count active licenses of a specific type across all reseller children (not contract-scoped).
+     * Count active licenses of a set of types across all reseller children (not contract-scoped).
+     *
+     * @param  array<int, int>  $licenseTypeIds
      */
-    private function countResellerLicensesByType(Client $client, ?int $licenseTypeId): int
+    private function countResellerLicensesByType(Client $client, array $licenseTypeIds): int
     {
-        if (! $licenseTypeId) {
+        if ($licenseTypeIds === []) {
             return 0;
         }
 
@@ -194,7 +230,7 @@ class BillingService
         return (int) License::vendorBillable(DB::table('licenses'))
             ->whereIn('client_id', $childIds)
             ->where('status', 'active')
-            ->where('license_type_id', $licenseTypeId)
+            ->whereIn('license_type_id', $licenseTypeIds)
             ->sum('quantity');
     }
 
@@ -202,20 +238,24 @@ class BillingService
      * Count overage: usage above what's included per base unit.
      *
      * Formula: max(0, ceil((usage - base × includedPerBase) / divisor))
+     * Usage and base are each the sum across their licence-type set.
+     *
+     * @param  array<int, int>  $usageLicenseTypeIds
+     * @param  array<int, int>  $baseLicenseTypeIds
      */
     private function countOverage(
         Client $client,
         ?Contract $contract,
-        ?int $usageLicenseTypeId,
-        ?int $baseLicenseTypeId,
+        array $usageLicenseTypeIds,
+        array $baseLicenseTypeIds,
         int $includedPerBaseUnit,
         int $overageDivisor,
     ): int {
-        if (! $usageLicenseTypeId) {
+        if ($usageLicenseTypeIds === []) {
             return 0;
         }
 
-        $usage = $this->countLicensesByType($client, $contract, $usageLicenseTypeId);
+        $usage = $this->countLicensesByType($client, $contract, $usageLicenseTypeIds);
 
         // The BASE count is an included ALLOWANCE, not a billed quantity: it is subtracted
         // from usage below. Applying the vendor-held predicate here would drop a held base
@@ -224,8 +264,8 @@ class BillingService
         // guard exists to withhold billing, never to add it, so base counts every
         // PSA-active row regardless of vendor_status; only the usage side carries the
         // predicate.
-        $base = $baseLicenseTypeId
-            ? $this->countLicensesByType($client, $contract, $baseLicenseTypeId, vendorBillableOnly: false)
+        $base = $baseLicenseTypeIds !== []
+            ? $this->countLicensesByType($client, $contract, $baseLicenseTypeIds, vendorBillableOnly: false)
             : 1;
 
         $included = $base * $includedPerBaseUnit;
@@ -438,7 +478,7 @@ class BillingService
      */
     public function generateInvoice(RecurringInvoiceProfile $profile): array
     {
-        $profile->loadMissing(['contract.client', 'lines.sku.backupStorageTiers']);
+        $profile->loadMissing(['contract.client', 'lines.sku.backupStorageTiers', 'lines.licenseTypeSetRows']);
         $contract = $profile->contract;
         $client = $contract->client;
         $invoiceDate = $profile->next_run_date;
@@ -467,6 +507,9 @@ class BillingService
                     $line->license_type_id,
                     $line->usage_license_type_id, $line->base_license_type_id,
                     $line->included_per_base_unit ?? 0, $line->overage_divisor ?? 1,
+                    licenseTypeIds: $line->licenseTypeSet('count'),
+                    usageLicenseTypeIds: $line->licenseTypeSet('usage'),
+                    baseLicenseTypeIds: $line->licenseTypeSet('base'),
                 );
 
                 if ($quantity > 0) {
@@ -478,7 +521,7 @@ class BillingService
 
                 $quantitySource = $this->buildQuantitySource(
                     $line->quantity_type, $quantity, $invoiceDate, $contract,
-                    $line->license_type_id, $line,
+                    $line->licenseTypeSet('count'), $line,
                 );
 
                 // Flat and volume-priced lines yield one segment; graduated
@@ -594,7 +637,7 @@ class BillingService
 
     public function previewInvoice(RecurringInvoiceProfile $profile): array
     {
-        $profile->loadMissing(['contract.client', 'lines.sku.backupStorageTiers']);
+        $profile->loadMissing(['contract.client', 'lines.sku.backupStorageTiers', 'lines.licenseTypeSetRows']);
         $contract = $profile->contract;
         $client = $contract->client;
         $invoiceDate = $profile->next_run_date ?? today();
@@ -610,6 +653,9 @@ class BillingService
                 $line->license_type_id,
                 $line->usage_license_type_id, $line->base_license_type_id,
                 $line->included_per_base_unit ?? 0, $line->overage_divisor ?? 1,
+                licenseTypeIds: $line->licenseTypeSet('count'),
+                usageLicenseTypeIds: $line->licenseTypeSet('usage'),
+                baseLicenseTypeIds: $line->licenseTypeSet('base'),
             );
 
             if ($quantity > 0) {
@@ -620,7 +666,7 @@ class BillingService
             $quantityTypeLabel = $line->quantity_type->label();
             $quantitySource = $this->buildQuantitySource(
                 $line->quantity_type, $quantity, $invoiceDate, $contract,
-                $line->license_type_id, $line,
+                $line->licenseTypeSet('count'), $line,
             );
 
             // Mirror generateInvoice(): graduated lines preview as one row per band.
@@ -703,15 +749,16 @@ class BillingService
      * this feature is supposed to prevent. Only a plain flat Fixed line records
      * nothing at all — unchanged from before graduated pricing existed.
      */
+    /** @param  array<int, int>  $licenseTypeIds  the line's count set */
     private function buildQuantitySource(
         QuantityType $type,
         int $quantity,
         $date,
         ?Contract $contract = null,
-        ?int $licenseTypeId = null,
+        array $licenseTypeIds = [],
         ?RecurringInvoiceProfileLine $line = null,
     ): ?string {
-        $source = $this->describeQuantity($type, $quantity, $date, $contract, $licenseTypeId, $line);
+        $source = $this->describeQuantity($type, $quantity, $date, $contract, $licenseTypeIds, $line);
         $pricing = $this->describePricing($line, $quantity);
 
         if ($source === null) {
@@ -757,12 +804,21 @@ class BillingService
         return '';
     }
 
+    /**
+     * The quantity half of the audit text. A licence-type set of two or more
+     * types also prints the per-type breakdown of the summed purchased
+     * quantity, e.g. "13 per license type set {TypeA:8, TypeB:5}", so staff
+     * can see a seat counted under two types (option B4-a counts it twice).
+     * A set of one (or none) prints exactly the text it printed before sets.
+     *
+     * @param  array<int, int>  $licenseTypeIds  the line's count set
+     */
     private function describeQuantity(
         QuantityType $type,
         int $quantity,
         $date,
         ?Contract $contract = null,
-        ?int $licenseTypeId = null,
+        array $licenseTypeIds = [],
         ?RecurringInvoiceProfileLine $line = null,
     ): ?string {
         if ($type === QuantityType::Fixed) {
@@ -775,29 +831,34 @@ class BillingService
         // Overage gets a detailed breakdown
         if ($type === QuantityType::Overage && $line) {
             $client = $contract?->client ?? $line->profile?->contract?->client;
-            $usage = $client ? $this->countLicensesByType($client, $contract, $line->usage_license_type_id) : 0;
+            $usageSet = $line->licenseTypeSet('usage');
+            $baseSet = $line->licenseTypeSet('base');
+            $usage = $client ? $this->countLicensesByType($client, $contract, $usageSet) : 0;
             // Same base count as countOverage(): an included ALLOWANCE, not a billed quantity,
             // so it counts every PSA-active row regardless of vendor_status. The two sites are a
             // matched pair — if this one applied the predicate and the resolver did not, the
             // stored quantity_source would contradict the quantity it documents (and would report
             // zero base seats for a vendor-held base subscription).
-            $base = $line->base_license_type_id
-                ? ($client ? $this->countLicensesByType($client, $contract, $line->base_license_type_id, vendorBillableOnly: false) : 1)
+            $base = $baseSet !== []
+                ? ($client ? $this->countLicensesByType($client, $contract, $baseSet, vendorBillableOnly: false) : 1)
                 : 1;
             $includedPer = $line->included_per_base_unit ?? 0;
             $divisor = max(1, $line->overage_divisor ?? 1);
             $included = $base * $includedPer;
             $raw = max(0, $usage - $included);
 
-            $source = "{$quantity} overage ({$usage} usage - {$base} base × {$includedPer} included = {$raw} raw / {$divisor} divisor, {$scope}-scoped) as of {$dateStr}";
+            $usageBreakdown = $client ? $this->setBreakdown($usageSet, fn (array $one) => $this->countLicensesByType($client, $contract, $one)) : '';
+            $baseBreakdown = $client ? $this->setBreakdown($baseSet, fn (array $one) => $this->countLicensesByType($client, $contract, $one, vendorBillableOnly: false)) : '';
 
-            // Staleness check on usage license type
-            $staleHours = $this->getLicenseStalenessHours($contract, $line->usage_license_type_id);
+            $source = "{$quantity} overage ({$usage} usage{$usageBreakdown} - {$base} base{$baseBreakdown} × {$includedPer} included = {$raw} raw / {$divisor} divisor, {$scope}-scoped) as of {$dateStr}";
+
+            // Staleness over the whole usage set: the oldest sync among its rows.
+            $staleHours = $this->getLicenseStalenessHours($contract, $usageSet);
             if ($staleHours !== null && $staleHours > 48) {
                 $source .= " [STALE: license data is {$staleHours}h old]";
                 Log::warning("[Billing] Stale license data ({$staleHours}h) used for overage resolution", [
                     'contract_id' => $contract?->id,
-                    'usage_license_type_id' => $line->usage_license_type_id,
+                    'usage_license_type_ids' => $usageSet,
                     'quantity' => $quantity,
                 ]);
             }
@@ -812,15 +873,18 @@ class BillingService
                 ? Client::where('reseller_id', $client->id)->operational()->count()
                 : 0;
 
-            $source = "{$quantity} per reseller license type (across {$childCount} child clients) as of {$dateStr}";
+            $breakdown = $client ? $this->setBreakdown($licenseTypeIds, fn (array $one) => $this->countResellerLicensesByType($client, $one)) : '';
+            $setWord = $breakdown !== '' ? ' set' : '';
 
-            $staleHours = $this->getResellerLicenseStalenessHours($client, $licenseTypeId);
+            $source = "{$quantity} per reseller license type{$setWord}{$breakdown} (across {$childCount} child clients) as of {$dateStr}";
+
+            $staleHours = $this->getResellerLicenseStalenessHours($client, $licenseTypeIds);
             if ($staleHours !== null && $staleHours > 48) {
                 $source .= " [STALE: license data is {$staleHours}h old]";
                 Log::warning("[Billing] Stale license data ({$staleHours}h) used for reseller quantity resolution", [
                     'contract_id' => $contract?->id,
                     'reseller_client_id' => $client?->id,
-                    'license_type_id' => $licenseTypeId,
+                    'license_type_ids' => $licenseTypeIds,
                     'quantity' => $quantity,
                 ]);
             }
@@ -836,16 +900,23 @@ class BillingService
         }
 
         $label = strtolower($type->label());
+        if ($type === QuantityType::PerLicenseType) {
+            $client = $contract?->client ?? $line?->profile?->contract?->client;
+            $breakdown = $client ? $this->setBreakdown($licenseTypeIds, fn (array $one) => $this->countLicensesByType($client, $contract, $one)) : '';
+            if ($breakdown !== '') {
+                $label .= ' set'.$breakdown;
+            }
+        }
         $source = "{$quantity} {$label} ({$scope}-scoped) as of {$dateStr}";
 
         // Staleness warning for license-based quantities
         if ($type === QuantityType::PerLicense || $type === QuantityType::PerLicenseType) {
-            $staleHours = $this->getLicenseStalenessHours($contract, $licenseTypeId);
+            $staleHours = $this->getLicenseStalenessHours($contract, $licenseTypeIds);
             if ($staleHours !== null && $staleHours > 48) {
                 $source .= " [STALE: license data is {$staleHours}h old]";
                 Log::warning("[Billing] Stale license data ({$staleHours}h) used for quantity resolution", [
                     'contract_id' => $contract?->id,
-                    'license_type_id' => $licenseTypeId,
+                    'license_type_ids' => $licenseTypeIds,
                     'quantity' => $quantity,
                 ]);
             }
@@ -855,10 +926,35 @@ class BillingService
     }
 
     /**
+     * The per-type breakdown of a set of two or more licence types, as
+     * " {TypeA:8, TypeB:5}", each figure counted by $count on that one type
+     * with the same predicate as the summed quantity, so the figures add up
+     * to it. A set of one or none returns '' (the text before sets).
+     *
+     * @param  array<int, int>  $licenseTypeIds
+     * @param  callable(array<int, int>): int  $count
+     */
+    private function setBreakdown(array $licenseTypeIds, callable $count): string
+    {
+        if (count($licenseTypeIds) < 2) {
+            return '';
+        }
+
+        $names = LicenseType::whereIn('id', $licenseTypeIds)->pluck('name', 'id');
+        $parts = [];
+        foreach ($licenseTypeIds as $id) {
+            $parts[] = ($names[$id] ?? "#{$id}").':'.$count([$id]);
+        }
+
+        return ' {'.implode(', ', $parts).'}';
+    }
+
+    /**
      * Check how old the newest license sync is for this contract/type.
      * Returns hours since last sync, or null if no licenses found.
      */
-    private function getLicenseStalenessHours(?Contract $contract, ?int $licenseTypeId): ?int
+    /** @param  array<int, int>  $licenseTypeIds  [] = every licence in scope (Per License) */
+    private function getLicenseStalenessHours(?Contract $contract, array $licenseTypeIds): ?int
     {
         // Staleness is measured over the same rows the quantity resolvers count, so the
         // vendor-billable predicate applies here too: a held row's synced_at is frozen by
@@ -871,8 +967,9 @@ class BillingService
             return null;
         }
 
-        if ($licenseTypeId) {
-            $query->where('license_type_id', $licenseTypeId);
+        // A set is as stale as its stalest member: min(synced_at) over all its rows.
+        if ($licenseTypeIds !== []) {
+            $query->whereIn('license_type_id', $licenseTypeIds);
         }
 
         $oldestSync = $query->min('synced_at');
@@ -890,7 +987,8 @@ class BillingService
      * Check how old the newest license sync is across all reseller children for a given type.
      * Returns hours since oldest sync, or null if no synced licenses found.
      */
-    private function getResellerLicenseStalenessHours(?Client $client, ?int $licenseTypeId): ?int
+    /** @param  array<int, int>  $licenseTypeIds */
+    private function getResellerLicenseStalenessHours(?Client $client, array $licenseTypeIds): ?int
     {
         if (! $client) {
             return null;
@@ -908,8 +1006,8 @@ class BillingService
             ->whereIn('client_id', $childIds)
             ->where('status', 'active');
 
-        if ($licenseTypeId) {
-            $query->where('license_type_id', $licenseTypeId);
+        if ($licenseTypeIds !== []) {
+            $query->whereIn('license_type_id', $licenseTypeIds);
         }
 
         $oldestSync = $query->min('synced_at');

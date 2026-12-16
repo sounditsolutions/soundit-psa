@@ -21,6 +21,11 @@ use Tests\TestCase;
  *
  * Dispositions of the current sites:
  * - BillingService: quantity resolvers + staleness — vendorBillable() APPLIED.
+ * - BillingPreviewSnapshot (billing:preview-snapshot control): the equality
+ *   harness's independent recount of the seats billing would add — the
+ *   vendor-billable predicate APPLIED inline (whereNull / whereNotIn over
+ *   License::VENDOR_HELD_STATUSES), because it must count exactly what
+ *   billing counts without calling BillingService.
  * - ResellerReportController: client-readable — conditional aggregation over
  *   vendor_status (held visible, out of totals).
  * - ClientReportService (via License scopeActive): client-readable — held rows
@@ -39,6 +44,7 @@ use Tests\TestCase;
 class LicenseActiveReadSiteGuardTest extends TestCase
 {
     private const QUALIFIED = [
+        'app/Console/Commands/BillingPreviewSnapshot.php' => 1,
         'app/Http/Controllers/Web/ResellerReportController.php' => 1,
         'app/Services/ClientIntegrationService.php' => 1,
         'app/Services/BillingService.php' => 3,
