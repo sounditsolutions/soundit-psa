@@ -8,7 +8,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Laravel\Socialite\Facades\Socialite;
-use Laravel\Socialite\Two\User as SocialiteUser;
+use SocialiteProviders\Manager\OAuth2\User as SocialiteUser;
 use Tests\TestCase;
 
 /**
@@ -16,6 +16,11 @@ use Tests\TestCase;
  * (Contractor) account, an existing account's role is never changed by a
  * sign-in, and a token whose tenant id is missing, empty or foreign is refused
  * while a tenant is configured. Synthetic identities only.
+ *
+ * These cases stub the provider, so the id_token they hand the controller is
+ * unsigned and never validated: they pin the controller's role and tenant
+ * rules only. MicrosoftCallbackRealProviderTest drives the real provider,
+ * signature and all.
  */
 class MicrosoftCallbackRoleAndTenantTest extends TestCase
 {
@@ -31,13 +36,23 @@ class MicrosoftCallbackRoleAndTenantTest extends TestCase
         config(['services.microsoft.tenant' => self::TENANT]);
     }
 
-    /** @param  array<string, mixed>  $raw */
-    private function fakeMicrosoftUser(string $email, array $raw): void
+    /**
+     * The provider's user carries the token response; the tenant id is a claim
+     * of its id_token, never of the raw profile.
+     *
+     * @param  array<string, mixed>  $claims
+     */
+    private function fakeMicrosoftUser(string $email, array $claims): void
     {
-        $user = (new SocialiteUser)->setRaw($raw)->map([
+        $segment = fn (array $part): string => rtrim(strtr(base64_encode((string) json_encode($part)), '+/', '-_'), '=');
+        $user = (new SocialiteUser)->setRaw([])->map([
             'id' => 'synthetic-oid-'.md5($email),
             'name' => 'Synthetic Person',
             'email' => $email,
+        ]);
+        $user->setAccessTokenResponseBody([
+            'access_token' => 'synthetic-access-token',
+            'id_token' => $segment(['alg' => 'none']).'.'.$segment($claims).'.',
         ]);
         Socialite::shouldReceive('driver->user')->andReturn($user);
     }
@@ -136,11 +151,11 @@ class MicrosoftCallbackRoleAndTenantTest extends TestCase
         $this->assertNull($admin->fresh()->microsoft_id);
     }
 
-    /** @param  array<string, mixed>  $raw */
-    private function assertTenantRefused(array $raw): void
+    /** @param  array<string, mixed>  $claims */
+    private function assertTenantRefused(array $claims): void
     {
         Log::spy();
-        $this->fakeMicrosoftUser('outsider@example.test', $raw);
+        $this->fakeMicrosoftUser('outsider@example.test', $claims);
 
         $response = $this->signInCallback();
 

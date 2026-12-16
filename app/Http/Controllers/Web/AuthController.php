@@ -34,11 +34,25 @@ class AuthController extends Controller
             ]);
         }
 
-        // Defense-in-depth: verify the token's tenant matches our configured tenant.
-        // With a tenant configured, a token whose tenant id is missing or empty is
-        // refused the same as one from another tenant.
+        // Defense-in-depth: the tenant id is the tid claim of the id_token in the token
+        // response; the raw profile (Graph /me) has no tid. The provider attaches that
+        // token response to the user in the user() call above, and in that same call,
+        // when an id_token is present, it validates this exact string: the signature
+        // against the key set named by the configured tenant's discovery document, the
+        // issuer, the audience (a substring match on the client id) and expiry. Any
+        // failure throws and is answered above. The payload is therefore decoded here
+        // without a second check. With no id_token nothing was validated and there is
+        // no tenant id. With a tenant configured, a missing id_token, or a tenant id
+        // that is missing, empty, not a string or another tenant's, is refused.
         $expectedTenant = config('services.microsoft.tenant');
-        $actualTenant = $microsoftUser->getRaw()['tid'] ?? null;
+        $tokenResponse = $microsoftUser->accessTokenResponseBody ?? null;
+        $idToken = is_array($tokenResponse) ? ($tokenResponse['id_token'] ?? null) : null;
+        $actualTenant = null;
+        if (is_string($idToken) && substr_count($idToken, '.') === 2) {
+            $payload = base64_decode(strtr(explode('.', $idToken)[1], '-_', '+/'), true);
+            $claims = is_string($payload) ? json_decode($payload, true) : null;
+            $actualTenant = is_array($claims) ? ($claims['tid'] ?? null) : null;
+        }
 
         if ($expectedTenant && (! is_string($actualTenant) || $actualTenant === '' || $actualTenant !== $expectedTenant)) {
             Log::warning('[Auth] Tenant ID missing or mismatched', [

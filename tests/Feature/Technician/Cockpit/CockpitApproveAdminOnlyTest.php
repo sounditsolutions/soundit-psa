@@ -239,7 +239,10 @@ class CockpitApproveAdminOnlyTest extends TestCase
     #[DataProvider('approveRoutes')]
     public function test_admin_demoted_after_sign_in_gets_403(string $route): void
     {
-        // The check re-reads the user: a session holding a stale admin model is refused.
+        // actingAs() hands the guard this in-memory model, which still says Admin, while
+        // the row now says Tech. The check re-reads the row and refuses. A real session
+        // stores only the user id and loads the row on each request, so this pins the
+        // re-read against a stale User object, not a session that keeps a role.
         $subject = $this->subject($route);
         $user = $this->user(UserRole::Admin);
         User::whereKey($user->id)->update(['role' => UserRole::Tech->value]);
