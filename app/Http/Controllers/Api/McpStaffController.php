@@ -946,6 +946,9 @@ class McpStaffController extends Controller
         if ($this->isBillingWriteTool((string) $name) && $clientId !== null) {
             $auditArguments['client_id'] = $clientId;
         }
+        if ($this->isWikiPageAuthoringWrite((string) $name) && $clientId !== null) {
+            $auditArguments['client_id'] = $clientId;
+        }
 
         // A present-but-malformed scope on a fleet-capable read is a caller error,
         // and the failure mode of guessing is cross-tenant disclosure. Refuse and
@@ -997,8 +1000,12 @@ class McpStaffController extends Controller
             ]);
         }
 
-        if ($this->isWikiPageAuthoringWrite((string) $name) && $hasClientIdArgument) {
-            $message = 'client_id must be omitted for wiki page authoring writes.';
+        // Page authoring takes an OPTIONAL client_id: omitted keeps the global path,
+        // a positive integer scopes the page to that client. A supplied but malformed
+        // id is refused rather than collapsed to null, which here would mean GLOBAL.
+        if ($this->isWikiPageAuthoringWrite((string) $name) && $hasClientIdArgument && $clientId === null) {
+            $message = "client_id {$this->renderRejectedArgument($rawClientIdArgument)} is not a positive integer. "
+                ."{$name} refuses it rather than writing a global page. Pass a positive integer client_id for a client page, or omit client_id for a global page.";
             $this->audit('tools/call', (string) $name, $auditArguments, 'error', $message, $start, $request);
 
             return response()->json([
@@ -2787,6 +2794,16 @@ class McpStaffController extends Controller
 
             if (in_array($normalized, ['slug', 'change_summary'], true)) {
                 $safe[$normalized] = $value;
+            }
+
+            // client_id only under its exact key and only as a positive integer.
+            // After parsing, callTool sets that key from the parsed integer; the
+            // refusal arms that run before parsing (the grant denial and the
+            // execute_at refusals) pass the caller's raw value, so 0, a negative
+            // or a string is left off the row. A case-variant key never names a
+            // client here.
+            if ($key === 'client_id' && is_int($value) && $value > 0) {
+                $safe['client_id'] = $value;
             }
 
             if ($normalized === 'title') {
