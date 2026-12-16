@@ -1116,12 +1116,60 @@ class BillingApplyOnSignTest extends TestCase
         $this->assertSame(['graduated', 'volume'], array_column($shown['after'], 'pricing_mode'), 'The stream shows the mode after');
     }
 
-    public function test_a_graduated_line_stays_graduated_after_sign(): void
+    public function test_a_graduated_frozen_line_overwrites_a_volume_profile_line(): void
     {
         DB::table('recurring_invoice_profile_lines')->where('id', $this->meteredLine->id)->update(['pricing_mode' => 'volume']);
         $this->assertSame('graduated', DB::table('contract_lines')->where('description', 'Example endpoint care')->value('pricing_mode'));
         $this->signed();
         $this->assertSame('graduated', DB::table('recurring_invoice_profile_lines')->where('id', $this->meteredLine->id)->value('pricing_mode'));
+    }
+
+    /** Sign with the frozen metered line's pricing_mode changed by $change, its hash kept consistent. */
+    private function signedWithFrozenMode(callable $change): SignableDocument
+    {
+        return $this->signed(function (SignableDocument $d) use ($change) {
+            $lines = $d->rendered_lines;
+            $this->assertSame('Example endpoint care', $lines[1]['description']);
+            $lines[1] = $change($lines[1]);
+            $json = json_encode($lines);
+            DB::table('signable_documents')->where('id', $d->id)->update(['rendered_lines' => $json, 'rendered_lines_sha256' => hash('sha256', $json)]);
+        });
+    }
+
+    public function test_a_frozen_line_with_no_pricing_mode_key_lands_graduated(): void
+    {
+        DB::table('recurring_invoice_profile_lines')->where('id', $this->meteredLine->id)->update(['pricing_mode' => 'volume']);
+        // A line frozen before the column existed carries no pricing_mode key at all.
+        $document = $this->signedWithFrozenMode(function (array $line) {
+            unset($line['pricing_mode']);
+
+            return $line;
+        });
+        $this->assertArrayNotHasKey('pricing_mode', $document->rendered_lines[1], 'The frozen line has no key');
+        $this->assertNull($this->refusalReason());
+        $this->assertCount(1, $this->actions(BillingApplyOnSign::APPLIED));
+        $this->assertSame('graduated', DB::table('recurring_invoice_profile_lines')->where('id', $this->meteredLine->id)->value('pricing_mode'));
+    }
+
+    public function test_a_frozen_line_with_an_unknown_pricing_mode_lands_graduated(): void
+    {
+        DB::table('recurring_invoice_profile_lines')->where('id', $this->meteredLine->id)->update(['pricing_mode' => 'volume']);
+        $document = $this->signedWithFrozenMode(fn (array $line) => ['pricing_mode' => 'tiered-x'] + $line);
+        $this->assertSame('tiered-x', $document->rendered_lines[1]['pricing_mode'], 'The frozen line carries the unknown value');
+        $this->assertNull($this->refusalReason());
+        $this->assertCount(1, $this->actions(BillingApplyOnSign::APPLIED));
+        $this->assertSame('graduated', DB::table('recurring_invoice_profile_lines')->where('id', $this->meteredLine->id)->value('pricing_mode'));
+    }
+
+    public function test_restore_puts_back_the_pricing_mode_the_apply_changed(): void
+    {
+        $this->contract->lines()->where('description', 'Example endpoint care')->update(['pricing_mode' => 'volume']);
+        $this->assertSame('graduated', DB::table('recurring_invoice_profile_lines')->where('id', $this->meteredLine->id)->value('pricing_mode'));
+        $document = $this->signed();
+        $this->assertSame('volume', DB::table('recurring_invoice_profile_lines')->where('id', $this->meteredLine->id)->value('pricing_mode'), 'The apply changed the mode');
+        $this->assertSame('restored', app(BillingApplyOnSign::class)->restore($document, $this->admin));
+        $this->assertSame('graduated', DB::table('recurring_invoice_profile_lines')->where('id', $this->meteredLine->id)->value('pricing_mode'), 'Restore puts the old mode back');
+        $this->assertSame('graduated', DB::table('recurring_invoice_profile_lines')->where('id', $this->fixedLine->id)->value('pricing_mode'));
     }
 
     public function test_restore_reads_its_records_the_owner_and_the_lines_under_lock(): void
