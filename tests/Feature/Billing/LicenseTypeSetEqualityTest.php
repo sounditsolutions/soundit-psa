@@ -188,7 +188,7 @@ class LicenseTypeSetEqualityTest extends TestCase
             $this->assertSame(0, Artisan::call('billing:preview-snapshot', ['mode' => 'compare', 'files' => ["{$dir}/a.json", "{$dir}/b.json"]]));
             $equal = Artisan::output();
             $this->assertStringContainsString('EQUAL', $equal);
-            $this->assertStringContainsString('every recorded field equal (description, quantity, unit price and amount to 2 decimals, quantity_source, and each subtotal to 2 decimals)', $equal);
+            $this->assertStringContainsString('every compared field equal (description, quantity, unit price and amount to 2 decimals, quantity_source, and each subtotal to 2 decimals)', $equal);
             $this->assertStringNotContainsString('byte-identical', $equal);
 
             // The compare can fail: one byte of one quantity_source.

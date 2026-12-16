@@ -37,7 +37,7 @@ use Illuminate\Support\Facades\Schema;
  *     still written, but the run exits 1 and prints how many errored.
  *
  *   billing:preview-snapshot compare <a.json> <b.json>
- *     Exit 0 only when every recorded field is equal: the same instant, the
+ *     Exit 0 only when every compared field is equal: the same instant, the
  *     same profiles, and per profile the same rows (description, quantity,
  *     unit price and amount to 2 decimals, quantity_source) and subtotal to 2
  *     decimals. Other summary fields are printed, not compared. Else exit 1
@@ -255,7 +255,7 @@ class BillingPreviewSnapshot extends Command
         $this->line('B: '.json_encode($b['summary'], JSON_UNESCAPED_SLASHES));
 
         if ($diffs === []) {
-            $this->info('EQUAL: '.count($pa).' profiles, '.$a['summary']['preview_rows'].' preview rows, every recorded field equal (description, quantity, unit price and amount to 2 decimals, quantity_source, and each subtotal to 2 decimals).');
+            $this->info('EQUAL: '.count($pa).' profiles, '.$a['summary']['preview_rows'].' preview rows, every compared field equal (description, quantity, unit price and amount to 2 decimals, quantity_source, and each subtotal to 2 decimals).');
 
             return self::SUCCESS;
         }
