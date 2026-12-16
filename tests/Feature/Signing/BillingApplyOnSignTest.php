@@ -1103,6 +1103,27 @@ class BillingApplyOnSignTest extends TestCase
         $this->assertSame([true, $base + 1], [$own[0][1], $own[0][2]], 'The document is read without a lock');
     }
 
+    public function test_a_volume_mode_line_signs_as_volume(): void
+    {
+        $this->contract->lines()->where('description', 'Example endpoint care')->update(['pricing_mode' => 'volume']);
+        $this->assertSame('graduated', DB::table('recurring_invoice_profile_lines')->where('id', $this->meteredLine->id)->value('pricing_mode'));
+        $this->signed();
+        $this->assertSame('volume', DB::table('recurring_invoice_profile_lines')->where('id', $this->meteredLine->id)->value('pricing_mode'));
+        $this->assertSame('graduated', DB::table('recurring_invoice_profile_lines')->where('id', $this->fixedLine->id)->value('pricing_mode'));
+        $changes = ContractActivity::where('action', BillingApplyOnSign::APPLIED)->sole()->changes;
+        $shown = BillingApplyOnSign::streamChanges(BillingApplyOnSign::APPLIED, $changes);
+        $this->assertSame(['graduated', 'graduated'], array_column($shown['before'], 'pricing_mode'), 'The stream shows the mode before');
+        $this->assertSame(['graduated', 'volume'], array_column($shown['after'], 'pricing_mode'), 'The stream shows the mode after');
+    }
+
+    public function test_a_graduated_line_stays_graduated_after_sign(): void
+    {
+        DB::table('recurring_invoice_profile_lines')->where('id', $this->meteredLine->id)->update(['pricing_mode' => 'volume']);
+        $this->assertSame('graduated', DB::table('contract_lines')->where('description', 'Example endpoint care')->value('pricing_mode'));
+        $this->signed();
+        $this->assertSame('graduated', DB::table('recurring_invoice_profile_lines')->where('id', $this->meteredLine->id)->value('pricing_mode'));
+    }
+
     public function test_restore_reads_its_records_the_owner_and_the_lines_under_lock(): void
     {
         $document = $this->signed();
