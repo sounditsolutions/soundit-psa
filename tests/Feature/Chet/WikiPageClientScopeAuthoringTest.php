@@ -716,4 +716,106 @@ class WikiPageClientScopeAuthoringTest extends TestCase
 
         $this->assertSame(0, WikiPage::count());
     }
+
+    public function test_refusal_arms_before_parsing_leave_numeric_strings_off_the_audit_row_for_both_tools(): void
+    {
+        $client = Client::factory()->create();
+        $granted = $this->token();
+        $factsOnly = McpConfig::rotateStaffToken(allowedTools: ['wiki_add_fact'], label: 'facts-only', aiActor: true);
+
+        // Numeric strings the parser refuses must not reach the audit row on
+        // the arms that run before parsing; the same rows for update as for
+        // create, plus the positive integer that both arms keep.
+        foreach (['wiki_create_page', 'wiki_update_page'] as $tool) {
+            $arms = [
+                'denial' => [$factsOnly, [], 'not allowed for this token'],
+                'execute_at' => [$granted, ['execute_at' => '2030-01-01T00:00:00Z'], 'unsupported_scheduling_type:'.$tool],
+            ];
+
+            foreach ($arms as $arm => [$token, $extra, $expected]) {
+                foreach (['01', '1e3', '1.5', '12345678901234567890', -5, 0, 'abc', $client->id] as $value) {
+                    McpAuditLog::query()->delete();
+
+                    $response = $this->callTool($token, $tool, [
+                        'client_id' => $value,
+                        'slug' => 'runbooks/pre-parse',
+                        'title' => 'Pre Parse',
+                        'body_md' => "## Steps\n\nBody.\n",
+                    ] + $extra);
+                    $this->assertRefused($response, $expected);
+
+                    $label = $tool.' '.$arm.' '.var_export($value, true);
+                    $audits = McpAuditLog::where('method', 'tools/call')->get();
+                    $this->assertCount(1, $audits, $label);
+                    $arguments = $audits->first()->arguments;
+                    $this->assertIsArray($arguments, $label);
+                    $this->assertSame('runbooks/pre-parse', $arguments['slug'] ?? null, $label);
+
+                    if ($value === $client->id) {
+                        $this->assertSame($client->id, $arguments['client_id'] ?? null, $label.' keeps the positive integer');
+                    } else {
+                        $this->assertArrayNotHasKey('client_id', $arguments, $label);
+                    }
+                }
+            }
+        }
+
+        $this->assertSame(0, WikiPage::count());
+    }
+
+    // ── A stored row whose scope and client_id disagree ─────────────────
+
+    public function test_update_never_writes_a_global_scoped_row_that_carries_a_client_id(): void
+    {
+        $token = $this->token();
+        $client = Client::factory()->create();
+        $odd = WikiPage::factory()->create([
+            'scope' => WikiScope::Global,
+            'client_id' => $client->id,
+            'slug' => 'runbooks/vpn-reset',
+            'title' => 'Original odd',
+            'kind' => WikiPageKind::Runbook,
+            'body_md' => "## Steps\n\nOriginal.\n",
+        ]);
+        $before = $this->snapshot($odd);
+
+        $withClient = $this->callTool($token, 'wiki_update_page', [
+            'client_id' => $client->id,
+            'slug' => 'runbooks/vpn-reset',
+            'title' => 'Hijack',
+            'body_md' => "## Steps\n\nShould not land.\n",
+        ]);
+        $this->assertRefused($withClient, "Wiki page 'runbooks/vpn-reset' not found in client {$client->id} scope.");
+        $this->assertSame($before, $this->snapshot($odd));
+
+        $withoutClient = $this->callTool($token, 'wiki_update_page', [
+            'slug' => 'runbooks/vpn-reset',
+            'title' => 'Hijack',
+            'body_md' => "## Steps\n\nShould not land.\n",
+        ]);
+        $this->assertRefused($withoutClient, 'wiki_update_page can only update global SOP/runbook pages.');
+        $this->assertSame($before, $this->snapshot($odd));
+        $this->assertSame(1, WikiPage::count());
+    }
+
+    // ── Bar 1 as ruled: an inactive client still exists ─────────────────
+
+    public function test_an_inactive_client_is_accepted_and_gets_its_own_page(): void
+    {
+        $token = $this->token();
+        $client = Client::factory()->create(['is_active' => false]);
+
+        $response = $this->callTool($token, 'wiki_create_page', [
+            'client_id' => $client->id,
+            'slug' => 'runbooks/printer-reset',
+            'title' => 'Printer Reset',
+            'body_md' => "## Steps\n\nPower cycle.\n",
+        ]);
+
+        $this->assertOkResult($response);
+        $page = WikiPage::findOrFail($this->decoded($response)['page_id']);
+        $this->assertSame(WikiScope::Client, $page->scope);
+        $this->assertSame($client->id, $page->client_id);
+        $this->assertSame(1, WikiPage::count());
+    }
 }
