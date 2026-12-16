@@ -1,0 +1,558 @@
+<?php
+
+namespace Tests\Feature\Chet;
+
+use App\Enums\WikiAuthorType;
+use App\Enums\WikiPageKind;
+use App\Enums\WikiScope;
+use App\Models\Client;
+use App\Models\McpAuditLog;
+use App\Models\Setting;
+use App\Models\User;
+use App\Models\WikiPage;
+use App\Support\McpConfig;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Testing\TestResponse;
+use Tests\TestCase;
+
+/**
+ * Optional client_id on wiki_create_page / wiki_update_page.
+ *
+ * With client_id the page is scope Client for that client; without it the
+ * global path is unchanged. Update finds a page in exactly one scope, so no
+ * call touches a page in another scope or moves a page between scopes.
+ */
+class WikiPageClientScopeAuthoringTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private User $actor;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Http::preventStrayRequests();
+        Http::fake();
+        Setting::setValue('wiki_enabled', '1');
+
+        User::factory()->create(['name' => 'Human First']);
+        $this->actor = User::factory()->create(['name' => 'Chet']);
+        Setting::setValue('triage_system_user_id', (string) $this->actor->id);
+    }
+
+    private function token(): string
+    {
+        return McpConfig::rotateStaffToken(
+            allowedTools: ['wiki_create_page', 'wiki_update_page'],
+            label: 'chet',
+            aiActor: true,
+        );
+    }
+
+    private function callTool(string $token, string $name, array $arguments): TestResponse
+    {
+        return $this->withHeaders(['Authorization' => 'Bearer '.$token])
+            ->postJson('/api/mcp/staff', [
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'method' => 'tools/call',
+                'params' => ['name' => $name, 'arguments' => $arguments],
+            ]);
+    }
+
+    private function text(TestResponse $response): string
+    {
+        return (string) $response->json('result.content.0.text');
+    }
+
+    /** @return array<string, mixed> */
+    private function decoded(TestResponse $response): array
+    {
+        return json_decode($this->text($response), true) ?? [];
+    }
+
+    private function assertOkResult(TestResponse $response): void
+    {
+        $response->assertOk();
+        $this->assertFalse((bool) $response->json('result.isError'), $this->text($response));
+    }
+
+    private function assertRefused(TestResponse $response, string $expected): void
+    {
+        $response->assertOk();
+        $this->assertTrue((bool) $response->json('result.isError'), $this->text($response));
+        $this->assertStringContainsString($expected, $this->text($response));
+    }
+
+    private function page(string $slug, ?Client $client, string $body = "## Steps\n\nOriginal.\n"): WikiPage
+    {
+        return WikiPage::factory()->create([
+            'scope' => $client === null ? WikiScope::Global : WikiScope::Client,
+            'client_id' => $client?->id,
+            'slug' => $slug,
+            'title' => 'Original '.($client === null ? 'global' : 'client '.$client->id),
+            'kind' => WikiPageKind::Runbook,
+            'body_md' => $body,
+        ]);
+    }
+
+    /** @return array<string, mixed> */
+    private function snapshot(WikiPage $page): array
+    {
+        $fresh = $page->fresh();
+
+        return [
+            'scope' => $fresh->scope->value,
+            'client_id' => $fresh->client_id,
+            'slug' => $fresh->slug,
+            'title' => $fresh->title,
+            'body_md' => $fresh->body_md,
+            'meta' => $fresh->meta,
+            'revisions' => $fresh->revisions()->count(),
+        ];
+    }
+
+    // ── Bar 1: the client must exist ──────────────────────────────────────
+
+    public function test_create_and_update_refuse_a_client_that_does_not_exist(): void
+    {
+        $token = $this->token();
+        $missing = (int) (Client::max('id') ?? 0) + 1000;
+
+        foreach (['wiki_create_page', 'wiki_update_page'] as $tool) {
+            $response = $this->callTool($token, $tool, [
+                'client_id' => $missing,
+                'slug' => 'runbooks/printer-reset',
+                'title' => 'Printer Reset',
+                'body_md' => "## Steps\n\nPower cycle.\n",
+            ]);
+
+            $this->assertRefused($response, "Client {$missing} not found for {$tool}.");
+        }
+
+        $this->assertSame(0, WikiPage::count());
+    }
+
+    public function test_create_refuses_a_soft_deleted_client(): void
+    {
+        $token = $this->token();
+        $client = Client::factory()->create();
+        $client->delete();
+
+        $response = $this->callTool($token, 'wiki_create_page', [
+            'client_id' => $client->id,
+            'slug' => 'runbooks/printer-reset',
+            'title' => 'Printer Reset',
+            'body_md' => "## Steps\n\nPower cycle.\n",
+        ]);
+
+        $this->assertRefused($response, "Client {$client->id} not found for wiki_create_page.");
+        $this->assertSame(0, WikiPage::count());
+    }
+
+    // ── Create on the client path: scope, marker, revision, refs, result ─
+
+    public function test_create_with_client_id_writes_a_client_runbook_with_marker_revision_refs_and_result(): void
+    {
+        $token = $this->token();
+        $client = Client::factory()->create();
+
+        $response = $this->callTool($token, 'wiki_create_page', [
+            'client_id' => $client->id,
+            'slug' => 'runbooks/printer-reset',
+            'title' => 'Printer Reset',
+            'body_md' => "## Steps\n\nPower cycle the front-desk printer.\n",
+            'change_summary' => 'Client printer runbook',
+        ]);
+
+        $this->assertOkResult($response);
+        $result = $this->decoded($response);
+        $page = WikiPage::findOrFail($result['page_id']);
+
+        // The page row.
+        $this->assertSame(WikiScope::Client, $page->scope);
+        $this->assertSame($client->id, $page->client_id);
+        $this->assertSame('runbooks/printer-reset', $page->slug);
+        $this->assertSame(WikiPageKind::Runbook, $page->kind);
+        $this->assertNull($page->parent_page_id);
+        $this->assertSame(WikiAuthorType::Ai, $page->created_by_type);
+
+        // AI-draft marker and meta.
+        $this->assertStringStartsWith("> AI-authored draft by Chet.\n\n## Steps", $page->body_md);
+        $this->assertSame(true, $page->meta['ai_authored'] ?? null);
+        $this->assertSame($this->actor->id, $page->meta['ai_author_user_id'] ?? null);
+        $this->assertSame('wiki_create_page', $page->meta['ai_author_tool'] ?? null);
+
+        // Revision and its source refs carry the real scope and client_id.
+        $this->assertSame(1, $page->revisions()->count());
+        $revision = $page->revisions()->firstOrFail();
+        $this->assertSame(WikiAuthorType::Ai, $revision->author_type);
+        $this->assertSame($this->actor->id, $revision->author_id);
+        $this->assertSame('Client printer runbook', $revision->change_summary);
+        $this->assertSame('mcp_staff', $revision->source_refs[0]['type']);
+        $this->assertSame('wiki_create_page', $revision->source_refs[0]['tool']);
+        $this->assertSame('client', $revision->source_refs[0]['scope']);
+        $this->assertSame($client->id, $revision->source_refs[0]['client_id']);
+
+        // The result carries the real scope and client_id.
+        $this->assertSame([
+            'page_id' => $page->id,
+            'revision_id' => $revision->id,
+            'scope' => 'client',
+            'client_id' => $client->id,
+            'slug' => 'runbooks/printer-reset',
+            'title' => 'Printer Reset',
+            'kind' => 'runbook',
+            'ai_authored' => true,
+        ], $result);
+
+        // The audit row records the client and still withholds title and body.
+        $audit = McpAuditLog::where('tool_name', 'wiki_create_page')->firstOrFail();
+        $this->assertSame('success', $audit->status);
+        $this->assertSame($client->id, $audit->arguments['client_id']);
+        $this->assertSame('[wiki page title withheld]', $audit->arguments['title']);
+        $this->assertSame('[wiki page body withheld]', $audit->arguments['body_md']);
+    }
+
+    public function test_client_path_scrubs_credentials_and_keeps_the_slug_rule(): void
+    {
+        $token = $this->token();
+        $client = Client::factory()->create();
+        $secret = 'Hunter2Xyzzy99';
+
+        $response = $this->callTool($token, 'wiki_create_page', [
+            'client_id' => $client->id,
+            'slug' => 'runbooks/vault-access',
+            'title' => "Vault password is {$secret}",
+            'body_md' => "## Access\n\nThe service account password is {$secret}, rotate nightly.\n",
+        ]);
+
+        $this->assertOkResult($response);
+        $page = WikiPage::firstOrFail();
+        $this->assertSame($client->id, $page->client_id);
+        $this->assertStringContainsString('[REDACTED:credential]', $page->body_md);
+        $this->assertStringNotContainsString($secret, $page->body_md);
+        $this->assertStringNotContainsString($secret, $page->title);
+        $this->assertStringContainsString('rotate nightly', $page->body_md);
+
+        // Same slug rule as the global path: out-of-namespace and overview slugs refused.
+        foreach (['overview', 'partners/vendor-notes', 'runbooks/'] as $slug) {
+            $refused = $this->callTool($token, 'wiki_create_page', [
+                'client_id' => $client->id,
+                'slug' => $slug,
+                'title' => 'Nope',
+                'body_md' => "## Notes\n\nNope.\n",
+            ]);
+            $this->assertRefused($refused, 'slug must');
+        }
+        $this->assertSame(1, WikiPage::count());
+    }
+
+    // ── Bar 2: update finds the page by (Client, client_id, slug) only ────
+
+    public function test_update_with_client_id_updates_only_that_clients_page_with_marker_revision_and_refs(): void
+    {
+        $token = $this->token();
+        $clientA = Client::factory()->create();
+        $clientB = Client::factory()->create();
+        $global = $this->page('runbooks/vpn-reset', null);
+        $pageA = $this->page('runbooks/vpn-reset', $clientA);
+        $pageB = $this->page('runbooks/vpn-reset', $clientB);
+        $globalBefore = $this->snapshot($global);
+        $pageBBefore = $this->snapshot($pageB);
+
+        $response = $this->callTool($token, 'wiki_update_page', [
+            'client_id' => $clientA->id,
+            'slug' => 'runbooks/vpn-reset',
+            'title' => 'VPN Reset for A',
+            'body_md' => "## Steps\n\nReset the tunnel.\n",
+            'change_summary' => 'Client A practice',
+        ]);
+
+        $this->assertOkResult($response);
+        $result = $this->decoded($response);
+        $this->assertSame($pageA->id, $result['page_id']);
+        $this->assertSame('client', $result['scope']);
+        $this->assertSame($clientA->id, $result['client_id']);
+
+        $fresh = $pageA->fresh();
+        $this->assertSame(WikiScope::Client, $fresh->scope);
+        $this->assertSame($clientA->id, $fresh->client_id);
+        $this->assertSame('VPN Reset for A', $fresh->title);
+        $this->assertStringStartsWith("> AI-authored draft by Chet.\n\n## Steps", $fresh->body_md);
+        $this->assertSame(true, $fresh->meta['ai_authored'] ?? null);
+        $this->assertSame('wiki_update_page', $fresh->meta['ai_author_tool'] ?? null);
+        $this->assertSame(1, $fresh->revisions()->count());
+        $revision = $fresh->revisions()->firstOrFail();
+        $this->assertSame(WikiAuthorType::Ai, $revision->author_type);
+        $this->assertSame('Client A practice', $revision->change_summary);
+        $this->assertSame('client', $revision->source_refs[0]['scope']);
+        $this->assertSame($clientA->id, $revision->source_refs[0]['client_id']);
+        $this->assertSame($result['revision_id'], $revision->id);
+
+        // Neither the global page nor client B's same-slug page moved.
+        $this->assertSame($globalBefore, $this->snapshot($global));
+        $this->assertSame($pageBBefore, $this->snapshot($pageB));
+    }
+
+    public function test_update_with_client_id_never_touches_a_global_page(): void
+    {
+        $token = $this->token();
+        $client = Client::factory()->create();
+        $global = $this->page('runbooks/vpn-reset', null);
+        $before = $this->snapshot($global);
+
+        $response = $this->callTool($token, 'wiki_update_page', [
+            'client_id' => $client->id,
+            'slug' => 'runbooks/vpn-reset',
+            'title' => 'Hijack',
+            'body_md' => "## Steps\n\nShould not land on the global page.\n",
+        ]);
+
+        $this->assertRefused($response, "Wiki page 'runbooks/vpn-reset' not found in client {$client->id} scope.");
+        $this->assertSame($before, $this->snapshot($global));
+        $this->assertSame(1, WikiPage::count());
+    }
+
+    public function test_update_without_client_id_never_touches_a_client_page(): void
+    {
+        $token = $this->token();
+        $client = Client::factory()->create();
+        $clientPage = $this->page('runbooks/vpn-reset', $client);
+        $before = $this->snapshot($clientPage);
+
+        $response = $this->callTool($token, 'wiki_update_page', [
+            'slug' => 'runbooks/vpn-reset',
+            'title' => 'Hijack',
+            'body_md' => "## Steps\n\nShould not land on the client page.\n",
+        ]);
+
+        $this->assertRefused($response, "Global wiki page 'runbooks/vpn-reset' not found.");
+        $this->assertSame($before, $this->snapshot($clientPage));
+        $this->assertSame(1, WikiPage::count());
+    }
+
+    public function test_update_with_client_a_never_touches_client_bs_same_slug_page(): void
+    {
+        $token = $this->token();
+        $clientA = Client::factory()->create();
+        $clientB = Client::factory()->create();
+        $pageB = $this->page('runbooks/vpn-reset', $clientB);
+        $before = $this->snapshot($pageB);
+
+        $response = $this->callTool($token, 'wiki_update_page', [
+            'client_id' => $clientA->id,
+            'slug' => 'runbooks/vpn-reset',
+            'title' => 'Hijack',
+            'body_md' => "## Steps\n\nShould not land on client B.\n",
+        ]);
+
+        $this->assertRefused($response, "Wiki page 'runbooks/vpn-reset' not found in client {$clientA->id} scope.");
+        $this->assertSame($before, $this->snapshot($pageB));
+        $this->assertSame(1, WikiPage::count());
+    }
+
+    public function test_update_with_client_id_refuses_an_archived_or_non_runbook_client_page(): void
+    {
+        $token = $this->token();
+        $client = Client::factory()->create();
+        $archived = $this->page('runbooks/old', $client);
+        $archived->forceFill(['is_archived' => true])->save();
+        $note = WikiPage::factory()->forClient($client)->create(['slug' => 'runbooks/a-note', 'kind' => WikiPageKind::Note]);
+        $archivedBefore = $this->snapshot($archived);
+        $noteBefore = $this->snapshot($note);
+
+        $this->assertRefused($this->callTool($token, 'wiki_update_page', [
+            'client_id' => $client->id, 'slug' => 'runbooks/old', 'title' => 'X', 'body_md' => "## X\n\nX.\n",
+        ]), "Wiki page 'runbooks/old' not found in client {$client->id} scope.");
+        $this->assertRefused($this->callTool($token, 'wiki_update_page', [
+            'client_id' => $client->id, 'slug' => 'runbooks/a-note', 'title' => 'X', 'body_md' => "## X\n\nX.\n",
+        ]), 'wiki_update_page can only update runbook/SOP pages.');
+
+        $this->assertSame($archivedBefore, $this->snapshot($archived));
+        $this->assertSame($noteBefore, $this->snapshot($note));
+    }
+
+    // ── No call moves a page between scopes; create keeps scopes apart ───
+
+    public function test_create_with_client_id_beside_existing_global_and_other_client_pages_creates_a_new_row(): void
+    {
+        $token = $this->token();
+        $clientA = Client::factory()->create();
+        $clientB = Client::factory()->create();
+        $global = $this->page('runbooks/vpn-reset', null);
+        $pageB = $this->page('runbooks/vpn-reset', $clientB);
+        $globalBefore = $this->snapshot($global);
+        $pageBBefore = $this->snapshot($pageB);
+
+        $response = $this->callTool($token, 'wiki_create_page', [
+            'client_id' => $clientA->id,
+            'slug' => 'runbooks/vpn-reset',
+            'title' => 'VPN Reset for A',
+            'body_md' => "## Steps\n\nClient A copy.\n",
+        ]);
+
+        $this->assertOkResult($response);
+        $result = $this->decoded($response);
+        $this->assertNotContains($result['page_id'], [$global->id, $pageB->id]);
+        $this->assertSame($clientA->id, WikiPage::findOrFail($result['page_id'])->client_id);
+        $this->assertSame(3, WikiPage::where('slug', 'runbooks/vpn-reset')->count());
+        $this->assertSame($globalBefore, $this->snapshot($global));
+        $this->assertSame($pageBBefore, $this->snapshot($pageB));
+
+        // A second create in the same client scope is refused, not merged.
+        $again = $this->callTool($token, 'wiki_create_page', [
+            'client_id' => $clientA->id,
+            'slug' => 'runbooks/vpn-reset',
+            'title' => 'Dup',
+            'body_md' => "## Steps\n\nDup.\n",
+        ]);
+        $this->assertRefused($again, "Wiki page 'runbooks/vpn-reset' already exists in this scope.");
+        $this->assertSame(3, WikiPage::where('slug', 'runbooks/vpn-reset')->count());
+    }
+
+    public function test_create_without_client_id_beside_an_existing_client_page_creates_a_global_row(): void
+    {
+        $token = $this->token();
+        $client = Client::factory()->create();
+        $clientPage = $this->page('runbooks/vpn-reset', $client);
+        $before = $this->snapshot($clientPage);
+
+        $response = $this->callTool($token, 'wiki_create_page', [
+            'slug' => 'runbooks/vpn-reset',
+            'title' => 'VPN Reset',
+            'body_md' => "## Steps\n\nGlobal copy.\n",
+        ]);
+
+        $this->assertOkResult($response);
+        $result = $this->decoded($response);
+        $this->assertSame('global', $result['scope']);
+        $this->assertNull($result['client_id']);
+        $this->assertNotSame($clientPage->id, $result['page_id']);
+        $this->assertSame($before, $this->snapshot($clientPage));
+    }
+
+    // ── Without client_id: today's behaviour, byte for byte ──────────────
+    //
+    // These pin the exact result text, stored row, revision refs and refusal
+    // texts of the no-client path. The same assertions pass against the code
+    // before client_id was accepted.
+
+    public function test_without_client_id_create_and_update_results_are_unchanged_byte_for_byte(): void
+    {
+        $this->travelTo(now()->startOfSecond());
+        $token = $this->token();
+
+        $create = $this->callTool($token, 'wiki_create_page', [
+            'slug' => 'runbooks/pin-global',
+            'title' => 'Pin Global',
+            'body_md' => "## Steps\n\nGlobal body.\n",
+            'change_summary' => 'Pin create',
+        ]);
+        $this->assertOkResult($create);
+        $page = WikiPage::where('slug', 'runbooks/pin-global')->firstOrFail();
+        $revision = $page->revisions()->firstOrFail();
+
+        $this->assertSame(
+            '{"page_id":'.$page->id.',"revision_id":'.$revision->id.',"scope":"global","client_id":null,'
+            .'"slug":"runbooks/pin-global","title":"Pin Global","kind":"runbook","ai_authored":true}',
+            $this->text($create),
+        );
+        $this->assertSame("> AI-authored draft by Chet.\n\n## Steps\n\nGlobal body.", $page->body_md);
+        $this->assertSame(WikiScope::Global, $page->scope);
+        $this->assertNull($page->client_id);
+        $this->assertSame([[
+            'type' => 'mcp_staff',
+            'tool' => 'wiki_create_page',
+            'actor_user_id' => $this->actor->id,
+            'scope' => 'global',
+            'client_id' => null,
+            'submitted_at' => now()->toIso8601String(),
+        ]], $revision->source_refs);
+
+        $update = $this->callTool($token, 'wiki_update_page', [
+            'slug' => 'runbooks/pin-global',
+            'title' => 'Pin Global 2',
+            'body_md' => "## Steps\n\nGlobal body two.\n",
+        ]);
+        $this->assertOkResult($update);
+        $page = $page->fresh();
+        $latest = $page->revisions()->first();
+        $this->assertSame(
+            '{"page_id":'.$page->id.',"revision_id":'.$latest->id.',"scope":"global","client_id":null,'
+            .'"slug":"runbooks/pin-global","title":"Pin Global 2","kind":"runbook","ai_authored":true}',
+            $this->text($update),
+        );
+        $this->assertSame('Updated by MCP wiki_update_page', $latest->change_summary);
+        $this->assertSame([[
+            'type' => 'mcp_staff',
+            'tool' => 'wiki_update_page',
+            'actor_user_id' => $this->actor->id,
+            'scope' => 'global',
+            'client_id' => null,
+            'submitted_at' => now()->toIso8601String(),
+        ]], $latest->source_refs);
+
+        // The audit row of a no-client call carries no client_id key.
+        foreach (McpAuditLog::where('method', 'tools/call')->get() as $audit) {
+            $this->assertArrayNotHasKey('client_id', $audit->arguments);
+        }
+    }
+
+    public function test_without_client_id_refusals_are_unchanged_byte_for_byte(): void
+    {
+        $token = $this->token();
+        $client = Client::factory()->create();
+        $this->page('runbooks/client-only', $client);
+        $this->page('runbooks/existing', null);
+        WikiPage::factory()->create(['slug' => 'runbooks/a-note', 'kind' => WikiPageKind::Note]);
+        $body = "## Steps\n\nBody.\n";
+
+        $cases = [
+            ['wiki_update_page', ['slug' => 'runbooks/missing', 'title' => 'T', 'body_md' => $body], '{"error":"Global wiki page \'runbooks/missing\' not found."}'],
+            ['wiki_update_page', ['slug' => 'runbooks/client-only', 'title' => 'T', 'body_md' => $body], '{"error":"Global wiki page \'runbooks/client-only\' not found."}'],
+            ['wiki_update_page', ['slug' => 'runbooks/a-note', 'title' => 'T', 'body_md' => $body], '{"error":"wiki_update_page can only update runbook/SOP pages."}'],
+            ['wiki_create_page', ['slug' => 'runbooks/existing', 'title' => 'T', 'body_md' => $body], '{"error":"Wiki page \'runbooks/existing\' already exists in this scope."}'],
+            ['wiki_create_page', ['slug' => 'partners/x', 'title' => 'T', 'body_md' => $body], '{"error":"slug must start with runbooks/ or sops/ and include a page name."}'],
+            ['wiki_create_page', ['slug' => 'Bad Slug', 'title' => 'T', 'body_md' => $body], '{"error":"slug must be a lowercase wiki slug under runbooks/ or sops/."}'],
+            ['wiki_create_page', ['slug' => 'runbooks/x', 'title' => '', 'body_md' => $body], '{"error":"title is required and must be 255 characters or fewer."}'],
+            ['wiki_create_page', ['slug' => 'runbooks/x', 'title' => 'T', 'body_md' => ' '], '{"error":"body_md is required and must be 200000 characters or fewer."}'],
+        ];
+
+        $before = WikiPage::orderBy('id')->get()->map(fn (WikiPage $p) => $this->snapshot($p))->all();
+
+        foreach ($cases as [$tool, $arguments, $expected]) {
+            $response = $this->callTool($token, $tool, $arguments);
+            $response->assertOk();
+            $this->assertTrue((bool) $response->json('result.isError'));
+            $this->assertSame($expected, $this->text($response), $tool.' '.$arguments['slug']);
+        }
+
+        $this->assertSame($before, WikiPage::orderBy('id')->get()->map(fn (WikiPage $p) => $this->snapshot($p))->all());
+
+        Setting::setValue('wiki_enabled', '0');
+        $off = $this->callTool($token, 'wiki_create_page', ['slug' => 'runbooks/x', 'title' => 'T', 'body_md' => $body]);
+        $this->assertSame('{"error":"The wiki is not enabled."}', $this->text($off));
+    }
+
+    // ── The token's own grant still gates the client path ───────────────
+
+    public function test_a_token_without_the_grant_is_refused_on_the_client_path(): void
+    {
+        $client = Client::factory()->create();
+        $factsOnly = McpConfig::rotateStaffToken(allowedTools: ['wiki_add_fact'], label: 'facts-only', aiActor: true);
+
+        foreach (['wiki_create_page', 'wiki_update_page'] as $tool) {
+            $response = $this->callTool($factsOnly, $tool, [
+                'client_id' => $client->id,
+                'slug' => 'runbooks/printer-reset',
+                'title' => 'Printer Reset',
+                'body_md' => "## Steps\n\nPower cycle.\n",
+            ]);
+            $this->assertRefused($response, 'not allowed for this token');
+        }
+
+        $this->assertSame(0, WikiPage::count());
+    }
+}

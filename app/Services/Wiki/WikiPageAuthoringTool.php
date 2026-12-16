@@ -5,6 +5,7 @@ namespace App\Services\Wiki;
 use App\Enums\WikiAuthorType;
 use App\Enums\WikiPageKind;
 use App\Enums\WikiScope;
+use App\Models\Client;
 use App\Models\User;
 use App\Models\WikiPage;
 use App\Services\Wiki\Mining\WikiRedactor;
@@ -33,13 +34,13 @@ class WikiPageAuthoringTool
         $actor = $base['actor'];
         $body = $this->withAiMarker($base['body_md'], $actor);
         $meta = $this->aiMeta(null, $actor, 'wiki_create_page');
-        $sourceRefs = $this->sourceRefs($actor, 'wiki_create_page');
+        $sourceRefs = $this->sourceRefs($actor, 'wiki_create_page', $clientId);
         $summary = $base['change_summary'] ?: 'Created by MCP wiki_create_page';
 
         try {
             $page = $this->pages->create([
-                'scope' => WikiScope::Global,
-                'client_id' => null,
+                'scope' => $clientId === null ? WikiScope::Global : WikiScope::Client,
+                'client_id' => $clientId,
                 'slug' => $base['slug'],
                 'title' => $base['title'],
                 'kind' => WikiPageKind::Runbook,
@@ -62,17 +63,30 @@ class WikiPageAuthoringTool
             return $base;
         }
 
-        $page = WikiPage::active()
-            ->globalScope()
-            ->where('slug', $base['slug'])
-            ->first();
+        if ($clientId !== null) {
+            // Client scope: (Client, client_id, slug) only. Never the global page or
+            // another client's page with the same slug.
+            $page = WikiPage::active()
+                ->forClient($clientId)
+                ->where('slug', $base['slug'])
+                ->first();
 
-        if (! $page) {
-            return ['error' => "Global wiki page '{$base['slug']}' not found."];
-        }
+            if (! $page) {
+                return ['error' => "Wiki page '{$base['slug']}' not found in client {$clientId} scope."];
+            }
+        } else {
+            $page = WikiPage::active()
+                ->globalScope()
+                ->where('slug', $base['slug'])
+                ->first();
 
-        if ($page->client_id !== null || $page->scope !== WikiScope::Global) {
-            return ['error' => 'wiki_update_page can only update global SOP/runbook pages.'];
+            if (! $page) {
+                return ['error' => "Global wiki page '{$base['slug']}' not found."];
+            }
+
+            if ($page->client_id !== null || $page->scope !== WikiScope::Global) {
+                return ['error' => 'wiki_update_page can only update global SOP/runbook pages.'];
+            }
         }
 
         if ($page->kind !== WikiPageKind::Runbook) {
@@ -83,7 +97,7 @@ class WikiPageAuthoringTool
         $actor = $base['actor'];
         $body = $this->withAiMarker($base['body_md'], $actor);
         $meta = $this->aiMeta($page, $actor, 'wiki_update_page');
-        $sourceRefs = $this->sourceRefs($actor, 'wiki_update_page');
+        $sourceRefs = $this->sourceRefs($actor, 'wiki_update_page', $clientId);
         $summary = $base['change_summary'] ?: 'Updated by MCP wiki_update_page';
 
         $page = $this->pages->updateContent(
@@ -109,8 +123,11 @@ class WikiPageAuthoringTool
             return ['error' => 'The wiki is not enabled.'];
         }
 
-        if ($clientId !== null) {
-            return ['error' => 'client_id must be omitted for wiki page authoring writes.'];
+        // Optional client scope: null keeps the global path. A supplied id must name
+        // an existing (not deleted) client. Staff MCP tokens are not bound to a client
+        // (docs/mcp-token-trust.md), so existence is the whole client check here.
+        if ($clientId !== null && Client::find($clientId) === null) {
+            return ['error' => "Client {$clientId} not found for {$tool}."];
         }
 
         $actor = $userId !== null ? User::find($userId) : null;
@@ -197,14 +214,14 @@ class WikiPageAuthoringTool
     }
 
     /** @return array<int, array<string, mixed>> */
-    private function sourceRefs(User $actor, string $tool): array
+    private function sourceRefs(User $actor, string $tool, ?int $clientId): array
     {
         return [[
             'type' => 'mcp_staff',
             'tool' => $tool,
             'actor_user_id' => $actor->id,
-            'scope' => WikiScope::Global->value,
-            'client_id' => null,
+            'scope' => ($clientId === null ? WikiScope::Global : WikiScope::Client)->value,
+            'client_id' => $clientId,
             'submitted_at' => now()->toIso8601String(),
         ]];
     }

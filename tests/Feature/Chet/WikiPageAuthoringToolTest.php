@@ -5,7 +5,6 @@ namespace Tests\Feature\Chet;
 use App\Enums\WikiAuthorType;
 use App\Enums\WikiPageKind;
 use App\Enums\WikiScope;
-use App\Models\Client;
 use App\Models\McpAuditLog;
 use App\Models\Setting;
 use App\Models\User;
@@ -74,7 +73,7 @@ class WikiPageAuthoringToolTest extends TestCase
         return $chet;
     }
 
-    public function test_scoped_chet_token_lists_global_only_page_authoring_tools(): void
+    public function test_scoped_chet_token_lists_page_authoring_tools_with_optional_client_id(): void
     {
         $token = $this->chetToken();
         $other = $this->chetToken(['wiki_add_fact'], 'chet-facts');
@@ -94,8 +93,13 @@ class WikiPageAuthoringToolTest extends TestCase
         $this->assertIsArray($update);
         $this->assertSame(['slug', 'title', 'body_md'], $create['inputSchema']['required']);
         $this->assertSame(['slug', 'title', 'body_md'], $update['inputSchema']['required']);
-        $this->assertArrayNotHasKey('client_id', $create['inputSchema']['properties']);
-        $this->assertArrayNotHasKey('client_id', $update['inputSchema']['properties']);
+        // client_id is declared and OPTIONAL on both tools: never required.
+        $this->assertSame('integer', $create['inputSchema']['properties']['client_id']['type']);
+        $this->assertSame('integer', $update['inputSchema']['properties']['client_id']['type']);
+        $this->assertStringContainsString('Optional', $create['inputSchema']['properties']['client_id']['description']);
+        $this->assertStringContainsString('Optional', $update['inputSchema']['properties']['client_id']['description']);
+        $this->assertStringContainsString('client_id is optional', $create['description']);
+        $this->assertStringContainsString('client_id is optional', $update['description']);
         $this->assertNotContains('wiki_create_page', $this->listToolNames($other));
         $this->assertNotContains('wiki_update_page', $this->listToolNames($other));
     }
@@ -206,22 +210,27 @@ class WikiPageAuthoringToolTest extends TestCase
         $this->assertSame(0, WikiPage::count());
     }
 
-    public function test_page_authoring_rejects_client_id_at_the_mcp_boundary(): void
+    public function test_page_authoring_refuses_a_malformed_client_id_at_the_mcp_boundary(): void
     {
         $this->configureAiActor();
-        $token = $this->chetToken(['wiki_create_page']);
-        $client = Client::factory()->create();
+        $token = $this->chetToken(['wiki_create_page', 'wiki_update_page']);
 
-        $response = $this->callTool($token, 'wiki_create_page', [
-            'client_id' => $client->id,
-            'slug' => 'runbooks/client-shaped-write',
-            'title' => 'Client Shaped Write',
-            'body_md' => "## Notes\n\nGlobal-only authoring must reject client context.\n",
-        ]);
+        foreach ([0, -3, 'abc', '07', null, true] as $bad) {
+            foreach (['wiki_create_page', 'wiki_update_page'] as $tool) {
+                $response = $this->callTool($token, $tool, [
+                    'client_id' => $bad,
+                    'slug' => 'runbooks/client-shaped-write',
+                    'title' => 'Client Shaped Write',
+                    'body_md' => "## Notes\n\nA malformed client id must not fall back to a global write.\n",
+                ]);
 
-        $response->assertOk();
-        $this->assertTrue((bool) $response->json('result.isError'));
-        $this->assertStringContainsString('client_id must be omitted for wiki page authoring writes', (string) $response->json('result.content.0.text'));
+                $response->assertOk();
+                $this->assertTrue((bool) $response->json('result.isError'), $tool.' '.json_encode($bad));
+                $this->assertStringContainsString('is not a positive integer', (string) $response->json('result.content.0.text'));
+                $this->assertStringContainsString("{$tool} refuses it rather than writing a global page", (string) $response->json('result.content.0.text'));
+            }
+        }
+
         $this->assertSame(0, WikiPage::count());
     }
 

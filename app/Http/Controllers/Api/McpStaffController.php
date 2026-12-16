@@ -946,6 +946,9 @@ class McpStaffController extends Controller
         if ($this->isBillingWriteTool((string) $name) && $clientId !== null) {
             $auditArguments['client_id'] = $clientId;
         }
+        if ($this->isWikiPageAuthoringWrite((string) $name) && $clientId !== null) {
+            $auditArguments['client_id'] = $clientId;
+        }
 
         // A present-but-malformed scope on a fleet-capable read is a caller error,
         // and the failure mode of guessing is cross-tenant disclosure. Refuse and
@@ -997,8 +1000,12 @@ class McpStaffController extends Controller
             ]);
         }
 
-        if ($this->isWikiPageAuthoringWrite((string) $name) && $hasClientIdArgument) {
-            $message = 'client_id must be omitted for wiki page authoring writes.';
+        // Page authoring takes an OPTIONAL client_id: omitted keeps the global path,
+        // a positive integer scopes the page to that client. A supplied but malformed
+        // id is refused rather than collapsed to null, which here would mean GLOBAL.
+        if ($this->isWikiPageAuthoringWrite((string) $name) && $hasClientIdArgument && $clientId === null) {
+            $message = "client_id {$this->renderRejectedArgument($rawClientIdArgument)} is not a positive integer. "
+                ."{$name} refuses it rather than writing a global page. Pass a positive integer client_id for a client page, or omit client_id for a global page.";
             $this->audit('tools/call', (string) $name, $auditArguments, 'error', $message, $start, $request);
 
             return response()->json([
@@ -2785,7 +2792,7 @@ class McpStaffController extends Controller
         foreach ($arguments as $key => $value) {
             $normalized = mb_strtolower((string) $key);
 
-            if (in_array($normalized, ['slug', 'change_summary'], true)) {
+            if (in_array($normalized, ['slug', 'change_summary', 'client_id'], true)) {
                 $safe[$normalized] = $value;
             }
 

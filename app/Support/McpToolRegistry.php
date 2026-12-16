@@ -2666,13 +2666,13 @@ class McpToolRegistry
     {
         return [
             'name' => 'wiki_create_page',
-            'description' => 'Create an internal global SOP/runbook wiki page under runbooks/* or sops/*. Direct write: title and body are safety-scanned, the page is AI-authored, revisioned, and marked as an AI draft. No client pages, overview pages, deviation pages, or out-of-namespace writes.',
+            'description' => 'Create an internal SOP/runbook wiki page under runbooks/* or sops/*. client_id is optional: omit it for a global page; pass it to create the page in that one client\'s wiki instead (the client must exist). Direct write: title and body are safety-scanned, the page is AI-authored, revisioned, and marked as an AI draft. No overview pages, deviation pages, or out-of-namespace writes.',
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
                     'slug' => [
                         'type' => 'string',
-                        'description' => 'New global page slug under runbooks/* or sops/*, e.g. runbooks/password-reset or sops/account-lockout.',
+                        'description' => 'New page slug under runbooks/* or sops/*, e.g. runbooks/password-reset or sops/account-lockout.',
                     ],
                     'title' => [
                         'type' => 'string',
@@ -2686,6 +2686,10 @@ class McpToolRegistry
                         'type' => 'string',
                         'description' => 'Optional revision summary.',
                     ],
+                    'client_id' => [
+                        'type' => 'integer',
+                        'description' => 'Optional PSA client ID. Omit for a global page; pass to create the page in that client\'s wiki (scope client). Use find_clients(query) to resolve a name to an ID.',
+                    ],
                 ],
                 'required' => ['slug', 'title', 'body_md'],
             ],
@@ -2697,13 +2701,13 @@ class McpToolRegistry
     {
         return [
             'name' => 'wiki_update_page',
-            'description' => 'Update an existing internal global SOP/runbook wiki page under runbooks/* or sops/*. Direct write: title and body are safety-scanned, the page remains AI-authored, revisioned, and marked as an AI draft. No client pages, overview pages, deviation pages, or out-of-namespace writes.',
+            'description' => 'Update an existing internal SOP/runbook wiki page under runbooks/* or sops/*. client_id is optional: omit it to update the global page with this slug; pass it to update that one client\'s page with this slug. Either way only that one scope is searched, so a global page is never touched by a call with client_id, a client page never by a call without it, and no call moves a page between scopes. Direct write: title and body are safety-scanned, the page remains AI-authored, revisioned, and marked as an AI draft. No overview pages, deviation pages, or out-of-namespace writes.',
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
                     'slug' => [
                         'type' => 'string',
-                        'description' => 'Existing global page slug under runbooks/* or sops/*.',
+                        'description' => 'Existing page slug under runbooks/* or sops/*, in the scope client_id selects (global when omitted).',
                     ],
                     'title' => [
                         'type' => 'string',
@@ -2716,6 +2720,10 @@ class McpToolRegistry
                     'change_summary' => [
                         'type' => 'string',
                         'description' => 'Optional revision summary.',
+                    ],
+                    'client_id' => [
+                        'type' => 'integer',
+                        'description' => 'Optional PSA client ID. Omit to update the global page; pass to update only that client\'s page with this slug. Use find_clients(query) to resolve a name to an ID.',
                     ],
                 ],
                 'required' => ['slug', 'title', 'body_md'],
