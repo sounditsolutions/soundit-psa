@@ -689,14 +689,20 @@ class ControlDOnboardClientTest extends TestCase
         // B4.1: this is an ai_actor-staged run (token bound in the payload); the approver still has to be an active Admin.
         $this->assertSame($this->tokenId('opsbot'), $this->payload($run)['staged_by_token_id'] ?? null);
         $this->vendor([]);
-        $this->approve($run, $tech);
+        // The cockpit approve route is admin-only and refuses first; the executor's own
+        // active-Admin check is then driven directly so it stays covered behind the route.
+        $logs = TechnicianActionLog::where('run_id', $run->id)->count();
+        $this->approve($run, $tech)->assertForbidden();
+        $this->assertSame($logs, TechnicianActionLog::where('run_id', $run->id)->count(), 'the route refusal writes nothing');
+        app(\App\Services\Technician\TechnicianApprovalService::class)->approveStagedControlDOnboarding($run, $tech->id);
         $this->assertSame(TechnicianRunState::AwaitingApproval, $run->fresh()->state);
         $this->assertSame(0, ControlDOnboardingIntent::count(), 'the executor refuses before B3 is ever reached');
         $this->assertCount(0, $this->history);
         $this->assertSame(1, TechnicianActionLog::where('run_id', $run->id)->where('result_status', 'blocked')->where('summary', 'like', '%approver is not an active Admin%')->where('approver_user_id', $tech->id)->count());
 
         $inactive = User::factory()->admin()->create(['is_active' => false]);
-        $this->approve($run, $inactive);
+        $this->approve($run, $inactive)->assertForbidden();
+        app(\App\Services\Technician\TechnicianApprovalService::class)->approveStagedControlDOnboarding($run->fresh(), $inactive->id);
         $this->assertSame(TechnicianRunState::AwaitingApproval, $run->fresh()->state);
         $this->assertSame(0, ControlDOnboardingIntent::count());
         $this->assertSame(1, TechnicianActionLog::where('run_id', $run->id)->where('result_status', 'blocked')->where('summary', 'like', '%approver is not an active Admin%')->where('approver_user_id', $inactive->id)->count());
