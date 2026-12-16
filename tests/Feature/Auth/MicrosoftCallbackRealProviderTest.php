@@ -190,6 +190,20 @@ class MicrosoftCallbackRealProviderTest extends TestCase
         Log::shouldHaveReceived('warning')->withArgs(fn ($message, $context = []) => str_contains((string) $message, 'Tenant ID') && ($context['actual'] ?? null) === self::FOREIGN_TENANT)->once();
     }
 
+    public function test_foreign_tid_under_a_valid_issuer_is_refused_with_the_own_tenant_on_the_profile(): void
+    {
+        $admin = $this->existingAdmin();
+        $this->profileExtra = ['tid' => self::TENANT];
+        Log::spy();
+
+        // A readable, validated token for another tenant; the profile carries ours.
+        // The tenant id is taken from the token, never from the profile.
+        $response = $this->signInThroughProvider(['id_token' => $this->idToken(['tid' => self::FOREIGN_TENANT, 'iss' => self::issuer(self::TENANT)])]);
+
+        $this->assertRefused($response, $admin, self::NOT_AUTHORIZED);
+        Log::shouldHaveReceived('warning')->withArgs(fn ($message, $context = []) => str_contains((string) $message, 'Tenant ID') && ($context['actual'] ?? null) === self::FOREIGN_TENANT)->once();
+    }
+
     public function test_foreign_tenant_token_under_a_multi_tenant_issuer_is_refused_by_the_tenant_check(): void
     {
         $admin = $this->existingAdmin();

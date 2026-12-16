@@ -308,7 +308,9 @@ class CockpitApproveAdminOnlyTest extends TestCase
     #[DataProvider('proposalServices')]
     public function test_proposal_service_approve_refuses_an_inactive_or_since_demoted_admin(string $route, string $class): void
     {
-        // Both objects say Admin in memory; the stored row says inactive, or Tech.
+        // $inactive is inactive in memory and in its row. $demoted says Admin in memory
+        // while its row says Tech. An admin loaded active whose row is deactivated
+        // afterwards is the test below.
         $inactive = $this->user(UserRole::Admin, active: false);
         $demoted = $this->user(UserRole::Admin);
         User::whereKey($demoted->id)->update(['role' => UserRole::Tech->value]);
@@ -322,6 +324,26 @@ class CockpitApproveAdminOnlyTest extends TestCase
             $this->assertSame('Active administrator permission required.', $result['error'] ?? null, $class.' / '.$label);
             $this->assertSame($before, ($subject['state'])(), $class.' changed state for an '.$label);
         }
+    }
+
+    #[DataProvider('proposalServices')]
+    public function test_an_admin_loaded_active_then_deactivated_in_its_row_is_refused_by_allows_and_approve(string $route, string $class): void
+    {
+        // The User object was loaded as an active Admin; only the stored row is then
+        // deactivated, so a check that takes the active flag from the object passes it.
+        $admin = $this->user(UserRole::Admin);
+        $this->assertTrue(StagedApprover::allows($admin), 'control: the same admin is allowed while its row is active');
+        User::whereKey($admin->id)->update(['is_active' => false]);
+        $this->assertTrue($admin->isAdmin() && $admin->is_active === true, 'the loaded object still says active Admin');
+
+        $this->assertFalse(StagedApprover::allows($admin));
+
+        $subject = $this->subject($route);
+        $id = (int) basename(dirname(parse_url($subject['url'], PHP_URL_PATH)));
+        $before = ($subject['state'])();
+        $result = app($class)->approve($id, $admin);
+        $this->assertSame('Active administrator permission required.', $result['error'] ?? null, $class);
+        $this->assertSame($before, ($subject['state'])(), $class.' changed state for an admin deactivated after load');
     }
 
     public function test_proposal_services_refuse_a_technician_approver_inside_approve(): void
