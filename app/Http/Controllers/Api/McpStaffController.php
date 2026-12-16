@@ -718,7 +718,7 @@ class McpStaffController extends Controller
             return $this->publishableTool([
                 'name' => $t['name'],
                 'description' => McpToolInstructions::appendToDescription((string) $t['name'], (string) ($t['description'] ?? ''), $toolInstructions),
-                'inputSchema' => self::objectShapedSchema($schema),
+                'inputSchema' => McpInputSchema::objectShaped($schema),
             ]);
         }, $allTools), static fn (?array $tool): bool => $tool !== null));
 
@@ -732,39 +732,6 @@ class McpStaffController extends Controller
     }
 
     /** @param  array{name?: mixed, inputSchema?: mixed}  $tool */
-    /**
-     * The MCP spec requires every properties map in an inputSchema to be a
-     * JSON object. PHP encodes an empty array as [] rather than {}, and a
-     * strict client refuses the WHOLE server when one tool publishes that, so
-     * an empty properties map, at any depth, is published as {} whatever a
-     * definition passed. Nothing else changes: a schema that is itself not an
-     * object, or a non-empty list, is still dropped by publishableTool().
-     */
-    private static function objectShapedSchema(mixed $node): mixed
-    {
-        if (! is_array($node) || array_is_list($node)) {
-            return $node;
-        }
-
-        if (array_key_exists('properties', $node)) {
-            $properties = $node['properties'];
-            if ($properties === []) {
-                $node['properties'] = new \stdClass;
-            } elseif (is_array($properties) && ! array_is_list($properties)) {
-                foreach ($properties as $name => $child) {
-                    $properties[$name] = self::objectShapedSchema($child);
-                }
-                $node['properties'] = $properties;
-            }
-        }
-
-        if (array_key_exists('items', $node)) {
-            $node['items'] = self::objectShapedSchema($node['items']);
-        }
-
-        return $node;
-    }
-
     private function publishableTool(array $tool): ?array
     {
         $toolName = is_string($tool['name'] ?? null) && $tool['name'] !== ''

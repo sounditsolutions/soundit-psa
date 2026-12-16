@@ -31,6 +31,40 @@ class McpInputSchema
         return $sanitized;
     }
 
+    /**
+     * The MCP spec requires every properties map in an inputSchema to be a
+     * JSON object. PHP encodes an empty array as [] rather than {}, and a
+     * strict client refuses the WHOLE server when one tool publishes that, so
+     * tools/list passes every schema through here: an empty properties map,
+     * at any depth (properties and items), becomes {} whatever a definition
+     * passed. Nothing else changes; a schema that is itself not an object, or
+     * a non-empty list, is still caught by validationErrors().
+     */
+    public static function objectShaped(mixed $node): mixed
+    {
+        if (! is_array($node) || array_is_list($node)) {
+            return $node;
+        }
+
+        if (array_key_exists('properties', $node)) {
+            $properties = $node['properties'];
+            if ($properties === []) {
+                $node['properties'] = new \stdClass;
+            } elseif (is_array($properties) && ! array_is_list($properties)) {
+                foreach ($properties as $name => $child) {
+                    $properties[$name] = self::objectShaped($child);
+                }
+                $node['properties'] = $properties;
+            }
+        }
+
+        if (array_key_exists('items', $node)) {
+            $node['items'] = self::objectShaped($node['items']);
+        }
+
+        return $node;
+    }
+
     /** @return array<int, string> */
     public static function validationErrors(mixed $schema): array
     {
