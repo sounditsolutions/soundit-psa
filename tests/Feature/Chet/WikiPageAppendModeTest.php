@@ -803,7 +803,7 @@ class WikiPageAppendModeTest extends TestCase
      */
 
     /** The tail refusal, pinned byte for byte. */
-    private const TAIL_REFUSED = 'The append was refused: the last line of the stored page body holds a redacted value (a [REDACTED:credential] mark stands on it, or the body ends in one followed only by whitespace or slashes), and text appended there could be read as part of that value. Append refuses at that point whatever the text. To go on, use replace mode to send the whole body, so that its last line holds no redaction mark; appends then work again. Nothing was written; the page was not changed.';
+    private const TAIL_REFUSED = 'The append was refused: the last line of the stored page body holds a redacted value (a [REDACTED:credential] mark stands on it, or the body ends in one followed only by whitespace or slashes), and text appended there could be read as part of that value. Append refuses at that point whatever the text. To go on, use replace mode to send the whole body, so that no redaction mark stands on its last line and it does not end in one followed only by whitespace or slashes; appends then work again. Nothing was written; the page was not changed.';
 
     /** Synthetic value; its characters appear nowhere else in the text, the marker or any message. */
     private const SPLIT_VALUE = '%~^';
@@ -1313,6 +1313,63 @@ class WikiPageAppendModeTest extends TestCase
         } else {
             $this->ok($response);
             $this->assertSame(self::MARKER.$body.' more words.', $this->storedBody($page->id));
+        }
+    }
+
+    /**
+     * A mark, then a lone \r, then a value. The first append stores the mark followed
+     * by \r (append keeps the caller's whitespace); \r is a line break, so the last line
+     * is empty, and the kept end-of-body check (mark followed only by whitespace) is
+     * what refuses the value.
+     */
+    public function test_value_after_a_mark_and_a_lone_cr_is_refused_and_writes_nothing(): void
+    {
+        $this->actor();
+        $token = $this->token();
+        $page = $this->humanPage('runbooks/mark-cr', "Intro page.\n");
+        $this->ok($this->append($token, 'runbooks/mark-cr', self::LEAD."admin\r"));
+        $this->assertStringEndsWith("[REDACTED:credential]\r", $this->storedBody($page->id));
+        $before = (array) DB::table('wiki_pages')->where('id', $page->id)->first();
+        $revisions = WikiPageRevision::where('page_id', $page->id)->count();
+
+        $response = $this->append($token, 'runbooks/mark-cr', self::SPLIT_VALUE." rest.\nEnd.");
+
+        $this->assertSame(self::TAIL_REFUSED, json_decode($this->refused($response), true)['error'] ?? null);
+        $this->assertFalse($this->bodyHasSplitValue((string) $response->getContent()));
+        $this->assertSame($before, (array) DB::table('wiki_pages')->where('id', $page->id)->first());
+        $this->assertSame($revisions, WikiPageRevision::where('page_id', $page->id)->count());
+    }
+
+    /**
+     * Pins the message's "To go on" to both states. Replace leaves the body ending in a
+     * mark and a line break: the last line holds no mark, but the body ends in a mark
+     * followed only by whitespace, so the next append is still refused with the
+     * message. Replace over HTTP trims trailing whitespace, so the first row stores the
+     * body through the tool itself; the second goes over HTTP with a trailing "/".
+     */
+    public function test_replace_that_leaves_a_mark_and_a_line_break_at_the_end_still_refuses_the_next_append(): void
+    {
+        $actor = $this->actor();
+        $token = $this->token();
+        $this->humanPage('runbooks/replace-mark-nl', "Intro page.\n");
+        $this->humanPage('runbooks/replace-mark-nl-slash', "Intro page.\n");
+
+        $replaced = app(WikiPageAuthoringTool::class)->update(['slug' => 'runbooks/replace-mark-nl', 'title' => 'Large Page', 'body_md' => "Intro.\nThe [REDACTED:credential]\n", 'mode' => 'replace'], null, $actor->id);
+        $this->assertArrayNotHasKey('error', $replaced);
+        $this->ok($this->append($token, 'runbooks/replace-mark-nl-slash', "Intro.\nThe [REDACTED:credential]\n/", ['mode' => 'replace']));
+
+        foreach (['runbooks/replace-mark-nl' => "[REDACTED:credential]\n", 'runbooks/replace-mark-nl-slash' => "[REDACTED:credential]\n/"] as $slug => $end) {
+            $page = WikiPage::where('slug', $slug)->firstOrFail();
+            $this->assertStringEndsWith($end, $this->storedBody($page->id), $slug);
+            $before = (array) DB::table('wiki_pages')->where('id', $page->id)->first();
+            $revisions = WikiPageRevision::where('page_id', $page->id)->count();
+
+            $text = $this->refused($this->append($token, $slug, 'Next words.'));
+
+            $this->assertSame(self::TAIL_REFUSED, json_decode($text, true)['error'] ?? null, $slug);
+            $this->assertStringContainsString('so that no redaction mark stands on its last line and it does not end in one followed only by whitespace or slashes', $text);
+            $this->assertSame($before, (array) DB::table('wiki_pages')->where('id', $page->id)->first(), $slug);
+            $this->assertSame($revisions, WikiPageRevision::where('page_id', $page->id)->count(), $slug);
         }
     }
 

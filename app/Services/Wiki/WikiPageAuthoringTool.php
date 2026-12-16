@@ -29,7 +29,7 @@ class WikiPageAuthoringTool
 
     private const APPEND_FAILED = 'The append failed with an error. The page may or may not have changed: if the error came while the change was being committed, the write may have gone through. Read the page back before you retry, or the piece may be stored twice.';
 
-    private const TAIL_REFUSED = 'The append was refused: the last line of the stored page body holds a redacted value (a [REDACTED:credential] mark stands on it, or the body ends in one followed only by whitespace or slashes), and text appended there could be read as part of that value. Append refuses at that point whatever the text. To go on, use replace mode to send the whole body, so that its last line holds no redaction mark; appends then work again. Nothing was written; the page was not changed.';
+    private const TAIL_REFUSED = 'The append was refused: the last line of the stored page body holds a redacted value (a [REDACTED:credential] mark stands on it, or the body ends in one followed only by whitespace or slashes), and text appended there could be read as part of that value. Append refuses at that point whatever the text. To go on, use replace mode to send the whole body, so that no redaction mark stands on its last line and it does not end in one followed only by whitespace or slashes; appends then work again. Nothing was written; the page was not changed.';
 
     private const READBACK_NOTE = 'body_sha256 and body_bytes describe the page body as stored after redaction and the AI-draft marker, read back after the write. They will not match a copy of the text you sent if anything was redacted or the marker line was added or rewritten.';
 
@@ -156,7 +156,8 @@ class WikiPageAuthoringTool
      * anywhere on the stored body's last line, whatever follows it on that line
      * (see lastLineHoldsMark()). It refuses whatever the piece is: nothing is
      * written, no revision is added and the piece is not echoed. The message says
-     * to use replace mode so the last line holds no mark. No stored byte is moved
+     * to use replace mode so that no mark stands on the last line and the body does
+     * not end in one followed only by whitespace or slashes. No stored byte is moved
      * and nothing is dropped from a piece. Outside those states append joins the
      * piece as sent.
      *
