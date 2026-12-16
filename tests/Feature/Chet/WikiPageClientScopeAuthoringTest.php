@@ -254,9 +254,10 @@ class WikiPageClientScopeAuthoringTest extends TestCase
                 'title' => 'Case Variant',
                 'body_md' => "## Steps\n\nBody.\n",
             ]);
-            $this->assertTrue((bool) $r->json('result.isError'), $this->text($r));
+            $this->assertRefused($r, 'Unsupported MCP argument(s): '.$key);
         }
 
+        $this->assertSame(0, WikiPage::count());
         $this->assertSame(0, WikiPage::where('client_id', $client->id)->count());
         $audits = McpAuditLog::where('method', 'tools/call')->get();
         $this->assertCount(2, $audits);
@@ -667,6 +668,50 @@ class WikiPageClientScopeAuthoringTest extends TestCase
                 'body_md' => "## Steps\n\nPower cycle.\n",
             ]);
             $this->assertRefused($response, 'not allowed for this token');
+        }
+
+        $this->assertSame(0, WikiPage::count());
+    }
+
+    // ── Refusal arms that audit before client_id is parsed ──────────────
+
+    public function test_refusal_arms_before_parsing_audit_only_a_positive_integer_client_id(): void
+    {
+        $client = Client::factory()->create();
+        $granted = $this->token();
+        $factsOnly = McpConfig::rotateStaffToken(allowedTools: ['wiki_add_fact'], label: 'facts-only', aiActor: true);
+
+        // Two arms audit the caller's raw arguments: the grant denial, and
+        // execute_at on a tool that cannot be scheduled.
+        $arms = [
+            'denial' => [$factsOnly, [], 'not allowed for this token'],
+            'execute_at' => [$granted, ['execute_at' => '2030-01-01T00:00:00Z'], 'unsupported_scheduling_type:wiki_create_page'],
+        ];
+
+        foreach ($arms as $arm => [$token, $extra, $expected]) {
+            foreach ([-5, 0, 'abc', $client->id] as $value) {
+                McpAuditLog::query()->delete();
+
+                $response = $this->callTool($token, 'wiki_create_page', [
+                    'client_id' => $value,
+                    'slug' => 'runbooks/pre-parse',
+                    'title' => 'Pre Parse',
+                    'body_md' => "## Steps\n\nBody.\n",
+                ] + $extra);
+                $this->assertRefused($response, $expected);
+
+                $audits = McpAuditLog::where('method', 'tools/call')->get();
+                $this->assertCount(1, $audits, $arm.' '.var_export($value, true));
+                $arguments = $audits->first()->arguments;
+                $this->assertIsArray($arguments);
+                $this->assertSame('runbooks/pre-parse', $arguments['slug'] ?? null);
+
+                if ($value === $client->id) {
+                    $this->assertSame($client->id, $arguments['client_id'] ?? null, $arm.' keeps the positive integer');
+                } else {
+                    $this->assertArrayNotHasKey('client_id', $arguments, $arm.' '.var_export($value, true));
+                }
+            }
         }
 
         $this->assertSame(0, WikiPage::count());

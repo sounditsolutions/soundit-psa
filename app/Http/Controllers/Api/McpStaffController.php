@@ -2796,9 +2796,13 @@ class McpStaffController extends Controller
                 $safe[$normalized] = $value;
             }
 
-            // client_id only under its exact key, which callTool sets from the
-            // parsed integer; a case-variant key never names a client here.
-            if ($key === 'client_id' && is_int($value)) {
+            // client_id only under its exact key and only as a positive integer.
+            // After parsing, callTool sets that key from the parsed integer; the
+            // refusal arms that run before parsing (the grant denial and the
+            // execute_at refusals) pass the caller's raw value, so 0, a negative
+            // or a string is left off the row. A case-variant key never names a
+            // client here.
+            if ($key === 'client_id' && is_int($value) && $value > 0) {
                 $safe['client_id'] = $value;
             }
 
