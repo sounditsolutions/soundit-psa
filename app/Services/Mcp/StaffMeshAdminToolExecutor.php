@@ -67,6 +67,7 @@ use Illuminate\Support\Str;
 class StaffMeshAdminToolExecutor
 {
     use MeshBlockRuleVerbs;
+    use MeshCustomerMapVerbs;
 
     private const DIRECT_DEDUP_HOURS = 24;
 
@@ -340,21 +341,18 @@ class StaffMeshAdminToolExecutor
         'mesh_stage_remove_block_rule' => 'mesh_remove_block_rule',
     ];
 
-    /** @var array<int, string> */
-    private const CLIENT_SCOPED_TOOLS = [
-        'mesh_add_allow_rule',
-        'mesh_stage_add_allow_rule',
-        'mesh_remove_allow_rule',
-        'mesh_stage_remove_allow_rule',
-        'mesh_edit_allow_rule',
-        'mesh_stage_edit_allow_rule',
-        'mesh_add_block_rule',
-        'mesh_stage_add_block_rule',
-        'mesh_remove_block_rule',
-        'mesh_stage_remove_block_rule',
-        self::LIST_TOOL,
-        self::BLOCK_LIST_TOOL,
-        self::RELEASE_TOOL,
+    /**
+     * The Mesh admin verbs that take NO client. Every other verb
+     * handles() answers for requires one (requiresClient()), so a new verb
+     * is client-scoped unless it is named here. The MCP controller reads this
+     * in both its places (the tools/list schema and the tools/call
+     * client_id check).
+     *
+     * @var array<int, string>
+     */
+    private const CLIENTLESS_TOOLS = [
+        // Reads every Mesh customer; there is no client to scope it to.
+        self::CUSTOMER_LIST_TOOL,
     ];
 
     /**
@@ -401,6 +399,10 @@ class StaffMeshAdminToolExecutor
         'mesh_add_block_rule' => ['sender', 'confirm_domain', 'reason', 'ticket_id', 'expires_at', 'staged'],
         'mesh_remove_block_rule' => ['rule_id', 'confirm_sender', 'reason', 'ticket_id', 'staged'],
         self::BLOCK_LIST_TOOL => ['sender'],
+        // PSA-487: the customer list takes nothing; the mapping write takes the
+        // uuid and a reason (client_id is lifted out by the controller).
+        self::CUSTOMER_LIST_TOOL => [],
+        self::MAP_CLIENT_TOOL => ['mesh_customer_uuid', 'reason'],
     ];
 
     /**
@@ -483,6 +485,14 @@ class StaffMeshAdminToolExecutor
             'customer_id' => 'the Mesh tenant is derived from the PSA client, never supplied',
             'mesh_customer_id' => 'the Mesh tenant is derived from the PSA client, never supplied',
             'tenant_id' => 'the Mesh tenant is derived from the PSA client, never supplied',
+        ],
+        self::MAP_CLIENT_TOOL => [
+            'force' => 'there is no override; changing a mapping is staff work on the web page',
+            'override' => 'there is no override; changing a mapping is staff work on the web page',
+            'overwrite' => 'there is no override; changing a mapping is staff work on the web page',
+            'replace' => 'there is no override; changing a mapping is staff work on the web page',
+            'mesh_customer_id' => 'the uuid is passed as mesh_customer_uuid',
+            'client_ids' => 'one client per call',
         ],
         'mesh_add_block_rule' => [
             'ab' => 'this verb only ever creates BLOCK rules; the flag is never supplied',
@@ -612,6 +622,7 @@ class StaffMeshAdminToolExecutor
             self::listAllowRulesTool(),
             self::releaseTool(),
             ...self::blockRuleDefinitions(),
+            ...self::customerMapDefinitions(),
         ];
     }
 
@@ -626,9 +637,16 @@ class StaffMeshAdminToolExecutor
         return in_array($toolName, self::toolNames(), true);
     }
 
+    /** Every Mesh admin verb requires a client except those in CLIENTLESS_TOOLS. */
     public static function requiresClient(string $toolName): bool
     {
-        return in_array($toolName, self::CLIENT_SCOPED_TOOLS, true);
+        return self::handles($toolName) && ! self::takesNoClient($toolName);
+    }
+
+    /** A Mesh admin verb that takes no client_id at all (CLIENTLESS_TOOLS). */
+    public static function takesNoClient(string $toolName): bool
+    {
+        return in_array($toolName, self::CLIENTLESS_TOOLS, true);
     }
 
     public static function isStagedActionType(string $actionType): bool
@@ -675,6 +693,8 @@ class StaffMeshAdminToolExecutor
             self::LIST_TOOL => $this->listAllowRules($arguments, $clientId),
             self::BLOCK_LIST_TOOL => $this->listBlockRules($arguments, $clientId),
             self::RELEASE_TOOL => $this->releaseEmail($arguments, $clientId, $actorLabel),
+            self::CUSTOMER_LIST_TOOL => $this->listMeshCustomers($arguments),
+            self::MAP_CLIENT_TOOL => $this->mapMeshClient($arguments, $clientId, $actorLabel),
             default => ['error' => "Unknown Mesh admin tool: {$name}"],
         };
         // Same outcome recording as the PSA/Assistant executors: a returned

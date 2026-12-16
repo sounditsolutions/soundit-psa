@@ -316,8 +316,13 @@ class ClientIntegrationService
                 'keyNotice' => fn () => MeshConfig::isEnabled() && MeshConfig::isKeyStoredButUnusable()
                     ? MeshConfig::notConfiguredText('')
                     : null,
-                'fetchEntities' => fn () => app(MeshClient::class)->getCustomers(200),
-                'entityId' => fn ($e) => $e['uuid'] ?? '',
+                // PSA-487: size is named; positionally 200 was sent as the
+                // customer search `filter`. The uuid is the row's `id` (Mesh's
+                // OpenAPI Customer schema; the bulk mapping page reads the
+                // same key); there is no `uuid` key, so every entity had an
+                // empty id and Link could never post one.
+                'fetchEntities' => fn () => app(MeshClient::class)->getCustomers(size: 200),
+                'entityId' => fn ($e) => $e['id'] ?? '',
                 'entityName' => fn ($e) => $e['company_name'] ?? '',
             ],
             'cipp' => [
