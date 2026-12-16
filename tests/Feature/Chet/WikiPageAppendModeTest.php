@@ -783,203 +783,40 @@ class WikiPageAppendModeTest extends TestCase
         $this->assertSame('Padded', $response->json('title'));
     }
 
-    /**
-     * contract:1. A value split across two appends: the first call stores the mark, the
-     * second piece carries the rest of the value straight after it. Strings are built in
-     * pieces so no source line pairs a keyword with an assignment.
+    /*
+     * r6 (refuse instead of fold). When the stored body, read under the lock, ends
+     * in the redaction mark followed only by whitespace and slashes (or by
+     * nothing), append is refused whatever the piece is: nothing written, no
+     * revision, the piece not echoed. Anywhere else the piece is joined as sent.
+     * Proof is one-call equality: each call is either refused with no stored byte
+     * or revision changed, or the final body equals what ONE append of the whole
+     * text stores on a fresh page; and no value character is in the body or any
+     * revision. Strings are built in pieces so no source line pairs a keyword with
+     * an assignment.
      */
-    private function splitValueFirstCall(string $token, string $slug): int
-    {
-        $page = $this->humanPage($slug, "## Access\n");
-        $first = $this->ok($this->append($token, $slug, "\nThe admin pass".'word is Hunter2X'));
-        $this->assertSame(1, $first['redactions'] ?? null);
-        $this->assertSame(self::MARKER."## Access\n\nThe admin [REDACTED:credential]", $this->storedBody($page->id));
 
-        return $page->id;
-    }
+    /** The tail refusal, pinned byte for byte. */
+    private const TAIL_REFUSED = 'The append was refused: the stored page body ends in a redacted value (a [REDACTED:credential] mark, alone or followed only by whitespace or slashes), and text appended there could be read as the rest of that value. Append refuses at that point whatever the text. To go on, use replace mode to send the whole body, so that it no longer ends that way; appends then work again. Nothing was written; the page was not changed.';
 
-    public function test_value_split_across_two_appends_drops_the_tail_after_the_mark_and_says_so(): void
-    {
-        $this->actor();
-        $token = $this->token();
-        $pageId = $this->splitValueFirstCall($token, 'runbooks/value-split');
-
-        $second = $this->ok($this->append($token, 'runbooks/value-split', "yzzy99, rotate nightly.\n"));
-
-        $stored = $this->storedBody($pageId);
-        $this->assertSame(self::MARKER."## Access\n\nThe admin [REDACTED:credential] rotate nightly.\n", $stored);
-        $this->assertStringNotContainsString('yzzy99', $stored);
-        $latest = WikiPageRevision::where('page_id', $pageId)->latest('id')->firstOrFail();
-        $this->assertSame($stored, $latest->body_md);
-        foreach (WikiPageRevision::where('page_id', $pageId)->get() as $revision) {
-            $this->assertStringNotContainsString('yzzy99', $revision->body_md);
-        }
-        $this->assertSame(1, $second['redactions'] ?? null);
-        $this->assertStringContainsString('it was dropped into that mark, not stored, and is counted as 1 redaction', (string) ($second['warning'] ?? ''));
-        $this->assertArrayNotHasKey('stored_text_redactions', $second);
-        $this->assertStringNotContainsString('yzzy99', json_encode($second));
-        $this->assertReadbackMatchesDb($second);
-    }
-
-    public function test_piece_that_is_only_the_tail_of_a_split_value_reports_the_redaction_not_a_plain_success(): void
-    {
-        $this->actor();
-        $token = $this->token();
-        $pageId = $this->splitValueFirstCall($token, 'runbooks/tail-only');
-        $before = $this->storedBody($pageId);
-        $revisionsBefore = WikiPageRevision::where('page_id', $pageId)->count();
-
-        // The whole piece is the tail: the stored body is byte-identical afterwards, so
-        // the identical-body branch runs. It must neither refuse nor report a plain success.
-        $second = $this->ok($this->append($token, 'runbooks/tail-only', 'yzzy99'));
-
-        $this->assertSame($before, $this->storedBody($pageId));
-        $this->assertStringNotContainsString('yzzy99', $this->storedBody($pageId));
-        $this->assertSame(1, $second['redactions'] ?? null);
-        $this->assertStringContainsString('it was dropped into that mark, not stored, and is counted as 1 redaction', (string) ($second['warning'] ?? ''));
-        $this->assertSame($revisionsBefore + 1, WikiPageRevision::where('page_id', $pageId)->count());
-        foreach (WikiPageRevision::where('page_id', $pageId)->get() as $revision) {
-            $this->assertStringNotContainsString('yzzy99', $revision->body_md);
-        }
-        $this->assertReadbackMatchesDb($second);
-    }
-
-    /** @return array<string, array{0: string}> */
-    public static function whitespaceAfterMark(): array
-    {
-        return [
-            'space' => [" rotate nightly.\n"],
-            'newline' => ["\n## Next\n\nRotate nightly.\n"],
-        ];
-    }
-
-    #[DataProvider('whitespaceAfterMark')]
-    public function test_piece_starting_with_whitespace_after_a_mark_is_stored_verbatim(string $piece): void
-    {
-        $this->actor();
-        $token = $this->token();
-        $pageId = $this->splitValueFirstCall($token, 'runbooks/after-mark');
-        $before = $this->storedBody($pageId);
-
-        $result = $this->ok($this->append($token, 'runbooks/after-mark', $piece));
-
-        $this->assertSame($before.$piece, $this->storedBody($pageId));
-        $this->assertArrayNotHasKey('redactions', $result);
-        $this->assertArrayNotHasKey('warning', $result);
-        $this->assertReadbackMatchesDb($result);
-    }
-
-    /** Synthetic second half of a slash-joined credential; nothing real. */
-    private const SLASH_VALUE = 'Qv7Synthetic44';
-
-    /**
-     * r3 contract:1. The redactor's "credentials are user / pass" pattern makes the
-     * "/ pass" half optional, so a first call can store the mark for the user half
-     * alone. $firstTail is what follows "admin" in the first piece.
-     */
-    private function slashSplitFirstCall(string $token, string $slug, string $firstTail): int
-    {
-        $page = $this->humanPage($slug, "## Access\n");
-        $first = $this->ok($this->append($token, $slug, "\nThe cred".'entials are admin'.$firstTail));
-        $this->assertSame(1, $first['redactions'] ?? null);
-        $this->assertSame(self::MARKER."## Access\n\nThe [REDACTED:credential]".$firstTail, $this->storedBody($page->id));
-
-        return $page->id;
-    }
-
-    /** @return array<string, array{0: string, 1: string, 2: string}> */
-    public static function slashJoinedSplits(): array
-    {
-        return [
-            // R1: body ends in the mark, piece starts " / value".
-            'R1 mark then piece " / value"' => ['', ' / '.self::SLASH_VALUE." rest of line.\n", " rest of line.\n"],
-            // R2: body ends in the mark and a slash, piece starts with the value.
-            'R2 mark and "/" then piece "value"' => [' /', self::SLASH_VALUE." rest of line.\n", " rest of line.\n"],
-            // R3: body ends in the mark, a slash and a space, piece starts with the value.
-            'R3 mark and "/ " then piece "value"' => [' / ', self::SLASH_VALUE." rest of line.\n", " rest of line.\n"],
-            // R4 (arm order): body ends in the bare mark, piece starts "/ value". A
-            // leading-run-first fold would drop only the slash and keep the value.
-            'R4 mark then piece "/ value"' => ['', '/ '.self::SLASH_VALUE." rest of line.\n", " rest of line.\n"],
-        ];
-    }
-
-    #[DataProvider('slashJoinedSplits')]
-    public function test_slash_joined_credential_split_across_two_appends_drops_the_value_and_says_so(string $firstTail, string $piece, string $kept): void
-    {
-        $this->actor();
-        $token = $this->token();
-        $pageId = $this->slashSplitFirstCall($token, 'runbooks/slash-split', $firstTail);
-        $before = $this->storedBody($pageId);
-
-        $second = $this->ok($this->append($token, 'runbooks/slash-split', $piece));
-
-        $stored = $this->storedBody($pageId);
-        $this->assertStringNotContainsString(self::SLASH_VALUE, $stored);
-        $this->assertSame($before.$kept, $stored);
-        $latest = WikiPageRevision::where('page_id', $pageId)->latest('id')->firstOrFail();
-        $this->assertSame($stored, $latest->body_md);
-        foreach (WikiPageRevision::where('page_id', $pageId)->get() as $revision) {
-            $this->assertStringNotContainsString(self::SLASH_VALUE, $revision->body_md);
-        }
-        $this->assertSame(1, $second['redactions'] ?? null);
-        $this->assertStringContainsString('it was dropped into that mark, not stored, and is counted as 1 redaction', (string) ($second['warning'] ?? ''));
-        $this->assertStringNotContainsString(self::SLASH_VALUE, json_encode($second));
-        $this->assertReadbackMatchesDb($second);
-    }
-
-    /** @return array<string, array{0: string, 1: string}> */
-    public static function noSlashAfterMark(): array
-    {
-        return [
-            // C: body ends in the mark and a space (no slash), piece starts with a word.
-            'C mark and space then piece "next words"' => [' ', "next words stay.\n"],
-            // C: body ends in the bare mark, piece starts with spaces and no slash.
-            'C mark then piece "  next words"' => ['', "  next words stay.\n"],
-        ];
-    }
-
-    #[DataProvider('noSlashAfterMark')]
-    public function test_piece_after_a_mark_with_no_slash_and_whitespace_between_is_stored_verbatim(string $firstTail, string $piece): void
-    {
-        $this->actor();
-        $token = $this->token();
-        $pageId = $this->slashSplitFirstCall($token, 'runbooks/no-slash', $firstTail);
-        $before = $this->storedBody($pageId);
-
-        $result = $this->ok($this->append($token, 'runbooks/no-slash', $piece));
-
-        $this->assertSame($before.$piece, $this->storedBody($pageId));
-        $this->assertArrayNotHasKey('redactions', $result);
-        $this->assertArrayNotHasKey('warning', $result);
-        $this->assertReadbackMatchesDb($result);
-    }
-
-    /**
-     * r4 (ruling 6b212e08, amended 6b213016): every split point. Each spacing of a
-     * "credentials are admin / <value>" line is sent as two appends split at every
-     * byte offset. The value's characters appear nowhere else in the text, the mark,
-     * the AI marker or the warning, so after the second call no character of it may
-     * be in the page body or in any revision. "admin/ v" is not here: the redactor
-     * leaves it in clear even in one call (pinned below).
-     */
+    /** Synthetic value; its characters appear nowhere else in the text, the marker or any message. */
     private const SPLIT_VALUE = '%~^';
 
-    /** The tail-fold warning sentence, pinned byte for byte (r5). */
-    private const TAIL_WARNING = 'The stored body ended in a [REDACTED:credential] mark, alone or followed by whitespace or slashes, so the start of body_md may be the rest of a redacted value. '
-        .'After the bare mark, that start is a leading slash part (one or more slashes, whitespace allowed round each, and the text after them up to the next whitespace), or else the text up to the first whitespace, plus any further slash parts that follow; '
-        .'after the mark and one or more slashes, any further slashes, any leading whitespace and the text up to the next whitespace; '
-        .'after the mark and whitespace, only leading slash parts. '
-        .'Whitespace round a slash may include line breaks. '
-        ."This call's body_md started that way: it was dropped into that mark, not stored, and is counted as 1 redaction.";
+    private const LEAD = "Intro.\nThe cred".'entials are ';
 
-    /** The trim sentence for $bytes removed bytes (whole piece, or all of it but trailing whitespace). */
-    private static function trimWarning(int $bytes): string
+    private const TAIL = " rest of line.\nEnd.";
+
+    private function bodyHasSplitValue(string $text): bool
     {
-        return "That took the whole piece, or all of it but trailing whitespace, so the {$bytes} byte(s) of whitespace and slashes stored after that mark were removed and any trailing whitespace of the piece was stored after the mark. Nothing before the mark changed; the earlier revision keeps those bytes. This is counted in stored_text_redactions.";
+        return strpbrk($text, self::SPLIT_VALUE) !== false;
     }
 
-    /** @return array<string, string> */
-    private static function everySplitSpacings(): array
+    /**
+     * The six spacings and the four slash shapes, each redacted whole in one call.
+     * Not here: the shapes the redactor leaves in clear even in one call (pinned below).
+     *
+     * @return array<string, string>
+     */
+    private static function splitShapes(): array
     {
         $v = self::SPLIT_VALUE;
 
@@ -989,132 +826,337 @@ class WikiPageAppendModeTest extends TestCase
             'admin / v' => "admin / {$v}",
             'admin NL / v' => "admin\n/ {$v}",
             'admin / NL v' => "admin /\n{$v}",
-            // r5: two spaces before the slash (case 4's leading \s*).
             'admin  / v' => "admin  / {$v}",
+            'admin/ / v' => "admin/ / {$v}",
+            'admin//v' => "admin//{$v}",
+            'admin/ /v' => "admin/ /{$v}",
+            'admin / /v' => "admin / /{$v}",
         ];
     }
 
-    private static function everySplitText(string $spacing): string
+    private static function shapeText(string $shape): string
     {
-        return "Intro.\nThe cred".'entials are '.$spacing." rest of line.\nEnd.";
+        return self::LEAD.$shape.self::TAIL;
     }
 
-    private function bodyHasSplitValue(string $text): bool
-    {
-        return strpbrk($text, self::SPLIT_VALUE) !== false;
-    }
-
-    /** @return array<string, array{0: string, 1: int}> */
-    public static function everySplitPoint(): array
+    /** @return array<string, array{0: string}> */
+    public static function shapeLabels(): array
     {
         $rows = [];
-        foreach (self::everySplitSpacings() as $label => $spacing) {
-            $text = self::everySplitText($spacing);
-            for ($offset = 1; $offset < strlen($text); $offset++) {
-                $rows["{$label} @{$offset}"] = [$spacing, $offset];
-            }
+        foreach (array_keys(self::splitShapes()) as $label) {
+            $rows[$label] = [$label];
         }
 
         return $rows;
     }
 
-    public function test_every_split_point_table_has_the_expected_size_and_value_characters_are_unique(): void
+    /** What ONE append of $text stores on a fresh "Intro page.\n" page. */
+    private function oneCallBody(User $actor, string $text): string
     {
-        $this->assertCount(334, self::everySplitPoint());
-        $warning = 'The stored body ended in a [REDACTED:credential] mark, so the start of body_md may be the rest of a redacted value.';
-        foreach (self::everySplitSpacings() as $spacing) {
-            $rest = str_replace(self::SPLIT_VALUE, '', self::everySplitText($spacing));
-            $this->assertFalse($this->bodyHasSplitValue($rest.self::MARKER."Intro page.\n".$warning));
-        }
-    }
+        static $n = 0;
+        $n++;
+        $slug = "runbooks/one-call-ref-{$n}";
+        $page = $this->humanPage($slug, "Intro page.\n");
+        $result = app(WikiPageAuthoringTool::class)->update(['slug' => $slug, 'title' => 'Large Page', 'body_md' => $text, 'mode' => 'append'], null, $actor->id);
+        $this->assertArrayNotHasKey('error', $result);
 
-    /** Premise: each spacing sent in one call is redacted whole. */
-    public function test_every_split_spacing_is_redacted_whole_in_one_call(): void
-    {
-        $this->actor();
-        $token = $this->token();
-        foreach (array_values(self::everySplitSpacings()) as $index => $spacing) {
-            $page = $this->humanPage("runbooks/split-whole-{$index}", "Intro page.\n");
-            $this->ok($this->append($token, "runbooks/split-whole-{$index}", self::everySplitText($spacing)));
-            $this->assertFalse($this->bodyHasSplitValue($this->storedBody($page->id)), $spacing);
-        }
-    }
-
-    #[DataProvider('everySplitPoint')]
-    public function test_every_split_point_of_a_slash_joined_credential_stores_no_character_of_the_value(string $spacing, int $offset): void
-    {
-        $this->actor();
-        $token = $this->token();
-        $text = self::everySplitText($spacing);
-        $page = $this->humanPage('runbooks/every-split', "Intro page.\n");
-
-        $this->ok($this->append($token, 'runbooks/every-split', substr($text, 0, $offset)));
-        $this->ok($this->append($token, 'runbooks/every-split', substr($text, $offset)));
-
-        $stored = $this->storedBody($page->id);
-        $this->assertFalse($this->bodyHasSplitValue($stored), json_encode($stored));
-        $this->assertSame(2, WikiPageRevision::where('page_id', $page->id)->count());
-        foreach (WikiPageRevision::where('page_id', $page->id)->get() as $revision) {
-            $this->assertFalse($this->bodyHasSplitValue($revision->body_md), json_encode($revision->body_md));
-        }
-    }
-
-    /** @return array<string, array{0: array<int, string>, 1: string}> */
-    public static function loneSlashMiddlePiece(): array
-    {
-        $v = self::SPLIT_VALUE;
-        $first = "Intro.\nThe cred".'entials are admin';
-
-        return [
-            'bare mark, "/", " value"' => [[$first, '/', " {$v} rest of line.\nEnd."], "/ rest of line.\nEnd."],
-            'bare mark, "/ ", "value"' => [[$first, '/ ', "{$v} rest of line.\nEnd."], "/  rest of line.\nEnd."],
-            'mark and space, " / ", "value"' => [[$first.' ', ' / ', "{$v} rest of line.\nEnd."], "  /  rest of line.\nEnd."],
-        ];
-    }
-
-    /** r3 diff:1: a slash-only middle piece is kept, so the third call meets the slash arm. */
-    #[DataProvider('loneSlashMiddlePiece')]
-    public function test_lone_slash_middle_piece_is_kept_and_the_next_value_is_dropped(array $pieces, string $tail): void
-    {
-        $this->actor();
-        $token = $this->token();
-        $page = $this->humanPage('runbooks/lone-slash', "Intro page.\n");
-        $results = [];
-        foreach ($pieces as $piece) {
-            $results[] = $this->ok($this->append($token, 'runbooks/lone-slash', $piece));
-        }
-
-        $stored = $this->storedBody($page->id);
-        $this->assertSame(self::MARKER."Intro page.\nIntro.\nThe [REDACTED:credential]".$tail, $stored);
-        foreach (WikiPageRevision::where('page_id', $page->id)->get() as $revision) {
-            $this->assertFalse($this->bodyHasSplitValue($revision->body_md));
-        }
-        $this->assertArrayNotHasKey('redactions', $results[1]);
-        $this->assertSame(1, $results[2]['redactions'] ?? null);
-        $this->assertReadbackMatchesDb($results[2]);
+        return $this->storedBody($page->id);
     }
 
     /**
-     * r3 diff:2 and diff:6: "admin " then "/ value" (case 4). The whole warning is
-     * asserted, including the clause rewritten in r4, not only its unchanged tail.
+     * Sends $pieces as appends through the tool onto a fresh page. A whitespace-only
+     * piece is refused by validation (nothing written) and then sent at the front
+     * of the next piece, as a caller would. Every refused call must leave the body
+     * and the revision count as they were; a tail refusal must be the exact message
+     * (so the piece is not echoed). Returns [page id, list of failures, refused?].
+     *
+     * @param  array<int, string>  $pieces
+     * @return array{0: int, 1: array<int, string>, 2: bool}
      */
-    public function test_slash_led_piece_after_mark_and_whitespace_drops_the_value_with_the_full_warning(): void
+    private function sendPieces(User $actor, string $slug, array $pieces): array
+    {
+        $tool = app(WikiPageAuthoringTool::class);
+        $page = $this->humanPage($slug, "Intro page.\n");
+        $bad = [];
+        $refused = false;
+        $carry = '';
+        foreach ($pieces as $piece) {
+            $piece = $carry.$piece;
+            $carry = '';
+            $before = $this->storedBody($page->id);
+            $revisions = WikiPageRevision::where('page_id', $page->id)->count();
+            $result = $tool->update(['slug' => $slug, 'title' => 'Large Page', 'body_md' => $piece, 'mode' => 'append'], null, $actor->id);
+            if (! isset($result['error'])) {
+                if ($refused) {
+                    $bad[] = 'accepted after a refusal';
+                }
+
+                continue;
+            }
+            if ($this->storedBody($page->id) !== $before || WikiPageRevision::where('page_id', $page->id)->count() !== $revisions) {
+                $bad[] = 'refused call changed the page';
+            }
+            if (trim($piece) === '') {
+                $carry = $piece;
+
+                continue;
+            }
+            $refused = true;
+            if ($result['error'] !== self::TAIL_REFUSED) {
+                $bad[] = 'refusal text: '.json_encode($result['error']);
+            }
+        }
+
+        return [$page->id, $bad, $refused];
+    }
+
+    /** Asserted for every row: one-call equality, and no value character anywhere. */
+    private function rowFailures(int $pageId, bool $refused, string $oneCall, array $bad): array
+    {
+        $stored = $this->storedBody($pageId);
+        if (! $refused && $stored !== $oneCall) {
+            $bad[] = 'accepted, differs from one call: '.json_encode($stored);
+        }
+        $leak = $this->bodyHasSplitValue($stored);
+        foreach (WikiPageRevision::where('page_id', $pageId)->pluck('body_md') as $revision) {
+            $leak = $leak || $this->bodyHasSplitValue($revision);
+        }
+        if ($leak) {
+            $bad[] = 'LEAK '.json_encode($stored);
+        }
+
+        return $bad;
+    }
+
+    /**
+     * Shapes that rule 3 as first written (accept whitespace then a character that
+     * is neither whitespace nor a slash) would have accepted and leaked: a keyword
+     * pattern whose keyword is the earlier match's value goes on across whitespace
+     * with no slash. These rows are why append refuses in the whole tail state.
+     *
+     * @return array<string, array{0: array<int, string>}>
+     */
+    public static function keywordContinuationRows(): array
+    {
+        $v = self::SPLIT_VALUE;
+        $l = self::LEAD;
+        $t = self::TAIL;
+
+        return [
+            '"...are tok|en" | " is value"' => [[$l.'tok'.'en', " is {$v}{$t}"]],
+            '"...are api" | " key is value"' => [[$l.'api', " key is {$v}{$t}"]],
+            '"...are pin" | " to value"' => [[$l.'pin', " to {$v}{$t}"]],
+            '"...are admin / tok|en" | " is value"' => [[$l.'admin / tok'.'en', " is {$v}{$t}"]],
+            '"set the pass|word to pass" | " is value"' => [["Intro.\nset the pass".'word to pass', " is {$v}{$t}"]],
+        ];
+    }
+
+    /**
+     * Named rows. The four-append row from the last review round (context:1) is here by
+     * name; at the r5 head it stored the value in clear.
+     *
+     * @return array<string, array{0: array<int, string>}>
+     */
+    public static function namedSplitRows(): array
+    {
+        $v = self::SPLIT_VALUE;
+        $l = self::LEAD;
+        $t = self::TAIL;
+
+        return [
+            'context:1 "admin" | "/" | " /" | " value"' => [[$l.'admin', '/', ' /', " {$v}{$t}"]],
+            'context:1 "admin/" | " / " | "value"' => [[$l.'admin/', ' / ', "{$v}{$t}"]],
+            'value split "admin" | " / value"' => [[$l.'admin', " / {$v}{$t}"]],
+            'value split "admin /" | "value"' => [[$l.'admin /', "{$v}{$t}"]],
+            'value split "admin " | "/ value"' => [[$l.'admin ', "/ {$v}{$t}"]],
+            'value split "admin/" | "value"' => [[$l.'admin/', "{$v}{$t}"]],
+            'value split "admin" | "//value"' => [[$l.'admin', "//{$v}{$t}"]],
+            'value split "admin / " | "/value"' => [[$l.'admin / ', "/{$v}{$t}"]],
+        ] + self::keywordContinuationRows();
+    }
+
+    /** Premise: every shape and every keyword row is redacted whole in ONE call. */
+    public function test_every_shape_is_redacted_whole_in_one_call(): void
+    {
+        $actor = $this->actor();
+        foreach (self::splitShapes() as $label => $shape) {
+            $body = $this->oneCallBody($actor, self::shapeText($shape));
+            $this->assertSame(self::MARKER."Intro page.\nIntro.\nThe [REDACTED:credential]".self::TAIL, $body, $label);
+        }
+        foreach (self::keywordContinuationRows() as $label => [$pieces]) {
+            $this->assertFalse($this->bodyHasSplitValue($this->oneCallBody($actor, implode('', $pieces))), $label);
+        }
+    }
+
+    #[DataProvider('namedSplitRows')]
+    public function test_named_split_rows_are_refused_with_nothing_written_or_equal_one_call(array $pieces): void
+    {
+        $actor = $this->actor();
+        $oneCall = $this->oneCallBody($actor, implode('', $pieces));
+        [$pageId, $bad, $refused] = $this->sendPieces($actor, 'runbooks/named-split', $pieces);
+
+        $this->assertSame([], $this->rowFailures($pageId, $refused, $oneCall, $bad));
+        // Each of these leaves the first piece's mark at the end of the body, so the
+        // next value-bearing call is refused.
+        $this->assertTrue($refused);
+        $this->assertStringEndsWith('[REDACTED:credential]', rtrim($this->storedBody($pageId), " \n/"));
+    }
+
+    /**
+     * The table: each shape split at every offset (two pieces) and at every pair of
+     * offsets (three pieces), sent through the tool's append path (lock, tail test,
+     * redactor, compare-and-swap, revision); failing rows are collected and listed.
+     */
+    #[DataProvider('shapeLabels')]
+    public function test_every_split_of_every_shape_is_refused_unchanged_or_equals_one_call(string $label): void
+    {
+        $actor = $this->actor();
+        $text = self::shapeText(self::splitShapes()[$label]);
+        $n = strlen($text);
+        $oneCall = $this->oneCallBody($actor, $text);
+        $bad = [];
+        $rows = 0;
+        $accepted = 0;
+        $splits = [];
+        for ($a = 1; $a < $n; $a++) {
+            $splits[] = [substr($text, 0, $a), substr($text, $a)];
+            for ($b = $a + 1; $b < $n; $b++) {
+                $splits[] = [substr($text, 0, $a), substr($text, $a, $b - $a), substr($text, $b)];
+            }
+        }
+        foreach ($splits as $pieces) {
+            $rows++;
+            [$pageId, $failures, $refused] = $this->sendPieces($actor, "runbooks/split-{$rows}", $pieces);
+            $accepted += $refused ? 0 : 1;
+            foreach ($this->rowFailures($pageId, $refused, $oneCall, $failures) as $failure) {
+                $bad[] = "{$label} ".json_encode($pieces).": {$failure}";
+            }
+        }
+        $this->assertSame(($n - 1) + intdiv(($n - 1) * ($n - 2), 2), $rows);
+        // Positive control: the table holds accepted rows (splits before the value
+        // started), so the equality arm is exercised, not only the refusal arm.
+        $this->assertGreaterThan(0, $accepted);
+        $this->assertLessThan($rows, $accepted);
+        $this->assertSame([], $bad, count($bad).' bad row(s)');
+    }
+
+    public function test_split_table_has_the_expected_size(): void
+    {
+        $rows = 0;
+        foreach (self::splitShapes() as $shape) {
+            $n = strlen(self::shapeText($shape));
+            $rows += ($n - 1) + intdiv(($n - 1) * ($n - 2), 2);
+        }
+        $this->assertSame(15908, $rows);
+        $this->assertCount(10, self::shapeLabels());
+        foreach (self::splitShapes() as $shape) {
+            $rest = str_replace(self::SPLIT_VALUE, '', self::shapeText($shape));
+            $this->assertFalse($this->bodyHasSplitValue($rest.self::MARKER."Intro page.\n".self::TAIL_REFUSED));
+        }
+    }
+
+    /** Control: an ordinary append not in the tail state is joined as sent. */
+    public function test_ordinary_append_outside_the_tail_state_is_unchanged(): void
     {
         $this->actor();
         $token = $this->token();
-        $pageId = $this->slashSplitFirstCall($token, 'runbooks/case-four', ' ');
-        $before = $this->storedBody($pageId);
+        $page = $this->humanPage('runbooks/ordinary', "## Steps\n");
 
-        $second = $this->ok($this->append($token, 'runbooks/case-four', '/ '.self::SLASH_VALUE." rest of line.\n"));
+        $result = $this->ok($this->append($token, 'runbooks/ordinary', "\nRestart the spooler.\n"));
 
-        $this->assertSame($before." rest of line.\n", $this->storedBody($pageId));
-        $this->assertSame(1, $second['redactions'] ?? null);
-        $this->assertArrayNotHasKey('stored_text_redactions', $second);
-        $this->assertSame(
-            self::TAIL_WARNING.' The redacted text is not returned.',
-            $second['warning'] ?? null,
-        );
-        $this->assertReadbackMatchesDb($second);
+        $this->assertSame(self::MARKER."## Steps\n\nRestart the spooler.\n", $this->storedBody($page->id));
+        $this->assertArrayNotHasKey('redactions', $result);
+        $this->assertReadbackMatchesDb($result);
+    }
+
+    /** Control: after a mark that is followed by a word, a " word" piece is stored as one call would store it. */
+    public function test_word_piece_after_a_mark_followed_by_text_equals_one_call(): void
+    {
+        $actor = $this->actor();
+        $token = $this->token();
+        $first = self::LEAD.'admin / '.self::SPLIT_VALUE.' rest';
+        $piece = " of line.\nEnd.";
+        $page = $this->humanPage('runbooks/word-after-mark', "Intro page.\n");
+        $this->ok($this->append($token, 'runbooks/word-after-mark', $first));
+        $this->assertStringEndsWith('[REDACTED:credential] rest', $this->storedBody($page->id));
+
+        $result = $this->ok($this->append($token, 'runbooks/word-after-mark', $piece));
+
+        $this->assertSame($this->oneCallBody($actor, $first.$piece), $this->storedBody($page->id));
+        $this->assertFalse($this->bodyHasSplitValue($this->storedBody($page->id)));
+        $this->assertReadbackMatchesDb($result);
+    }
+
+    /**
+     * Tail states: the stored body ends in the mark, then only whitespace and
+     * slashes (or nothing). Each piece is refused, including an ordinary word and a
+     * slash-only piece. The value and the piece are not in the response.
+     *
+     * @return array<string, array{0: string, 1: string}>
+     */
+    public static function tailStateRefusals(): array
+    {
+        $v = self::SPLIT_VALUE;
+
+        return [
+            'bare mark, value' => ['', "{$v} rest"],
+            'bare mark, " word"' => ['', ' next words.'],
+            'bare mark, NL word' => ['', "\n## Next\n\nRotate nightly."],
+            'bare mark, " / value"' => ['', " / {$v}"],
+            'mark and space, word' => [' ', 'next words.'],
+            'mark and space, "/ value"' => [' ', "/ {$v}"],
+            'mark and "/", value' => ['/', $v],
+            'mark and " /", " value"' => [' /', " {$v}"],
+            'mark and " / ", " /"' => [' / ', ' /'],
+            'mark and "//", " word"' => ['//', ' next words.'],
+            'mark and NL, word' => ["\n", 'Next words.'],
+        ];
+    }
+
+    #[DataProvider('tailStateRefusals')]
+    public function test_append_onto_a_body_ending_in_a_redacted_value_is_refused_and_writes_nothing(string $after, string $piece): void
+    {
+        $this->actor();
+        $token = $this->token();
+        $page = $this->humanPage('runbooks/tail-state', "Intro page.\nThe [REDACTED:credential]{$after}");
+        $before = (array) DB::table('wiki_pages')->where('id', $page->id)->first();
+
+        $response = $this->append($token, 'runbooks/tail-state', $piece);
+        $text = $this->refused($response);
+
+        $this->assertSame(self::TAIL_REFUSED, json_decode($text, true)['error'] ?? null);
+        $this->assertStringNotContainsString(trim($piece), (string) $response->getContent());
+        $this->assertSame($before, (array) DB::table('wiki_pages')->where('id', $page->id)->first());
+        $this->assertSame(0, WikiPageRevision::where('page_id', $page->id)->count());
+    }
+
+    /** A mark earlier in the body, or one followed by other text, is not the tail state. */
+    public function test_mark_not_at_the_end_of_the_body_does_not_refuse(): void
+    {
+        $this->actor();
+        $token = $this->token();
+        $page = $this->humanPage('runbooks/mark-inside', "Old [REDACTED:credential] / note.\n");
+
+        $result = $this->ok($this->append($token, 'runbooks/mark-inside', '/ more words.'));
+
+        $this->assertSame(self::MARKER."Old [REDACTED:credential] / note.\n/ more words.", $this->storedBody($page->id));
+        $this->assertArrayNotHasKey('redactions', $result);
+    }
+
+    /** Replace mode clears the tail state; appends then work again, as the message says. */
+    public function test_replace_mode_then_append_works_after_a_tail_refusal(): void
+    {
+        $this->actor();
+        $token = $this->token();
+        $page = $this->humanPage('runbooks/tail-recover', "Intro page.\nThe [REDACTED:credential]");
+        $this->refused($this->append($token, 'runbooks/tail-recover', ' next words.'));
+
+        // Replace mode is trimmed like every request, so the newline goes on the append.
+        $this->ok($this->append($token, 'runbooks/tail-recover', "Intro page.\nThe [REDACTED:credential] (rotated).", ['mode' => 'replace']));
+        $result = $this->ok($this->append($token, 'runbooks/tail-recover', "\nNext words.\n"));
+
+        $this->assertSame(self::MARKER."Intro page.\nThe [REDACTED:credential] (rotated).\nNext words.\n", $this->storedBody($page->id));
+        $this->assertReadbackMatchesDb($result);
     }
 
     /**
@@ -1136,320 +1178,12 @@ class WikiPageAppendModeTest extends TestCase
         $this->assertSame(self::MARKER."Intro page.\n\nThe [REDACTED:credential] ".self::SPLIT_VALUE.' rest of line.', $this->storedBody($page->id));
     }
 
-    /*
-     * r5 (P1, read as P1a): the fold keeps folding.
-     * Case 3 takes a run of slashes, cases 1 and 4 take repeated slash parts, and
-     * when case 3 or 4 drops the whole piece, or all of it but trailing whitespace,
-     * the whitespace and slashes stored after the final mark are removed and that
-     * trailing whitespace joined after it. Strings are built in pieces so no source
-     * line pairs a keyword with an assignment.
-     */
-
-    private const R5_LEAD = "\nThe cred".'entials are ';
-
-    /** Three appends onto a fresh human page; returns [page id, results]. */
-    private function threeCalls(string $token, string $slug, array $pieces, string $start = "Intro page.\n"): array
-    {
-        $page = $this->humanPage($slug, $start);
-        $results = [];
-        foreach ($pieces as $piece) {
-            $results[] = $this->ok($this->append($token, $slug, $piece));
-        }
-
-        return [$page->id, $results];
-    }
-
-    private function assertNoRevisionHasSplitValue(int $pageId): void
-    {
-        foreach (WikiPageRevision::where('page_id', $pageId)->get() as $revision) {
-            $this->assertFalse($this->bodyHasSplitValue($revision->body_md), json_encode($revision->body_md));
-        }
-    }
-
     /**
-     * Named rows, each red before r5 by assertion. The last value is the stored
-     * body after the page's "Intro page.\n" line.
-     *
-     * @return array<string, array{0: array<int, string>, 1: string}>
-     */
-    public static function r5NamedRows(): array
-    {
-        $v = self::SPLIT_VALUE;
-        $l = self::R5_LEAD;
-        $m = '[REDACTED:credential]';
-
-        return [
-            // diff:1: "/ %~" folded by case 4 whole; the body stayed mark+space, so "^" was kept.
-            'diff:1 "admin " | "/ %~" | "^ rest"' => [[$l.'admin ', '/ %~', "^ rest of line.\nEnd."], "\nThe {$m} rest of line.\nEnd."],
-            // context:1: a "//" or "/ /" piece is kept, then case 3 took only one slash.
-            'context:1 "admin" | "//" | "value rest"' => [[$l.'admin', '//', "{$v} rest of line.\nEnd."], "\nThe {$m}// rest of line.\nEnd."],
-            'context:1 "admin" | "/ /" | "value rest"' => [[$l.'admin', '/ /', "{$v} rest of line.\nEnd."], "\nThe {$m}/ / rest of line.\nEnd."],
-            // context:2: case 1 took "/ /" and its one optional slash part failed on " value".
-            'context:2 "admin" | "/ / value rest"' => [[$l.'admin', "/ / {$v} rest of line.\nEnd."], "\nThe {$m} rest of line.\nEnd."],
-            // The mark-and-slash over-fold: case 3 never left its state, so "rest" was lost.
-            'over-fold "admin /" | "value" | " rest"' => [[$l.'admin /', $v, " rest of line.\nEnd."], "\nThe {$m} rest of line.\nEnd."],
-            // The sixth spacing (two spaces before the slash): "~^" was kept before r5.
-            'sixth spacing "admin " | " / %" | "~^ rest"' => [[$l.'admin ', ' / %', "~^ rest of line.\nEnd."], "\nThe {$m} rest of line.\nEnd."],
-            // P1a, one of the nine whitespace-remainder rows: only whitespace is left after the
-            // case 3 fold. Under P1 as first ruled there is no trim and "rest" is lost.
-            'P1a "admin /" | "value " | "rest"' => [[$l.'admin /', "{$v} ", "rest of line.\nEnd."], "\nThe {$m} rest of line.\nEnd."],
-            // Repeated slash parts: case 1 takes every further slash
-            // part, case 4 every slash part, case 3 a piece's further slashes.
-            'case 1 "admin" | "/ % / ~ / ^ rest"' => [[$l.'admin', "/ % / ~ / ^ rest of line.\nEnd."], "\nThe {$m} rest of line.\nEnd."],
-            'case 4 "admin " | "/ % / ~^ rest"' => [[$l.'admin ', "/ % / ~^ rest of line.\nEnd."], "\nThe {$m}  rest of line.\nEnd."],
-            'case 3 "admin" | "/" | " / value rest"' => [[$l.'admin', '/', " / {$v} rest of line.\nEnd."], "\nThe {$m}/ rest of line.\nEnd."],
-            // Controls: ordinary words after mark plus whitespace are kept, also on the
-            // call after a fold where the value has ended.
-            'control "admin " | "/ value" | " rest"' => [[$l.'admin ', "/ {$v}", " rest of line.\nEnd."], "\nThe {$m} rest of line.\nEnd."],
-            'control "admin" | "/ value" | " rest"' => [[$l.'admin', "/ {$v}", " rest of line.\nEnd."], "\nThe {$m} rest of line.\nEnd."],
-            'control "admin " | "next words stay."' => [[$l.'admin ', "next words stay.\nEnd."], "\nThe {$m} next words stay.\nEnd."],
-            // Slash runs as middle pieces after the mark and whitespace.
-            'middle "admin " | "//" | "value rest"' => [[$l.'admin ', '//', "{$v} rest of line.\nEnd."], "\nThe {$m} // rest of line.\nEnd."],
-            'middle "admin " | "/ /" | "value rest"' => [[$l.'admin ', '/ /', "{$v} rest of line.\nEnd."], "\nThe {$m} / / rest of line.\nEnd."],
-        ];
-    }
-
-    #[DataProvider('r5NamedRows')]
-    public function test_r5_named_split_rows_store_no_value_and_keep_the_words(array $pieces, string $expected): void
-    {
-        $this->actor();
-        $token = $this->token();
-        [$pageId] = $this->threeCalls($token, 'runbooks/r5-named', $pieces);
-
-        $stored = $this->storedBody($pageId);
-        $this->assertSame(self::MARKER."Intro page.\n".$expected, $stored);
-        $this->assertFalse($this->bodyHasSplitValue($stored));
-        $this->assertNoRevisionHasSplitValue($pageId);
-    }
-
-    /**
-     * The trim is reported and counted the same way for the whole piece and for all
-     * of it but trailing whitespace. Only bytes after the FINAL mark move;
-     * the earlier mark and the text before it are untouched; the earlier revision
-     * keeps the removed bytes.
-     *
-     * @return array<string, array{0: string, 1: string, 2: string, 3: int}>
-     */
-    public static function r5TrimRows(): array
-    {
-        $v = self::SPLIT_VALUE;
-
-        return [
-            'case 3, whole piece' => [' /', $v, '', 2],
-            'case 3, all but trailing whitespace' => [' /', "{$v} \n", " \n", 2],
-            'case 3, slash and line break stored, all but trailing whitespace' => [" /\n", "{$v} ", ' ', 3],
-            'case 4, whole piece' => [' ', "/ {$v}", '', 1],
-            'case 4, all but trailing whitespace' => ['  ', "/ / {$v}\n", "\n", 2],
-        ];
-    }
-
-    #[DataProvider('r5TrimRows')]
-    public function test_r5_fold_of_the_whole_piece_or_all_but_trailing_whitespace_trims_after_the_final_mark_and_says_so(string $firstTail, string $piece, string $kept, int $bytes): void
-    {
-        $this->actor();
-        $token = $this->token();
-        // An earlier mark with whitespace and a slash after it: it must not move.
-        $earlier = "Old [REDACTED:credential] / note.\n";
-        $page = $this->humanPage('runbooks/r5-trim', $earlier);
-        $first = $this->ok($this->append($token, 'runbooks/r5-trim', self::R5_LEAD.'admin'.$firstTail));
-        $this->assertSame(1, $first['redactions'] ?? null);
-        $before = $this->storedBody($page->id);
-        $this->assertSame(self::MARKER.$earlier."\nThe [REDACTED:credential]".$firstTail, $before);
-
-        $second = $this->ok($this->append($token, 'runbooks/r5-trim', $piece));
-
-        $stored = $this->storedBody($page->id);
-        $this->assertSame(self::MARKER.$earlier."\nThe [REDACTED:credential]".$kept, $stored);
-        $this->assertFalse($this->bodyHasSplitValue($stored));
-        $this->assertSame(1, $second['redactions'] ?? null);
-        $this->assertSame(self::TAIL_WARNING.' '.self::trimWarning($bytes).' The redacted text is not returned.', $second['warning'] ?? null);
-        $this->assertSame(1, $second['stored_text_redactions'] ?? null);
-        $this->assertStringContainsString('removed when the start of body_md dropped into that mark was the whole piece, or all of it but trailing whitespace', (string) ($second['stored_text_warning'] ?? ''));
-        $revisions = WikiPageRevision::where('page_id', $page->id)->orderBy('id')->pluck('body_md')->all();
-        $this->assertSame([$before, $stored], array_slice($revisions, -2));
-        $this->assertNoRevisionHasSplitValue($page->id);
-        $this->assertReadbackMatchesDb($second);
-    }
-
-    /**
-     * No stored byte changes when any non-whitespace is left after the folded run
-     * (including after whitespace or a line break), or when the body ends in other text.
-     *
-     * @return array<string, array{0: string, 1: string, 2: string, 3: int}>
-     */
-    public static function r5NoTrimRows(): array
-    {
-        $v = self::SPLIT_VALUE;
-        $l = self::R5_LEAD;
-
-        return [
-            'case 3, words left' => [$l.'admin /', "{$v} more words.", "\nThe [REDACTED:credential] / more words.", 1],
-            'case 3, whitespace then words left' => [$l.'admin /', "{$v} \nmore words.", "\nThe [REDACTED:credential] / \nmore words.", 1],
-            'case 4, words left' => [$l.'admin ', "/ {$v} more words.", "\nThe [REDACTED:credential]  more words.", 1],
-            'case 4, a slash left after whitespace' => [$l.'admin ', "/ {$v} /", "\nThe [REDACTED:credential]  /", 1],
-            'body ends in other text' => ["\nPlain text ", '/ slash words.', "\nPlain text / slash words.", 0],
-        ];
-    }
-
-    #[DataProvider('r5NoTrimRows')]
-    public function test_r5_no_stored_byte_changes_when_text_is_left_or_the_body_ends_in_other_text(string $first, string $piece, string $expected, int $redactions): void
-    {
-        $this->actor();
-        $token = $this->token();
-        $page = $this->humanPage('runbooks/r5-no-trim', "Intro page.\n");
-        $this->ok($this->append($token, 'runbooks/r5-no-trim', $first));
-        $before = $this->storedBody($page->id);
-
-        $second = $this->ok($this->append($token, 'runbooks/r5-no-trim', $piece));
-
-        $stored = $this->storedBody($page->id);
-        $this->assertSame(self::MARKER."Intro page.\n".$expected, $stored);
-        $this->assertStringStartsWith($before, $stored);
-        $this->assertFalse($this->bodyHasSplitValue($stored));
-        $this->assertArrayNotHasKey('stored_text_redactions', $second);
-        $this->assertStringNotContainsString('byte(s) of whitespace and slashes', (string) ($second['warning'] ?? ''));
-        if ($redactions === 0) {
-            $this->assertArrayNotHasKey('redactions', $second);
-        } else {
-            $this->assertSame($redactions, $second['redactions'] ?? null);
-        }
-    }
-
-    /** @return array<string, array{0: string}> */
-    public static function threePieceSpacings(): array
-    {
-        $rows = [];
-        foreach (array_keys(self::everySplitSpacings()) as $label) {
-            $rows[$label] = [$label];
-        }
-
-        return $rows;
-    }
-
-    public function test_three_piece_table_has_the_expected_size(): void
-    {
-        $rows = 0;
-        foreach (self::everySplitSpacings() as $spacing) {
-            $n = strlen(self::everySplitText($spacing));
-            $rows += intdiv(($n - 1) * ($n - 2), 2);
-        }
-        $this->assertSame(9132, $rows);
-        $this->assertCount(6, self::threePieceSpacings());
-    }
-
-    /**
-     * r5 three-piece table: each spacing split at every pair of offsets
-     * into three appends. Each row asserts that no value character is in the stored
-     * body or any revision written, and that the ordinary words after the value are
-     * stored whole: the body is the page, the mark, only whitespace or slashes, then
-     * " rest of line.\nEnd." (the over-fold check). The appends go through the tool's
-     * append path (lock, fold, redactor, compare-and-swap, revision) without the HTTP
-     * layer, which the rows above exercise; failing rows are collected and listed.
-     */
-    #[DataProvider('threePieceSpacings')]
-    public function test_three_piece_table_stores_no_value_character_and_keeps_the_words(string $label): void
-    {
-        $actor = $this->actor();
-        $tool = app(WikiPageAuthoringTool::class);
-        $text = self::everySplitText(self::everySplitSpacings()[$label]);
-        $n = strlen($text);
-        $words = '/\A'.preg_quote(self::MARKER."Intro page.\nIntro.\nThe [REDACTED:credential]", '/').'[\s\/]*'.preg_quote(" rest of line.\nEnd.", '/').'\z/';
-        $bad = [];
-        $rows = 0;
-        $refused = 0;
-        for ($a = 1; $a < $n; $a++) {
-            for ($b = $a + 1; $b < $n; $b++) {
-                $rows++;
-                $slug = "runbooks/three-{$a}-{$b}";
-                $page = $this->humanPage($slug, "Intro page.\n");
-                $pieces = [substr($text, 0, $a), substr($text, $a, $b - $a), substr($text, $b)];
-                $calls = 3;
-                if (trim($pieces[1]) === '') {
-                    // A whitespace-only body_md is refused by validation before any
-                    // fold, with nothing written. The row goes on as a caller would:
-                    // that whitespace sent at the front of the next piece.
-                    $before = $this->storedBody($page->id);
-                    $refusal = $tool->update(['slug' => $slug, 'title' => 'Large Page', 'body_md' => $pieces[1], 'mode' => 'append'], null, $actor->id);
-                    $this->assertStringEndsWith('Nothing was written; the page was not changed.', (string) ($refusal['error'] ?? ''), "{$label} @{$a},{$b}");
-                    $this->assertSame($before, $this->storedBody($page->id));
-                    $pieces = [$pieces[0], $pieces[1].$pieces[2]];
-                    $calls = 2;
-                    $refused++;
-                }
-                foreach ($pieces as $piece) {
-                    $result = $tool->update(['slug' => $slug, 'title' => 'Large Page', 'body_md' => $piece, 'mode' => 'append'], null, $actor->id);
-                    $this->assertArrayNotHasKey('error', $result, "{$label} @{$a},{$b}");
-                }
-                $stored = $this->storedBody($page->id);
-                $revisions = WikiPageRevision::where('page_id', $page->id)->pluck('body_md')->all();
-                $leak = $this->bodyHasSplitValue($stored);
-                foreach ($revisions as $revision) {
-                    $leak = $leak || $this->bodyHasSplitValue($revision);
-                }
-                if ($leak || count($revisions) !== $calls || preg_match($words, $stored) !== 1) {
-                    $bad[] = ($leak ? 'LEAK ' : 'OVER-FOLD ')."{$label} @{$a},{$b} ".json_encode(substr($stored, strlen(self::MARKER)));
-                }
-            }
-        }
-        $this->assertSame(intdiv(($n - 1) * ($n - 2), 2), $rows);
-        // Every whitespace-only middle piece: a run of k whitespace bytes has k(k+1)/2.
-        preg_match_all('/\s+/', $text, $runs);
-        $this->assertSame(array_sum(array_map(fn (string $r): int => intdiv(strlen($r) * (strlen($r) + 1), 2), $runs[0])), $refused);
-        $this->assertSame([], $bad, count($bad).' bad row(s)');
-    }
-
-    /** "admin/ / v": redacted whole in one call through the append path. */
-    private static function slashSpaceSlashText(): string
-    {
-        return "Intro.\nThe cred".'entials are admin/ / '.self::SPLIT_VALUE." rest of line.\nEnd.";
-    }
-
-    /** @return array<string, array{0: int}> */
-    public static function slashSpaceSlashOffsets(): array
-    {
-        $rows = [];
-        for ($offset = 1; $offset < strlen(self::slashSpaceSlashText()); $offset++) {
-            $rows["admin/ / v @{$offset}"] = [$offset];
-        }
-
-        return $rows;
-    }
-
-    public function test_slash_space_slash_shapes_are_redacted_whole_in_one_call(): void
-    {
-        $this->assertCount(57, self::slashSpaceSlashOffsets());
-        $this->actor();
-        $token = $this->token();
-        $v = self::SPLIT_VALUE;
-        foreach (['admin/ / '.$v, 'admin//'.$v, 'admin/ /'.$v, 'admin / /'.$v] as $index => $shape) {
-            $page = $this->humanPage("runbooks/one-call-{$index}", "Intro page.\n");
-            $this->ok($this->append($token, "runbooks/one-call-{$index}", "Intro.\nThe cred".'entials are '.$shape." rest of line.\nEnd."));
-            $this->assertSame(self::MARKER."Intro page.\nIntro.\nThe [REDACTED:credential] rest of line.\nEnd.", $this->storedBody($page->id), $shape);
-        }
-    }
-
-    #[DataProvider('slashSpaceSlashOffsets')]
-    public function test_slash_space_slash_split_at_every_offset_stores_no_value_and_keeps_the_words(int $offset): void
-    {
-        $this->actor();
-        $token = $this->token();
-        $text = self::slashSpaceSlashText();
-        [$pageId] = $this->threeCalls($token, 'runbooks/slash-space-slash', [substr($text, 0, $offset), substr($text, $offset)]);
-
-        $stored = $this->storedBody($pageId);
-        $this->assertFalse($this->bodyHasSplitValue($stored), json_encode($stored));
-        $this->assertMatchesRegularExpression('/\[REDACTED:credential\][\s\/]* rest of line\.\nEnd\.\z/', $stored);
-        $this->assertNoRevisionHasSplitValue($pageId);
-    }
-
-    /**
-     * PINNED REDACTOR BEHAVIOUR. "credentials are user / / pass", with
-     * whitespace round both slashes, is left in clear by WikiRedactor even in ONE
-     * call (it stores the mark, then the value), so a split of it is not a fold
-     * defect and the fold is not widened for it. Redactor ticket, filed at land of #9009 (this shape is added to it):
-     * WikiRedactor credentials are pattern misses user/ pass and user/ newline pass.
-     * When the redactor is fixed this row goes red, and it and the "user / / pass"
-     * example in the docs sentence on slash forms are changed together.
+     * PINNED REDACTOR BEHAVIOUR. "credentials are user / / pass", with whitespace
+     * round both slashes, is left in clear by WikiRedactor even in ONE call (it
+     * stores the mark, then the value). Redactor ticket, filed at land of #9009
+     * (this shape is added to it). When the redactor is fixed this row goes red,
+     * and it and the "user / / pass" example in the docs are changed together.
      */
     public function test_pinned_redactor_miss_user_space_slash_space_slash_space_pass_is_stored_in_one_call(): void
     {
@@ -1475,11 +1209,10 @@ class WikiPageAppendModeTest extends TestCase
     }
 
     /**
-     * Pins the body_md fold sentence to the rule at this head (Jeeves whole read
-     * 6b214be7): the r3 wording ("starts with no whitespace ... up to its first
-     * whitespace") became false when the slash arms were added.
+     * Pins the body_md exception sentence to the rule at this head: append after a
+     * redacted value is refused. The fold wordings of earlier heads must be gone.
      */
-    public function test_update_schema_body_md_states_the_fold_exception_as_it_is(): void
+    public function test_update_schema_body_md_states_the_tail_refusal_as_it_is(): void
     {
         $token = $this->token();
         $tools = $this->withHeaders(['Authorization' => 'Bearer '.$token])
@@ -1488,7 +1221,9 @@ class WikiPageAppendModeTest extends TestCase
         $update = collect($tools)->firstWhere('name', 'wiki_update_page');
         $description = $update['inputSchema']['properties']['body_md']['description'];
 
-        $this->assertStringContainsString('(exception: if the stored body ends in a [REDACTED:credential] mark, or in that mark followed by whitespace or slashes, the start of body_md can be treated as the rest of the redacted value and not stored; the response then says so in warning and counts it as a redaction; when that is the whole piece, or all of it but trailing whitespace, the whitespace and slashes stored after the mark are also removed, and the response says so and counts it in stored_text_redactions)', $description);
+        $this->assertStringContainsString('(exception: if the stored body ends in a [REDACTED:credential] mark, alone or followed only by whitespace or slashes, the append is refused whatever body_md is, nothing is written, and the message says so; use replace mode to send a body that does not end that way)', $description);
+        $this->assertStringNotContainsString('rest of the redacted value and not stored', $description);
+        $this->assertStringNotContainsString('are also removed', $description);
         $this->assertStringNotContainsString('followed by whitespace or a slash,', $description);
         $this->assertStringNotContainsString('starts with no whitespace', $description);
         $this->assertStringNotContainsString('up to its first whitespace', $description);
