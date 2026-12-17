@@ -28,8 +28,13 @@ use RuntimeException;
  * are not its leading rows by id. Without --include-not-leading such a line is
  * reported as flagged and never touched. With --include-not-leading it is
  * processed exactly like any other line: the same checks below, the same
- * backup before the delete, the same restore; it is counted with the others
- * (never also as flagged) and reported as processed under the option. Lines
+ * backup before the delete, the same restore. It is never counted as flagged:
+ * if removed (or, in a dry run, would be) it counts in the invoice and row
+ * totals like any other line; if refused it counts under Refused. Either way
+ * its output lines carry the marker "(keep_not_leading=YES, processed under
+ * --include-not-leading)", and the summary's "Not leading, processed under
+ * --include-not-leading: N" (log key not_leading=N) is the number of such
+ * lines put through the checks, counted whether removed or refused. Lines
  * without keep_not_leading=YES behave the same with or without the option.
  *
  * Every invoice is re-proven at run time, inside a transaction holding a row
@@ -179,9 +184,14 @@ class RemoveSurplusQboInvoiceLines extends Command
 
                 $result = $this->processInvoice($entry, $backup);
 
+                $marker = $entry['flagged'] ? ' (keep_not_leading=YES, processed under --include-not-leading)' : '';
+                if ($entry['flagged']) {
+                    $notLeading++;
+                }
+
                 if ($result['outcome'] === self::OUTCOME_REFUSED) {
-                    $refused[] = $label.': '.$result['reason'];
-                    $this->warn("  {$label}: REFUSED, untouched: {$result['reason']}");
+                    $refused[] = $label.': '.$result['reason'].$marker;
+                    $this->warn("  {$label}: REFUSED, untouched: {$result['reason']}{$marker}");
 
                     continue;
                 }
@@ -190,9 +200,6 @@ class RemoveSurplusQboInvoiceLines extends Command
                 $totals['rows'] += $result['rows'];
                 $totals['priced'] += $result['priced'];
                 $totals['cents'] += $result['cents'];
-                if ($entry['flagged']) {
-                    $notLeading++;
-                }
                 $this->line(sprintf(
                     '  %s: %s %d row(s), %d priced, amount %s%s',
                     $label,
@@ -200,7 +207,7 @@ class RemoveSurplusQboInvoiceLines extends Command
                     $result['rows'],
                     $result['priced'],
                     self::money($result['cents']),
-                    $entry['flagged'] ? ' (keep_not_leading=YES, processed under --include-not-leading)' : '',
+                    $marker,
                 ));
             }
         } catch (\Throwable $e) {

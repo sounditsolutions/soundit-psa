@@ -994,11 +994,61 @@ class RemoveSurplusQboInvoiceLinesTest extends TestCase
 
         $this->runWriteNotLeading($list, $sha, $backup)
             ->expectsOutputToContain('REFUSED, untouched: kept rows do not sum to the subtotal')
-            ->expectsOutputToContain('Refused: 1. Flagged (by hand): 0. Not leading, processed under --include-not-leading: 0.')
+            ->expectsOutputToContain('Refused: 1. Flagged (by hand): 0. Not leading, processed under --include-not-leading: 1.')
             ->assertExitCode(1);
 
         $this->assertSame($subject, $this->invoiceRows($s['invoice']->id));
         $this->assertSame(0, DB::table('invoice_lines')->whereIn('id', $control['go'])->count(), 'control did not proceed');
+    }
+
+    public function test_refused_not_leading_line_is_counted_and_marked_under_the_option(): void
+    {
+        $s = $this->makeNotLeadingCase();
+        // The list is right; the table moved after it was written.
+        DB::table('invoice_lines')->where('id', $s['kept'][2])->update(['amount' => '9.01']);
+        [$list, $sha] = $this->writeList([$this->listLine($s, flagged: true)]);
+        $before = $this->lineSnapshot();
+        $headers = $this->headerSnapshot();
+        $backup = $this->newBackupPath();
+        $label = sprintf('invoice %d (%s)', $s['invoice']->id, preg_replace('/\D/', '', $s['invoice']->invoice_number));
+        $marker = ' (keep_not_leading=YES, processed under --include-not-leading)';
+        \Illuminate\Support\Facades\Log::spy();
+
+        $this->runWriteNotLeading($list, $sha, $backup)
+            ->expectsOutputToContain($label.': REFUSED, untouched: kept rows do not sum to the subtotal'.$marker)
+            ->expectsOutputToContain('refused: '.$label.': kept rows do not sum to the subtotal'.$marker)
+            ->expectsOutputToContain('Removed: 0 invoice(s), 0 row(s), 0 priced row(s), amount 0.00. Refused: 1. Flagged (by hand): 0. Not leading, processed under --include-not-leading: 1.')
+            ->assertExitCode(1);
+
+        $this->assertSame($before, $this->lineSnapshot(), 'nothing deleted');
+        $this->assertSame($headers, $this->headerSnapshot());
+        $records = array_map(fn ($l) => json_decode($l, true, 512, JSON_THROW_ON_ERROR),
+            explode("\n", rtrim((string) file_get_contents($backup), "\n")));
+        $this->assertSame(['header'], array_column($records, 'type'), 'no backup row written');
+
+        \Illuminate\Support\Facades\Log::shouldHaveReceived('info')->once()
+            ->with('[QboLineRepair] write invoices=0 rows=0 priced_rows=0 refused=1 flagged=0 not_leading=1');
+    }
+
+    public function test_removed_and_refused_not_leading_lines_both_count_under_the_option(): void
+    {
+        $ok = $this->makeNotLeadingCase();
+        $bad = $this->makeNotLeadingCase();
+        DB::table('invoice_lines')->where('id', $bad['kept'][2])->update(['amount' => '9.01']);
+        [$list, $sha] = $this->writeList([$this->listLine($ok, flagged: true), $this->listLine($bad, flagged: true)]);
+        $badRows = $this->invoiceRows($bad['invoice']->id);
+        \Illuminate\Support\Facades\Log::spy();
+
+        $this->runWriteNotLeading($list, $sha, $this->newBackupPath())
+            ->expectsOutputToContain('removed 4 row(s), 2 priced, amount 65.50 (keep_not_leading=YES, processed under --include-not-leading)')
+            ->expectsOutputToContain('REFUSED, untouched: kept rows do not sum to the subtotal (keep_not_leading=YES, processed under --include-not-leading)')
+            ->expectsOutputToContain('Removed: 1 invoice(s), 4 row(s), 2 priced row(s), amount 65.50. Refused: 1. Flagged (by hand): 0. Not leading, processed under --include-not-leading: 2.')
+            ->assertExitCode(1);
+
+        $this->assertSame($ok['kept'], array_column($this->invoiceRows($ok['invoice']->id), 'id'));
+        $this->assertSame($badRows, $this->invoiceRows($bad['invoice']->id));
+        \Illuminate\Support\Facades\Log::shouldHaveReceived('info')->once()
+            ->with('[QboLineRepair] write invoices=1 rows=4 priced_rows=2 refused=1 flagged=0 not_leading=2');
     }
 
     public function test_option_does_not_bypass_the_keep_rows_check_on_a_not_leading_line(): void
