@@ -1053,6 +1053,84 @@ class RemoveSurplusQboInvoiceLinesTest extends TestCase
         $this->assertSame($headers, $this->headerSnapshot());
     }
 
+    public function test_option_with_a_negative_kept_row_first_removes_one_go_row_and_restores_exactly(): void
+    {
+        // Kept set: a negative row at the first sort position (and first id),
+        // then priced rows; one priced go row between them. Kept sum = subtotal
+        // only when the negative row is counted.
+        $s = $this->makeShapedCase([['k', '-45.50'], ['k', '100.00'], ['g', '80.00'], ['k', '25.50']]);
+        $this->assertSame('80.00', number_format((float) $s['invoice']->fresh()->subtotal, 2, '.', ''), 'fixture: subtotal counts the negative row');
+        $this->assertSame(min(array_merge($s['kept'], $s['go'])), $s['kept'][0], 'fixture: the negative kept row is first by id');
+        $this->assertSame(0, (int) DB::table('invoice_lines')->where('id', $s['kept'][0])->value('sort_order'), 'fixture: the negative kept row is at sort 0');
+        [$list, $sha] = $this->writeList([$this->listLine($s, flagged: true)]);
+        $before = $this->lineSnapshot();
+        $headers = $this->headerSnapshot();
+        $backup = $this->newBackupPath();
+
+        $this->runWriteNotLeading($list, $sha, $backup)
+            ->expectsOutputToContain(sprintf('invoice %d (%s): removed 1 row(s), 1 priced, amount 80.00 (keep_not_leading=YES, processed under --include-not-leading)', $s['invoice']->id, preg_replace('/\D/', '', $s['invoice']->invoice_number)))
+            ->expectsOutputToContain('Removed: 1 invoice(s), 1 row(s), 1 priced row(s), amount 80.00. Refused: 0. Flagged (by hand): 0. Not leading, processed under --include-not-leading: 1.')
+            ->assertExitCode(0);
+
+        $expected = $before;
+        unset($expected[$s['go'][0]]);
+        $this->assertSame($expected, $this->lineSnapshot(), 'only the go row went; the negative and other kept rows are untouched');
+        $this->assertSame($s['kept'], array_column($this->invoiceRows($s['invoice']->id), 'id'));
+        $this->assertSame($headers, $this->headerSnapshot());
+
+        $records = array_map(fn ($l) => json_decode($l, true, 512, JSON_THROW_ON_ERROR),
+            explode("\n", rtrim((string) file_get_contents($backup), "\n")));
+        $this->assertSame('header', array_shift($records)['type']);
+        $this->assertCount(1, $records);
+        $this->assertSame($s['go'][0], $records[0]['row']['id']);
+        $this->assertSame(array_keys($before[$s['go'][0]]), array_keys($records[0]['row']));
+        $this->assertEquals($before[$s['go'][0]], $records[0]['row']);
+
+        $this->artisan(self::RESTORE, ['--backup' => $backup, '--write' => true, '--yes' => true])
+            ->expectsOutputToContain('Restored 1 row(s). Refused: 0.')
+            ->assertExitCode(0);
+
+        $this->assertSame($before, $this->lineSnapshot(), 'every row back, every column identical');
+        $this->assertSame($headers, $this->headerSnapshot());
+    }
+
+    public function test_option_leaves_kept_zero_rows_after_the_go_row_untouched(): void
+    {
+        // One priced go row, then kept zero-amount rows after it by id and sort.
+        $s = $this->makeShapedCase([
+            ['k', '60.00'], ['k', '15.00'], ['g', '60.00'], ['k', '0.00'], ['k', '0.00'], ['k', '0.00'],
+        ]);
+        $zeros = array_slice($s['kept'], 2);
+        $this->assertGreaterThan($s['go'][0], min($zeros), 'fixture: every kept zero row comes after the go row by id');
+        [$list, $sha] = $this->writeList([$this->listLine($s, flagged: true)]);
+        $before = $this->lineSnapshot();
+        $headers = $this->headerSnapshot();
+        $backup = $this->newBackupPath();
+        \Illuminate\Support\Facades\Log::spy();
+
+        $this->runWriteNotLeading($list, $sha, $backup)
+            ->expectsOutputToContain(sprintf('invoice %d (%s): removed 1 row(s), 1 priced, amount 60.00 (keep_not_leading=YES, processed under --include-not-leading)', $s['invoice']->id, preg_replace('/\D/', '', $s['invoice']->invoice_number)))
+            ->expectsOutputToContain('Removed: 1 invoice(s), 1 row(s), 1 priced row(s), amount 60.00. Refused: 0. Flagged (by hand): 0. Not leading, processed under --include-not-leading: 1.')
+            ->assertExitCode(0);
+
+        $expected = $before;
+        unset($expected[$s['go'][0]]);
+        $this->assertSame($expected, $this->lineSnapshot(), 'only the go row went');
+        foreach ($zeros as $id) {
+            $this->assertSame($before[$id], $this->lineSnapshot()[$id], 'kept zero row untouched');
+        }
+        $this->assertSame($s['kept'], array_column($this->invoiceRows($s['invoice']->id), 'id'));
+        $this->assertSame($headers, $this->headerSnapshot());
+
+        $records = array_map(fn ($l) => json_decode($l, true, 512, JSON_THROW_ON_ERROR),
+            explode("\n", rtrim((string) file_get_contents($backup), "\n")));
+        array_shift($records);
+        $this->assertSame([$s['go'][0]], array_map(fn ($r) => $r['row']['id'], $records), 'the backup holds the go row only');
+
+        \Illuminate\Support\Facades\Log::shouldHaveReceived('info')->once()
+            ->with('[QboLineRepair] write invoices=1 rows=1 priced_rows=1 refused=0 flagged=0 not_leading=1');
+    }
+
     private function runWrite(string $list, string $sha, ?string $backup = null)
     {
         return $this->artisan(self::REMOVE, [
