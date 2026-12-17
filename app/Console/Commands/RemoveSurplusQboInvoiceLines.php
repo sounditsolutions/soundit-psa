@@ -24,8 +24,13 @@ use RuntimeException;
  *        keep_rows=<n> keep_sum=<d.dd> keep_eq_subtotal=YES
  *        [keep_not_leading=YES] go_ids=<id,id,...>
  *
- * (one physical line). A keep_not_leading=YES line is out of scope: it is
- * reported as flagged and never touched.
+ * (one physical line). keep_not_leading=YES marks an invoice whose kept rows
+ * are not its leading rows by id. Without --include-not-leading such a line is
+ * reported as flagged and never touched. With --include-not-leading it is
+ * processed exactly like any other line: the same checks below, the same
+ * backup before the delete, the same restore; it is counted with the others
+ * (never also as flagged) and reported as processed under the option. Lines
+ * without keep_not_leading=YES behave the same with or without the option.
  *
  * Every invoice is re-proven at run time, inside a transaction holding a row
  * lock on the invoice and its lines, and refused (left untouched) unless it
@@ -50,7 +55,8 @@ class RemoveSurplusQboInvoiceLines extends Command
         {--sha256= : Expected sha256 (hex) of the list file bytes; the command refuses on a mismatch.}
         {--write : Remove the rows. Without this flag the command is a DRY RUN and changes nothing.}
         {--backup= : Path of the backup file to create (required with --write; must not exist).}
-        {--yes : Skip the interactive confirmation before writing.}';
+        {--yes : Skip the interactive confirmation before writing.}
+        {--include-not-leading : Also process list lines marked keep_not_leading=YES, under the same checks, backup and restore as any other line. Without it they are flagged and never touched.}';
 
     protected $description = 'Remove surplus QuickBooks-sync invoice line rows named by a hashed list file, saving each row first (dry-run by default; #8762)';
 
@@ -119,13 +125,13 @@ class RemoveSurplusQboInvoiceLines extends Command
             return self::FAILURE;
         }
 
-        return $this->processList($entries, $write, $backupPath, $actual);
+        return $this->processList($entries, $write, $backupPath, $actual, (bool) $this->option('include-not-leading'));
     }
 
     /**
      * @param  list<array{line:int, invoice_id:int, number:string, subtotal_cents:int, keep_rows:int, flagged:bool, go_ids:list<int>}>  $entries
      */
-    private function processList(array $entries, bool $write, string $backupPath, string $listSha): int
+    private function processList(array $entries, bool $write, string $backupPath, string $listSha, bool $includeNotLeading): int
     {
         $this->info(sprintf('%s list accepted: %d invoice line(s). Mode: %s.', self::LOG_PREFIX, count($entries), $write ? 'WRITE' : 'DRY RUN'));
 
@@ -158,12 +164,13 @@ class RemoveSurplusQboInvoiceLines extends Command
         $totals = ['invoices' => 0, 'rows' => 0, 'priced' => 0, 'cents' => 0];
         $refused = [];
         $flagged = [];
+        $notLeading = 0;
 
         try {
             foreach ($entries as $entry) {
                 $label = sprintf('invoice %d (%s)', $entry['invoice_id'], $entry['number']);
 
-                if ($entry['flagged']) {
+                if ($entry['flagged'] && ! $includeNotLeading) {
                     $flagged[] = $label;
                     $this->warn("  {$label}: skipped: flagged, by hand");
 
@@ -183,13 +190,17 @@ class RemoveSurplusQboInvoiceLines extends Command
                 $totals['rows'] += $result['rows'];
                 $totals['priced'] += $result['priced'];
                 $totals['cents'] += $result['cents'];
+                if ($entry['flagged']) {
+                    $notLeading++;
+                }
                 $this->line(sprintf(
-                    '  %s: %s %d row(s), %d priced, amount %s',
+                    '  %s: %s %d row(s), %d priced, amount %s%s',
                     $label,
                     $write ? 'removed' : 'would remove',
                     $result['rows'],
                     $result['priced'],
                     self::money($result['cents']),
+                    $entry['flagged'] ? ' (keep_not_leading=YES, processed under --include-not-leading)' : '',
                 ));
             }
         } catch (\Throwable $e) {
@@ -224,7 +235,7 @@ class RemoveSurplusQboInvoiceLines extends Command
         }
 
         $this->info(sprintf(
-            '%s %s: %d invoice(s), %d row(s), %d priced row(s), amount %s. Refused: %d. Flagged (by hand): %d.',
+            '%s %s: %d invoice(s), %d row(s), %d priced row(s), amount %s. Refused: %d. Flagged (by hand): %d.%s',
             self::LOG_PREFIX,
             $write ? 'Removed' : '[DRY RUN] Would remove',
             $totals['invoices'],
@@ -233,6 +244,7 @@ class RemoveSurplusQboInvoiceLines extends Command
             self::money($totals['cents']),
             count($refused),
             count($flagged),
+            $includeNotLeading ? sprintf(' Not leading, processed under --include-not-leading: %d.', $notLeading) : '',
         ));
 
         foreach ($refused as $r) {
@@ -244,7 +256,7 @@ class RemoveSurplusQboInvoiceLines extends Command
 
         // Counts only: no per-client amounts in the persisted log.
         Log::info(sprintf(
-            '%s %s invoices=%d rows=%d priced_rows=%d refused=%d flagged=%d',
+            '%s %s invoices=%d rows=%d priced_rows=%d refused=%d flagged=%d%s',
             self::LOG_PREFIX,
             $write ? 'write' : 'dry-run',
             $totals['invoices'],
@@ -252,6 +264,7 @@ class RemoveSurplusQboInvoiceLines extends Command
             $totals['priced'],
             count($refused),
             count($flagged),
+            $includeNotLeading ? ' not_leading='.$notLeading : '',
         ));
 
         return $refused === [] ? self::SUCCESS : self::FAILURE;

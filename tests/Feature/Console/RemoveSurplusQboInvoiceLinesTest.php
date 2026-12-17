@@ -816,6 +816,243 @@ class RemoveSurplusQboInvoiceLinesTest extends TestCase
         $this->assertSame($before, $this->lineSnapshot());
     }
 
+    // -------------------------------------------------------------------------
+    // 9: keep_not_leading=YES lines and --include-not-leading
+    // -------------------------------------------------------------------------
+
+    /**
+     * An invoice whose rows are created in the given order, so a kept row
+     * need not come first by id. $shape is a list of [k|g, amount].
+     *
+     * @param  list<array{0:string, 1:string}>  $shape
+     * @return array{invoice:Invoice, kept:list<int>, go:list<int>}
+     */
+    private function makeShapedCase(array $shape): array
+    {
+        $keptCents = 0;
+        foreach ($shape as [$kind, $amount]) {
+            if ($kind === 'k') {
+                $keptCents += (int) round(((float) $amount) * 100);
+            }
+        }
+        $subtotal = number_format($keptCents / 100, 2, '.', '');
+        $n = ++self::$seq;
+
+        $invoice = Invoice::create([
+            'client_id' => Client::factory()->create()->id,
+            'invoice_number' => 'T8762-'.str_pad((string) $n, 4, '0', STR_PAD_LEFT),
+            'invoice_date' => '2025-01-15',
+            'due_date' => '2025-02-14',
+            'subtotal' => $subtotal,
+            'tax' => '0.00',
+            'total' => $subtotal,
+            'total_cost' => '12.34',
+            'status' => InvoiceStatus::Paid,
+        ]);
+
+        $kept = [];
+        $go = [];
+        foreach ($shape as $sort => [$kind, $amount]) {
+            $id = $this->makeLine($invoice, $amount, $sort)->id;
+            if ($kind === 'k') {
+                $kept[] = $id;
+            } else {
+                $go[] = $id;
+            }
+        }
+
+        return ['invoice' => $invoice, 'kept' => $kept, 'go' => $go];
+    }
+
+    /** Go rows first by id (two of them zero), kept rows after: the not-leading shape. */
+    private function makeNotLeadingCase(): array
+    {
+        return $this->makeShapedCase([
+            ['g', '40.00'], ['g', '0.00'], ['g', '25.50'], ['g', '0.00'],
+            ['k', '40.00'], ['k', '25.50'], ['k', '9.00'],
+        ]);
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function invoiceRows(int $invoiceId): array
+    {
+        return DB::table('invoice_lines')->where('invoice_id', $invoiceId)->orderBy('id')->get()->map(fn ($r) => (array) $r)->all();
+    }
+
+    private function runWriteNotLeading(string $list, string $sha, string $backup)
+    {
+        return $this->artisan(self::REMOVE, [
+            '--list' => $list,
+            '--sha256' => $sha,
+            '--write' => true,
+            '--yes' => true,
+            '--backup' => $backup,
+            '--include-not-leading' => true,
+        ]);
+    }
+
+    public function test_not_leading_line_is_skipped_and_untouched_without_the_option(): void
+    {
+        $control = $this->makeCase();
+        $s = $this->makeNotLeadingCase();
+        [$list, $sha] = $this->writeList([$this->listLine($control), $this->listLine($s, flagged: true)]);
+        $subject = $this->invoiceRows($s['invoice']->id);
+        $headers = $this->headerSnapshot();
+        $backup = $this->newBackupPath();
+        \Illuminate\Support\Facades\Log::spy();
+
+        $this->runWrite($list, $sha, $backup)
+            ->expectsOutputToContain(sprintf('invoice %d (%s): skipped: flagged, by hand', $s['invoice']->id, preg_replace('/\D/', '', $s['invoice']->invoice_number)))
+            ->expectsOutputToContain('Removed: 1 invoice(s), 2 row(s), 2 priced row(s), amount 150.00. Refused: 0. Flagged (by hand): 1.')
+            ->doesntExpectOutputToContain('include-not-leading')
+            ->assertExitCode(0);
+
+        $this->assertSame($subject, $this->invoiceRows($s['invoice']->id));
+        $this->assertSame($headers, $this->headerSnapshot());
+        $this->assertSame(0, DB::table('invoice_lines')->whereIn('id', $control['go'])->count());
+        foreach (explode("\n", rtrim((string) file_get_contents($backup), "\n")) as $rec) {
+            $this->assertNotContains(json_decode($rec, true)['row']['id'] ?? null, $s['go']);
+        }
+        \Illuminate\Support\Facades\Log::shouldHaveReceived('info')->once()
+            ->with('[QboLineRepair] write invoices=1 rows=2 priced_rows=2 refused=0 flagged=1');
+    }
+
+    public function test_not_leading_line_is_processed_with_the_option(): void
+    {
+        $s = $this->makeNotLeadingCase();
+        $this->assertGreaterThan(max($s['go']), min($s['kept']), 'fixture: every kept row comes after every go row');
+        [$list, $sha] = $this->writeList([$this->listLine($s, flagged: true)]);
+        $before = $this->lineSnapshot();
+        $headers = $this->headerSnapshot();
+        $backup = $this->newBackupPath();
+        \Illuminate\Support\Facades\Log::spy();
+
+        $this->runWriteNotLeading($list, $sha, $backup)
+            ->expectsOutputToContain(sprintf('invoice %d (%s): removed 4 row(s), 2 priced, amount 65.50 (keep_not_leading=YES, processed under --include-not-leading)', $s['invoice']->id, preg_replace('/\D/', '', $s['invoice']->invoice_number)))
+            ->expectsOutputToContain('Removed: 1 invoice(s), 4 row(s), 2 priced row(s), amount 65.50. Refused: 0. Flagged (by hand): 0. Not leading, processed under --include-not-leading: 1.')
+            ->doesntExpectOutputToContain('skipped: flagged')
+            ->assertExitCode(0);
+
+        $expected = $before;
+        foreach ($s['go'] as $id) {
+            unset($expected[$id]);
+        }
+        $this->assertSame($expected, $this->lineSnapshot(), 'exactly the go rows went; kept rows untouched');
+        $this->assertSame($s['kept'], array_column($this->invoiceRows($s['invoice']->id), 'id'));
+        $this->assertSame($headers, $this->headerSnapshot());
+
+        $records = array_map(fn ($l) => json_decode($l, true, 512, JSON_THROW_ON_ERROR),
+            explode("\n", rtrim((string) file_get_contents($backup), "\n")));
+        $this->assertSame('header', array_shift($records)['type']);
+        $saved = [];
+        foreach ($records as $rec) {
+            $this->assertSame('row', $rec['type']);
+            $saved[$rec['row']['id']] = $rec['row'];
+        }
+        ksort($saved);
+        $this->assertSame($s['go'], array_keys($saved), 'every go row, zero-amount ones included, is in the backup');
+        foreach ($s['go'] as $id) {
+            $this->assertSame(array_keys($before[$id]), array_keys($saved[$id]));
+            $this->assertEquals($before[$id], $saved[$id]);
+        }
+
+        \Illuminate\Support\Facades\Log::shouldHaveReceived('info')->once()
+            ->with('[QboLineRepair] write invoices=1 rows=4 priced_rows=2 refused=0 flagged=0 not_leading=1');
+    }
+
+    public function test_option_leaves_ordinary_lines_as_they_were_and_handles_an_interleaved_not_leading_line(): void
+    {
+        $plain = $this->makeCase(['20.00'], ['20.00', '0.00']);
+        $mixed = $this->makeShapedCase([['g', '30.00'], ['k', '30.00'], ['g', '0.00'], ['k', '12.25'], ['g', '12.25'], ['k', '0.00']]);
+        [$list, $sha] = $this->writeList([$this->listLine($plain), $this->listLine($mixed, flagged: true)]);
+        $before = $this->lineSnapshot();
+
+        $this->runWriteNotLeading($list, $sha, $this->newBackupPath())
+            ->expectsOutputToContain(sprintf('invoice %d (%s): removed 2 row(s), 1 priced, amount 20.00', $plain['invoice']->id, preg_replace('/\D/', '', $plain['invoice']->invoice_number)))
+            ->doesntExpectOutputToContain('amount 20.00 (keep_not_leading')
+            ->expectsOutputToContain('removed 3 row(s), 2 priced, amount 42.25 (keep_not_leading=YES, processed under --include-not-leading)')
+            ->expectsOutputToContain('Removed: 2 invoice(s), 5 row(s), 3 priced row(s), amount 62.25. Refused: 0. Flagged (by hand): 0. Not leading, processed under --include-not-leading: 1.')
+            ->assertExitCode(0);
+
+        $expected = $before;
+        foreach (array_merge($plain['go'], $mixed['go']) as $id) {
+            unset($expected[$id]);
+        }
+        $this->assertSame($expected, $this->lineSnapshot());
+        $this->assertSame($mixed['kept'], array_column($this->invoiceRows($mixed['invoice']->id), 'id'));
+    }
+
+    public function test_option_does_not_bypass_the_kept_sum_check_on_a_not_leading_line(): void
+    {
+        $control = $this->makeCase();
+        $s = $this->makeNotLeadingCase();
+        // The list is right; the table moved after it was written.
+        DB::table('invoice_lines')->where('id', $s['kept'][2])->update(['amount' => '9.01']);
+        [$list, $sha] = $this->writeList([$this->listLine($control), $this->listLine($s, flagged: true)]);
+        $subject = $this->invoiceRows($s['invoice']->id);
+        $backup = $this->newBackupPath();
+
+        $this->runWriteNotLeading($list, $sha, $backup)
+            ->expectsOutputToContain('REFUSED, untouched: kept rows do not sum to the subtotal')
+            ->expectsOutputToContain('Refused: 1. Flagged (by hand): 0. Not leading, processed under --include-not-leading: 0.')
+            ->assertExitCode(1);
+
+        $this->assertSame($subject, $this->invoiceRows($s['invoice']->id));
+        $this->assertSame(0, DB::table('invoice_lines')->whereIn('id', $control['go'])->count(), 'control did not proceed');
+    }
+
+    public function test_option_does_not_bypass_the_keep_rows_check_on_a_not_leading_line(): void
+    {
+        $s = $this->makeNotLeadingCase();
+        $line = preg_replace('/keep_rows=\d+/', 'keep_rows=2', $this->listLine($s, flagged: true));
+        [$list, $sha] = $this->writeList([$line]);
+        $subject = $this->invoiceRows($s['invoice']->id);
+
+        $this->runWriteNotLeading($list, $sha, $this->newBackupPath())
+            ->expectsOutputToContain('REFUSED, untouched: kept row count differs from the list keep_rows')
+            ->assertExitCode(1);
+
+        $this->assertSame($subject, $this->invoiceRows($s['invoice']->id));
+    }
+
+    public function test_dry_run_with_the_option_removes_nothing_and_writes_no_backup(): void
+    {
+        $s = $this->makeNotLeadingCase();
+        [$list, $sha] = $this->writeList([$this->listLine($s, flagged: true)]);
+        $before = $this->lineSnapshot();
+        $headers = $this->headerSnapshot();
+        $backup = $this->newBackupPath();
+
+        $this->artisan(self::REMOVE, ['--list' => $list, '--sha256' => $sha, '--include-not-leading' => true, '--backup' => $backup])
+            ->expectsOutputToContain('would remove 4 row(s), 2 priced, amount 65.50 (keep_not_leading=YES, processed under --include-not-leading)')
+            ->expectsOutputToContain('[DRY RUN] Would remove: 1 invoice(s), 4 row(s), 2 priced row(s), amount 65.50. Refused: 0. Flagged (by hand): 0. Not leading, processed under --include-not-leading: 1.')
+            ->assertExitCode(0);
+
+        $this->assertSame($before, $this->lineSnapshot());
+        $this->assertSame($headers, $this->headerSnapshot());
+        $this->assertFileDoesNotExist($backup);
+    }
+
+    public function test_not_leading_remove_with_the_option_then_restore_round_trip(): void
+    {
+        $plain = $this->makeCase(['20.00'], ['20.00', '0.00']);
+        $s = $this->makeNotLeadingCase();
+        [$list, $sha] = $this->writeList([$this->listLine($plain), $this->listLine($s, flagged: true)]);
+        $before = $this->lineSnapshot();
+        $headers = $this->headerSnapshot();
+        $backup = $this->newBackupPath();
+
+        $this->runWriteNotLeading($list, $sha, $backup)->assertExitCode(0);
+        $this->assertSame(0, DB::table('invoice_lines')->whereIn('id', array_merge($plain['go'], $s['go']))->count());
+
+        $this->artisan(self::RESTORE, ['--backup' => $backup, '--write' => true, '--yes' => true])
+            ->expectsOutputToContain('Restored 6 row(s). Refused: 0.')
+            ->assertExitCode(0);
+
+        $this->assertSame($before, $this->lineSnapshot(), 'every row back, every column identical');
+        $this->assertSame($headers, $this->headerSnapshot());
+    }
+
     private function runWrite(string $list, string $sha, ?string $backup = null)
     {
         return $this->artisan(self::REMOVE, [
