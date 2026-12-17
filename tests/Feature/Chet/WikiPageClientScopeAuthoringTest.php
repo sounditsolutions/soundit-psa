@@ -551,11 +551,12 @@ class WikiPageClientScopeAuthoringTest extends TestCase
         $this->assertSame($before, $this->snapshot($clientPage));
     }
 
-    // ── Without client_id: today's behaviour, byte for byte ──────────────
+    // ── Without client_id: the global path, pinned exact ─────────────────
     //
     // These pin the exact result text, stored row, revision refs and refusal
-    // texts of the no-client path. The same assertions pass against the code
-    // before client_id was accepted.
+    // texts of the no-client path. The result text carries the readback keys
+    // (body_sha256, body_bytes, readback_note) after the page fields; the
+    // refusal texts are the same strings as before client_id was accepted.
 
     public function test_without_client_id_create_and_update_results_match_the_pinned_shape_with_readback(): void
     {

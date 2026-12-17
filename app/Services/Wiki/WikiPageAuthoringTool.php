@@ -90,7 +90,8 @@ class WikiPageAuthoringTool
         }
 
         // Append mode is for global pages only (client pages are written whole, in
-        // replace mode). Refused before the page lookup, so nothing is read or written.
+        // replace mode). Refused before the page lookup: no page is read or written.
+        // prepare() above has already read the client and actor rows.
         if ($mode === self::MODE_APPEND && $clientId !== null) {
             return ['error' => 'wiki_update_page append mode is for global pages only; use replace mode for a client page.'.$unchanged];
         }
@@ -159,7 +160,7 @@ class WikiPageAuthoringTool
      * Append mode: the stored body becomes the existing stored body followed by
      * body_md verbatim. Global pages only: update() refuses an append call that
      * carries a client_id before any page lookup, so a client page is never read or
-     * written here (client pages are updated in replace mode, client_id optional).
+     * written here (a client page is updated only in replace mode, with its client_id).
      * On a global page, the read, the join, the redaction, the size check and the
      * write all happen in one transaction with the page row locked, so two appends
      * cannot both read the same old body, and a refused or failed call writes nothing.
