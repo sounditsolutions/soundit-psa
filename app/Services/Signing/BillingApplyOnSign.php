@@ -2,6 +2,7 @@
 
 namespace App\Services\Signing;
 
+use App\Enums\PricingMode;
 use App\Enums\QuantityType;
 use App\Models\AgreementTemplate;
 use App\Models\Contract;
@@ -42,7 +43,7 @@ class BillingApplyOnSign
      */
     public const STREAM_SHOWN = [
         'record' => ['document_id', 'document_version', 'client_id', 'profile_id', 'reason'],
-        'line' => ['id', 'description', 'quantity_type', 'fixed_quantity', 'unit_price', 'pricing_tiers', 'is_taxable'],
+        'line' => ['id', 'description', 'quantity_type', 'fixed_quantity', 'unit_price', 'pricing_tiers', 'pricing_mode', 'is_taxable'],
     ];
 
     /**
@@ -226,6 +227,8 @@ class BillingApplyOnSign
                 'description' => (string) $line['description'],
                 'unit_price' => $line['unit_price'],
                 'pricing_tiers' => $line['pricing_tiers'] === null ? null : json_encode($line['pricing_tiers'], JSON_THROW_ON_ERROR),
+                // As AcceptanceDiff reads it: a line frozen before the column existed has no key and was graduated.
+                'pricing_mode' => PricingMode::fromStored($line['pricing_mode'] ?? null)->value,
                 'is_taxable' => (bool) $line['is_taxable'],
                 'updated_at' => now(),
             ];
