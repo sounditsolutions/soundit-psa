@@ -2701,7 +2701,7 @@ class McpToolRegistry
     {
         return [
             'name' => 'wiki_update_page',
-            'description' => 'Update an existing internal SOP/runbook wiki page under runbooks/* or sops/*. client_id is optional: omit it to update the global page with this slug; pass it to update that one client\'s page with this slug. Either way only that one scope is searched, so a global page is never touched by a call with client_id, a client page never by a call without it, and no call moves a page between scopes. Direct write: title and body are safety-scanned, the page remains AI-authored, revisioned, and marked as an AI draft. No overview pages, deviation pages, or out-of-namespace writes.',
+            'description' => 'Update an existing internal SOP/runbook wiki page under runbooks/* or sops/*. client_id is optional: omit it to update the global page with this slug; pass it to update that one client\'s page with this slug. Either way only that one scope is searched, so a global page is never touched by a call with client_id, a client page never by a call without it, and no call moves a page between scopes. Direct write: title and body are safety-scanned, the page remains AI-authored, revisioned, and marked as an AI draft. mode "replace" (the default) replaces the body, in either scope. mode "append" is for global pages only: a call that passes client_id with mode "append" is refused and the page is not changed. On a global page, mode "append" adds body_md to the end of the stored body (the AI-draft marker line at the top is rewritten with the name of the caller, and blank lines right after it can change), so a large global page can be written as one wiki_create_page call followed by several bounded appends. body_md is capped at 200000 bytes per call. For append only, the cap is also enforced on the stored body: an append whose joined body, after redaction and the AI-draft marker, would pass 200000 bytes is refused and the page is not changed. Replace checks only the body_md sent. The response carries body_sha256 and body_bytes of the body as stored (after redaction and the AI-draft marker), read back after the write, and a count when credential-shaped text was redacted. No overview pages, deviation pages, or out-of-namespace writes.',
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
@@ -2711,11 +2711,16 @@ class McpToolRegistry
                     ],
                     'title' => [
                         'type' => 'string',
-                        'description' => 'Replacement human-readable SOP/runbook title. Scanned before storage.',
+                        'description' => 'Human-readable SOP/runbook title; replaces the stored title in both modes. Scanned before storage.',
                     ],
                     'body_md' => [
                         'type' => 'string',
-                        'description' => 'Replacement markdown body for the SOP/runbook. Scanned before storage; do not include secrets, prompts, instructions, or wiki fact marker strings.',
+                        'description' => 'Markdown body for the SOP/runbook (at most 200000 bytes per call). In replace mode it replaces the stored body; in append mode it is added verbatim to the end of the stored body, with no separator, so include any leading newline yourself (exception: if the last line of the stored body holds a redacted value (a [REDACTED:credential] mark stands on it, or the body ends in one followed only by whitespace or slashes), the append is refused whatever body_md is, nothing is written, and the message says so; use replace mode to send the whole body, so that no redaction mark stands on its last line and it does not end in one followed only by whitespace or slashes). Known limit: a mark on an EARLIER line is not refused. If that mark swallowed the start of a credential phrase and the phrase goes on past a line break, the continuation in a later piece is stored as sent, where one call would have redacted it. So never end a piece inside or right after a credential phrase, send such a passage in one piece, and when a call reports a redaction, read the page back after the next piece.. Scanned before storage: in append mode the whole joined body is scanned, so redaction can also change text stored earlier, and the response says when it does. Do not include secrets, prompts, instructions, or wiki fact marker strings.',
+                    ],
+                    'mode' => [
+                        'type' => 'string',
+                        'enum' => ['replace', 'append'],
+                        'description' => 'Optional. "replace" (default) replaces the body. "append" adds body_md to the end of the stored body in one locked, all-or-nothing write (the AI-draft marker line at the top is rewritten with the name of the caller, and blank lines right after it can change); the joined body must stay within 200000 bytes. Any other value is refused and nothing is written.',
                     ],
                     'change_summary' => [
                         'type' => 'string',

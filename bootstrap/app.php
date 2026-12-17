@@ -31,6 +31,23 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->web(append: [
             \App\Http\Middleware\CheckStorageHealth::class,
         ]);
+        // wiki_update_page append mode stores body_md verbatim after the existing
+        // body, so the caller's leading or trailing newline is part of the join.
+        // The global trim would drop it and run two pieces together. Only that one
+        // call shape skips the trim; replace mode and every other request are
+        // trimmed exactly as before. The tool trims slug, title and change_summary
+        // itself. The mode is compared trimmed with the same Str::trim the trim
+        // middleware uses (it also strips NBSP and zero-width characters), so a
+        // padded mode ("append ", or padded with NBSP or a zero-width space) also
+        // skips the trim: the tool then sees the padded value and refuses it as an
+        // unknown mode, instead of the trim turning it into a working append.
+        $middleware->trimStrings(except: [
+            fn (\Illuminate\Http\Request $request): bool => $request->is('api/mcp/staff')
+                && $request->input('method') === 'tools/call'
+                && $request->input('params.name') === 'wiki_update_page'
+                && is_string($mode = $request->input('params.arguments.mode'))
+                && \Illuminate\Support\Str::trim($mode) === 'append',
+        ]);
         $middleware->alias([
             'admin' => \App\Http\Middleware\RequireAdmin::class,
             'assistant.enabled' => \App\Http\Middleware\AssistantEnabled::class,

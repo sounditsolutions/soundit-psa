@@ -320,6 +320,9 @@ class WikiPageClientScopeAuthoringTest extends TestCase
             'title' => 'Printer Reset',
             'kind' => 'runbook',
             'ai_authored' => true,
+            'body_sha256' => hash('sha256', $page->body_md),
+            'body_bytes' => strlen($page->body_md),
+            'readback_note' => 'body_sha256 and body_bytes describe the page body as stored after redaction and the AI-draft marker, read back after the write. They will not match a copy of the text you sent if anything was redacted or the marker line was added or rewritten.',
         ], $result);
 
         // The audit row records the client and still withholds title and body.
@@ -548,13 +551,14 @@ class WikiPageClientScopeAuthoringTest extends TestCase
         $this->assertSame($before, $this->snapshot($clientPage));
     }
 
-    // ── Without client_id: today's behaviour, byte for byte ──────────────
+    // ── Without client_id: the global path, pinned exact ─────────────────
     //
     // These pin the exact result text, stored row, revision refs and refusal
-    // texts of the no-client path. The same assertions pass against the code
-    // before client_id was accepted.
+    // texts of the no-client path. The result text carries the readback keys
+    // (body_sha256, body_bytes, readback_note) after the page fields; the
+    // refusal texts are the same strings as before client_id was accepted.
 
-    public function test_without_client_id_create_and_update_results_are_unchanged_byte_for_byte(): void
+    public function test_without_client_id_create_and_update_results_match_the_pinned_shape_with_readback(): void
     {
         $this->travelTo(now()->startOfSecond());
         $token = $this->token();
@@ -571,7 +575,9 @@ class WikiPageClientScopeAuthoringTest extends TestCase
 
         $this->assertSame(
             '{"page_id":'.$page->id.',"revision_id":'.$revision->id.',"scope":"global","client_id":null,'
-            .'"slug":"runbooks/pin-global","title":"Pin Global","kind":"runbook","ai_authored":true}',
+            .'"slug":"runbooks/pin-global","title":"Pin Global","kind":"runbook","ai_authored":true,'
+            .'"body_sha256":"'.hash('sha256', $page->body_md).'","body_bytes":'.strlen($page->body_md).','
+            .'"readback_note":"body_sha256 and body_bytes describe the page body as stored after redaction and the AI-draft marker, read back after the write. They will not match a copy of the text you sent if anything was redacted or the marker line was added or rewritten."}',
             $this->text($create),
         );
         $this->assertSame("> AI-authored draft by Chet.\n\n## Steps\n\nGlobal body.", $page->body_md);
@@ -596,7 +602,9 @@ class WikiPageClientScopeAuthoringTest extends TestCase
         $latest = $page->revisions()->first();
         $this->assertSame(
             '{"page_id":'.$page->id.',"revision_id":'.$latest->id.',"scope":"global","client_id":null,'
-            .'"slug":"runbooks/pin-global","title":"Pin Global 2","kind":"runbook","ai_authored":true}',
+            .'"slug":"runbooks/pin-global","title":"Pin Global 2","kind":"runbook","ai_authored":true,'
+            .'"body_sha256":"'.hash('sha256', $page->body_md).'","body_bytes":'.strlen($page->body_md).','
+            .'"readback_note":"body_sha256 and body_bytes describe the page body as stored after redaction and the AI-draft marker, read back after the write. They will not match a copy of the text you sent if anything was redacted or the marker line was added or rewritten."}',
             $this->text($update),
         );
         $this->assertSame('Updated by MCP wiki_update_page', $latest->change_summary);
