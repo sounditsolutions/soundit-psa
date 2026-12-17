@@ -241,10 +241,10 @@ class RecurringProfileController extends Controller
             'lines.*.unit_cost_override' => ['nullable', 'numeric', 'min:0'],
             'lines.*.prepaid_time_override' => ['nullable', 'integer', 'min:0'],
             'lines.*.is_taxable' => ['boolean'],
-            'lines.*.usage_license_type_id' => ['required_if:lines.*.quantity_type,overage', 'nullable', 'integer', 'exists:license_types,id'],
             'lines.*.base_license_type_id' => ['nullable', 'integer', 'exists:license_types,id'],
             'lines.*.included_per_base_unit' => ['required_if:lines.*.quantity_type,overage', 'nullable', 'integer', 'min:0'],
             'lines.*.overage_divisor' => ['nullable', 'integer', 'min:1'],
+            ...$this->licenseTypeSetRules(),
             'skip_zero_invoices' => ['nullable'],
             'auto_push_mode' => ['nullable', 'in:push,push_and_send'],
         ]);
@@ -268,9 +268,7 @@ class RecurringProfileController extends Controller
             ]);
 
             foreach ($validated['lines'] as $index => $lineData) {
-                RecurringInvoiceProfileLine::create(
-                    $this->buildLineAttributes($profile->id, $lineData, $index)
-                );
+                $this->createLine($profile->id, $lineData, $index);
             }
 
             return $profile;
@@ -291,6 +289,7 @@ class RecurringProfileController extends Controller
             'lines.licenseType',
             'lines.usageLicenseType',
             'lines.baseLicenseType',
+            'lines.licenseTypeSetRows',
         ]);
 
         $invoices = $profile->invoices()
@@ -367,10 +366,10 @@ class RecurringProfileController extends Controller
             'lines.*.unit_cost_override' => ['nullable', 'numeric', 'min:0'],
             'lines.*.prepaid_time_override' => ['nullable', 'integer', 'min:0'],
             'lines.*.is_taxable' => ['boolean'],
-            'lines.*.usage_license_type_id' => ['required_if:lines.*.quantity_type,overage', 'nullable', 'integer', 'exists:license_types,id'],
             'lines.*.base_license_type_id' => ['nullable', 'integer', 'exists:license_types,id'],
             'lines.*.included_per_base_unit' => ['required_if:lines.*.quantity_type,overage', 'nullable', 'integer', 'min:0'],
             'lines.*.overage_divisor' => ['nullable', 'integer', 'min:1'],
+            ...$this->licenseTypeSetRules(),
             'skip_zero_invoices' => ['nullable'],
             'auto_push_mode' => ['nullable', 'in:push,push_and_send'],
         ]);
@@ -396,10 +395,10 @@ class RecurringProfileController extends Controller
             $lines = $validated['lines'] ?? [];
             $profile->lines()->delete();
 
+            // Each line's licence-type sets are carried through the recreate
+            // (createLine): the form posts every set, so a save never drops one.
             foreach ($lines as $index => $lineData) {
-                RecurringInvoiceProfileLine::create(
-                    $this->buildLineAttributes($profile->id, $lineData, $index)
-                );
+                $this->createLine($profile->id, $lineData, $index);
             }
         });
 
@@ -454,6 +453,107 @@ class RecurringProfileController extends Controller
                 },
             ];
         });
+    }
+
+    /**
+     * Rules for each line's licence-type sets (card peem3qD2, PR3), shared by
+     * store() and update(). Each set is an optional list of existing licence
+     * type ids: license_type_ids (count), usage_license_type_ids and
+     * base_license_type_ids. An id repeated inside ONE line's set is refused,
+     * never silently merged. Two lines may hold the same type: Laravel's
+     * `distinct` on lines.*.field.* compares across every line, so the repeat
+     * check is a per-element rule that reads only its own set (the context
+     * Rule::forEach passes is the element's parent array: that line's set).
+     *
+     * @return array<string, mixed>
+     */
+    private function licenseTypeSetRules(): array
+    {
+        $rules = [];
+        foreach (self::SET_FIELDS as $field => $role) {
+            $rules["lines.*.{$field}"] = ['nullable', 'array', 'max:'.RecurringInvoiceProfileLine::MAX_LICENSE_TYPE_SET];
+            $rules["lines.*.{$field}.*"] = Rule::forEach(function (mixed $value, string $attribute, mixed $data, mixed $set): array {
+                $repeats = is_array($set) && $value !== null && $value !== ''
+                    && count(array_filter($set, fn ($id) => $id !== null && $id !== '' && (string) $id === (string) $value)) > 1;
+
+                return [
+                    'nullable', 'integer',
+                    function (string $attribute, mixed $value, \Closure $fail) use ($repeats): void {
+                        if ($repeats) {
+                            $fail('This licence type is already in this line\'s set.');
+                        }
+                    },
+                    'exists:license_types,id',
+                ];
+            });
+        }
+
+        // An Overage line needs a usage type, sent as the set or (an older
+        // caller) as the single usage_license_type_id. Before sets this was
+        // required_if on the scalar alone, which would refuse a form that
+        // posts only the set.
+        $rules['lines.*.usage_license_type_id'] = Rule::forEach(function (mixed $value, string $attribute, mixed $data, mixed $line): array {
+            $overage = is_array($line) && ($line['quantity_type'] ?? null) === QuantityType::Overage->value;
+            $set = is_array($line) && is_array($line['usage_license_type_ids'] ?? null)
+                ? array_filter($line['usage_license_type_ids'], fn ($id) => $id !== null && $id !== '')
+                : [];
+
+            return [Rule::requiredIf($overage && $set === []), 'nullable', 'integer', 'exists:license_types,id'];
+        });
+
+        return $rules;
+    }
+
+    /** form field => set role */
+    private const SET_FIELDS = [
+        'license_type_ids' => 'count',
+        'usage_license_type_ids' => 'usage',
+        'base_license_type_ids' => 'base',
+    ];
+
+    /**
+     * Each role's set as submitted. A line that sends the array (the forms
+     * always do) gets exactly that set, blanks dropped; a line that sends only
+     * the legacy scalar (an older caller) gets that id as a set of one.
+     *
+     * @param  array<string, mixed>  $lineData
+     * @return array<string, array<int, int>>
+     */
+    private function submittedSets(array $lineData): array
+    {
+        $sets = [];
+        foreach (self::SET_FIELDS as $field => $role) {
+            $legacy = RecurringInvoiceProfileLine::LICENSE_TYPE_SET_COLUMNS[$role];
+            if (is_array($lineData[$field] ?? null)) {
+                $ids = array_values(array_map('intval', array_filter($lineData[$field], fn ($id) => $id !== null && $id !== '')));
+            } else {
+                $ids = ! empty($lineData[$legacy]) ? [(int) $lineData[$legacy]] : [];
+            }
+            $sets[$role] = $ids;
+        }
+
+        return $sets;
+    }
+
+    /**
+     * Create one line and its licence-type set rows. The legacy columns are
+     * written as each set's first member in the same create.
+     *
+     * @param  array<string, mixed>  $lineData
+     */
+    private function createLine(int $profileId, array $lineData, int $index): RecurringInvoiceProfileLine
+    {
+        $sets = $this->submittedSets($lineData);
+
+        $line = RecurringInvoiceProfileLine::create(
+            array_merge(
+                $this->buildLineAttributes($profileId, $lineData, $index),
+                RecurringInvoiceProfileLine::legacyColumnsForSets($sets),
+            )
+        );
+        $line->writeLicenseTypeSetRows($sets);
+
+        return $line;
     }
 
     /**

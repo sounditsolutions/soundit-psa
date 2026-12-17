@@ -30,9 +30,12 @@
                 <small>Proposed by {{ $proposal->drafted_by }}. Approval revalidates the call, that it is inbound, the caller number, and that the phone directory still has no entry for it. It does not check any ticket, client or contract.</small>
             @endif
             @if($canApprovePhoneCallAction ?? false)
-                <form method="POST" action="{{ route('phone-call-actions.approve', $proposal->id) }}" class="d-inline">
-                    @csrf <button class="btn btn-sm btn-success">Approve call action</button>
-                </form>
+                {{-- Approve is admin-only; Deny keeps the wider check above. --}}
+                @if($canApproveStaged ?? \App\Support\StagedApprover::allows(auth()->user()))
+                    <form method="POST" action="{{ route('phone-call-actions.approve', $proposal->id) }}" class="d-inline">
+                        @csrf <button class="btn btn-sm btn-success">Approve call action</button>
+                    </form>
+                @endif
                 <form method="POST" action="{{ route('phone-call-actions.deny', $proposal->id) }}" class="d-inline">
                     @csrf <button class="btn btn-sm btn-outline-danger">Deny</button>
                 </form>

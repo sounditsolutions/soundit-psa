@@ -5,6 +5,7 @@ namespace App\Services\Wiki;
 use App\Enums\WikiAuthorType;
 use App\Enums\WikiPageKind;
 use App\Enums\WikiScope;
+use App\Models\Client;
 use App\Models\User;
 use App\Models\WikiPage;
 use App\Services\Wiki\Mining\WikiRedactor;
@@ -50,13 +51,13 @@ class WikiPageAuthoringTool
         $actor = $base['actor'];
         $body = $this->withAiMarker($base['body_md'], $actor);
         $meta = $this->aiMeta(null, $actor, 'wiki_create_page');
-        $sourceRefs = $this->sourceRefs($actor, 'wiki_create_page');
+        $sourceRefs = $this->sourceRefs($actor, 'wiki_create_page', $clientId);
         $summary = $base['change_summary'] ?: 'Created by MCP wiki_create_page';
 
         try {
             $page = $this->pages->create([
-                'scope' => WikiScope::Global,
-                'client_id' => null,
+                'scope' => $clientId === null ? WikiScope::Global : WikiScope::Client,
+                'client_id' => $clientId,
                 'slug' => $base['slug'],
                 'title' => $base['title'],
                 'kind' => WikiPageKind::Runbook,
@@ -88,25 +89,56 @@ class WikiPageAuthoringTool
             return ['error' => $base['error'].$unchanged];
         }
 
-        $page = WikiPage::active()
-            ->globalScope()
-            ->where('slug', $base['slug'])
-            ->first();
-
-        $refusal = $this->updateRefusal($page, $base['slug']);
-        if ($refusal !== null) {
-            return ['error' => $refusal.$unchanged];
+        // Append mode is for global pages only (client pages are written whole, in
+        // replace mode). Refused before the page lookup, so nothing is read or written.
+        if ($mode === self::MODE_APPEND && $clientId !== null) {
+            return ['error' => 'wiki_update_page append mode is for global pages only; use replace mode for a client page.'.$unchanged];
         }
 
-        if ($mode === self::MODE_APPEND) {
-            return $this->append($page, $base, $unchanged);
+        if ($clientId !== null) {
+            // Client scope: (Client, client_id, slug) only. Never the global page or
+            // another client's page with the same slug.
+            $page = WikiPage::active()
+                ->forClient($clientId)
+                ->where('slug', $base['slug'])
+                ->first();
+
+            if (! $page) {
+                return ['error' => "Wiki page '{$base['slug']}' not found in client {$clientId} scope."];
+            }
+        } else {
+            $page = WikiPage::active()
+                ->globalScope()
+                ->where('slug', $base['slug'])
+                ->first();
+
+            if ($mode === self::MODE_APPEND) {
+                $refusal = $this->updateRefusal($page, $base['slug']);
+                if ($refusal !== null) {
+                    return ['error' => $refusal.$unchanged];
+                }
+
+                return $this->append($page, $base, $unchanged);
+            }
+
+            if (! $page) {
+                return ['error' => "Global wiki page '{$base['slug']}' not found."];
+            }
+
+            if ($page->client_id !== null || $page->scope !== WikiScope::Global) {
+                return ['error' => 'wiki_update_page can only update global SOP/runbook pages.'];
+            }
+        }
+
+        if ($page->kind !== WikiPageKind::Runbook) {
+            return ['error' => 'wiki_update_page can only update runbook/SOP pages.'];
         }
 
         /** @var User $actor */
         $actor = $base['actor'];
         $body = $this->withAiMarker($base['body_md'], $actor);
         $meta = $this->aiMeta($page, $actor, 'wiki_update_page');
-        $sourceRefs = $this->sourceRefs($actor, 'wiki_update_page');
+        $sourceRefs = $this->sourceRefs($actor, 'wiki_update_page', $clientId);
         $summary = $base['change_summary'] ?: 'Updated by MCP wiki_update_page';
 
         $page = $this->pages->updateContent(
@@ -125,7 +157,10 @@ class WikiPageAuthoringTool
 
     /**
      * Append mode: the stored body becomes the existing stored body followed by
-     * body_md verbatim. The read, the join, the redaction, the size check and the
+     * body_md verbatim. Global pages only: update() refuses an append call that
+     * carries a client_id before any page lookup, so a client page is never read or
+     * written here (client pages are updated in replace mode, client_id optional).
+     * On a global page, the read, the join, the redaction, the size check and the
      * write all happen in one transaction with the page row locked, so two appends
      * cannot both read the same old body, and a refused or failed call writes nothing.
      *
@@ -247,7 +282,7 @@ class WikiPageAuthoringTool
                     WikiAuthorType::Ai,
                     $actor->id,
                     $base['change_summary'] ?: 'Appended by MCP wiki_update_page (append mode)',
-                    $this->sourceRefs($actor, 'wiki_update_page'),
+                    $this->sourceRefs($actor, 'wiki_update_page', null),
                 );
 
                 return [
@@ -366,8 +401,11 @@ class WikiPageAuthoringTool
             return ['error' => 'The wiki is not enabled.'];
         }
 
-        if ($clientId !== null) {
-            return ['error' => 'client_id must be omitted for wiki page authoring writes.'];
+        // Optional client scope: null keeps the global path. A supplied id must name
+        // an existing (not deleted) client. Staff MCP tokens are not bound to a client
+        // (docs/mcp-token-trust.md), so existence is the whole client check here.
+        if ($clientId !== null && Client::find($clientId) === null) {
+            return ['error' => "Client {$clientId} not found for {$tool}."];
         }
 
         $actor = $userId !== null ? User::find($userId) : null;
@@ -457,14 +495,14 @@ class WikiPageAuthoringTool
     }
 
     /** @return array<int, array<string, mixed>> */
-    private function sourceRefs(User $actor, string $tool): array
+    private function sourceRefs(User $actor, string $tool, ?int $clientId): array
     {
         return [[
             'type' => 'mcp_staff',
             'tool' => $tool,
             'actor_user_id' => $actor->id,
-            'scope' => WikiScope::Global->value,
-            'client_id' => null,
+            'scope' => ($clientId === null ? WikiScope::Global : WikiScope::Client)->value,
+            'client_id' => $clientId,
             'submitted_at' => now()->toIso8601String(),
         ]];
     }

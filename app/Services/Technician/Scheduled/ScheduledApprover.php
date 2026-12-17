@@ -25,7 +25,12 @@ final readonly class ScheduledApprover
 {
     private function __construct(public ?int $userId, public ?int $tokenId) {}
 
-    /** The ordinary cockpit Approve: a named, active Admin/Tech clicked it. */
+    /**
+     * A named person approved the run. The cockpit Approve now admits only an
+     * active Admin; rows approved earlier may carry a Tech approver. At fire
+     * time ScheduledPolicy::approver re-checks the stored approver and still
+     * admits an active Admin or Tech.
+     */
     public static function human(int $userId): self
     {
         if ($userId <= 0) {

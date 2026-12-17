@@ -156,7 +156,12 @@ class ProfileLineOptionsJsContextTest extends TestCase
         $this->assertAddLineUsesACapturedIndex($html, 'profiles.create');
     }
 
-    /** profiles/show fills four: SKU, quantity type, overage usage and overage base. */
+    /**
+     * profiles/show fills five: SKU, quantity type, the licence-type count set,
+     * overage usage and overage base. (Four before peem3qD2 PR3: the show
+     * screen's added row had no licence-type select at all, so a Per License
+     * Type line added there could not pick its type.)
+     */
     public function test_profile_show_add_line_is_wired_to_the_option_builder(): void
     {
         $profile = $this->profile();
@@ -164,7 +169,7 @@ class ProfileLineOptionsJsContextTest extends TestCase
         $this->actingAs(User::factory()->create());
         $html = $this->get(route('profiles.show', $profile))->assertOk()->getContent();
 
-        $this->assertOptionBuilderReachesThePage($html, 'profiles.show', 4);
+        $this->assertOptionBuilderReachesThePage($html, 'profiles.show', 5);
         $this->assertPlaceholderFloorInAddLineMarkup($html, 'profiles.show', [
             '-- Manual --',
             'Select...',

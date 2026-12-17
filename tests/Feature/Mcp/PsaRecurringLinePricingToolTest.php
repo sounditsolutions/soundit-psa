@@ -396,7 +396,9 @@ class PsaRecurringLinePricingToolTest extends TestCase
         $token = $this->token();
 
         foreach ([
-            'unknown top-level key' => [['pricing_mode' => 'volume', 'license_type_ids' => [1]], 'license_type_ids'],
+            // license_type_ids is a declared set argument since PR3; the
+            // scalar license_type_id is not, and stays refused.
+            'unknown top-level key' => [['pricing_mode' => 'volume', 'license_type_id' => 1], 'license_type_id'],
             'staged is not a lane here' => [['pricing_mode' => 'volume', 'staged' => true], 'staged'],
             'unknown key inside a tier' => [['pricing_tiers' => [['up_to' => null, 'unit_price' => 96, 'label' => 'x']]], 'label'],
         ] as $label => [$extra, $needle]) {

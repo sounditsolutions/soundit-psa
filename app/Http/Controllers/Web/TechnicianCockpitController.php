@@ -18,6 +18,7 @@ use App\Services\Technician\TechnicianApprovalService;
 use App\Services\Technician\TechnicianDisclosure;
 use App\Services\TicketService;
 use App\Support\PhoneNumber;
+use App\Support\StagedApprover;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -53,6 +54,9 @@ class TechnicianCockpitController extends Controller
             'canApprovePhoneCallResolution' => app(\App\Services\PhoneCallResolutionService::class)->canApprove(auth()->user()),
             'phoneCallActions' => \App\Models\PhoneCallActionProposal::where('state', 'pending')->orderBy('id')->get(),
             'canApprovePhoneCallAction' => app(\App\Services\PhoneCallActionService::class)->canApprove(auth()->user()),
+            // The three flags above (and the billing/move partials' own) show Deny, which stays
+            // admin-or-technician; the Approve buttons on those proposals need this one too.
+            'canApproveStaged' => StagedApprover::allows(auth()->user()),
             'disclosurePreviews' => $drafts->mapWithKeys(fn ($run) => [
                 $run->id => $disclosure->dualBanner($run->drafterDisplayName(), $approverName),
             ]),
@@ -74,6 +78,8 @@ class TechnicianCockpitController extends Controller
 
     public function approve(Request $request, TechnicianRun $run, TechnicianApprovalService $service)
     {
+        // Approving a staged action is admin-only, checked before any other work.
+        abort_unless(StagedApprover::allows($request->user()), 403);
         // The run time is a property of the PROPOSAL (execute_at, stamped at staging), never
         // of the approve request: a crafted deferral in the form must not be honoured and
         // must not silently fall through to immediate execution either.
@@ -360,6 +366,8 @@ class TechnicianCockpitController extends Controller
     /** Confirm an irreversible intake merge with an explicitly selected survivor. */
     public function intakeMerge(Request $request, TechnicianRun $run, TechnicianApprovalService $service)
     {
+        // Confirming the merge approves a staged action: admin-only, before validation.
+        abort_unless(StagedApprover::allows($request->user()), 403);
         $input = $request->validate([
             'survivor_ticket_id' => ['required', 'integer', 'min:1'],
             'suggested_ticket_id' => ['required', 'integer', 'min:1'],

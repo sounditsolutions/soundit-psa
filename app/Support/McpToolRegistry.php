@@ -137,7 +137,8 @@ class McpToolRegistry
             // SENSITIVE group rather than joining the non-sensitive integration reads, because a
             // non-sensitive tier's bulk "Grant shown" grants without the by-name confirmation.
             $meshAll = self::shape(self::withoutStagedAliases(self::meshAdminTools()));
-            $meshReadNames = [StaffMeshAdminToolExecutor::LIST_TOOL, StaffMeshAdminToolExecutor::BLOCK_LIST_TOOL];
+            // PSA-487: the customer list is a read too; the one-client mapping write stays in mesh_admin.
+            $meshReadNames = [StaffMeshAdminToolExecutor::LIST_TOOL, StaffMeshAdminToolExecutor::BLOCK_LIST_TOOL, StaffMeshAdminToolExecutor::CUSTOMER_LIST_TOOL];
             $meshRead = array_values(array_filter($meshAll, fn (array $t): bool => in_array($t['name'], $meshReadNames, true)));
             $meshAdmin = array_values(array_filter($meshAll, fn (array $t): bool => ! in_array($t['name'], $meshReadNames, true)));
             $controldOnboarding = self::shape(self::withoutStagedAliases(self::controldOnboardingTools()));
@@ -168,8 +169,8 @@ class McpToolRegistry
                 'tactical_action' => ['label' => 'Tactical endpoint actions (sensitive)', 'sensitive' => true, 'tools' => $tacticalActions],
                 'tactical_admin' => ['label' => 'Tactical admin/provisioning (sensitive)', 'sensitive' => true, 'tools' => $tacticalAdmin],
                 'huntress_action' => ['label' => 'Huntress SOC actions: escalation resolve, unwanted access rules, any-endpoint request (sensitive)', 'sensitive' => true, 'tools' => $huntressActions],
-                'mesh_read' => ['label' => 'Mesh Email Security allow- and block-list reads (sensitive)', 'sensitive' => true, 'tools' => $meshRead],
-                'mesh_admin' => ['label' => 'Mesh Email Security writes (sensitive)', 'sensitive' => true, 'tools' => $meshAdmin],
+                'mesh_read' => ['label' => 'Mesh Email Security customer, allow- and block-list reads (sensitive)', 'sensitive' => true, 'tools' => $meshRead],
+                'mesh_admin' => ['label' => 'Mesh Email Security writes and client mapping (sensitive)', 'sensitive' => true, 'tools' => $meshAdmin],
                 'controld_onboarding' => ['label' => 'Control D client onboarding (sensitive)', 'sensitive' => true, 'tools' => $controldOnboarding],
                 'prepay_invoice' => ['label' => 'Prepaid-block invoices, staged (sensitive)', 'sensitive' => true, 'tools' => $prepayInvoice],
                 'wiki_write' => ['label' => 'Wiki write (sensitive)', 'sensitive' => true, 'tools' => $wikiWrites],
@@ -251,8 +252,8 @@ class McpToolRegistry
                 // Its own tier key, never 'read': Mesh's non-sensitive "Read" tier is pushed first
                 // (from the integration group) and would absorb it, losing the sensitive tier flag
                 // that drives the bulk-grant confirmation (as psa_raw_file above).
-                'mesh_read' => ['mesh', 'allow_list_read', 'Allow- and block-list reads', 2],
-                'mesh_admin' => ['mesh', 'write', 'Allow- and block-list writes and quarantine release', 3],
+                'mesh_read' => ['mesh', 'allow_list_read', 'Customer, allow- and block-list reads', 2],
+                'mesh_admin' => ['mesh', 'write', 'Allow- and block-list writes, quarantine release and client mapping', 3],
                 // Creates vendor organizations and provisioning codes: a sensitive write tier
                 // under its own integration card, never a line in "Other integrations".
                 'controld_onboarding' => ['controld', 'write', 'Client onboarding', 2],
@@ -1852,7 +1853,7 @@ class McpToolRegistry
     {
         return [
             'name' => 'get_recurring_profile',
-            'description' => 'Get one recurring billing profile in full: the header (contract, client, cadence, next/last run date, skip-zero and auto-push settings, notes) plus every line in billing order with description, sku, quantity_type, fixed_quantity, the license-type ids, included_per_base_unit, overage_divisor, unit_price, normalized pricing_tiers, is_tiered, pricing_mode (graduated: each band bills at its own rate; volume: the whole quantity bills at the rate of the one tier that covers it; ignored when the line has no tiers), prepaid_time_override, is_taxable and per-line updated_at. Staff-class, cross-client — addressed by profile_id, not scoped to a client_id. INTERNAL COST DATA: returns unit_cost_override and the pricing_tiers rate cards, which are never shown to clients. Read-only — it never edits a profile or generates an invoice. Requires an explicit token grant.',
+            'description' => 'Get one recurring billing profile in full: the header (contract, client, cadence, next/last run date, skip-zero and auto-push settings, notes) plus every line in billing order with description, sku, quantity_type, fixed_quantity, the license-type ids (license_type_id, usage_license_type_id and base_license_type_id hold the first member of each set; license_type_ids, usage_license_type_ids and base_license_type_ids are the stored sets; billing counts only the set(s) the line\'s quantity_type reads: license_type_ids for per_license_type and per_reseller_license_type, usage and base for overage, none for other types, summing purchased licence quantity across that set), included_per_base_unit, overage_divisor, unit_price, normalized pricing_tiers, is_tiered, pricing_mode (graduated: each band bills at its own rate; volume: the whole quantity bills at the rate of the one tier that covers it; ignored when the line has no tiers), prepaid_time_override, is_taxable and per-line updated_at. Staff-class, cross-client — addressed by profile_id, not scoped to a client_id. INTERNAL COST DATA: returns unit_cost_override and the pricing_tiers rate cards, which are never shown to clients. Read-only — it never edits a profile or generates an invoice. Requires an explicit token grant.',
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
@@ -2665,13 +2666,13 @@ class McpToolRegistry
     {
         return [
             'name' => 'wiki_create_page',
-            'description' => 'Create an internal global SOP/runbook wiki page under runbooks/* or sops/*. Direct write: title and body are safety-scanned, the page is AI-authored, revisioned, and marked as an AI draft. No client pages, overview pages, deviation pages, or out-of-namespace writes.',
+            'description' => 'Create an internal SOP/runbook wiki page under runbooks/* or sops/*. client_id is optional: omit it for a global page; pass it to create the page in that one client\'s wiki instead (the client must exist). Direct write: title and body are safety-scanned, the page is AI-authored, revisioned, and marked as an AI draft. No overview pages, deviation pages, or out-of-namespace writes.',
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
                     'slug' => [
                         'type' => 'string',
-                        'description' => 'New global page slug under runbooks/* or sops/*, e.g. runbooks/password-reset or sops/account-lockout.',
+                        'description' => 'New page slug under runbooks/* or sops/*, e.g. runbooks/password-reset or sops/account-lockout.',
                     ],
                     'title' => [
                         'type' => 'string',
@@ -2685,6 +2686,10 @@ class McpToolRegistry
                         'type' => 'string',
                         'description' => 'Optional revision summary.',
                     ],
+                    'client_id' => [
+                        'type' => 'integer',
+                        'description' => 'Optional PSA client ID. Omit for a global page; pass to create the page in that client\'s wiki (scope client). Use find_clients(query) to resolve a name to an ID.',
+                    ],
                 ],
                 'required' => ['slug', 'title', 'body_md'],
             ],
@@ -2696,13 +2701,13 @@ class McpToolRegistry
     {
         return [
             'name' => 'wiki_update_page',
-            'description' => 'Update an existing internal global SOP/runbook wiki page under runbooks/* or sops/*. Direct write: title and body are safety-scanned, the page remains AI-authored, revisioned, and marked as an AI draft. mode "replace" (the default) replaces the body; mode "append" adds body_md to the end of the stored body (the AI-draft marker line at the top is rewritten with the name of the caller, and blank lines right after it can change), so a large page can be written as one wiki_create_page call followed by several bounded appends. body_md is capped at 200000 bytes per call. For append only, the cap is also enforced on the stored body: an append whose joined body, after redaction and the AI-draft marker, would pass 200000 bytes is refused and the page is not changed. Replace checks only the body_md sent. The response carries body_sha256 and body_bytes of the body as stored (after redaction and the AI-draft marker), read back after the write, and a count when credential-shaped text was redacted. No client pages, overview pages, deviation pages, or out-of-namespace writes.',
+            'description' => 'Update an existing internal SOP/runbook wiki page under runbooks/* or sops/*. client_id is optional: omit it to update the global page with this slug; pass it to update that one client\'s page with this slug. Either way only that one scope is searched, so a global page is never touched by a call with client_id, a client page never by a call without it, and no call moves a page between scopes. Direct write: title and body are safety-scanned, the page remains AI-authored, revisioned, and marked as an AI draft. mode "replace" (the default) replaces the body, in either scope. mode "append" is for global pages only: a call that passes client_id with mode "append" is refused and the page is not changed. On a global page, mode "append" adds body_md to the end of the stored body (the AI-draft marker line at the top is rewritten with the name of the caller, and blank lines right after it can change), so a large global page can be written as one wiki_create_page call followed by several bounded appends. body_md is capped at 200000 bytes per call. For append only, the cap is also enforced on the stored body: an append whose joined body, after redaction and the AI-draft marker, would pass 200000 bytes is refused and the page is not changed. Replace checks only the body_md sent. The response carries body_sha256 and body_bytes of the body as stored (after redaction and the AI-draft marker), read back after the write, and a count when credential-shaped text was redacted. No overview pages, deviation pages, or out-of-namespace writes.',
             'input_schema' => [
                 'type' => 'object',
                 'properties' => [
                     'slug' => [
                         'type' => 'string',
-                        'description' => 'Existing global page slug under runbooks/* or sops/*.',
+                        'description' => 'Existing page slug under runbooks/* or sops/*, in the scope client_id selects (global when omitted).',
                     ],
                     'title' => [
                         'type' => 'string',
@@ -2720,6 +2725,10 @@ class McpToolRegistry
                     'change_summary' => [
                         'type' => 'string',
                         'description' => 'Optional revision summary.',
+                    ],
+                    'client_id' => [
+                        'type' => 'integer',
+                        'description' => 'Optional PSA client ID. Omit to update the global page; pass to update only that client\'s page with this slug. Use find_clients(query) to resolve a name to an ID.',
                     ],
                 ],
                 'required' => ['slug', 'title', 'body_md'],

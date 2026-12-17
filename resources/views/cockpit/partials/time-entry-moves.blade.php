@@ -16,9 +16,12 @@
             <p>{{ $proposal->reason }}</p>
             <small>Proposed by {{ $proposal->drafted_by }}. Approval refuses the move as stale if the entry is no longer on this ticket, its contract has changed or it was moved since staging, and re-checks that the new contract is an active contract of the ticket's client.</small>
             @if($canApproveTimeEntryMove)
-                <form method="POST" action="{{ route('time-entry-moves.approve', $proposal->id) }}" class="d-inline">
-                    @csrf <button class="btn btn-sm btn-success">Approve move</button>
-                </form>
+                {{-- Approve is admin-only; Deny keeps the wider check above. --}}
+                @if($canApproveStaged ?? \App\Support\StagedApprover::allows(auth()->user()))
+                    <form method="POST" action="{{ route('time-entry-moves.approve', $proposal->id) }}" class="d-inline">
+                        @csrf <button class="btn btn-sm btn-success">Approve move</button>
+                    </form>
+                @endif
                 <form method="POST" action="{{ route('time-entry-moves.deny', $proposal->id) }}" class="d-inline">
                     @csrf <button class="btn btn-sm btn-outline-danger">Deny</button>
                 </form>
