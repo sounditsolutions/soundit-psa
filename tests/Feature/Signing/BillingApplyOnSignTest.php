@@ -1169,7 +1169,19 @@ class BillingApplyOnSignTest extends TestCase
         $this->assertSame('volume', DB::table('recurring_invoice_profile_lines')->where('id', $this->meteredLine->id)->value('pricing_mode'), 'The apply changed the mode');
         $this->assertSame('restored', app(BillingApplyOnSign::class)->restore($document, $this->admin));
         $this->assertSame('graduated', DB::table('recurring_invoice_profile_lines')->where('id', $this->meteredLine->id)->value('pricing_mode'), 'Restore puts the old mode back');
-        $this->assertSame('graduated', DB::table('recurring_invoice_profile_lines')->where('id', $this->fixedLine->id)->value('pricing_mode'));
+    }
+
+    public function test_restore_puts_back_a_volume_mode_the_apply_replaced_with_graduated(): void
+    {
+        // Both profile lines start 'volume', which is neither the fallback nor the column default.
+        // Both frozen lines are graduated, so the apply moves both, and restore must copy the before rows back.
+        DB::table('recurring_invoice_profile_lines')->whereIn('id', [$this->fixedLine->id, $this->meteredLine->id])->update(['pricing_mode' => 'volume']);
+        $mode = fn (RecurringInvoiceProfileLine $line) => DB::table('recurring_invoice_profile_lines')->where('id', $line->id)->value('pricing_mode');
+        $document = $this->signed();
+        $this->assertSame(['graduated', 'graduated'], [$mode($this->fixedLine), $mode($this->meteredLine)], 'The apply wrote the frozen mode on both lines');
+        $this->assertSame('restored', app(BillingApplyOnSign::class)->restore($document, $this->admin));
+        $this->assertSame('volume', $mode($this->meteredLine), 'Restore puts the metered line back to volume');
+        $this->assertSame('volume', $mode($this->fixedLine), 'Restore puts the fixed line back to volume');
     }
 
     public function test_restore_reads_its_records_the_owner_and_the_lines_under_lock(): void
