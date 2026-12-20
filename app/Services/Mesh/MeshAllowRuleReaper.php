@@ -62,6 +62,21 @@ class MeshAllowRuleReaper
     /** #5160: the Alerts Hub event for a permanent row whose scope was never proved. */
     public const SIGNAL_UNRESOLVED = 'mesh.allow_rule_unresolved';
 
+    /**
+     * What an OPEN block row refuses, in the words every block line of the
+     * settle pass uses. Open is every state but removed and reaped, so the
+     * rows this pass reads (unresolved, reap_failed) and a row it settles to
+     * active are all open. Two checks read a block row:
+     *  - an allow rule for an overlapping sender: MeshBlockRuleVerbs::
+     *    ruleConflict() reads open rows WHERE client_id = the asking client
+     *    OR mesh_customer_id = its tenant, so a row with no client is matched
+     *    by its tenant alone;
+     *  - a second block rule: MeshBlockRuleVerbs::openBlockRecord() is the
+     *    asking client's id AND the exact sender, so only the row's own
+     *    client is refused, and a row with no client refuses no block at all.
+     */
+    private const BLOCK_OPEN_EFFECT = 'while it stays open the PSA refuses a new allow rule for an overlapping sender on its PSA client or on a PSA client mapped to its Mesh tenant, and a new block rule for the same sender on its PSA client (a row with no PSA client stops no new block rule)';
+
     public function __construct(private readonly MeshWriteClient $client) {}
 
     /**
@@ -167,7 +182,15 @@ class MeshAllowRuleReaper
             $storedId = is_string($rule->mesh_rule_id) && $rule->mesh_rule_id !== '' ? $rule->mesh_rule_id : null;
             $ruleId = null;
             $ambiguous = false;
-            $note = "Upstream rule id unresolved: no rule on this tenant matches the recorded sender and comment. {$lifetime}, and the PSA keeps refusing new {$kindWord} rules for this sender.";
+            // What an open BLOCK row refuses, scoped as the checks scope it
+            // (see the settled line below): ruleConflict() refuses an
+            // overlapping ALLOW on the row's client or on any client mapped to
+            // its tenant; openBlockRecord() refuses a second BLOCK only on the
+            // row's own client and exact sender. Allow rows keep their wording.
+            $blockOpenEffect = self::BLOCK_OPEN_EFFECT;
+            $note = $rule->isBlock()
+                ? "Upstream rule id unresolved: no rule on this tenant matches the recorded sender and comment. {$lifetime}, and {$blockOpenEffect}."
+                : "Upstream rule id unresolved: no rule on this tenant matches the recorded sender and comment. {$lifetime}, and the PSA keeps refusing new {$kindWord} rules for this sender.";
 
             // Read even when the row already carries an id: a row goes active
             // only on a lookup that returns EXACTLY ONE rule, never on a
@@ -186,7 +209,9 @@ class MeshAllowRuleReaper
                     // is the rule this row recorded.
                     $ambiguous = true;
                     $note = 'Upstream rule id unresolved: '.count($matches).' rules on this tenant match the recorded sender and comment, so none of their ids was recorded and this row was not settled. '
-                        ."{$lifetime}, and the PSA keeps refusing new {$kindWord} rules for this sender while this row is unsettled.";
+                        .($rule->isBlock()
+                            ? "{$lifetime}, and {$blockOpenEffect}."
+                            : "{$lifetime}, and the PSA keeps refusing new {$kindWord} rules for this sender while this row is unsettled.");
                 }
             } catch (MeshClientException $e) {
                 // Status only (C-56, #5248): the note goes to last_error and
@@ -208,16 +233,24 @@ class MeshAllowRuleReaper
 
             if ($ruleId !== null) {
                 $note = match (true) {
-                    $settled && $permanent => "Upstream rule id is '{$ruleId}', and this rule's scope was confirmed by its create response, so the PERMANENT rule is now recorded active. It has no expiry, so the expiry job never removes it; ".($rule->isBlock() ? "it stays until someone removes it ({$removeVerb})." : 'it stays until someone removes it (mesh_remove_allow_rule) or gives it a date (mesh_edit_allow_rule).'),
+                    $settled && $permanent => "Upstream rule id is '{$ruleId}', and this rule's scope was confirmed by its create response, so the PERMANENT rule is now recorded active. It has no expiry, so the expiry job never removes it; ".($rule->isBlock() ? "it stays until someone removes it: an approved {$removeVerb} reaches this record only when it is staged for the PSA client the record is on and Mesh lists rule '{$ruleId}' on that client's current Mesh tenant; otherwise the record has to be cleared by hand." : 'it stays until someone removes it (mesh_remove_allow_rule) or gives it a date (mesh_edit_allow_rule).'),
                     $settled => "Upstream rule id is '{$ruleId}', and this rule's scope was confirmed by its create response, so the rule is now recorded active. It is still selected for reaping once its expiry passes.",
                     // A PERMANENT reap_failed row is never selected by reapOne(),
                     // so no PSA removal will ever be proved against it on its own.
-                    $reapFailed && $permanent => "Upstream rule id is '{$ruleId}'. This row records an earlier removal that did not prove the rule absent, so identifying the rule does not settle it: it stays reap_failed and keeps refusing new {$kindWord} rules for this sender. It is PERMANENT, so the expiry job never retries the removal and nothing in the PSA clears this record on its own — check the rule in the Mesh portal and, if it is gone, clear the record by hand.",
-                    $reapFailed => "Upstream rule id is '{$ruleId}'. This row records an earlier removal that did not prove the rule absent, so identifying the rule does not settle it: it stays reap_failed and keeps refusing new {$kindWord} rules for this sender until the PSA proves a removal against this record.",
-                    $permanent => "Upstream rule id is '{$ruleId}'. An id is not scope evidence, so this PERMANENT rule stays unresolved: the expiry job never removes it while it has no expiry, and it keeps refusing new {$kindWord} rules for this sender. Checking the rule in the Mesh portal does not change that — the record closes when the PSA proves the rule removed: ".($rule->isBlock()
-                        ? "an approved {$removeVerb} does that directly (there is no edit verb for block rules); otherwise the record has to be cleared by hand."
+                    $reapFailed && $permanent => "Upstream rule id is '{$ruleId}'. This row records an earlier removal that did not prove the rule absent, so identifying the rule does not settle it: ".($rule->isBlock()
+                        ? "it stays reap_failed, and {$blockOpenEffect}."
+                        : "it stays reap_failed and keeps refusing new {$kindWord} rules for this sender.").' It is PERMANENT, so the expiry job never retries the removal and nothing in the PSA clears this record on its own — check the rule in the Mesh portal and, if it is gone, clear the record by hand.',
+                    $reapFailed => "Upstream rule id is '{$ruleId}'. This row records an earlier removal that did not prove the rule absent, so identifying the rule does not settle it: ".($rule->isBlock()
+                        ? "it stays reap_failed until the PSA proves a removal against this record, and {$blockOpenEffect}."
+                        : "it stays reap_failed and keeps refusing new {$kindWord} rules for this sender until the PSA proves a removal against this record."),
+                    $permanent => "Upstream rule id is '{$ruleId}'. An id is not scope evidence, so this PERMANENT rule stays unresolved: the expiry job never removes it while it has no expiry, and ".($rule->isBlock()
+                        ? "{$blockOpenEffect}."
+                        : "it keeps refusing new {$kindWord} rules for this sender.").' Checking the rule in the Mesh portal does not change that — the record closes when the PSA proves the rule removed: '.($rule->isBlock()
+                        ? "an approved {$removeVerb} does that directly only when it is staged for the PSA client the record is on, under the rule id the record carries (a stored id is kept, so it may differ from the one above), and Mesh lists that rule on that client's current Mesh tenant (there is no edit verb for block rules); otherwise the record has to be cleared by hand."
                         : 'an approved mesh_remove_allow_rule does that directly, and once an approved mesh_edit_allow_rule gives the rule a date, the expiry job does it after that date passes; otherwise the record has to be cleared by hand.'),
-                    default => "Upstream rule id is '{$ruleId}'. An id is not scope evidence, so this rule stays unsettled and keeps refusing new {$kindWord} rules for this sender. Checking the rule in the Mesh portal does not change that.",
+                    default => "Upstream rule id is '{$ruleId}'. An id is not scope evidence, so this rule stays unsettled".($rule->isBlock()
+                        ? ", and {$blockOpenEffect}."
+                        : " and keeps refusing new {$kindWord} rules for this sender.").' Checking the rule in the Mesh portal does not change that.',
                 };
             }
 
@@ -263,25 +296,20 @@ class MeshAllowRuleReaper
 
             if ($settled) {
                 // A block row: active is still an open state, so until a
-                // removal or a reap proves it gone it keeps refusing
-                //  - an allow rule for an overlapping sender: ruleConflict()
-                //    reads open rows WHERE client_id = the asking client OR
-                //    mesh_customer_id = its tenant, so a row with no client
-                //    is matched by its tenant alone;
-                //  - a second block rule: openBlockRecord() is the asking
-                //    client's id AND the exact sender, so only the row's own
-                //    client is refused, and a row with no client refuses no
-                //    block at all.
-                // The allow wording is unchanged.
+                // removal or a reap proves it gone it keeps refusing what
+                // BLOCK_OPEN_EFFECT says. The allow wording is unchanged.
                 $settledEffect = $rule->isBlock()
-                    ? 'it is recorded active, and while it stays open the PSA refuses a new allow rule for an overlapping sender on its PSA client or on a PSA client mapped to its Mesh tenant, and a new block rule for the same sender on its PSA client (a row with no PSA client stops no new block rule)'
+                    ? "it is recorded active, and {$blockOpenEffect}"
                     : 'it is recorded active and no longer blocks new allow rules for this sender';
                 Log::info("[MeshAllowRuleReaper] mesh_allow_rules#{$rule->id} {$which} and now identified; {$settledEffect}. {$note}");
 
                 continue;
             }
 
-            Log::warning("[MeshAllowRuleReaper] mesh_allow_rules#{$rule->id} {$which} and unsettled; it may be live and it blocks new {$kindWord} rules for this sender. {$note}");
+            $unsettledEffect = $rule->isBlock()
+                ? "it may be live, and {$blockOpenEffect}"
+                : "it may be live and it blocks new {$kindWord} rules for this sender";
+            Log::warning("[MeshAllowRuleReaper] mesh_allow_rules#{$rule->id} {$which} and unsettled; {$unsettledEffect}. {$note}");
 
             $counts['unresolved']++;
 
