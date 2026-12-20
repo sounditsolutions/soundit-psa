@@ -233,7 +233,7 @@ class MeshAllowRuleReaper
 
             if ($ruleId !== null) {
                 $note = match (true) {
-                    $settled && $permanent => "Upstream rule id is '{$ruleId}', and this rule's scope was confirmed by its create response, so the PERMANENT rule is now recorded active. It has no expiry, so the expiry job never removes it; ".($rule->isBlock() ? "it stays until someone removes it: an approved {$removeVerb} reaches this record only when it is staged for the PSA client the record is on and Mesh lists rule '{$ruleId}' on that client's current Mesh tenant; any other record has to be cleared by hand." : 'it stays until someone removes it (mesh_remove_allow_rule) or gives it a date (mesh_edit_allow_rule).'),
+                    $settled && $permanent => "Upstream rule id is '{$ruleId}', and this rule's scope was confirmed by its create response, so the PERMANENT rule is now recorded active. It has no expiry, so the expiry job never removes it; ".($rule->isBlock() ? "it stays until someone removes it: an approved {$removeVerb} reaches this record only when it is staged for the PSA client the record is on and Mesh lists rule '{$ruleId}' on that client's current Mesh tenant; otherwise the record has to be cleared by hand." : 'it stays until someone removes it (mesh_remove_allow_rule) or gives it a date (mesh_edit_allow_rule).'),
                     $settled => "Upstream rule id is '{$ruleId}', and this rule's scope was confirmed by its create response, so the rule is now recorded active. It is still selected for reaping once its expiry passes.",
                     // A PERMANENT reap_failed row is never selected by reapOne(),
                     // so no PSA removal will ever be proved against it on its own.
