@@ -402,7 +402,7 @@ class StaffPrepayInvoiceToolExecutor
         $ticket = (int) $run->ticket_id === $thisTicketId ? 'this ticket' : 'ticket '.(Ticket::find($run->ticket_id)?->display_id ?? '#'.$run->ticket_id);
         $state = match ($run->state) {
             TechnicianRunState::AwaitingApproval => 'awaiting approval',
-            TechnicianRunState::Executing => 'being approved now',
+            TechnicianRunState::Executing => 'claimed by an approval that has not finished',
             default => 'approved after this proposal was staged',
         };
 

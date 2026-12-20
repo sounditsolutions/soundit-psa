@@ -1016,7 +1016,7 @@ class PrepayInvoiceStagedVerbTest extends TestCase
         $run = $this->stage($g, $this->token(label: 'agentbot-2'), ['quantity' => 2]);
         $this->assertNotSame($other->id, $run->id);
         $where = $sameTicket ? 'this ticket' : 'ticket '.$f['ticket']->display_id;
-        $cardState = $state === 'awaiting' ? 'awaiting approval' : 'being approved now';
+        $cardState = $state === 'awaiting' ? 'awaiting approval' : 'claimed by an approval that has not finished';
         $this->assertStringContainsString('WARNING (as of staging): another prepaid-block invoice proposal for this contract exists: run #'.$other->id.' on '.$where.' ('.$cardState.')', $run->proposed_content);
         if ($state === 'done_after') {
             DB::table('technician_runs')->where('id', $other->id)->update(['state' => TechnicianRunState::Done->value]);
@@ -1026,7 +1026,7 @@ class PrepayInvoiceStagedVerbTest extends TestCase
 
         $this->assertDeclinedNaming($result, $other, $where, match ($state) {
             'awaiting' => 'awaiting approval',
-            'executing' => 'being approved now',
+            'executing' => 'claimed by an approval that has not finished',
             'done_after' => 'approved after this proposal was staged',
         });
         if ($state === 'done_after') {
