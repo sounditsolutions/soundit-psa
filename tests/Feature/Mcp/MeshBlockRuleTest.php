@@ -52,8 +52,23 @@ class MeshBlockRuleTest extends TestCase
     /** Round 3: the conflict refusal's reason, for a block being created (MeshBlockRuleVerbs::ruleConflict()'s $refuses). */
     private const BLOCK_REFUSES = 'This verb does not create a block rule while an allow rule for an overlapping sender (the same sender, a domain that covers it, or, when this sender is a domain, any address or subdomain it covers) is open in the PSA ledger for this client or its Mesh tenant, or is listed in Mesh for this customer, even if Mesh marks it inactive';
 
-    /** #8984: what clears the refusal, per arm. This client's own ledger record: a removal staged for this client closes it. */
-    private const CLEAR_OWN = '; remove the allow rule first.';
+    /**
+     * #8984: what clears the refusal, per arm. This client's own ALLOW record
+     * refusing a block: mesh_remove_allow_rule closes it only when the record
+     * has a rule id that Mesh still lists for the client's current tenant
+     * (pinned by test_an_own_allow_record_a_removal_cannot_reach_stays_open_and_keeps_the_own_tail).
+     */
+    private const CLEAR_OWN = "; that record is on this client: mesh_remove_allow_rule closes it only if the record carries a Mesh rule id and Mesh still lists that rule for this client's current Mesh tenant; otherwise remove the allow rule from Mesh if it is still there, and have staff clear the PSA record by hand.";
+
+    /**
+     * The same arm in the other direction: this client's own BLOCK record
+     * refusing an allow; mesh_remove_block_rule, on the same conditions
+     * (pinned by test_an_own_block_record_a_removal_cannot_reach_stays_open_and_keeps_the_own_tail).
+     */
+    private const CLEAR_OWN_BLOCK = "; that record is on this client: mesh_remove_block_rule closes it only if the record carries a Mesh rule id and Mesh still lists that rule for this client's current Mesh tenant; otherwise remove the block rule from Mesh if it is still there, and have staff clear the PSA record by hand.";
+
+    /** The allow lane's conflict reason, up to the arm's instruction. */
+    private const ALLOW_REFUSES_END = 'even if Mesh marks it inactive';
 
     /** #8984: a ledger record on no PSA client. No removal staged for this client closes it. */
     private const CLEAR_NO_CLIENT = '; that record is on no PSA client, so no removal staged for this client closes it: remove the allow rule from Mesh if it is still there, and have staff clear the PSA record by hand.';
@@ -1275,7 +1290,7 @@ class MeshBlockRuleTest extends TestCase
         $record = $this->blockRecord($f['client'], 'rule-bo', ['sender' => 'billing@vendor.example.test']);
         $error = (string) ($this->stageAllow($f)['error'] ?? 'staged');
         $this->assertStringContainsString("PSA record #{$record->id} records a block rule", $error);
-        $this->assertStringEndsWith('even if Mesh marks it inactive; remove the block rule first. No proposal was staged.', $error);
+        $this->assertStringEndsWith(self::ALLOW_REFUSES_END.self::CLEAR_OWN_BLOCK.' No proposal was staged.', $error);
 
         $record->delete();
         $this->upstream['rule-bl'] = $this->row('rule-bl', 'billing@vendor.example.test', ['ab' => false]);
@@ -1307,6 +1322,117 @@ class MeshBlockRuleTest extends TestCase
         $this->assertSame(MeshAllowRule::STATE_ACTIVE, $record->fresh()->state, 'the record on no client stays open');
         $error = (string) ($this->stageBlock($f)['error'] ?? 'staged');
         $this->assertStringEndsWith(self::BLOCK_REFUSES.self::CLEAR_NO_CLIENT.' No proposal was staged.', $error);
+    }
+
+    /**
+     * The own-record instruction, measured for the allow removal it names.
+     * Three own ALLOW records mesh_remove_allow_rule does not close (no rule
+     * id; stored against an earlier tenant; rule gone from Mesh): each keeps
+     * the block refused with the same instruction. The control: a record
+     * with a rule id Mesh lists for the current tenant is closed by it.
+     */
+    public function test_an_own_allow_record_a_removal_cannot_reach_stays_open_and_keeps_the_own_tail(): void
+    {
+        $f = $this->fixture();
+        $allow = fn (array $o): MeshAllowRule => MeshAllowRule::create(array_merge([
+            'client_id' => $f['client']->id, 'kind' => MeshAllowRule::KIND_ALLOW, 'mesh_customer_id' => self::TENANT,
+            'sender' => 'promo@junk.example.test', 'comment' => 'Set up by hand', 'state' => MeshAllowRule::STATE_ACTIVE, 'expires_at' => null,
+        ], $o));
+        $ownTail = self::BLOCK_REFUSES.self::CLEAR_OWN.' No proposal was staged.';
+
+        // 1. No rule id. The removal of the matching rule runs, and its card
+        // says the record is not closed; the record stays open.
+        $this->upstream['rule-n1'] = $this->row('rule-n1', 'promo@junk.example.test');
+        $record = $allow(['mesh_rule_id' => null]);
+        $this->assertStringEndsWith($ownTail, (string) ($this->stageBlock($f)['error'] ?? 'staged'), 'no rule id: before');
+        $staged = $this->stageRemoval($f, 'mesh_remove_allow_rule', 'rule-n1', 'promo@junk.example.test');
+        $this->assertArrayHasKey('run_id', $staged, json_encode($staged));
+        $this->assertStringContainsString('That record is NOT closed by this removal.', (string) TechnicianRun::findOrFail($staged['run_id'])->proposed_content);
+        $this->approve($f, $staged['run_id']);
+        $this->assertArrayNotHasKey('rule-n1', $this->upstream, 'premise: the rule is gone from Mesh');
+        $this->assertSame(MeshAllowRule::STATE_ACTIVE, $record->fresh()->state, 'no rule id: the record stays open');
+        $this->assertStringEndsWith($ownTail, (string) ($this->stageBlock($f)['error'] ?? 'staged'), 'no rule id: after');
+        $record->delete();
+
+        // 2. Stored against an earlier tenant: Mesh lists the rule there, not
+        // on this client's current tenant.
+        $this->upstream['rule-t1'] = $this->row('rule-t1', 'promo@junk.example.test', ['customer' => ['id' => self::OTHER_TENANT, 'name' => 'Old']]);
+        $record = $allow(['mesh_rule_id' => 'rule-t1', 'mesh_customer_id' => self::OTHER_TENANT]);
+        $this->assertStringEndsWith($ownTail, (string) ($this->stageBlock($f)['error'] ?? 'staged'), 'earlier tenant: before');
+        $out = $this->stageRemoval($f, 'mesh_remove_allow_rule', 'rule-t1', 'promo@junk.example.test');
+        $this->assertStringContainsString("No allow rule with id 'rule-t1' belongs to Acme's Mesh tenant. Nothing was removed.", (string) ($out['error'] ?? json_encode($out)));
+        $this->assertSame(MeshAllowRule::STATE_ACTIVE, $record->fresh()->state, 'earlier tenant: the record stays open');
+        $this->assertStringEndsWith($ownTail, (string) ($this->stageBlock($f)['error'] ?? 'staged'), 'earlier tenant: after');
+        $record->delete();
+        unset($this->upstream['rule-t1']);
+
+        // 3. The rule is already gone from Mesh.
+        $record = $allow(['mesh_rule_id' => 'rule-g1']);
+        $out = $this->stageRemoval($f, 'mesh_remove_allow_rule', 'rule-g1', 'promo@junk.example.test');
+        $this->assertStringContainsString("No allow rule with id 'rule-g1' belongs to Acme's Mesh tenant. Nothing was removed.", (string) ($out['error'] ?? json_encode($out)));
+        $this->assertSame(MeshAllowRule::STATE_ACTIVE, $record->fresh()->state, 'rule gone: the record stays open');
+        $this->assertStringEndsWith($ownTail, (string) ($this->stageBlock($f)['error'] ?? 'staged'), 'rule gone');
+        $this->assertCount(1, $this->sent('DELETE'), 'only case 1 sent a delete');
+        $record->delete();
+
+        // Control: a rule id Mesh lists for the current tenant. The removal
+        // closes the record, and the block is no longer refused by it.
+        $this->upstream['rule-c1'] = $this->row('rule-c1', 'promo@junk.example.test');
+        $record = $allow(['mesh_rule_id' => 'rule-c1']);
+        $this->assertStringEndsWith($ownTail, (string) ($this->stageBlock($f)['error'] ?? 'staged'), 'control: before');
+        $staged = $this->stageRemoval($f, 'mesh_remove_allow_rule', 'rule-c1', 'promo@junk.example.test');
+        $this->approve($f, $staged['run_id'])->assertSessionHas('success');
+        $this->assertSame(MeshAllowRule::STATE_REMOVED, $record->fresh()->state, 'control: the record is closed');
+        $this->assertArrayHasKey('run_id', $this->stageBlock($f), 'control: the block is staged once the record is closed');
+    }
+
+    /** The same, in the other direction: own BLOCK records, mesh_remove_block_rule, an allow refused. */
+    public function test_an_own_block_record_a_removal_cannot_reach_stays_open_and_keeps_the_own_tail(): void
+    {
+        $f = $this->fixture();
+        $sender = 'billing@vendor.example.test';
+        $ownTail = self::ALLOW_REFUSES_END.self::CLEAR_OWN_BLOCK.' No proposal was staged.';
+
+        // 1. No rule id: the block removal finds no record of this client
+        // under the rule's id and refuses.
+        $this->upstream['rule-n2'] = $this->row('rule-n2', $sender, ['ab' => false]);
+        $record = $this->blockRecord($f['client'], 'unused', ['mesh_rule_id' => null, 'sender' => $sender]);
+        $this->assertStringEndsWith($ownTail, (string) ($this->stageAllow($f)['error'] ?? 'staged'), 'no rule id: before');
+        $out = $this->stageRemoval($f, 'mesh_remove_block_rule', 'rule-n2', $sender);
+        $this->assertStringContainsString("Rule 'rule-n2' is not a block rule the PSA created for Acme: this client holds no PSA block record under that id.", (string) ($out['error'] ?? json_encode($out)));
+        $this->assertSame(MeshAllowRule::STATE_ACTIVE, $record->fresh()->state, 'no rule id: the record stays open');
+        $this->assertStringEndsWith($ownTail, (string) ($this->stageAllow($f)['error'] ?? 'staged'), 'no rule id: after');
+        $record->delete();
+        unset($this->upstream['rule-n2']);
+
+        // 2. Stored against an earlier tenant.
+        $this->upstream['rule-t2'] = $this->row('rule-t2', $sender, ['ab' => false, 'customer' => ['id' => self::OTHER_TENANT, 'name' => 'Old']]);
+        $record = $this->blockRecord($f['client'], 'rule-t2', ['mesh_customer_id' => self::OTHER_TENANT, 'sender' => $sender]);
+        $this->assertStringEndsWith($ownTail, (string) ($this->stageAllow($f)['error'] ?? 'staged'), 'earlier tenant: before');
+        $out = $this->stageRemoval($f, 'mesh_remove_block_rule', 'rule-t2', $sender);
+        $this->assertStringEndsWith(" No rule with id 'rule-t2' belongs to Acme's Mesh tenant. Nothing was removed.", (string) ($out['error'] ?? json_encode($out)));
+        $this->assertSame(MeshAllowRule::STATE_ACTIVE, $record->fresh()->state, 'earlier tenant: the record stays open');
+        $this->assertStringEndsWith($ownTail, (string) ($this->stageAllow($f)['error'] ?? 'staged'), 'earlier tenant: after');
+        $record->delete();
+        unset($this->upstream['rule-t2']);
+
+        // 3. The rule is already gone from Mesh.
+        $record = $this->blockRecord($f['client'], 'rule-g2', ['sender' => $sender]);
+        $out = $this->stageRemoval($f, 'mesh_remove_block_rule', 'rule-g2', $sender);
+        $this->assertStringEndsWith(" No rule with id 'rule-g2' belongs to Acme's Mesh tenant. Nothing was removed.", (string) ($out['error'] ?? json_encode($out)));
+        $this->assertSame(MeshAllowRule::STATE_ACTIVE, $record->fresh()->state, 'rule gone: the record stays open');
+        $this->assertStringEndsWith($ownTail, (string) ($this->stageAllow($f)['error'] ?? 'staged'), 'rule gone');
+        $record->delete();
+
+        // Control: a rule id Mesh lists for the current tenant. The removal
+        // closes the record, and the allow is no longer refused by it.
+        $this->upstream['rule-c2'] = $this->row('rule-c2', $sender, ['ab' => false]);
+        $record = $this->blockRecord($f['client'], 'rule-c2', ['sender' => $sender]);
+        $this->assertStringEndsWith($ownTail, (string) ($this->stageAllow($f)['error'] ?? 'staged'), 'control: before');
+        $staged = $this->stageRemoval($f, 'mesh_remove_block_rule', 'rule-c2', $sender);
+        $this->approve($f, $staged['run_id'])->assertSessionHas('success');
+        $this->assertSame(MeshAllowRule::STATE_REMOVED, $record->fresh()->state, 'control: the record is closed');
+        $this->assertArrayHasKey('run_id', $this->stageAllow($f), 'control: the allow is staged once the record is closed');
     }
 
     // ---- #8987: every block arm of the reaper's settle pass --------------------

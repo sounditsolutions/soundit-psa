@@ -121,13 +121,21 @@ trait MeshBlockRuleVerbs
         $refuses = "This verb does not create {$verbArticle} {$verb} rule while {$otherArticle} {$other} rule for an overlapping sender (the same sender, a domain that covers it, or, when this sender is a domain, any address or subdomain it covers) is open in the PSA ledger for this client or its Mesh tenant, or is listed in Mesh for this customer, even if Mesh marks it inactive";
         // The removal verbs close only a record of the client they are staged
         // for (removeBlockRuleTarget() and removeAllowRuleTarget() look the
-        // record up by that client's id), so only this client's own record is
-        // closed by a removal here. A record on no client or on another
-        // client stays open whatever is removed for this client, so the
-        // instruction names Mesh and a hand clear, never a PSA verb. The list
+        // record up by that client's id and the rule id given). A record on
+        // no client or on another client stays open whatever is removed for
+        // this client, so that instruction names Mesh and a hand clear, never
+        // a PSA verb. This client's own record is not always closed by a
+        // removal either: both verbs read the rule from Mesh's list for the
+        // client's CURRENT tenant and match the record by its recorded rule
+        // id, so a record with no rule id, one whose rule Mesh lists only on
+        // an earlier tenant (a remap), or one whose rule is gone from Mesh is
+        // not closed by them.
+        // So the own-record instruction names the removal verb for the other
+        // kind, those two conditions, and the hand clear otherwise. The list
         // arm re-reads Mesh's live list, so removing the row from Mesh clears
         // it; the instruction does not say which tool does that.
-        $clearOwn = "; remove the {$other} rule first.";
+        $removeTool = $other === MeshAllowRule::KIND_ALLOW ? 'mesh_remove_allow_rule' : 'mesh_remove_block_rule';
+        $clearOwn = "; that record is on this client: {$removeTool} closes it only if the record carries a Mesh rule id and Mesh still lists that rule for this client's current Mesh tenant; otherwise remove the {$other} rule from Mesh if it is still there, and have staff clear the PSA record by hand.";
         $clearNotOwn = fn (string $whose): string => "; that record is {$whose}, so no removal staged for this client closes it: remove the {$other} rule from Mesh if it is still there, and have staff clear the PSA record by hand.";
         $clearList = "; remove that {$other} rule from Mesh first.";
 
