@@ -422,9 +422,10 @@ class StaffPrepayInvoiceToolExecutor
 
     /**
      * The advice when other runs named include a claimed (Executing) one. Deny is advised only
-     * for runs awaiting approval: deny() moves only an awaiting run, and nothing in the app
-     * releases a run of this verb left claimed (the stale-claim reaper only logs it, since this
-     * verb is not recovery-safe), so a claimed run is left to a developer.
+     * for runs awaiting approval: TechnicianRun::deny() moves only a run still AwaitingApproval
+     * (app/Models/TechnicianRun.php:423-429), so a claimed run is named with what holds on every
+     * path: it cannot be denied or approved from the queue, and this card cannot be approved
+     * while it is claimed.
      *
      * @param  list<TechnicianRun>  $runs  the other runs named, none of them Done
      */
@@ -436,8 +437,8 @@ class StaffPrepayInvoiceToolExecutor
         $one = count($claimed) === 1;
 
         return ($awaiting === [] ? '' : 'Deny whichever of this card and '.$ids($awaiting).' (awaiting approval) is not wanted. ')
-            .($one ? 'The claimed proposal ('.$ids($claimed).') cannot be denied or approved from the queue; if its approval does not finish, it needs a developer to clear it. This card cannot be approved while it is claimed.'
-                : 'The claimed proposals ('.$ids($claimed).') cannot be denied or approved from the queue; if their approvals do not finish, they need a developer to clear them. This card cannot be approved while any of them is claimed.');
+            .($one ? 'The claimed proposal ('.$ids($claimed).') cannot be denied or approved from the queue, and this card cannot be approved while '.$ids($claimed).' is claimed.'
+                : 'The claimed proposals ('.$ids($claimed).') cannot be denied or approved from the queue, and this card cannot be approved while any of '.$ids($claimed).' is claimed.');
     }
 
     /**
