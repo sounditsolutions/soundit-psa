@@ -515,13 +515,25 @@ class TechnicianCockpitController extends Controller
     private function correctRefused(Request $request, TechnicianRun $run)
     {
         $state = $run->fresh()?->state ?? $run->state;
+
+        // The move failed although the stored run still awaits approval (the save itself was
+        // refused): say only that nothing moved, with no claim about the run's state.
+        if ($state === TechnicianRunState::AwaitingApproval) {
+            return $this->actionResponse(
+                $request,
+                false,
+                'not_moved',
+                "Nothing was re-assessed and your note was not recorded: run #{$run->id} could not be moved.",
+            );
+        }
+
         $label = str_replace('_', ' ', $state->value);
 
         return $this->actionResponse(
             $request,
             false,
             'not_awaiting_approval',
-            "Nothing was re-assessed and your note was not recorded: run #{$run->id} is no longer awaiting approval (it is {$label}).",
+            "Nothing was re-assessed and your note was not recorded: run #{$run->id} is not awaiting approval (it is {$label}).",
         );
     }
 

@@ -81,15 +81,22 @@ class CockpitCorrectStateGuardTest extends TestCase
         Queue::assertNotPushed(RunTechnicianAgent::class);
     }
 
-    /** @return array<string, array{TechnicianRunState}> */
+    /**
+     * Every state except AwaitingApproval, built from the enum so a new state is refused by
+     * default and the guard cannot be narrowed to a list of named states.
+     *
+     * @return array<string, array{TechnicianRunState}>
+     */
     public static function refusedStates(): array
     {
-        return [
-            'done' => [TechnicianRunState::Done],
-            'executing' => [TechnicianRunState::Executing],
-            'superseded' => [TechnicianRunState::Superseded],
-            'denied' => [TechnicianRunState::Denied],
-        ];
+        $states = [];
+        foreach (TechnicianRunState::cases() as $state) {
+            if ($state !== TechnicianRunState::AwaitingApproval) {
+                $states[$state->value] = [$state];
+            }
+        }
+
+        return $states;
     }
 
     #[DataProvider('refusedStates')]
@@ -104,7 +111,7 @@ class CockpitCorrectStateGuardTest extends TestCase
         $response->assertRedirect(route('cockpit.index'));
         $response->assertSessionHas(
             'error',
-            "Nothing was re-assessed and your note was not recorded: run #{$run->id} is no longer awaiting approval (it is {$label}).",
+            "Nothing was re-assessed and your note was not recorded: run #{$run->id} is not awaiting approval (it is {$label}).",
         );
         $this->assertStringNotContainsString('Re-assessing', (string) session('error'));
         $this->assertNull(session('success'));
@@ -163,8 +170,27 @@ class CockpitCorrectStateGuardTest extends TestCase
         $response = $this->actingAs(User::factory()->create())
             ->post(route('cockpit.correct', $run), ['correction' => 'client is on a no-auto-close contract']);
 
-        $response->assertSessionHas('error', "Nothing was re-assessed and your note was not recorded: run #{$run->id} is no longer awaiting approval (it is denied).");
+        $response->assertSessionHas('error', "Nothing was re-assessed and your note was not recorded: run #{$run->id} is not awaiting approval (it is denied).");
         $this->assertSame(TechnicianRunState::Denied, $run->fresh()->state);
+        $this->assertNothingRecordedOrDispatched($run);
+    }
+
+    /** The move fails while the stored run still awaits approval: no state is claimed. */
+    public function test_a_failed_move_of_a_run_still_awaiting_approval_says_only_that_nothing_moved(): void
+    {
+        $run = $this->runIn(TechnicianRunState::AwaitingApproval);
+        TechnicianRun::saving(fn (TechnicianRun $saving): bool => $saving->id !== $run->id);
+
+        $response = $this->actingAs(User::factory()->create())
+            ->postJson(route('cockpit.correct', $run), ['correction' => 'client is on a no-auto-close contract']);
+
+        $response->assertOk();
+        $response->assertJson([
+            'ok' => false,
+            'status' => 'not_moved',
+            'message' => "Nothing was re-assessed and your note was not recorded: run #{$run->id} could not be moved.",
+        ]);
+        $this->assertSame(TechnicianRunState::AwaitingApproval, $run->fresh()->state);
         $this->assertNothingRecordedOrDispatched($run);
     }
 
@@ -226,7 +252,7 @@ class CockpitCorrectStateGuardTest extends TestCase
 
         $response = $this->actingAs($admin)->post(route('cockpit.correct', $run), ['correction' => 'wrong block']);
 
-        $response->assertSessionHas('error', "Nothing was re-assessed and your note was not recorded: run #{$run->id} is no longer awaiting approval (it is done).");
+        $response->assertSessionHas('error', "Nothing was re-assessed and your note was not recorded: run #{$run->id} is not awaiting approval (it is done).");
         $this->assertSame(TechnicianRunState::Done, $run->fresh()->state, 'the Done run is not superseded');
         $this->assertNothingRecordedOrDispatched($run);
 
