@@ -477,14 +477,52 @@ class TechnicianCockpitController extends Controller
         $ticket = $run->ticket;
         abort_unless($ticket, 404, 'The ticket for this proposal no longer exists.');
 
-        // Record first so the conversation exists before re-assessment starts.
-        app(\App\Services\Agent\Steering\CorrectionRecorder::class)
-            ->record($ticket, $request->user(), $validated['correction'], $run);
+        // #9239: only a proposal still awaiting approval is corrected. The cockpit renders this
+        // form only for those (CockpitQuery::pendingDrafts()); any other state (Done, Executing,
+        // Superseded, Denied, ...) is refused before anything is recorded, moved or dispatched.
+        if ($run->state !== TechnicianRunState::AwaitingApproval) {
+            return $this->correctRefused($request, $run);
+        }
 
-        // Supersede the current run and dispatch a correctionDriven RunTechnicianAgent.
-        app(\App\Services\Agent\Steering\ReassessTrigger::class)->reassess($ticket, $run);
+        // The check above reads the route-bound model. markSuperseded() on an AwaitingApproval
+        // instance is a compare-and-set against the stored state under a row lock
+        // (TechnicianRun::advanceUnclaimedTo()), so a run another request moved meanwhile (an
+        // approval claiming it, a deny) is not superseded and the correction is refused too.
+        // The note is recorded in the same transaction, so it is kept only when the run moved.
+        $superseded = DB::transaction(function () use ($run, $ticket, $request, $validated): bool {
+            if (! $run->markSuperseded()) {
+                return false;
+            }
+
+            app(\App\Services\Agent\Steering\CorrectionRecorder::class)
+                ->record($ticket, $request->user(), $validated['correction'], $run);
+
+            return true;
+        });
+
+        if (! $superseded) {
+            return $this->correctRefused($request, $run);
+        }
+
+        // The run is already superseded above, so pass null: dispatch the correctionDriven
+        // RunTechnicianAgent only (after the conversation exists).
+        app(\App\Services\Agent\Steering\ReassessTrigger::class)->reassess($ticket, null);
 
         return $this->actionResponse($request, true, 'reassessing', "Re-assessing #{$ticket->id} with your correction.");
+    }
+
+    /** #9239: the honest answer when correct() moved nothing: no note kept, nothing re-assessed. */
+    private function correctRefused(Request $request, TechnicianRun $run)
+    {
+        $state = $run->fresh()?->state ?? $run->state;
+        $label = str_replace('_', ' ', $state->value);
+
+        return $this->actionResponse(
+            $request,
+            false,
+            'not_awaiting_approval',
+            "Nothing was re-assessed and your note was not recorded: run #{$run->id} is no longer awaiting approval (it is {$label}).",
+        );
     }
 
     /**
