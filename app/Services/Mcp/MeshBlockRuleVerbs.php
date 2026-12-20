@@ -116,8 +116,20 @@ trait MeshBlockRuleVerbs
         // True on every arm that uses it (G-14): the ledger arm (an open
         // record, of this client or on this tenant), the list arm (a row
         // Mesh lists for this tenant, whatever its `active`), and either
-        // direction of sendersOverlap().
-        $refuses = "This verb does not create {$verbArticle} {$verb} rule while {$otherArticle} {$other} rule for an overlapping sender (the same sender, a domain that covers it, or, when this sender is a domain, any address or subdomain it covers) is open in the PSA ledger for this client or its Mesh tenant, or is listed in Mesh for this customer, even if Mesh marks it inactive; remove the {$other} rule first.";
+        // direction of sendersOverlap(). What clears the refusal differs per
+        // arm, so each arm adds its own instruction ($clearOwn and the rest).
+        $refuses = "This verb does not create {$verbArticle} {$verb} rule while {$otherArticle} {$other} rule for an overlapping sender (the same sender, a domain that covers it, or, when this sender is a domain, any address or subdomain it covers) is open in the PSA ledger for this client or its Mesh tenant, or is listed in Mesh for this customer, even if Mesh marks it inactive";
+        // The removal verbs close only a record of the client they are staged
+        // for (removeBlockRuleTarget() and removeAllowRuleTarget() look the
+        // record up by that client's id), so only this client's own record is
+        // closed by a removal here. A record on no client or on another
+        // client stays open whatever is removed for this client, so the
+        // instruction names Mesh and a hand clear, never a PSA verb. The list
+        // arm re-reads Mesh's live list, so removing the row from Mesh clears
+        // it; the instruction does not say which tool does that.
+        $clearOwn = "; remove the {$other} rule first.";
+        $clearNotOwn = fn (string $whose): string => "; that record is {$whose}, so no removal staged for this client closes it: remove the {$other} rule from Mesh if it is still there, and have staff clear the PSA record by hand.";
+        $clearList = "; remove that {$other} rule from Mesh first.";
 
         $records = MeshAllowRule::query()
             ->where('kind', $other)
@@ -130,15 +142,15 @@ trait MeshBlockRuleVerbs
             if (self::sendersOverlap((string) $record->sender, $sender)) {
                 // The query matches this client OR this tenant, so the row
                 // may belong to another PSA client (a remap) or to none.
-                $owner = match (true) {
-                    $record->client_id !== null && (int) $record->client_id === $clientId => 'on this client',
-                    $record->client_id === null => "stored against this client's Mesh tenant, on no PSA client",
-                    default => "stored against this client's Mesh tenant, on another PSA client (#{$record->client_id})",
+                [$owner, $clear] = match (true) {
+                    $record->client_id !== null && (int) $record->client_id === $clientId => ['on this client', $clearOwn],
+                    $record->client_id === null => ["stored against this client's Mesh tenant, on no PSA client", $clearNotOwn('on no PSA client')],
+                    default => ["stored against this client's Mesh tenant, on another PSA client (#{$record->client_id})", $clearNotOwn('on another PSA client')],
                 };
 
                 return "Refused: '{$sender}' cannot be given {$verbArticle} {$verb} rule because PSA record #{$record->id} records {$otherArticle} {$other} rule for '{$record->sender}' {$owner}"
                     .($record->mesh_rule_id ? " (Mesh rule '{$record->mesh_rule_id}')" : '')
-                    ." in state '{$record->state}'. {$refuses}{$ledgerTail}";
+                    ." in state '{$record->state}'. {$refuses}{$clear}{$ledgerTail}";
             }
         }
 
@@ -163,7 +175,7 @@ trait MeshBlockRuleVerbs
             if ($ab === $otherAb) {
                 return "Refused: '{$sender}' cannot be given {$verbArticle} {$verb} rule because Mesh already holds {$otherArticle} {$other} rule '{$rowId}' for '{$rowSender}' on this client's tenant"
                     .(($row['active'] ?? null) === false ? ' (marked inactive in Mesh)' : '')
-                    .". {$refuses}{$listReadTail}";
+                    .". {$refuses}{$clearList}{$listReadTail}";
             }
         }
 
@@ -956,7 +968,17 @@ trait MeshBlockRuleVerbs
 
         $pinned = is_array($arguments['pinned'] ?? null) ? $arguments['pinned'] : null;
         $reason = is_scalar($arguments['reason'] ?? null) ? (string) $arguments['reason'] : '';
-        $drift = $pinned === null ? ['pins'] : self::pinDrift($pinned, [
+        // No pins at all is not drift: nothing is known to have changed, the
+        // payload just does not carry what the card showed. Worded as the
+        // create lane words it (executeBlockRule()). removeBlockRuleTarget()
+        // above has already read Mesh's rule list, so the read is said.
+        if ($pinned === null) {
+            $message = 'The approved proposal does not carry the values its card showed, so nothing was removed. Mesh\'s rule list was read; no DELETE was sent. Stage a new proposal. '.$this->closeSpentCard($run);
+            $this->auditAttempt($tool, 'blocked', $clientId, null, $contentHash, $message, $actorLabel, $run?->id, $approverId);
+
+            return ['error' => $message, 'close_card' => true];
+        }
+        $drift = self::pinDrift($pinned, [
             'mesh_customer_id' => $target['mesh_customer_id'],
             'psa_record_id' => $target['record']->id,
             'card_sha256' => hash('sha256', self::removeBlockCardText($target, $reason)),
