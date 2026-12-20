@@ -85,6 +85,12 @@ class MeshBlockRuleTest extends TestCase
     /** Round 3: the add description's check-scope clause. */
     private const ADD_CHECK_SCOPE = "Of Mesh's rules, only those Mesh lists for this customer are checked: the PSA reads every page of Mesh's rule list and drops each row not tied to this customer unchecked, and partner-wide and global rules are not checked, so an allow there is not caught.";
 
+    /** The no-pins removal arm's decline, before the card-close sentence. */
+    private const NO_PINS_DECLINED = "The approved proposal does not carry the values its card showed, so nothing was removed. Mesh's rule list was read; no DELETE was sent. Stage a new proposal. ";
+
+    /** The sentence closeSpentCard() appends when it closes the card. */
+    private const CARD_CLOSED = 'This card is closed, not returned to the approval queue, so approving it again cannot create a rule. Only this card is closed; any other proposal already staged for this sender stays as it is.';
+
     /** Round 3: the reaper's settled line for a block row. */
     private const REAPER_BLOCK_SETTLED = 'it is recorded active, and while it stays open the PSA refuses a new allow rule for an overlapping sender on its PSA client or on a PSA client mapped to its Mesh tenant, and a new block rule for the same sender on its PSA client (a row with no PSA client stops no new block rule)';
 
@@ -830,6 +836,7 @@ class MeshBlockRuleTest extends TestCase
         $this->assertCount(1, $settled);
         $this->assertSame('info', $settled[0]['level']);
         $this->assertStringContainsString(self::REAPER_BLOCK_SETTLED.'.', $settled[0]['message']);
+        $this->assertSame("[MeshAllowRuleReaper] mesh_allow_rules#{$record->id} is permanent and now identified; ".self::REAPER_BLOCK_SETTLED.". Upstream rule id is 'rule-s1', and this rule's scope was confirmed by its create response, so the PERMANENT rule is now recorded active. It has no expiry, so the expiry job never removes it; it stays until someone removes it: an approved mesh_remove_block_rule reaches this record only when it is staged for the PSA client the record is on and Mesh lists rule 'rule-s1' on that client's current Mesh tenant; any other record has to be cleared by hand.", $settled[0]['message'], 'the settled PERMANENT block line, whole');
         $this->assertStringNotContainsString('no longer blocks', $settled[0]['message']);
         $this->assertStringNotContainsString('refuses new block and allow rules for this sender', $settled[0]['message']);
 
@@ -1175,12 +1182,49 @@ class MeshBlockRuleTest extends TestCase
         $this->approve($f, $staged['run_id'])->assertSessionHas('error');
 
         $error = (string) session('error');
-        $this->assertStringStartsWith("The approved proposal does not carry the values its card showed, so nothing was removed. Mesh's rule list was read; no DELETE was sent. Stage a new proposal. ", $error);
+        $this->assertSame(self::NO_PINS_DECLINED.self::CARD_CLOSED, $error, 'the whole message, card-close suffix included');
         $this->assertStringNotContainsString('has changed since it was staged', $error);
         $this->assertSame(['GET'], $this->requestsSince($mark), 'premise: the only request at approval was the rule list read the sentence names');
         $this->assertSame([], $this->sent('DELETE'), 'no DELETE without pins');
         $this->assertSame(MeshAllowRule::STATE_ACTIVE, $record->fresh()->state);
         $this->assertArrayHasKey('rule-p1', $this->upstream);
+        $audit = \App\Models\TechnicianActionLog::where('action_type', 'mesh_remove_block_rule')->where('run_id', $run->id)->get();
+        $this->assertSame(['blocked'], $audit->pluck('result_status')->all(), 'one audit row for the approval, status blocked');
+        $this->assertSame($error, (string) $audit->first()->summary, 'the audit row carries the same message');
+        $this->assertSame(TechnicianRunState::Done, TechnicianRun::findOrFail($run->id)->state, 'the card is closed, not returned to the queue');
+    }
+
+    /**
+     * The no-pins arm's return value, read directly: the approval path
+     * (approveStagedRun()) cannot show close_card on its own, because the
+     * card is already closed when a missing close_card would try to release
+     * it. So executeRemoveBlockRule() is called on a claimed run with the
+     * staged arguments minus their pins, and its whole answer is asserted.
+     */
+    public function test_the_no_pins_removal_arm_returns_close_card_and_closes_the_claimed_card(): void
+    {
+        $f = $this->fixture();
+        $this->upstream['rule-p2'] = $this->row('rule-p2', 'promo@junk.example.test', ['ab' => false]);
+        $record = $this->blockRecord($f['client'], 'rule-p2');
+        $staged = $this->stageRemoval($f, 'mesh_remove_block_rule', 'rule-p2', 'promo@junk.example.test');
+        $this->assertArrayHasKey('run_id', $staged, json_encode($staged));
+
+        $run = TechnicianRun::findOrFail($staged['run_id']);
+        $payload = json_decode(\Illuminate\Support\Facades\Crypt::decryptString($run->proposed_meta['encrypted_payload']), true);
+        $arguments = $payload['arguments'];
+        $this->assertArrayHasKey('pinned', $arguments, 'premise: staging pins the card');
+        unset($arguments['pinned']);
+        $this->assertTrue($run->claimForExecution(), 'premise: the run is claimed as an approval claims it');
+        $mark = count($this->history);
+
+        $execute = new \ReflectionMethod(StaffMeshAdminToolExecutor::class, 'executeRemoveBlockRule');
+        $result = $execute->invoke(app(StaffMeshAdminToolExecutor::class), $arguments, $f['client']->id, 'Approver', $run, $f['actor']->id);
+
+        $this->assertSame(['error' => self::NO_PINS_DECLINED.self::CARD_CLOSED, 'close_card' => true], $result);
+        $this->assertSame(['GET'], $this->requestsSince($mark), 'only the rule list read; no DELETE');
+        $this->assertSame(TechnicianRunState::Done, TechnicianRun::findOrFail($run->id)->state, 'the claimed card is closed');
+        $this->assertSame(['blocked'], \App\Models\TechnicianActionLog::where('action_type', 'mesh_remove_block_rule')->where('run_id', $run->id)->pluck('result_status')->all());
+        $this->assertSame(MeshAllowRule::STATE_ACTIVE, $record->fresh()->state);
     }
 
     /** The ledger refusal's owner arm for a row on this tenant with no PSA client. */
@@ -1458,7 +1502,7 @@ class MeshBlockRuleTest extends TestCase
             'reap_failed, dated' => [['state' => MeshAllowRule::STATE_REAP_FAILED, 'scope_proved' => true, 'expires_at' => $dated], 1,
                 "is 'rule-ra0'. This row records an earlier removal that did not prove the rule absent, so identifying the rule does not settle it: it stays reap_failed until the PSA proves a removal against this record, and {OPEN}.", false],
             'unproved, permanent' => [['state' => MeshAllowRule::STATE_UNRESOLVED, 'scope_proved' => false], 1,
-                "is 'rule-ra0'. An id is not scope evidence, so this PERMANENT rule stays unresolved: the expiry job never removes it while it has no expiry, and {OPEN}. Checking the rule in the Mesh portal does not change that — the record closes when the PSA proves the rule removed: an approved mesh_remove_block_rule does that directly (there is no edit verb for block rules); otherwise the record has to be cleared by hand.", true],
+                "is 'rule-ra0'. An id is not scope evidence, so this PERMANENT rule stays unresolved: the expiry job never removes it while it has no expiry, and {OPEN}. Checking the rule in the Mesh portal does not change that — the record closes when the PSA proves the rule removed: an approved mesh_remove_block_rule does that directly only when it is staged for the PSA client the record is on, under the rule id the record carries (a stored id is kept, so it may differ from the one above), and Mesh lists that rule on that client's current Mesh tenant (there is no edit verb for block rules); otherwise the record has to be cleared by hand.", true],
             'unproved, dated' => [['state' => MeshAllowRule::STATE_UNRESOLVED, 'scope_proved' => false, 'expires_at' => $dated], 1,
                 "is 'rule-ra0'. An id is not scope evidence, so this rule stays unsettled, and {OPEN}. Checking the rule in the Mesh portal does not change that.", false],
         ];
