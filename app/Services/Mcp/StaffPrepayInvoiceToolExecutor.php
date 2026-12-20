@@ -15,6 +15,7 @@ use App\Models\TechnicianActionLog;
 use App\Models\TechnicianRun;
 use App\Models\Ticket;
 use App\Models\User;
+use App\Services\NotificationService;
 use App\Services\PrepayOrderService;
 use App\Services\Technician\PromptFence;
 use App\Services\Technician\RunClaimLostException;
@@ -24,6 +25,7 @@ use App\Support\McpStaffToken;
 use App\Support\TechnicianConfig;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
@@ -31,8 +33,10 @@ use Illuminate\Support\Str;
  * A staff verb that proposes ONE prepaid-block invoice for a client contact, held for
  * cockpit approval by an active Admin, then created and pushed to the client's billing
  * backend. The PSA sends no email to the contact; if the push throws or finds the client
- * unmapped, staff get the usual push-failure alert (any other push that leaves the invoice with
- * no backend id is reported as failed in the approval result, with no alert). Same shape as StaffControlDOnboardingToolExecutor:
+ * unmapped, staff get the usual push-failure alert (a throw that leaves pushToBillingBackend,
+ * such as the invoice or its client gone between the commit and the push, is alerted by push()
+ * here; any other push that leaves the invoice with no backend id is reported as failed in the
+ * approval result, with no alert). Same shape as StaffControlDOnboardingToolExecutor:
  *
  * HELD-ONLY. The canonical name has no immediate implementation (execute() refuses it,
  * McpToolModes lists it HELD_ONLY, and the `:immediate` grant is rejected at parse time).
@@ -50,8 +54,16 @@ use Illuminate\Support\Str;
  * RE-DERIVED AT APPROVAL. Every invoice value on the card (contract, SKU, unit price, total,
  * prepaid minutes, contact email, billing backend, the client, contact, contract and SKU names,
  * and the SKU's taxable flag) is derived again at approval and compared with the value pinned
- * at staging; any difference refuses with nothing created. The other-ticket WARNING line is
- * computed at staging only and is not re-checked at approval.
+ * at staging; any difference refuses with nothing created.
+ *
+ * ONE LIVE PROPOSAL PER CONTRACT. Staging and approval both lock the contract row
+ * (duplicateRuns() runs under that lock). Staging names, in a WARNING line on the new card, any
+ * other run of this verb for the same client and contract, on any ticket, that is awaiting
+ * approval or being approved. Approval, inside its invoice transaction, refuses with nothing
+ * created while such a run exists, or while a run of this verb for the same client and contract
+ * is Done and was not in done_run_ids, the ids of those runs already Done when this run was
+ * staged (written into the payload at staging, read back at approval). A payload whose
+ * done_run_ids is missing or not an array also refuses. Run ids are compared, not times.
  *
  * ONE APPROVAL, ONE INVOICE. claimForExecution() is the single-use latch; the invoice is
  * created by PrepayOrderService::createPrepayInvoice() in the SAME transaction that moves
@@ -92,7 +104,8 @@ class StaffPrepayInvoiceToolExecutor
      * delivery field. So the PSA sends no email to the contact. If the push throws or finds the
      * client unmapped, staff get the usual push-failure alert (PrepayOrderService::alertPushFailed ->
      * NotificationService::notifyInvoicePushFailed, which queues an email to each active staff
-     * user who has that alert on). Any other push that leaves the invoice with no backend id (a
+     * user who has that alert on; a throw that leaves pushToBillingBackend is caught in push()
+     * here, which calls notifyInvoicePushFailed itself). Any other push that leaves the invoice with no backend id (a
      * QBO response with no Invoice.Id) raises no alert; push() reports it as failed. Neither push
      * payload carries the contact: Stripe gets the client's stripe_customer_id, QBO its
      * qbo_customer_id. (The card itself, contact included, also reaches the operator's
@@ -220,6 +233,23 @@ class StaffPrepayInvoiceToolExecutor
         $pins = $derived['pins'];
         $hash = $this->contentHash($clientId, $ticket->id, $pins);
 
+        // Under the contract's row lock (duplicateRuns()), so two stagings for one contract run one
+        // after the other and the second card names the first.
+        return DB::transaction(fn (): array => $this->stageLocked($clientId, $ticket, $derived, $hash, $reason, $actorLabel, $staffToken, $tokenLabel));
+    }
+
+    /**
+     * @param  array{pins: array<string, mixed>, client: Client, contract: Contract, sku: Sku, person: Person}  $derived
+     * @return array<string, mixed>
+     */
+    private function stageLocked(int $clientId, Ticket $ticket, array $derived, string $hash, string $reason, string $actorLabel, McpStaffToken $staffToken, ?string $tokenLabel): array
+    {
+        $tool = self::STAGED_TOOL;
+        $pins = $derived['pins'];
+        $duplicates = $this->duplicateRuns($clientId, (int) $pins['contract_id']);
+        // Runs for this contract already Done now: approval treats any other Done run as approved after staging.
+        $doneRunIds = array_map(fn (TechnicianRun $r): int => (int) $r->id, $this->duplicateRuns($clientId, (int) $pins['contract_id'], states: [TechnicianRunState::Done]));
+
         $existing = TechnicianRun::query()->where('ticket_id', $ticket->id)->where('action_type', $tool)->where('content_hash', $hash)->first();
         if ($existing !== null) {
             $message = match ($existing->state) {
@@ -233,7 +263,8 @@ class StaffPrepayInvoiceToolExecutor
             }
         }
 
-        $content = $this->card($derived, $this->otherTicketProposalIds($clientId, (int) $ticket->id, (int) $pins['contract_id']))."\n".$this->fence->fence('AGENT SUPPLIED REASON', $reason);
+        $others = array_values(array_filter($duplicates, fn (TechnicianRun $r): bool => $existing === null || (int) $r->id !== (int) $existing->id));
+        $content = $this->card($derived, $others, (int) $ticket->id)."\n".$this->fence->fence('AGENT SUPPLIED REASON', $reason);
         $meta = [
             ...DraftedByToken::meta($actorLabel, $tokenLabel),
             'reasons' => [$reason],
@@ -243,7 +274,7 @@ class StaffPrepayInvoiceToolExecutor
             'staged_by_token_id' => (int) $staffToken->id,
             'encrypted_payload' => Crypt::encryptString(json_encode([
                 'direct_tool' => self::TOOL, 'client_id' => $clientId, 'ticket_id' => $ticket->id,
-                'staged_by_token_id' => (int) $staffToken->id, 'pins' => $pins,
+                'staged_by_token_id' => (int) $staffToken->id, 'pins' => $pins, 'done_run_ids' => $doneRunIds,
             ], JSON_THROW_ON_ERROR)),
         ];
         $attributes = ['client_id' => $clientId, 'state' => TechnicianRunState::AwaitingApproval->value, 'proposed_content' => $content, 'proposed_meta' => $meta, 'confidence' => null, 'tokens_used' => 0];
@@ -340,28 +371,82 @@ class StaffPrepayInvoiceToolExecutor
     }
 
     /**
-     * Ids of runs of this verb still awaiting approval on ANOTHER ticket of this client for the
-     * same contract. The same invoice staged on two tickets makes two approvable cards (the
-     * content hash includes the ticket), so the card being staged names the others.
+     * Other runs of this verb for this client and contract, on ANY ticket (this one included), in
+     * the given states (by default awaiting approval or being approved). The same invoice can be
+     * staged on two tickets, or on one ticket with another quantity or contact (the content hash
+     * differs), so each would otherwise be a separate approvable card.
      *
-     * @return list<int>
+     * Locks the contract row first. Call it inside a transaction: staging and approval then run
+     * one at a time per contract, so the later one reads what the earlier one wrote.
+     *
+     * @param  list<TechnicianRunState>|null  $states
+     * @param  list<int>  $excludeRunIds
+     * @return list<TechnicianRun>
      */
-    private function otherTicketProposalIds(int $clientId, int $ticketId, int $contractId): array
+    private function duplicateRuns(int $clientId, int $contractId, array $excludeRunIds = [], ?array $states = null): array
     {
+        Contract::withTrashed()->whereKey($contractId)->lockForUpdate()->value('id');
+
+        $states ??= [TechnicianRunState::AwaitingApproval, TechnicianRunState::Executing];
+
         return TechnicianRun::query()
             ->where('client_id', $clientId)->where('action_type', self::STAGED_TOOL)
-            ->where('state', TechnicianRunState::AwaitingApproval->value)->where('ticket_id', '!=', $ticketId)
+            ->whereIn('state', array_map(fn (TechnicianRunState $s): string => $s->value, $states))
+            ->when($excludeRunIds !== [], fn ($q) => $q->whereKeyNot($excludeRunIds))
             ->orderBy('id')->get()
             ->filter(fn (TechnicianRun $r): bool => (int) ($r->proposed_meta['redacted_params']['contract_id'] ?? 0) === $contractId)
-            ->map(fn (TechnicianRun $r): int => (int) $r->id)->values()->all();
+            ->values()->all();
+    }
+
+    /** "run #12 on ticket T-34 (awaiting approval)": how a card or a refusal names another run. */
+    private static function describeRun(TechnicianRun $run, ?int $thisTicketId = null): string
+    {
+        $ticket = (int) $run->ticket_id === $thisTicketId ? 'this ticket' : 'ticket '.(Ticket::find($run->ticket_id)?->display_id ?? '#'.$run->ticket_id);
+        $state = match ($run->state) {
+            TechnicianRunState::AwaitingApproval => 'awaiting approval',
+            TechnicianRunState::Executing => 'claimed by an approval that has not finished',
+            default => 'approved after this proposal was staged',
+        };
+
+        return 'run #'.$run->id.' on '.$ticket.' ('.$state.')';
+    }
+
+    /**
+     * @param  list<TechnicianRun>  $runs
+     * @return list<TechnicianRun> the runs claimed by an approval (Executing)
+     */
+    private static function claimedRuns(array $runs): array
+    {
+        return array_values(array_filter($runs, fn (TechnicianRun $r): bool => $r->state === TechnicianRunState::Executing));
+    }
+
+    /**
+     * The advice when other runs named include a claimed (Executing) one. Deny is advised only
+     * for runs awaiting approval: TechnicianRun::deny() moves only a run still AwaitingApproval
+     * (app/Models/TechnicianRun.php:423-429), so a claimed run is named with what holds on every
+     * path: it cannot be denied or approved from the queue, and this card cannot be approved
+     * while it is claimed.
+     *
+     * @param  list<TechnicianRun>  $runs  the other runs named, none of them Done
+     */
+    private static function claimedAdvice(array $runs): string
+    {
+        $ids = fn (array $rs): string => implode(', ', array_map(fn (TechnicianRun $r): string => 'run #'.$r->id, $rs));
+        $claimed = self::claimedRuns($runs);
+        $awaiting = array_values(array_filter($runs, fn (TechnicianRun $r): bool => $r->state === TechnicianRunState::AwaitingApproval));
+        $one = count($claimed) === 1;
+
+        return ($awaiting === [] ? '' : 'Deny whichever of this card and '.$ids($awaiting).' (awaiting approval) is not wanted. ')
+            .($one ? 'The claimed proposal ('.$ids($claimed).') cannot be denied or approved from the queue, and this card cannot be approved while '.$ids($claimed).' is claimed.'
+                : 'The claimed proposals ('.$ids($claimed).') cannot be denied or approved from the queue, and this card cannot be approved while any of '.$ids($claimed).' is claimed.');
     }
 
     /**
      * The approval card: every field approved (bar 2), in plain words. Record text is neutralized.
      *
-     * @param  list<int>  $otherRunIds  runs for the same contract awaiting approval on another ticket
+     * @param  list<TechnicianRun>  $others  other runs for the same contract awaiting approval or being approved (duplicateRuns())
      */
-    private function card(array $derived, array $otherRunIds = []): string
+    private function card(array $derived, array $others = [], ?int $ticketId = null): string
     {
         $pins = $derived['pins'];
         $n = fn (?string $text): string => $this->fence->neutralizeUntrusted((string) $text);
@@ -371,7 +456,9 @@ class StaffPrepayInvoiceToolExecutor
         return implode("\n", [
             'Create ONE prepaid-block invoice and push it to billing (one approval makes one invoice).',
             self::deliverySentence($backend),
-            ...($otherRunIds === [] ? [] : ['WARNING (as of staging): another prepaid-block invoice for this contract is awaiting approval on a different ticket (run #'.implode(', #', $otherRunIds).'). Approving both makes two invoices; deny one if they are the same request.']),
+            ...($others === [] ? [] : ['WARNING (as of staging): another prepaid-block invoice proposal for this contract exists: '.implode('; ', array_map(fn (TechnicianRun $r): string => self::describeRun($r, $ticketId), $others)).'. Approval of this card is refused while another proposal for this contract is awaiting approval or being approved, or once one is approved after this card was staged'.(self::claimedRuns($others) === []
+                ? '; deny the one that is not wanted.'
+                : '. '.self::claimedAdvice($others))]),
             'Client: '.$n($derived['client']->name).' (#'.$derived['client']->id.')',
             'Contact: '.$n($derived['person']->full_name).' (#'.$pins['person_id'].')',
             'Contact email: '.$n($pins['contact_email']).' (on file and checked; not used for delivery: the PSA does not email it and does not push it to billing)',
@@ -383,7 +470,7 @@ class StaffPrepayInvoiceToolExecutor
             $pins['sku_taxable'] ? 'Taxable: yes, tax is added by the billing backend' : 'Taxable: no, the line is pushed to the billing backend marked non-taxable',
             'Billing backend: '.$backend,
             'Invoice line text: '.$n($derived['sku']->name).'. The invoice is posted, dated and due on the day it is approved.',
-            'Approval reads every invoice value on this card again and refuses, with nothing created, if any changed (including the client, contact, contract and SKU names and the taxable flag). Deny and stage again then. Any warning above about another awaiting proposal is as of staging and is not re-checked at approval.',
+            'Approval reads every invoice value on this card again and refuses, with nothing created, if any changed (including the client, contact, contract and SKU names and the taxable flag). Deny and stage again then. Approval also refuses, with nothing created, while another proposal of this invoice type for this contract is awaiting approval or being approved, or if one was approved after this card was staged.',
         ]);
     }
 
@@ -403,11 +490,17 @@ class StaffPrepayInvoiceToolExecutor
         $pins = is_array($payload['pins'] ?? null) ? $payload['pins'] : null;
         $ticket = Ticket::automationVisible()->find((int) ($payload['ticket_id'] ?? 0));
         $clientId = (int) ($payload['client_id'] ?? 0);
-        if ($payload === null || $pins === null || ($payload['direct_tool'] ?? null) !== self::TOOL || $clientId !== (int) $run->client_id
-            || ! $ticket || (int) $ticket->id !== (int) $run->ticket_id || (int) $ticket->client_id !== $clientId) {
+        $mismatch = match (true) {
+            $payload === null || $pins === null || ($payload['direct_tool'] ?? null) !== self::TOOL => 'its payload could not be read',
+            $clientId !== (int) $run->client_id => 'the run is now on another client',
+            ! $ticket || (int) $ticket->id !== (int) $run->ticket_id => 'its ticket is gone or is not the run\'s ticket',
+            (int) $ticket->client_id !== $clientId => 'its ticket is now on another client',
+            default => null,
+        };
+        if ($mismatch !== null) {
             $run->releaseClaim();
 
-            return new TechnicianApprovalResult('gate_declined', message: 'The held proposal could not be read or no longer matches its ticket and client. Deny it and stage again. Nothing was created.');
+            return new TechnicianApprovalResult('gate_declined', message: "The held proposal could not be read or no longer matches its ticket and client ({$mismatch}). Deny it and stage again. Nothing was created.");
         }
 
         $hash = (string) $run->content_hash;
@@ -418,6 +511,13 @@ class StaffPrepayInvoiceToolExecutor
 
             return new TechnicianApprovalResult('gate_declined', message: $message.' Nothing was created.');
         };
+
+        // done_run_ids: the runs for this contract already Done when this card was staged. Any other
+        // Done run was approved after staging. A payload without it cannot tell the two apart.
+        $doneAtStaging = is_array($payload['done_run_ids'] ?? null) ? array_map('intval', $payload['done_run_ids']) : null;
+        if ($doneAtStaging === null) {
+            return $refuse('payload has no done_run_ids.', 'This proposal was staged before approval checked for other proposals for the same contract, so it cannot be checked. Deny it and stage again.');
+        }
 
         $approver = User::find($approverId);
         if (! $approver || ! $approver->is_active || ! $approver->isAdmin()) {
@@ -450,9 +550,17 @@ class StaffPrepayInvoiceToolExecutor
         }
 
         $invoice = null;
+        $duplicates = [];
         try {
-            $invoice = $run->getConnection()->transaction(function () use ($run, $derived, $clientId, $ticket, $hash, $label, $approverId): Invoice {
+            $invoice = $run->getConnection()->transaction(function () use ($run, $derived, $clientId, $ticket, $hash, $label, $approverId, $doneAtStaging, &$duplicates): ?Invoice {
                 $pins = $derived['pins'];
+                // Under the contract's row lock: a second approval for this contract waits here and
+                // then sees this run as Executing or Done.
+                $duplicates = $this->duplicateRuns($clientId, (int) $pins['contract_id'], [(int) $run->id, ...$doneAtStaging],
+                    [TechnicianRunState::AwaitingApproval, TechnicianRunState::Executing, TechnicianRunState::Done]);
+                if ($duplicates !== []) {
+                    return null;
+                }
                 $invoice = $this->orders->createPrepayInvoice($derived['contract'], $derived['sku'], (int) $pins['quantity'], $derived['person'], (float) $pins['unit_price'], staffApproved: true);
                 $this->audit($run->action_type, 'executed', $clientId, $ticket, $hash, "prepay:{$pins['contract_id']}: operator-approved prepaid-block invoice {$invoice->invoice_number} created, quantity {$pins['quantity']}, total {$pins['total']}.", $label, $run->id, $approverId);
                 // The invoice and Done commit together: a lost claim rolls the invoice back.
@@ -473,13 +581,27 @@ class StaffPrepayInvoiceToolExecutor
             return new TechnicianApprovalResult('gate_declined', message: 'The invoice could not be created ('.class_basename($e).'); the change was rolled back, so nothing was created. The proposal is back in the queue.');
         }
 
+        if ($invoice === null) {
+            $named = implode('; ', array_map(fn (TechnicianRun $r): string => self::describeRun($r, (int) $ticket->id), $duplicates));
+
+            $approved = array_filter($duplicates, fn (TechnicianRun $r): bool => $r->state === TechnicianRunState::Done) !== [];
+
+            return $refuse("another proposal for this contract: {$named}.", "Another prepaid-block invoice proposal for this contract exists: {$named}. Approving this one as well could invoice the client twice. ".($approved
+                ? 'One of them was approved after this card was staged, so this card is never approved: deny it, and stage again if a further invoice is wanted.'
+                : (self::claimedRuns($duplicates) === []
+                    ? 'Deny the proposal that is not wanted, then approve the one that is.'
+                    : self::claimedAdvice($duplicates))));
+        }
+
         return $this->push($invoice, $derived['pins']['backend'], $run, $clientId, $ticket, $hash, $label, $approverId);
     }
 
     /**
      * The portal's own push, once, after the invoice and Done committed. Never retried here.
      * pushToBillingBackend() swallows a backend failure (it logs it and alerts staff), so the
-     * outcome is read back from the invoice row: a recorded backend id means it was pushed.
+     * outcome is read back from the invoice row: a recorded backend id means it was pushed. A
+     * throw that leaves pushToBillingBackend (it reads the client before its own try, and
+     * fresh() is null once the invoice row is gone) is alerted here, once, the same way.
      */
     private function push(Invoice $invoice, string $backend, TechnicianRun $run, int $clientId, Ticket $ticket, string $hash, string $label, int $approverId): TechnicianApprovalResult
     {
@@ -492,6 +614,7 @@ class StaffPrepayInvoiceToolExecutor
         } catch (\Throwable $e) {
             $error = class_basename($e);
             Log::error('[PrepayInvoice] billing push threw', ['run_id' => $run->id, 'invoice_id' => $invoice->id, 'exception' => $e::class]);
+            $this->alertPushThrew($invoice, $backend, $e);
         }
         $fresh = $invoice->fresh();
         $pushed = $backend === 'Stripe' ? $fresh?->stripe_invoice_id !== null : $fresh?->qbo_invoice_id !== null;
@@ -508,6 +631,16 @@ class StaffPrepayInvoiceToolExecutor
     }
 
     // ── helpers ─────────────────────────────────────────────────────────────────
+
+    /** The usual push-failure alert (as PrepayOrderService::alertPushFailed sends it); a failure of the alert is logged, never thrown. */
+    private function alertPushThrew(Invoice $invoice, string $backend, \Throwable $e): void
+    {
+        try {
+            app(NotificationService::class)->notifyInvoicePushFailed($invoice, $backend, $e->getMessage(), false);
+        } catch (\Throwable $alert) {
+            Log::warning('[PrepayInvoice] push-failure alert threw', ['invoice_id' => $invoice->id, 'exception' => $alert::class]);
+        }
+    }
 
     /** Same rule as StaffControlDOnboardingToolExecutor::tokenLaneRefusal(): null when the staging token may still carry the lane. */
     private function tokenLaneRefusal(mixed $stagerTokenId): ?string
@@ -615,7 +748,7 @@ class StaffPrepayInvoiceToolExecutor
     {
         return [
             'name' => self::TOOL,
-            'description' => 'Propose ONE prepaid-block invoice for a client contact, to be created and pushed to billing after cockpit approval by an active Admin. HELD-ONLY: never executes immediately, whatever mode was granted; every call needs a ticket_id, and a call without staged=true under a staged grant is staged, never executed. Only an MCP token marked ai_actor may stage it. The SKU is the contract\'s own prepay SKU and the unit price is the portal price in force (promo included); there is no price, amount or SKU argument. Quantity is a count of blocks, 1 to '.self::MAX_QUANTITY.' (default 1). Quantity is capped at '.self::MAX_QUANTITY.'. Refused for a client not mapped to a billing backend (Stripe or QBO), an inactive contract, a contract with no prepay SKU or with dollar-amount prepay, an inactive SKU, or a contact who is inactive, has no email or belongs to another client. On approval the PSA creates the invoice (the same code as a portal purchase) and pushes it once to the client\'s billing backend (Stripe or QBO), addressed to that backend\'s own customer record for the client, not to the contact. The PSA sends no email to the contact; if the push throws an error or finds the client unmapped, staff get the usual push-failure alert, and any other push that leaves the invoice with no billing id is reported as failed with no alert. Whether the backend emails the client depends on its own settings. Approval re-reads every invoice value and refuses if any changed; the warning about another awaiting proposal is as of staging and is not re-checked. Requires an explicit token grant, reason, kill-switch, and audit.',
+            'description' => 'Propose ONE prepaid-block invoice for a client contact, to be created and pushed to billing after cockpit approval by an active Admin. HELD-ONLY: never executes immediately, whatever mode was granted; every call needs a ticket_id, and a call without staged=true under a staged grant is staged, never executed. Only an MCP token marked ai_actor may stage it. The SKU is the contract\'s own prepay SKU and the unit price is the portal price in force (promo included); there is no price, amount or SKU argument. Quantity is a count of blocks, 1 to '.self::MAX_QUANTITY.' (default 1). Quantity is capped at '.self::MAX_QUANTITY.'. Refused for a client not mapped to a billing backend (Stripe or QBO), an inactive contract, a contract with no prepay SKU or with dollar-amount prepay, an inactive SKU, or a contact who is inactive, has no email or belongs to another client. On approval the PSA creates the invoice (the same code as a portal purchase) and pushes it once to the client\'s billing backend (Stripe or QBO), addressed to that backend\'s own customer record for the client, not to the contact. The PSA sends no email to the contact; if the push throws an error or finds the client unmapped, staff get the usual push-failure alert, and any other push that leaves the invoice with no billing id is reported as failed with no alert. Whether the backend emails the client depends on its own settings. Approval re-reads every invoice value and refuses if any changed. A card staged while another proposal for the same contract is awaiting approval or being approved names it in a warning; approval refuses, with nothing created, while another proposal for the same client and contract (on any ticket, this one included) is awaiting approval or being approved, or if one was approved after this card was staged. Requires an explicit token grant, reason, kill-switch, and audit.',
             'input_schema' => ['type' => 'object', 'properties' => self::properties(), 'required' => ['contract_id', 'person_id', 'ticket_id', 'reason']],
         ];
     }
