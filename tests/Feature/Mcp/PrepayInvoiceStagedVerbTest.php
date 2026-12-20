@@ -951,7 +951,7 @@ class PrepayInvoiceStagedVerbTest extends TestCase
         $this->assertNotSame($first->id, $second->id);
         $this->assertStringContainsString('WARNING (as of staging): another prepaid-block invoice proposal for this contract exists: run #'.$first->id.' on ticket '.$f['ticket']->display_id.' (awaiting approval).', $second->proposed_content);
 
-        // Once both are denied, a third ticket's card carries no warning: only proposals still awaiting approval count.
+        // Once both are denied, a third ticket's card carries no warning: only proposals awaiting approval or being approved count.
         $first->deny();
         $second->deny();
         $f3 = $f;
@@ -1150,6 +1150,131 @@ class PrepayInvoiceStagedVerbTest extends TestCase
 
         $this->assertSame('executed', $this->approveNow($b2)->status, 'a was approved before b2 was staged, so b2 is a new purchase');
         $this->assertSame(2, Invoice::count());
+    }
+
+    // ── the refusal's advice is right for the state of each run it names ──
+
+    private const REFUSAL_HEAD = 'Another prepaid-block invoice proposal for this contract exists: ';
+
+    private const TWICE = '. Approving this one as well could invoice the client twice. ';
+
+    private function claim(TechnicianRun $run): void
+    {
+        DB::table('technician_runs')->where('id', $run->id)->update(['state' => TechnicianRunState::Executing->value, 'claimed_at' => now()]);
+    }
+
+    private static function claimedSentence(TechnicianRun $run): string
+    {
+        return 'The claimed proposal (run #'.$run->id.') cannot be denied or approved from the queue; if its approval does not finish, it needs a developer to clear it. This card cannot be approved while it is claimed.';
+    }
+
+    private function assertRefusedExactly(TechnicianRun $run, string $expected): string
+    {
+        $result = $this->approveNow($run);
+        $this->assertSame('gate_declined', $result->status, (string) $result->message);
+        $this->assertSame($expected, (string) $result->message);
+        $this->assertNothingWritten();
+        $this->assertSame(TechnicianRunState::AwaitingApproval, $run->fresh()->state, 'released, not spent');
+
+        return (string) $result->message;
+    }
+
+    /** (a) An awaiting duplicate: deny advice. */
+    public function test_refusal_for_an_awaiting_duplicate_advises_deny(): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $other = $this->stage($f);
+        $run = $this->stage($this->otherTicket($f), $this->token(label: 'agentbot-2'));
+
+        $this->assertRefusedExactly($run, self::REFUSAL_HEAD.'run #'.$other->id.' on ticket '.$f['ticket']->display_id.' (awaiting approval)'.self::TWICE
+            .'Deny the proposal that is not wanted, then approve the one that is. Nothing was created.');
+    }
+
+    /** (b) A claimed (Executing) duplicate cannot be denied or released from the app: no such advice, a developer clears it. */
+    public function test_refusal_for_a_claimed_duplicate_gives_no_deny_or_release_advice(): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $other = $this->stage($f);
+        $this->claim($other);
+        $run = $this->stage($this->otherTicket($f), $this->token(label: 'agentbot-2'));
+
+        $message = $this->assertRefusedExactly($run, self::REFUSAL_HEAD.'run #'.$other->id.' on ticket '.$f['ticket']->display_id.' (claimed by an approval that has not finished)'.self::TWICE
+            .self::claimedSentence($other).' Nothing was created.');
+        $this->assertStringNotContainsStringIgnoringCase('deny', $message);
+        $this->assertStringNotContainsStringIgnoringCase('release', $message);
+        $this->assertStringContainsString('needs a developer to clear it', $message);
+        $this->assertFalse($other->fresh()->deny(), 'positive control: the app really cannot deny a claimed run');
+    }
+
+    /** (c) A duplicate Done after staging (not in done_run_ids): this card is never approved. */
+    public function test_refusal_for_a_duplicate_approved_after_staging_says_never_approved(): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $other = $this->stage($f);
+        $run = $this->stage($this->otherTicket($f), $this->token(label: 'agentbot-2'));
+        DB::table('technician_runs')->where('id', $other->id)->update(['state' => TechnicianRunState::Done->value]);
+
+        $this->assertRefusedExactly($run, self::REFUSAL_HEAD.'run #'.$other->id.' on ticket '.$f['ticket']->display_id.' (approved after this proposal was staged)'.self::TWICE
+            .'One of them was approved after this card was staged, so this card is never approved: deny it, and stage again if a further invoice is wanted. Nothing was created.');
+    }
+
+    /** (d) Awaiting and claimed together: deny is advised for the awaiting run only; the claimed one needs a developer. */
+    public function test_refusal_naming_an_awaiting_and_a_claimed_duplicate_advises_each_rightly(): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $awaiting = $this->stage($f);
+        $g = $this->otherTicket($f, 'Prepaid block request claimed');
+        $claimed = $this->stage($g, $this->token(label: 'agentbot-2'));
+        $this->claim($claimed);
+        $run = $this->stage($this->otherTicket($f, 'Prepaid block request third'), $this->token(label: 'agentbot-3'));
+
+        $message = $this->assertRefusedExactly($run, self::REFUSAL_HEAD
+            .'run #'.$awaiting->id.' on ticket '.$f['ticket']->display_id.' (awaiting approval); run #'.$claimed->id.' on ticket '.$g['ticket']->display_id.' (claimed by an approval that has not finished)'.self::TWICE
+            .'Deny whichever of this card and run #'.$awaiting->id.' (awaiting approval) is not wanted. '.self::claimedSentence($claimed).' Nothing was created.');
+        $this->assertStringNotContainsString('Deny the proposal that is not wanted, then approve', $message, 'no promise that denying lets the other be approved');
+
+        // Denying the awaiting run, as advised, does not let this card through while the other is claimed.
+        $this->assertTrue($awaiting->fresh()->deny());
+        $this->assertRefusedExactly($run, self::REFUSAL_HEAD.'run #'.$claimed->id.' on ticket '.$g['ticket']->display_id.' (claimed by an approval that has not finished)'.self::TWICE
+            .self::claimedSentence($claimed).' Nothing was created.');
+    }
+
+    /** (e) The staging WARNING for a claimed duplicate does not advise deny for it. */
+    public function test_staging_warning_for_a_claimed_duplicate_gives_no_deny_advice_for_it(): void
+    {
+        $f = $this->fixture();
+        $other = $this->stage($f);
+        $this->claim($other);
+        $run = $this->stage($this->otherTicket($f), $this->token(label: 'agentbot-2'));
+
+        $warning = collect(explode("\n", $run->proposed_content))->first(fn (string $l): bool => str_starts_with($l, 'WARNING'));
+        $this->assertSame('WARNING (as of staging): another prepaid-block invoice proposal for this contract exists: run #'.$other->id.' on ticket '.$f['ticket']->display_id.' (claimed by an approval that has not finished). '
+            .'Approval of this card is refused while another proposal for this contract is awaiting approval or being approved, or once one is approved after this card was staged. '
+            .self::claimedSentence($other), $warning);
+        $this->assertStringNotContainsStringIgnoringCase('deny', $warning);
+        $this->assertStringNotContainsStringIgnoringCase('release', $warning);
+        $this->assertNothingWritten();
+    }
+
+    /** (e, mixed) The staging WARNING naming an awaiting and a claimed run advises deny for the awaiting one only. */
+    public function test_staging_warning_naming_an_awaiting_and_a_claimed_duplicate_advises_each_rightly(): void
+    {
+        $f = $this->fixture();
+        $awaiting = $this->stage($f);
+        $g = $this->otherTicket($f, 'Prepaid block request claimed');
+        $claimed = $this->stage($g, $this->token(label: 'agentbot-2'));
+        $this->claim($claimed);
+        $run = $this->stage($this->otherTicket($f, 'Prepaid block request third'), $this->token(label: 'agentbot-3'));
+
+        $warning = collect(explode("\n", $run->proposed_content))->first(fn (string $l): bool => str_starts_with($l, 'WARNING'));
+        $this->assertSame('WARNING (as of staging): another prepaid-block invoice proposal for this contract exists: run #'.$awaiting->id.' on ticket '.$f['ticket']->display_id.' (awaiting approval); run #'.$claimed->id.' on ticket '.$g['ticket']->display_id.' (claimed by an approval that has not finished). '
+            .'Approval of this card is refused while another proposal for this contract is awaiting approval or being approved, or once one is approved after this card was staged. '
+            .'Deny whichever of this card and run #'.$awaiting->id.' (awaiting approval) is not wanted. '.self::claimedSentence($claimed), $warning);
+        $this->assertNothingWritten();
     }
 
     // ── #8959: a throw before pushToBillingBackend's own try still alerts staff, once ──

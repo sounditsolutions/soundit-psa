@@ -60,8 +60,10 @@ use Illuminate\Support\Str;
  * (duplicateRuns() runs under that lock). Staging names, in a WARNING line on the new card, any
  * other run of this verb for the same client and contract, on any ticket, that is awaiting
  * approval or being approved. Approval, inside its invoice transaction, refuses with nothing
- * created while such a run exists, or if one reached Done in or after the second this run was
- * staged.
+ * created while such a run exists, or while a run of this verb for the same client and contract
+ * is Done and was not in done_run_ids, the ids of those runs already Done when this run was
+ * staged (written into the payload at staging, read back at approval). A payload whose
+ * done_run_ids is missing or not an array also refuses. Run ids are compared, not times.
  *
  * ONE APPROVAL, ONE INVOICE. claimForExecution() is the single-use latch; the invoice is
  * created by PrepayOrderService::createPrepayInvoice() in the SAME transaction that moves
@@ -410,6 +412,35 @@ class StaffPrepayInvoiceToolExecutor
     }
 
     /**
+     * @param  list<TechnicianRun>  $runs
+     * @return list<TechnicianRun> the runs claimed by an approval (Executing)
+     */
+    private static function claimedRuns(array $runs): array
+    {
+        return array_values(array_filter($runs, fn (TechnicianRun $r): bool => $r->state === TechnicianRunState::Executing));
+    }
+
+    /**
+     * The advice when other runs named include a claimed (Executing) one. Deny is advised only
+     * for runs awaiting approval: deny() moves only an awaiting run, and nothing in the app
+     * releases a run of this verb left claimed (the stale-claim reaper only logs it, since this
+     * verb is not recovery-safe), so a claimed run is left to a developer.
+     *
+     * @param  list<TechnicianRun>  $runs  the other runs named, none of them Done
+     */
+    private static function claimedAdvice(array $runs): string
+    {
+        $ids = fn (array $rs): string => implode(', ', array_map(fn (TechnicianRun $r): string => 'run #'.$r->id, $rs));
+        $claimed = self::claimedRuns($runs);
+        $awaiting = array_values(array_filter($runs, fn (TechnicianRun $r): bool => $r->state === TechnicianRunState::AwaitingApproval));
+        $one = count($claimed) === 1;
+
+        return ($awaiting === [] ? '' : 'Deny whichever of this card and '.$ids($awaiting).' (awaiting approval) is not wanted. ')
+            .($one ? 'The claimed proposal ('.$ids($claimed).') cannot be denied or approved from the queue; if its approval does not finish, it needs a developer to clear it. This card cannot be approved while it is claimed.'
+                : 'The claimed proposals ('.$ids($claimed).') cannot be denied or approved from the queue; if their approvals do not finish, they need a developer to clear them. This card cannot be approved while any of them is claimed.');
+    }
+
+    /**
      * The approval card: every field approved (bar 2), in plain words. Record text is neutralized.
      *
      * @param  list<TechnicianRun>  $others  other runs for the same contract awaiting approval or being approved (duplicateRuns())
@@ -424,7 +455,9 @@ class StaffPrepayInvoiceToolExecutor
         return implode("\n", [
             'Create ONE prepaid-block invoice and push it to billing (one approval makes one invoice).',
             self::deliverySentence($backend),
-            ...($others === [] ? [] : ['WARNING (as of staging): another prepaid-block invoice proposal for this contract exists: '.implode('; ', array_map(fn (TechnicianRun $r): string => self::describeRun($r, $ticketId), $others)).'. Approval of this card is refused while another proposal for this contract is awaiting approval or being approved, or once one is approved after this card was staged; deny the one that is not wanted.']),
+            ...($others === [] ? [] : ['WARNING (as of staging): another prepaid-block invoice proposal for this contract exists: '.implode('; ', array_map(fn (TechnicianRun $r): string => self::describeRun($r, $ticketId), $others)).'. Approval of this card is refused while another proposal for this contract is awaiting approval or being approved, or once one is approved after this card was staged'.(self::claimedRuns($others) === []
+                ? '; deny the one that is not wanted.'
+                : '. '.self::claimedAdvice($others))]),
             'Client: '.$n($derived['client']->name).' (#'.$derived['client']->id.')',
             'Contact: '.$n($derived['person']->full_name).' (#'.$pins['person_id'].')',
             'Contact email: '.$n($pins['contact_email']).' (on file and checked; not used for delivery: the PSA does not email it and does not push it to billing)',
@@ -554,7 +587,9 @@ class StaffPrepayInvoiceToolExecutor
 
             return $refuse("another proposal for this contract: {$named}.", "Another prepaid-block invoice proposal for this contract exists: {$named}. Approving this one as well could invoice the client twice. ".($approved
                 ? 'One of them was approved after this card was staged, so this card is never approved: deny it, and stage again if a further invoice is wanted.'
-                : 'Deny the proposal that is not wanted, then approve the one that is.'));
+                : (self::claimedRuns($duplicates) === []
+                    ? 'Deny the proposal that is not wanted, then approve the one that is.'
+                    : self::claimedAdvice($duplicates))));
         }
 
         return $this->push($invoice, $derived['pins']['backend'], $run, $clientId, $ticket, $hash, $label, $approverId);
