@@ -597,7 +597,7 @@ class PrepayInvoiceStagedVerbTest extends TestCase
             'Contact: Alex Example (#'.$f['person']->id.')',
             'Contact email: alex@example.test (on file and checked; not used for delivery: the PSA does not email it and does not push it to billing)',
             'not on this action. The pushed invoice is addressed to the backend&#039;s own customer record for the client, not to the contact.',
-            'Approval reads every invoice value on this card again and refuses, with nothing created, if any changed (including the client, contact, contract and SKU names and the taxable flag). Deny and stage again then. Any warning above about another awaiting proposal is as of staging and is not re-checked at approval.',
+            'Approval reads every invoice value on this card again and refuses, with nothing created, if any changed (including the client, contact, contract and SKU names and the taxable flag). Deny and stage again then. Approval also refuses, with nothing created, while another proposal of this invoice type for this contract is awaiting approval or being approved, or if one was approved after this card was staged.',
             'Contract: Example Managed Services (#'.$f['contract']->id.')',
             'SKU: Example Prepaid Block (#'.$f['sku']->id.', the contract&#039;s prepay SKU)',
             'Quantity: 2 (4 prepaid hours)',
@@ -611,12 +611,13 @@ class PrepayInvoiceStagedVerbTest extends TestCase
         }
         // Retired sentences (r3 ruling B): none of them may come back on the card or in a description.
         $all = $html.' '.implode(' ', array_column(StaffPrepayInvoiceToolExecutor::definitions(), 'description'));
-        foreach (['recorded only in the PSA', 'if the push fails, staff get', 'reads every value on this card', 're-reads every value', 'every call needs staged=true', 'a push that records no billing id'] as $retired) {
+        foreach (['recorded only in the PSA', 'if the push fails, staff get', 'reads every value on this card', 're-reads every value', 'every call needs staged=true', 'a push that records no billing id', 'not re-checked', 'is as of staging'] as $retired) {
             $this->assertStringNotContainsString($retired, $all);
         }
         $canonical = StaffPrepayInvoiceToolExecutor::definitions()[0]['description'];
         $this->assertStringContainsString('a call without staged=true under a staged grant is staged, never executed', $canonical);
         $this->assertStringContainsString('if the push throws an error or finds the client unmapped, staff get the usual push-failure alert, and any other push that leaves the invoice with no billing id is reported as failed with no alert', $canonical);
+        $this->assertStringContainsString('approval refuses, with nothing created, while another proposal for the same client and contract (on any ticket, this one included) is awaiting approval or being approved, or if one was approved after this card was staged', $canonical);
     }
 
     // ── F1: every value on the card is pinned (names and the taxable flag) ─────────
@@ -948,7 +949,7 @@ class PrepayInvoiceStagedVerbTest extends TestCase
         $second = $this->stage($f2, $this->token(label: 'agentbot-2'));
 
         $this->assertNotSame($first->id, $second->id);
-        $this->assertStringContainsString('WARNING (as of staging): another prepaid-block invoice for this contract is awaiting approval on a different ticket (run #'.$first->id.')', $second->proposed_content);
+        $this->assertStringContainsString('WARNING (as of staging): another prepaid-block invoice proposal for this contract exists: run #'.$first->id.' on ticket '.$f['ticket']->display_id.' (awaiting approval).', $second->proposed_content);
 
         // Once both are denied, a third ticket's card carries no warning: only proposals still awaiting approval count.
         $first->deny();
@@ -958,5 +959,295 @@ class PrepayInvoiceStagedVerbTest extends TestCase
         $third = $this->stage($f3, $this->token(label: 'agentbot-3'));
         $this->assertStringNotContainsString('WARNING', $third->proposed_content);
         $this->assertNothingWritten();
+    }
+
+    // ── #8980: approval refuses while another run for the same client and contract is live ──
+
+    private function otherTicket(array $f, string $subject = 'Prepaid block request again'): array
+    {
+        $g = $f;
+        $g['ticket'] = Ticket::factory()->for($f['client'])->create(['subject' => $subject, 'status' => TicketStatus::New->value]);
+
+        return $g;
+    }
+
+    private function approveNow(TechnicianRun $run): \App\Services\Technician\TechnicianApprovalResult
+    {
+        return app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run->fresh(), $this->admin()->id);
+    }
+
+    private function assertDeclinedNaming(\App\Services\Technician\TechnicianApprovalResult $result, TechnicianRun $other, string $where, string $state): void
+    {
+        $message = (string) $result->message;
+        $this->assertSame('gate_declined', $result->status, $message);
+        $this->assertStringContainsString('Another prepaid-block invoice proposal for this contract exists: run #'.$other->id.' on '.$where.' ('.$state.')', $message);
+        $this->assertStringContainsString('Nothing was created', $message);
+    }
+
+    /** @return array<string, array{0: string, 1: bool}> */
+    public static function otherRunStates(): array
+    {
+        return [
+            'awaiting approval, another ticket' => ['awaiting', false],
+            'awaiting approval, same ticket' => ['awaiting', true],
+            'being approved, another ticket' => ['executing', false],
+            'being approved, same ticket' => ['executing', true],
+            'approved after staging, another ticket' => ['done_after', false],
+            'approved after staging, same ticket' => ['done_after', true],
+        ];
+    }
+
+    /**
+     * The other run is staged first; this run is staged second (on another ticket, or on the same
+     * ticket with another quantity, which is a different content hash). Approving this run is
+     * refused with nothing created and the refusal names the other run, in each state.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('otherRunStates')]
+    public function test_approval_is_refused_while_another_run_for_the_contract_is_live_and_names_it(string $state, bool $sameTicket): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $other = $this->stage($f);
+        if ($state !== 'awaiting') {
+            // The other run's approval is in progress: claimed, not yet Done.
+            DB::table('technician_runs')->where('id', $other->id)->update(['state' => TechnicianRunState::Executing->value, 'claimed_at' => now()]);
+        }
+        $g = $sameTicket ? $f : $this->otherTicket($f);
+        $run = $this->stage($g, $this->token(label: 'agentbot-2'), ['quantity' => 2]);
+        $this->assertNotSame($other->id, $run->id);
+        $where = $sameTicket ? 'this ticket' : 'ticket '.$f['ticket']->display_id;
+        $cardState = $state === 'awaiting' ? 'awaiting approval' : 'being approved now';
+        $this->assertStringContainsString('WARNING (as of staging): another prepaid-block invoice proposal for this contract exists: run #'.$other->id.' on '.$where.' ('.$cardState.')', $run->proposed_content);
+        if ($state === 'done_after') {
+            DB::table('technician_runs')->where('id', $other->id)->update(['state' => TechnicianRunState::Done->value]);
+        }
+
+        $result = $this->approveNow($run);
+
+        $this->assertDeclinedNaming($result, $other, $where, match ($state) {
+            'awaiting' => 'awaiting approval',
+            'executing' => 'being approved now',
+            'done_after' => 'approved after this proposal was staged',
+        });
+        if ($state === 'done_after') {
+            $this->assertStringContainsString('this card is never approved', (string) $result->message);
+        }
+        $this->assertNothingWritten();
+        $this->assertSame(TechnicianRunState::AwaitingApproval, $run->fresh()->state, 'released, not spent');
+        $this->assertSame('blocked', TechnicianActionLog::where('run_id', $run->id)->latest('id')->first()->result_status);
+    }
+
+    /** The earlier card learns of the later one: approving the FIRST run is refused while the second awaits. */
+    public function test_approving_the_earlier_run_is_refused_while_a_later_one_awaits(): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $first = $this->stage($f);
+        $this->assertStringNotContainsString('WARNING', $first->proposed_content, 'positive control: a lone proposal carries no warning');
+        $second = $this->stage($this->otherTicket($f), $this->token(label: 'agentbot-2'));
+
+        $this->assertDeclinedNaming($this->approveNow($first), $second, 'ticket '.$second->ticket->display_id, 'awaiting approval');
+        $this->assertNothingWritten();
+
+        // Deny the unwanted one and the other is approved: one invoice.
+        $this->assertTrue($second->fresh()->deny());
+        $this->assertSame('executed', $this->approveNow($first)->status);
+        $this->assertSame(1, Invoice::count());
+        $this->assertSame(1, $this->pushes);
+    }
+
+    /** A run approved BEFORE this card was staged is not a duplicate: a second block bought later is approved. */
+    public function test_a_run_approved_before_this_card_was_staged_does_not_refuse_it(): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $earlier = $this->stage($f);
+        $this->assertSame('executed', $this->approveNow($earlier)->status);
+        $this->assertSame(TechnicianRunState::Done, $earlier->fresh()->state);
+
+        $later = $this->stage($this->otherTicket($f), $this->token(label: 'agentbot-2'));
+        $this->assertStringNotContainsString('WARNING', $later->proposed_content, 'a Done run is not named on a new card');
+
+        $this->assertSame('executed', $this->approveNow($later)->status);
+        $this->assertSame(2, Invoice::count());
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function notDuplicates(): array
+    {
+        return [
+            'another contract of the same client, another ticket' => ['other_contract'],
+            'another contract of the same client, same ticket' => ['other_contract_same_ticket'],
+            'another client with the same contract id in its run' => ['other_client'],
+            'a denied run for the same contract' => ['denied'],
+            'a withdrawn run for the same contract' => ['withdrawn'],
+        ];
+    }
+
+    /**
+     * Negatives, each with its own positive control: the other run is live and would refuse if it
+     * counted. A run on another contract of the same client, or on another client, does not count;
+     * nor does a denied or withdrawn run.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('notDuplicates')]
+    public function test_a_run_that_is_not_a_duplicate_does_not_refuse_approval(string $case): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $token2 = $this->token(label: 'agentbot-2');
+
+        if ($case === 'other_client') {
+            // A run of another client that names this contract: staged while the contract was
+            // that client's, then the contract was moved here. Only the client filter tells it apart.
+            $b = $this->fixture(['name' => 'Other Example LLC', 'stripe_customer_id' => 'cus_synthetic2']);
+            $b['contract'] = $f['contract'];
+            DB::table('contracts')->where('id', $f['contract']->id)->update(['client_id' => $b['client']->id]);
+            $other = $this->stage($b, $token2);
+            DB::table('contracts')->where('id', $f['contract']->id)->update(['client_id' => $f['client']->id]);
+            $this->assertSame((int) $f['contract']->id, (int) $other->proposed_meta['redacted_params']['contract_id'], 'positive control: the other run names this contract');
+            $this->assertNotSame((int) $f['client']->id, (int) $other->client_id);
+        } elseif (in_array($case, ['other_contract', 'other_contract_same_ticket'], true)) {
+            $g = $case === 'other_contract' ? $this->otherTicket($f) : $f;
+            $g['contract'] = Contract::create([
+                'client_id' => $f['client']->id, 'name' => 'Example Second Agreement', 'type' => 'managed', 'status' => 'active',
+                'start_date' => '2026-01-01', 'prepay_as_amount' => false, 'prepay_total' => 0, 'prepay_used' => 0, 'prepay_balance' => 0,
+                'portal_prepay_sku_id' => $f['sku']->id,
+            ]);
+            $other = $this->stage($g, $token2);
+            $this->assertSame((int) $f['client']->id, (int) $other->client_id, 'positive control: same client');
+        } else {
+            $other = $this->stage($this->otherTicket($f), $token2);
+        }
+        $this->assertSame(TechnicianRunState::AwaitingApproval, $other->fresh()->state, 'positive control: the other run is live');
+
+        $run = $this->stage($f, $this->token(label: 'agentbot-3'), ['quantity' => 2]);
+        match ($case) {
+            'denied' => $this->assertTrue($other->fresh()->deny()),
+            'withdrawn' => $this->assertTrue($other->fresh()->withdrawByDrafter(['withdrawn_by' => 'drafter'])),
+            default => null,
+        };
+
+        $result = $this->approveNow($run);
+
+        $this->assertSame('executed', $result->status, (string) $result->message);
+        $this->assertSame(1, Invoice::count());
+        $this->assertSame((int) $f['contract']->id, (int) Invoice::sole()->contract_id);
+    }
+
+    /** A denied run re-armed by staging again AFTER another run was approved is a new decision, so it is approved. */
+    public function test_a_denied_run_re_armed_after_another_was_approved_is_approved(): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $a = $this->stage($f);
+        $b = $this->stage($this->otherTicket($f), $this->token(label: 'agentbot-2'));
+        $this->assertTrue($b->fresh()->deny());
+        $this->assertSame('executed', $this->approveNow($a)->status);
+
+        // b is re-armed by staging the same invoice on its ticket again (a denied run may be re-armed).
+        $b2 = $this->stage(['ticket' => $b->ticket] + $f, $this->token(label: 'agentbot-3'));
+        $this->assertSame($b->id, $b2->id, 'positive control: the denied run itself was re-armed');
+
+        $this->assertSame('executed', $this->approveNow($b2)->status, 'a was approved before b2 was staged, so b2 is a new purchase');
+        $this->assertSame(2, Invoice::count());
+    }
+
+    // ── #8959: a throw before pushToBillingBackend's own try still alerts staff, once ──
+
+    /** @return array<string, array{0: string, 1: string}> */
+    public static function pushThrowsBeforeTry(): array
+    {
+        return [
+            'client soft-deleted between commit and push (null client)' => ['client_gone', 'ErrorException'],
+            'invoice row removed between commit and push (null fresh())' => ['invoice_gone', 'TypeError'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('pushThrowsBeforeTry')]
+    public function test_a_throw_before_the_push_try_queues_the_push_failure_alert_once_and_reports_failed(string $arm, string $exception): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $run = $this->stage($f);
+        $admin = $this->admin();
+        // After the invoice and Done commit, before the push reads them.
+        Invoice::created(function (Invoice $invoice) use ($arm, $f): void {
+            DB::afterCommit(fn () => $arm === 'client_gone'
+                ? $f['client']->fresh()->delete()
+                : DB::table('invoices')->where('id', $invoice->id)->delete());
+        });
+        Queue::fake(); // count only what approval queues
+
+        $result = app(StaffPrepayInvoiceToolExecutor::class)->approveStagedRun($run, $admin->id);
+
+        $this->assertSame('executed_with_fault', $result->status, (string) $result->message);
+        $this->assertStringContainsString('The push to Stripe FAILED ('.$exception.')', (string) $result->message);
+        $this->assertSame(0, $this->pushes, 'the push never reached Stripe');
+        $this->assertSame(TechnicianRunState::Done, $run->fresh()->state);
+        $this->assertSame($arm === 'client_gone' ? 1 : 0, Invoice::count(), 'positive control: the arm happened');
+        $expected = User::query()->where('is_active', true)->whereNotNull('email')->get()
+            ->filter(fn (User $u) => $u->wantsNotification(NotificationEventType::InvoicePushFailed))
+            ->pluck('id')->map(fn ($id) => (int) $id)->sort()->values()->all();
+        $this->assertContains($admin->id, $expected, 'positive control: the approving admin is opted in');
+        $this->assertSame($expected, $this->pushFailedRecipients(), 'the push-failure alert is queued exactly once per opted-in staff user');
+    }
+
+    // ── #8980 item 4: which client comparison declines a moved run ──
+
+    /** @return array<string, array{0: string, 1: bool}> */
+    public static function movedRecords(): array
+    {
+        $cases = [];
+        foreach (['other client created after' => false, 'other client created before' => true] as $order => $otherFirst) {
+            $cases["nothing moved (positive control), {$order}"] = ['none', $otherFirst];
+            $cases["the ticket moved, {$order}"] = ['ticket', $otherFirst];
+            $cases["the run moved, {$order}"] = ['run', $otherFirst];
+            $cases["the contract moved, {$order}"] = ['contract', $otherFirst];
+            $cases["the contact moved, {$order}"] = ['contact', $otherFirst];
+        }
+
+        return $cases;
+    }
+
+    /**
+     * One record at a time moves to another client after staging; the refusal says which. Run with
+     * the other client's id both above and below this client's, so a < or > in place of a != dies.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('movedRecords')]
+    public function test_a_record_moved_to_another_client_after_staging_declines_at_its_own_comparison(string $moved, bool $otherFirst): void
+    {
+        $other = $otherFirst ? $this->fixture(['name' => 'Other Example LLC', 'stripe_customer_id' => 'cus_synthetic2']) : null;
+        $f = $this->fixture();
+        $other ??= $this->fixture(['name' => 'Other Example LLC', 'stripe_customer_id' => 'cus_synthetic2']);
+        $this->assertSame($otherFirst, $other['client']->id < $f['client']->id, 'positive control: the id order is the one named');
+        $this->stripeOk();
+        $run = $this->stage($f);
+        $to = $other['client']->id;
+        match ($moved) {
+            'none' => null,
+            'ticket' => Ticket::whereKey($f['ticket']->id)->update(['client_id' => $to]),
+            'run' => DB::table('technician_runs')->where('id', $run->id)->update(['client_id' => $to]),
+            'contract' => DB::table('contracts')->where('id', $f['contract']->id)->update(['client_id' => $to]),
+            'contact' => DB::table('people')->where('id', $f['person']->id)->update(['client_id' => $to]),
+        };
+
+        $result = $this->approveNow($run);
+
+        if ($moved === 'none') {
+            $this->assertSame('executed', $result->status, (string) $result->message);
+            $this->assertSame(1, Invoice::count());
+
+            return;
+        }
+        $this->assertSame('gate_declined', $result->status, $moved);
+        $this->assertStringContainsString(match ($moved) {
+            'ticket' => '(its ticket is now on another client)',
+            'run' => '(the run is now on another client)',
+            'contract' => 'contract_id is required and must be a contract of this client.',
+            'contact' => 'person_id is required and must be a contact of this contract\'s client.',
+        }, (string) $result->message);
+        $this->assertStringContainsString('Nothing was created', (string) $result->message);
+        $this->assertNothingWritten();
+        $this->assertSame(TechnicianRunState::AwaitingApproval, $run->fresh()->state, 'the claim was released');
     }
 }
