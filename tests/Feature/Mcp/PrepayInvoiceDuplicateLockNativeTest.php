@@ -165,6 +165,75 @@ class PrepayInvoiceDuplicateLockNativeTest extends TestCase
     }
 
     /**
+     * The other direction: this staging holds the contract row until its run is committed. A
+     * second connection that asks for the row while this staging is writing its run waits until
+     * the run is committed, so a concurrent staging always reads it. Without the transaction the
+     * lock would end with the SELECT and the second connection would not wait.
+     */
+    public function test_a_staging_holds_the_contract_until_its_run_is_committed_native_mariadb(): void
+    {
+        $f = $this->fixture();
+        $token = McpConfig::rotateStaffToken(allowedTools: [self::TOOL.':staged'], label: 'agentbot', aiActor: true);
+        [$parentEnd, $childEnd] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        $pid = pcntl_fork();
+        $this->assertNotSame(-1, $pid, 'fork failed');
+        if ($pid === 0) {
+            fclose($parentEnd);
+            $this->waitThenLockContract($childEnd, (int) $f['contract']->id);
+        }
+        fclose($childEnd);
+        stream_set_timeout($parentEnd, 15);
+        $signalled = false;
+        TechnicianRun::creating(function () use ($parentEnd, &$signalled): void {
+            // The run is about to be written: let the other connection ask for the contract now.
+            fwrite($parentEnd, "go\n");
+            $signalled = true;
+            usleep(2_000_000);
+        });
+
+        $staged = $this->stageCall($f, $token);
+        $line = (string) fgets($parentEnd);
+        fclose($parentEnd);
+        pcntl_waitpid($pid, $status);
+
+        $this->assertTrue($signalled, 'positive control: the staging reached the run insert');
+        $this->assertTrue($staged['success'] ?? false, json_encode($staged));
+        $this->assertMatchesRegularExpression('/^waited (\d+\.\d+) saw_run=1\n$/', $line, 'the other connection reports its wait and that it saw the committed run');
+        $this->assertGreaterThan(1.0, (float) substr($line, strlen('waited ')), 'the other connection waited for the staging to commit');
+    }
+
+    /**
+     * Forked child for the test above: wait for "go", then lock the contract, time the wait,
+     * check the staged run is visible, report and die by SIGKILL.
+     *
+     * @param  resource  $socket
+     */
+    private function waitThenLockContract($socket, int $contractId): never
+    {
+        try {
+            $config = config('database.connections.'.config('database.default'));
+            $dsn = ($config['unix_socket'] ?? '') !== ''
+                ? 'mysql:unix_socket='.$config['unix_socket'].';dbname='.$config['database']
+                : 'mysql:host='.$config['host'].';port='.$config['port'].';dbname='.$config['database'];
+            $pdo = new \PDO($dsn, $config['username'], $config['password'], [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]);
+            stream_set_timeout($socket, 15);
+            fgets($socket);
+            $pdo->exec('SET SESSION innodb_lock_wait_timeout = 15');
+            $pdo->beginTransaction();
+            $started = microtime(true);
+            $pdo->prepare('select id from contracts where id = ? for update')->execute([$contractId]);
+            $waited = microtime(true) - $started;
+            $seen = (int) $pdo->query("select count(*) from technician_runs where action_type = '".StaffPrepayInvoiceToolExecutor::STAGED_TOOL."'")->fetchColumn();
+            $pdo->commit();
+            fwrite($socket, sprintf("waited %.3f saw_run=%d\n", $waited, $seen));
+        } catch (\Throwable $e) {
+            fwrite($socket, 'child error: '.$e->getMessage()."\n");
+        }
+        posix_kill(posix_getpid(), SIGKILL);
+        exit(1);
+    }
+
+    /**
      * The forked child: its own PDO (never the parent's connection), lock the contract, report,
      * wait, insert an awaiting run of this verb for the same client and contract, commit, report
      * its id, and die by SIGKILL so no shutdown code touches the sockets it shares with the parent.
