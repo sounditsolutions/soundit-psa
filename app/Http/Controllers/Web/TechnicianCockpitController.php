@@ -284,6 +284,23 @@ class TechnicianCockpitController extends Controller
         );
     }
 
+    /**
+     * PSA-539: the run's state, read fresh, for the cockpit's poll after an approve or hold
+     * request got no answer within 12 s. Admin-only, like approve(); the route is in the same
+     * group and middleware, and a run that does not resolve answers through the same binding.
+     * The body is the state and nothing else. It reads; it changes nothing.
+     */
+    public function state(Request $request, TechnicianRun $run)
+    {
+        abort_unless(StagedApprover::allows($request->user()), 403);
+
+        // The stored column, not the model's enum cast: the poll compares raw values.
+        $state = TechnicianRun::query()->toBase()->where('id', $run->getKey())->value('state');
+        abort_if($state === null, 404);
+
+        return response()->json(['state' => (string) $state])->header('Cache-Control', 'no-store');
+    }
+
     public function deny(Request $request, TechnicianRun $run, TechnicianApprovalService $service)
     {
         $ok = $service->deny($run);

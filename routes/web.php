@@ -910,6 +910,9 @@ Route::middleware('auth')->group(function () {
     Route::get('/cockpit', [\App\Http\Controllers\Web\TechnicianCockpitController::class, 'index'])->name('cockpit.index');
     Route::post('/cockpit/undo', [\App\Http\Controllers\Web\TechnicianCockpitController::class, 'undo'])->name('cockpit.undo')->middleware('throttle:60,1');
     Route::post('/cockpit/runs/{run}/approve', [\App\Http\Controllers\Web\TechnicianCockpitController::class, 'approve'])->name('cockpit.approve');
+    // PSA-539: the read the cockpit polls after an approve or hold got no answer within 12 s.
+    // Same group, middleware and admin check as cockpit.approve; GET only; the state alone.
+    Route::get('/cockpit/runs/{run}/state', [\App\Http\Controllers\Web\TechnicianCockpitController::class, 'state'])->name('cockpit.state');
     Route::post('/cockpit/runs/{run}/deny', [\App\Http\Controllers\Web\TechnicianCockpitController::class, 'deny'])->name('cockpit.deny');
     // psa-y4ft.1: one-click reopen for an autonomous DIRECT close (durable lane action, not the 5-min undo toast).
     Route::post('/cockpit/runs/{run}/reopen', [\App\Http\Controllers\Web\TechnicianCockpitController::class, 'reopenDirectClose'])->name('cockpit.reopen')->middleware('throttle:60,1');
