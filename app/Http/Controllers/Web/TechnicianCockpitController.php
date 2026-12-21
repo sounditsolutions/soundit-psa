@@ -516,8 +516,9 @@ class TechnicianCockpitController extends Controller
     {
         $state = $run->fresh()?->state ?? $run->state;
 
-        // The move failed although the stored run still awaits approval (the save itself was
-        // refused): say only that nothing moved, with no claim about the run's state.
+        // Reached when the state read above is AwaitingApproval: the stored row's, or the bound
+        // copy's when the row is gone. Whatever the cause, nothing was moved; say only that, with
+        // no claim about the run's state.
         if ($state === TechnicianRunState::AwaitingApproval) {
             return $this->actionResponse(
                 $request,

@@ -194,6 +194,60 @@ class CockpitCorrectStateGuardTest extends TestCase
         $this->assertNothingRecordedOrDispatched($run);
     }
 
+    /**
+     * The route binds an expired run; another request reconfirms it (stored row back to
+     * AwaitingApproval) before the refusal reads it again. No move was tried, so the answer
+     * says only that nothing moved and never "(it is awaiting approval)".
+     */
+    private function bindExpiredThenReconfirmElsewhere(): TechnicianRun
+    {
+        $run = $this->runIn(TechnicianRunState::Expired);
+
+        TechnicianRun::retrieved(function (TechnicianRun $loaded) use ($run): void {
+            static $moved = false;
+            if (! $moved && $loaded->id === $run->id) {
+                $moved = true;
+                TechnicianRun::whereKey($run->id)->update(['state' => TechnicianRunState::AwaitingApproval->value]);
+            }
+        });
+
+        return $run;
+    }
+
+    public function test_a_refused_run_that_awaits_approval_again_when_reread_says_only_that_nothing_moved(): void
+    {
+        $run = $this->bindExpiredThenReconfirmElsewhere();
+
+        $response = $this->actingAs(User::factory()->create())
+            ->post(route('cockpit.correct', $run), ['correction' => 'client is on a no-auto-close contract']);
+
+        $response->assertRedirect(route('cockpit.index'));
+        $response->assertSessionHas(
+            'error',
+            "Nothing was re-assessed and your note was not recorded: run #{$run->id} could not be moved.",
+        );
+        $this->assertNull(session('success'));
+        $this->assertSame(TechnicianRunState::AwaitingApproval, $run->fresh()->state);
+        $this->assertNothingRecordedOrDispatched($run);
+    }
+
+    public function test_a_json_refused_run_that_awaits_approval_again_when_reread_says_only_that_nothing_moved(): void
+    {
+        $run = $this->bindExpiredThenReconfirmElsewhere();
+
+        $response = $this->actingAs(User::factory()->create())
+            ->postJson(route('cockpit.correct', $run), ['correction' => 'client is on a no-auto-close contract']);
+
+        $response->assertOk();
+        $response->assertJson([
+            'ok' => false,
+            'status' => 'not_moved',
+            'message' => "Nothing was re-assessed and your note was not recorded: run #{$run->id} could not be moved.",
+        ]);
+        $this->assertSame(TechnicianRunState::AwaitingApproval, $run->fresh()->state);
+        $this->assertNothingRecordedOrDispatched($run);
+    }
+
     // ── a Done prepaid-block invoice run (fixtures as tests/Feature/Mcp/PrepayInvoiceStagedVerbTest.php) ──
 
     /** @return array<string, mixed> */
