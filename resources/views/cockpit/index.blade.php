@@ -115,7 +115,7 @@
 @include('cockpit.partials.scheduled-results')
 <div
     class="cockpit-shell"
-    x-data="cockpitQueue({ counts: @js($counts), csrf: @js(csrf_token()) })"
+    x-data="cockpitQueue({ counts: @js($counts), csrf: @js(csrf_token()), stateUrl: @js(route('cockpit.state', ['run' => '__RUN__'])) })"
     @submit.capture="submit($event)"
     @click="handleClick($event)"
     @click.window="disarmFromOutside($event)"
@@ -353,12 +353,12 @@
 
                         <div class="d-flex flex-wrap gap-2 align-items-center">
                             @if($canApproveStaged ?? false)
-                                <form id="approve-{{ $run->id }}" method="POST" action="{{ route('cockpit.approve', $run) }}" data-cockpit-form data-mode="confirmed" data-keybind="approve">
+                                <form id="approve-{{ $run->id }}" method="POST" action="{{ route('cockpit.approve', $run) }}" data-cockpit-form data-run-id="{{ $run->id }}" data-done-state="done" data-mode="confirmed" data-keybind="approve">
                                     @csrf
                                     <button type="submit" class="btn btn-success"><i class="bi {{ $sendIcon }} me-1"></i>{{ $sendLabel }}</button>
                                 </form>
                             @endif
-                            <form method="POST" action="{{ route('cockpit.deny', $run) }}" data-cockpit-form data-mode="optimistic" data-keybind="hold" data-undo-action="hold" data-target-type="run" data-target-id="{{ $run->id }}">
+                            <form method="POST" action="{{ route('cockpit.deny', $run) }}" data-cockpit-form data-run-id="{{ $run->id }}" data-done-state="denied" data-mode="optimistic" data-keybind="hold" data-undo-action="hold" data-target-type="run" data-target-id="{{ $run->id }}">
                                 @csrf
                                 <button type="submit" class="btn btn-outline-secondary"><i class="bi bi-x-lg me-1"></i>Hold it</button>
                             </form>
@@ -427,12 +427,12 @@
                             @endif
                             <div class="d-flex flex-wrap gap-2 align-items-center">
                                 @if($canApproveStaged ?? false)
-                                    <form id="approve-{{ $run->id }}" method="POST" action="{{ route('cockpit.approve', $run) }}" data-cockpit-form data-mode="{{ $isClose ? 'optimistic' : 'confirmed' }}" data-keybind="approve" data-arm="true" @if($isClose) data-undo-action="approve-close" data-target-type="run" data-target-id="{{ $run->id }}" @endif>
+                                    <form id="approve-{{ $run->id }}" method="POST" action="{{ route('cockpit.approve', $run) }}" data-cockpit-form data-run-id="{{ $run->id }}" data-done-state="done" data-mode="{{ $isClose ? 'optimistic' : 'confirmed' }}" data-keybind="approve" data-arm="true" @if($isClose) data-undo-action="approve-close" data-target-type="run" data-target-id="{{ $run->id }}" @endif>
                                         @csrf
                                         <button type="submit" class="btn btn-sm {{ $isClose ? 'btn-accent' : 'btn-primary' }}"><i class="bi {{ $isClose ? 'bi-check2' : 'bi-intersect' }} me-1"></i>{{ $isClose ? ($isResolve ? 'Resolve' : 'Close') : 'Approve merge' }}</button>
                                     </form>
                                 @endif
-                                <form method="POST" action="{{ route('cockpit.deny', $run) }}" data-cockpit-form data-mode="optimistic" data-keybind="hold" data-undo-action="hold" data-target-type="run" data-target-id="{{ $run->id }}">
+                                <form method="POST" action="{{ route('cockpit.deny', $run) }}" data-cockpit-form data-run-id="{{ $run->id }}" data-done-state="denied" data-mode="optimistic" data-keybind="hold" data-undo-action="hold" data-target-type="run" data-target-id="{{ $run->id }}">
                                     @csrf
                                     <button type="submit" class="btn btn-sm btn-outline-secondary"><i class="bi bi-x-lg me-1"></i>Hold it</button>
                                 </form>
@@ -527,12 +527,12 @@
 
                         <div class="d-flex flex-wrap gap-2 align-items-center cockpit-action-bar rounded p-2">
                             @if($canApproveStaged ?? false)
-                                <form id="approve-{{ $run->id }}" method="POST" action="{{ route('cockpit.approve', $run) }}" data-cockpit-form data-mode="confirmed" data-keybind="approve" data-arm="true">
+                                <form id="approve-{{ $run->id }}" method="POST" action="{{ route('cockpit.approve', $run) }}" data-cockpit-form data-run-id="{{ $run->id }}" data-done-state="done" data-mode="confirmed" data-keybind="approve" data-arm="true">
                                     @csrf
                                     <button type="submit" class="btn btn-danger"><i class="bi bi-check2-circle me-1"></i>Approve action</button>
                                 </form>
                             @endif
-                            <form method="POST" action="{{ route('cockpit.deny', $run) }}" data-cockpit-form data-mode="optimistic" data-keybind="hold" data-undo-action="hold" data-target-type="run" data-target-id="{{ $run->id }}">
+                            <form method="POST" action="{{ route('cockpit.deny', $run) }}" data-cockpit-form data-run-id="{{ $run->id }}" data-done-state="denied" data-mode="optimistic" data-keybind="hold" data-undo-action="hold" data-target-type="run" data-target-id="{{ $run->id }}">
                                 @csrf
                                 <button type="submit" class="btn btn-outline-secondary"><i class="bi bi-x-lg me-1"></i>Hold it</button>
                             </form>
@@ -911,6 +911,7 @@ document.addEventListener('alpine:init', function () {
         return {
             counts: config.counts,
             csrf: config.csrf,
+            stateUrl: config.stateUrl,
             filter: 'all',
             selected: null,
             toasts: [],
@@ -969,6 +970,13 @@ document.addEventListener('alpine:init', function () {
                         this.addToast('success', payload.message || 'Done.', undo);
                     } catch (error) {
                         restore();
+                        // PSA-539: no answer is not a failure. A run's card comes back busy
+                        // and the run is re-read; it is never handed back on a guess.
+                        if (this.isTimeout(error) && form.dataset.runId) {
+                            this.setBusy(item, true);
+                            await this.settleTimeout(form, item, () => this.setBusy(item, false));
+                            return;
+                        }
                         this.addToast('error', 'That did not go through. Put back in the queue.');
                     }
                     return;
@@ -994,6 +1002,18 @@ document.addEventListener('alpine:init', function () {
                     this.removeItem(item);
                     this.addToast('success', payload.message || 'Done.', null, payload.secret || null);
                 } catch (error) {
+                    if (this.isTimeout(error)) {
+                        // PSA-539: the card stays in place and busy until the run is re-read.
+                        const resetButton = () => {
+                            if (!button) return;
+                            button.classList.remove('is-loading', 'is-armed');
+                            button.innerHTML = button.dataset.originalText || button.innerHTML;
+                        };
+                        await this.settleTimeout(form, item, () => this.setBusy(item, false));
+                        // Whatever the outcome, the spinner stops; a card not handed back stays disabled.
+                        resetButton();
+                        return;
+                    }
                     this.setBusy(item, false);
                     if (button) {
                         button.classList.remove('is-loading', 'is-armed');
@@ -1025,11 +1045,101 @@ document.addEventListener('alpine:init', function () {
                     if (!response.ok) throw new Error(payload.message || 'Request failed');
                     return payload;
                 } catch (error) {
-                    if (error.name === 'AbortError') throw new Error('Request timed out. Put back in the queue.');
+                    if (error.name === 'AbortError') {
+                        // PSA-539: distinct from a failure. The request may still land on the
+                        // server, so the caller re-reads the run instead of saying anything.
+                        const timeout = new Error('No answer within the request limit.');
+                        timeout.name = 'CockpitTimeout';
+                        throw timeout;
+                    }
                     throw error;
                 } finally {
                     clearTimeout(cockpitRequestTimeout);
                 }
+            },
+
+            isTimeout(error) {
+                return !!error && error.name === 'CockpitTimeout';
+            },
+
+            /**
+             * PSA-539: every state-to-message decision for a request that got no answer.
+             * state: the run's state as read now, or null when the read failed.
+             * consecutiveAwaiting: how many reads in a row, ending with this one, said awaiting.
+             * outOfTime: the 90 s poll window is spent.
+             * doneState: the state this form's request would have moved the run to.
+             * Returns null to keep polling, else {text, done, approvable}.
+             */
+            timeoutStateMessage(state, consecutiveAwaiting, outOfTime, doneState) {
+                const inFlight = state === 'executing' || state === 'awaiting_approval';
+                if (inFlight && !outOfTime && !(state === 'awaiting_approval' && consecutiveAwaiting >= 2)) {
+                    return null;
+                }
+                // A failed read, or a run still read as awaiting (but not twice in a row) when time is up.
+                if (state === null || (state === 'awaiting_approval' && consecutiveAwaiting < 2)) {
+                    return { text: 'Result not known. Refresh before acting again.', done: false, approvable: false };
+                }
+                if (state === doneState) {
+                    return { text: 'Done (confirmed after the wait).', done: true, approvable: false };
+                }
+                if (state === 'awaiting_approval' && consecutiveAwaiting >= 2) {
+                    // A run back in the queue may already have made its vendor call (PSA-539 step 0).
+                    return { text: 'Back in the queue. It may already have reached the vendor; check the result there before approving again.', done: false, approvable: true };
+                }
+                if (state === 'executing') {
+                    return { text: 'Still running on the server. Do not approve again; refresh to see the result.', done: false, approvable: false };
+                }
+                // Any other state (declined, failed, queued, withdrawn, …): said as it is, never handed back.
+                return { text: `The run now reads "${String(state).replace(/_/g, ' ')}". It was not put back for approval; refresh to see the result.`, done: false, approvable: false };
+            },
+
+            async readRunState(runId) {
+                if (!runId || !this.stateUrl) return null;
+                const controller = new AbortController();
+                const readTimeout = setTimeout(() => controller.abort(), 10000);
+                try {
+                    const response = await fetch(this.stateUrl.replace('__RUN__', encodeURIComponent(runId)), {
+                        headers: { 'Accept': 'application/json' },
+                        cache: 'no-store',
+                        signal: controller.signal,
+                    });
+                    if (!response.ok) return null;
+                    const payload = await response.json().catch(() => null);
+                    return typeof payload?.state === 'string' ? payload.state : null;
+                } catch (error) {
+                    return null;
+                } finally {
+                    clearTimeout(readTimeout);
+                }
+            },
+
+            /**
+             * PSA-539: after a timeout the card stays busy and the run is re-read every 3 s for
+             * up to 90 s. release() hands the card back; it is called only when
+             * timeoutStateMessage() says approvable. Otherwise the card stays disabled.
+             */
+            async settleTimeout(form, item, release) {
+                this.addToast('info', 'No answer after 12 s. The result is not known yet; checking the run…');
+                const deadline = Date.now() + 90000;
+                const doneState = form.dataset.doneState || 'done';
+                let awaiting = 0;
+                let outcome = null;
+                while (outcome === null) {
+                    const state = form.dataset.runId
+                        ? await new Promise((resolve) => setTimeout(resolve, 3000)).then(() => this.readRunState(form.dataset.runId))
+                        : null;
+                    awaiting = state === 'awaiting_approval' ? awaiting + 1 : 0;
+                    outcome = this.timeoutStateMessage(state, awaiting, Date.now() >= deadline, doneState);
+                }
+                if (outcome.done) {
+                    this.removeItem(item);
+                    this.addToast('success', outcome.text);
+                } else {
+                    if (outcome.approvable) release();
+                    this.addToast('error', outcome.text);
+                }
+
+                return outcome;
             },
 
             async undo(url, restore, item) {
