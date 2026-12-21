@@ -520,7 +520,7 @@ class TacticalTaskCrudPhase4Test extends TestCase
 
         $tactical = Mockery::mock(TacticalClient::class);
         $tactical->shouldReceive('getAgentTasks')->once()->with('agent-1')->andReturn([$this->tasks()[0]]);
-        $tactical->shouldReceive('runTask')->once()->with(21)->andReturn('Daily cleanup will now be run.');
+        $tactical->shouldReceive('runTask')->once()->with(21, 'agent-1')->andReturn('Daily cleanup will now be run.');
         $tactical->shouldReceive('getPolicies')->twice()->andReturn($this->policies());
         $tactical->shouldReceive('getPolicyTasks')->twice()->with(7)->andReturn([$this->tasks()[1]]);
         $tactical->shouldReceive('runTask')->once()->with(22, 'agent-1')->andReturn('Policy cleanup will now be run.');

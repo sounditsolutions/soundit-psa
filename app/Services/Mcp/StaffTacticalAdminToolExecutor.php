@@ -2221,7 +2221,7 @@ class StaffTacticalAdminToolExecutor
         }
 
         try {
-            $result = $this->client->runTask((int) $agent['task_id']);
+            $result = $this->client->runTask((int) $agent['task_id'], (string) $asset->tacticalAsset->agent_id);
         } catch (TacticalClientException $e) {
             $message = $this->tacticalFailureMessage($e, 'Tactical agent task run');
             $this->auditAttempt($tool, 'error', $clientId, $contentHash, $message, $actorLabel);
