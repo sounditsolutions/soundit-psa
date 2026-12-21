@@ -344,6 +344,9 @@ class TacticalFailureBodyExcerptTest extends TestCase
             'lowercase escape' => ['{"\\u0070assword":"synthU"}', 'synthU'],
             'uppercase escape' => ['{"\\U0070assword":"synthUU"}', 'synthUU'],
             'escape split by a control character' => ["{\"\\\x00u0070assword\":\"synthUC\"}", 'synthUC'],
+            'escape at the first character' => ['\\u0070assword=synthU0', 'synthU0'],
+            'escape past the cap' => [str_repeat('lorem ipsum ', 30).'{"\\u0070assword":"synthUL"}', 'synthUL'],
+            'escape not starting with 0' => ['{"\\uff50assword":"synthUF"}', 'synthUF'],
         ];
     }
 
@@ -353,6 +356,37 @@ class TacticalFailureBodyExcerptTest extends TestCase
         foreach (['key', 'token', 'password', 'passwd', 'pwd', 'secret', 'authorization', 'credential', 'cookie', 'bearer', 'session', 'auth', 'signature'] as $word) {
             $this->assertStringNotContainsStringIgnoringCase($word, $body, 'the fixture holds no plain word of the list');
         }
+
+        $result = $this->messageFor($body);
+
+        $this->assertStringNotContainsString($secret, $result);
+        $this->assertSame($this->withheld(), $result);
+    }
+
+    public function test_the_escape_rows_sit_at_the_first_character_and_past_the_cap(): void
+    {
+        $bodies = self::backslashUBodies();
+
+        $this->assertSame(0, strpos($bodies['escape at the first character'][0], '\\u'));
+        $this->assertGreaterThan(300, strpos($bodies['escape past the cap'][0], '\\u'));
+    }
+
+    /** @return array<string, array{0: string, 1: string}> a listed word spelled with a non-ASCII case variant, the synthetic value */
+    public static function nonAsciiCaseBodies(): array
+    {
+        return [
+            'key with the Kelvin sign' => ["\u{212A}ey=synthkelvin", 'synthkelvin'],
+            'password with two long s' => ["pa\u{17F}\u{17F}word=synthlongs", 'synthlongs'],
+        ];
+    }
+
+    #[DataProvider('nonAsciiCaseBodies')]
+    public function test_a_word_spelled_with_a_non_ascii_case_variant_is_withheld(string $body, string $secret): void
+    {
+        foreach (['key', 'token', 'password', 'passwd', 'pwd', 'secret', 'authorization', 'credential', 'cookie', 'bearer', 'session', 'auth', 'signature'] as $word) {
+            $this->assertFalse(stripos($body, $word), 'the fixture holds no ASCII spelling of a word of the list');
+        }
+        $this->assertStringNotContainsString('\\u', $body);
 
         $result = $this->messageFor($body);
 
