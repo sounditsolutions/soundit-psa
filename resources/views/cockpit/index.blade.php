@@ -1008,7 +1008,9 @@ document.addEventListener('alpine:init', function () {
                     this.addToast('success', payload.message || 'Done.', null, payload.secret || null);
                 } catch (error) {
                     if (this.isTimeout(error)) {
-                        // PSA-539: the card stays in place and busy until the run is re-read.
+                        // PSA-539: settleTimeout parks the card for the rest of the page's life (disabled and
+                        // refused by submit()); only a page load brings it back. It always shows a toast, and it
+                        // reads the run only when the form names one.
                         const resetButton = () => {
                             if (!button) return;
                             button.classList.remove('is-loading', 'is-armed');
@@ -1052,8 +1054,9 @@ document.addEventListener('alpine:init', function () {
                     return payload;
                 } catch (error) {
                     if (error.name === 'AbortError') {
-                        // PSA-539: distinct from a failure. The request may still land on the
-                        // server, so the caller re-reads the run instead of saying anything.
+                        // PSA-539: distinct from a failure; the request may still land on the server.
+                        // The caller hands it to settleTimeout, which parks the card for the page's life
+                        // and always shows a toast; a form with no run id reads nothing.
                         const timeout = new Error('No answer within the request limit.');
                         timeout.name = 'CockpitTimeout';
                         throw timeout;
@@ -1073,7 +1076,10 @@ document.addEventListener('alpine:init', function () {
              * state: the run's state as read now, or null when the read failed.
              * consecutiveAwaiting: how many reads in a row, ending with this one, said awaiting.
              * outOfTime: the 90 s poll window is spent.
-             * doneState: the state this form's request would have moved the run to.
+             * doneState: the state this form's request would have moved the run to ('done' for an
+             * approve, 'denied' for a Hold). A done read is named as read. A Hold only moves an
+             * awaiting run to denied and makes no vendor call (PSA-539 r3 step 0), so a form whose
+             * done state is not 'done' gets texts with no approve and no vendor claim.
              * Returns null to keep polling, else {text, done}. No outcome hands the card back:
              * two reads cannot tell "not claimed yet" from "released", and a released run may
              * already have reached the vendor. The card stays parked until a page load.
@@ -1090,16 +1096,22 @@ document.addEventListener('alpine:init', function () {
                 if (state === doneState) {
                     // The state alone does not say what the run did (a fault or a dedup refusal
                     // also reads done): an info toast, never success, and no count is changed.
-                    return { text: 'The run now reads done. Refresh to see what it did.', done: true };
+                    return { text: `The run now reads "${String(state).replace(/_/g, ' ')}". Refresh to see what it did.`, done: true };
                 }
+                const isApprove = doneState === 'done';
                 if (state === 'awaiting_approval') {
                     // Twice in a row, or at the deadline. A run back in the queue may already have
                     // made its vendor call (PSA-539 step 0), or the first request may still be in flight.
-                    return { text: 'Back in the queue on the server. It may already have reached the vendor; refresh and check the result there before approving again.', done: false };
+                    // For a Hold: not denied yet, or the hold did not land.
+                    return isApprove
+                        ? { text: 'Back in the queue on the server. It may already have reached the vendor; refresh and check the result there before approving again.', done: false }
+                        : { text: 'Still in the queue on the server and not yet denied; refresh to see whether the hold went through.', done: false };
                 }
                 if (state === 'executing') {
-                    // A claim left by a dead request also reads executing.
-                    return { text: 'Still marked as running on the server; it may have stopped. Do not approve again; refresh to see the result.', done: false };
+                    // A claim left by a dead request also reads executing. A Hold never sets it.
+                    return isApprove
+                        ? { text: 'Still marked as running on the server; it may have stopped. Do not approve again; refresh to see the result.', done: false }
+                        : { text: 'The run reads "executing" on the server, which a hold does not set; refresh to see the result.', done: false };
                 }
                 // Any other state (declined, failed, queued, withdrawn, …): said as it is, never handed back.
                 return { text: `The run now reads "${String(state).replace(/_/g, ' ')}". It was not put back for approval; refresh to see the result.`, done: false };

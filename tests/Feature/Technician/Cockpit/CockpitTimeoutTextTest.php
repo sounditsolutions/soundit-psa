@@ -27,7 +27,14 @@ class CockpitTimeoutTextTest extends TestCase
 
     public const CHECKING = 'No answer after 12 s. The result is not known yet; checking the run…';
 
-    public const DONE = 'The run now reads done. Refresh to see what it did.';
+    /** r3: the done arm names the state as read (the JS template literal as rendered). */
+    public const DONE = 'The run now reads "${String(state).replace(/_/g, \' \')}". Refresh to see what it did.';
+
+    /** r3: a Hold whose run still reads awaiting. No approve and no vendor claim. */
+    public const HOLD_AWAITING = 'Still in the queue on the server and not yet denied; refresh to see whether the hold went through.';
+
+    /** r3: a Hold whose run reads executing (a hold never sets it). No approve and no vendor claim. */
+    public const HOLD_EXECUTING = 'The run reads "executing" on the server, which a hold does not set; refresh to see the result.';
 
     public const AWAITING = 'Back in the queue on the server. It may already have reached the vendor; refresh and check the result there before approving again.';
 
@@ -96,7 +103,7 @@ class CockpitTimeoutTextTest extends TestCase
     {
         $script = $this->script($this->page());
 
-        foreach ([self::CHECKING, self::DONE, self::AWAITING, self::EXECUTING, self::UNKNOWN, self::NO_RUN] as $text) {
+        foreach ([self::CHECKING, self::DONE, self::AWAITING, self::EXECUTING, self::HOLD_AWAITING, self::HOLD_EXECUTING, self::UNKNOWN, self::NO_RUN] as $text) {
             $this->assertStringContainsString($text, $script);
         }
     }
@@ -111,6 +118,8 @@ class CockpitTimeoutTextTest extends TestCase
         $this->assertStringNotContainsString('Done (confirmed after the wait).', $script);
         $this->assertStringNotContainsString('Still running on the server. Do not approve again', $script);
         $this->assertStringNotContainsString('Back in the queue. It may already', $script);
+        // The r2 done text that named 'done' whatever was read.
+        $this->assertStringNotContainsString('The run now reads done.', $script);
         // The optimistic path's non-timeout error keeps its text.
         $this->assertStringContainsString('That did not go through. Put back in the queue.', $script);
         // The 12 s limit is unchanged.
@@ -124,11 +133,10 @@ class CockpitTimeoutTextTest extends TestCase
         $this->assertStringContainsString("name = 'CockpitTimeout'", $script);
         $this->assertSame(1, substr_count($script, 'timeoutStateMessage(state, consecutiveAwaiting, outOfTime, doneState) {'));
         // Each outcome text appears once: inside timeoutStateMessage(), or as the one checking toast.
-        foreach ([self::DONE, self::AWAITING, self::EXECUTING, self::UNKNOWN, self::CHECKING, self::NO_RUN] as $text) {
+        foreach ([self::DONE, self::AWAITING, self::EXECUTING, self::HOLD_AWAITING, self::HOLD_EXECUTING, self::UNKNOWN, self::CHECKING, self::NO_RUN] as $text) {
             $this->assertSame(1, substr_count($script, $text), $text);
         }
-        // Poll cadence and bound.
-        $this->assertStringContainsString('3000', $script);
+        // The poll bound. (r3: the bare '3000' check is dropped; it also matched arm()'s disarm timer.)
         $this->assertStringContainsString('90000', $script);
     }
 
@@ -172,9 +180,10 @@ class CockpitTimeoutTextTest extends TestCase
     {
         $decide = $this->body($this->script($this->page()), self::DECIDE);
 
-        foreach ([self::DONE, self::AWAITING, self::EXECUTING, self::UNKNOWN] as $text) {
+        foreach ([self::AWAITING, self::EXECUTING, self::HOLD_AWAITING, self::HOLD_EXECUTING, self::UNKNOWN] as $text) {
             $this->assertStringContainsString("'{$text}'", $decide, $text);
         }
+        $this->assertStringContainsString('`'.self::DONE.'`', $decide);
         $this->assertStringContainsString('may have stopped', self::EXECUTING);
         $this->assertStringContainsString('Do not approve again; refresh', self::EXECUTING);
         $this->assertStringContainsString('refresh and check the result there before approving again', self::AWAITING);
@@ -272,7 +281,7 @@ class CockpitTimeoutTextTest extends TestCase
         $this->assertStringNotContainsString('applyCounts', $settle);
         $this->assertStringNotContainsString('counts', $settle);
         $this->assertStringNotContainsString('counts', $this->body($script, self::DECIDE));
-        $this->assertStringContainsString("'".self::DONE."', done: true", $this->body($script, self::DECIDE));
+        $this->assertStringContainsString('`'.self::DONE.'`, done: true', $this->body($script, self::DECIDE));
     }
 
     /** r2 (5): a form with no run id is parked with its own text; nothing is read and "checking" is not said. */
@@ -299,6 +308,95 @@ class CockpitTimeoutTextTest extends TestCase
         $this->assertNotEmpty($correct[0]);
         foreach ($correct[0] as $tag) {
             $this->assertStringNotContainsString('data-run-id', $tag);
+        }
+    }
+
+    /** r3 (1): the done arm names the state that was read; still info, with no 'held' or 'recorded'. */
+    public function test_the_done_arm_names_the_state_as_read(): void
+    {
+        $decide = $this->body($this->script($this->page()), self::DECIDE);
+        $done = $this->body($decide, 'if (state === doneState) {');
+
+        $this->assertStringContainsString('return { text: `'.self::DONE.'`, done: true };', $done);
+        $this->assertStringContainsString('${String(state)', self::DONE);
+        $code = implode("\n", array_filter(explode("\n", $done), fn ($l) => ! str_starts_with(trim($l), '//')));
+        foreach (['held', 'recorded', "'done'", 'reads done', 'success', 'counts'] as $word) {
+            $this->assertStringNotContainsString($word, $code, $word);
+        }
+    }
+
+    /** r3 (3): a form whose done state is not 'done' (Hold) gets its own awaiting and executing texts. */
+    public function test_a_hold_has_its_own_texts_with_no_approve_and_no_vendor_claim(): void
+    {
+        $decide = $this->body($this->script($this->page()), self::DECIDE);
+
+        foreach ([self::HOLD_AWAITING, self::HOLD_EXECUTING] as $text) {
+            $this->assertStringNotContainsStringIgnoringCase('approv', $text);
+            $this->assertStringNotContainsStringIgnoringCase('vendor', $text);
+            // One sentence: the state and 'refresh' travel together.
+            $this->assertSame(0, substr_count(rtrim($text, '.'), '.'), $text);
+            $this->assertStringContainsString('; refresh', $text);
+        }
+        $this->assertStringContainsString('not yet denied', self::HOLD_AWAITING);
+        $this->assertStringContainsString('"executing"', self::HOLD_EXECUTING);
+        // The approve texts are unchanged from r2.
+        $this->assertSame('Back in the queue on the server. It may already have reached the vendor; refresh and check the result there before approving again.', self::AWAITING);
+        $this->assertSame('Still marked as running on the server; it may have stopped. Do not approve again; refresh to see the result.', self::EXECUTING);
+        // One decision, in timeoutStateMessage(): approve when the done state is 'done', the Hold texts otherwise.
+        $this->assertSame(1, substr_count($decide, "const isApprove = doneState === 'done';"));
+        $this->assertMatchesRegularExpression("#return isApprove\\s*\\? \\{ text: '".preg_quote(self::AWAITING, '#')."', done: false \\}\\s*: \\{ text: '".preg_quote(self::HOLD_AWAITING, '#')."', done: false \\};#", $decide);
+        $this->assertMatchesRegularExpression("#return isApprove\\s*\\? \\{ text: '".preg_quote(self::EXECUTING, '#')."', done: false \\}\\s*: \\{ text: '".preg_quote(self::HOLD_EXECUTING, '#')."', done: false \\};#", $decide);
+    }
+
+    /** r3 (guard pins): the bodies that make the refusal hold, pinned whole. */
+    public function test_the_refusal_helpers_are_pinned(): void
+    {
+        $script = $this->script($this->page());
+
+        $this->assertSame("return !!error && error.name === 'CockpitTimeout';", trim($this->body($script, 'isTimeout(error) {')));
+        $this->assertSame("return item?.dataset?.parked === 'true';", trim($this->body($script, 'isParked(item) {')));
+        $this->assertSame("return item?.dataset?.busy === 'true' || this.isParked(item);", trim($this->body($script, 'isBusy(item) {')));
+        // park(): the parked flag, then the disable (setBusy true).
+        $park = $this->body($script, 'park(item) {');
+        $flag = strpos($park, "item.dataset.parked = 'true';");
+        $disable = strpos($park, 'this.setBusy(item, true);');
+        $this->assertNotFalse($flag);
+        $this->assertNotFalse($disable);
+        $this->assertLessThan($disable, $flag);
+        // setBusy(): the parked guard is its first statement, before the flag write and the disable.
+        $setBusy = $this->body($script, 'setBusy(item, busy) {');
+        $statements = array_values(array_filter(array_map('trim', explode("\n", $setBusy)), fn ($l) => $l !== '' && ! str_starts_with($l, '//')));
+        $this->assertSame('if (!busy && this.isParked(item)) return;', $statements[0]);
+        $this->assertSame("if (busy) item.dataset.busy = 'true';", $statements[1]);
+        $this->assertSame('else delete item.dataset.busy;', $statements[2]);
+        $this->assertStringStartsWith("item.querySelectorAll('button,textarea,input')", $statements[3]);
+    }
+
+    /** r3 (guard pins): both paths send a timeout to settleTimeout and return; nothing after a timeout says success or moves a count. */
+    public function test_both_timeout_arms_settle_and_return_with_no_success_or_count(): void
+    {
+        $script = $this->script($this->page());
+
+        foreach ([self::CONFIRMED, self::SUBMIT] as $signature) {
+            $method = $this->body($script, $signature);
+            $catches = explode('} catch (error) {', $method);
+            $this->assertCount(2, $catches, $signature);
+            $catch = $catches[1];
+            // Only the try part may say success or apply counts.
+            $this->assertStringNotContainsString("'success'", $catch, $signature);
+            $this->assertStringNotContainsString('applyCounts', $catch, $signature);
+            $this->assertStringNotContainsString('counts', $catch, $signature);
+            // The timeout arm comes first in the catch... (for the optimistic path, after restore()).
+            $arm = $this->body($catch, 'if (this.isTimeout(error)) {');
+            $this->assertMatchesRegularExpression('#^(\s*//[^\n]*)*\s*(const resetButton = \(\) => \{.*?\};\s*)?await this\.settleTimeout\(form, item\);#s', $arm, $signature);
+            $this->assertMatchesRegularExpression('#return;\s*$#', $arm, $signature);
+            $at = strpos($catch, 'if (this.isTimeout(error)) {');
+            foreach (["this.addToast('error'", 'setBusy(item, false)'] as $later) {
+                $later = strpos($catch, $later);
+                if ($later !== false) {
+                    $this->assertLessThan($later, $at, $signature);
+                }
+            }
         }
     }
 }
