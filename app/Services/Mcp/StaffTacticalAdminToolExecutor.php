@@ -39,6 +39,18 @@ class StaffTacticalAdminToolExecutor
 
     private const ALERT_TEMPLATE_NAME = 'PSA Auto-Ticket';
 
+    /** Most characters of a Tactical response body kept in a failure message. */
+    private const FAILURE_BODY_EXCERPT_MAX = 300;
+
+    /**
+     * Words that withhold a whole failure body: one of them anywhere in it,
+     * in any case and also inside a longer word (hotkey, monkey, author).
+     */
+    private const FAILURE_BODY_WITHHOLD_WORDS = [
+        'key', 'token', 'password', 'passwd', 'pwd', 'secret', 'authorization', 'credential',
+        'cookie', 'bearer', 'session', 'auth', 'signature',
+    ];
+
     /** @var array<int, string> */
     private const CLIENT_SCOPED_TOOLS = [
         'tactical_create_client_site',
@@ -2201,7 +2213,7 @@ class StaffTacticalAdminToolExecutor
         }
 
         try {
-            $result = $this->client->runTask((int) $agent['task_id']);
+            $result = $this->client->runTask((int) $agent['task_id'], (string) $asset->tacticalAsset->agent_id);
         } catch (TacticalClientException $e) {
             $message = $this->tacticalFailureMessage($e, 'Tactical agent task run');
             $this->auditAttempt($tool, 'error', $clientId, $contentHash, $message, $actorLabel);
@@ -6033,11 +6045,70 @@ class StaffTacticalAdminToolExecutor
     {
         $status = $e->statusCode();
 
-        if ($status === 403) {
-            return "{$action} failed: Tactical API key lacks permission for this admin operation.";
+        $message = $status === 403
+            ? "{$action} failed: Tactical API key lacks permission for this admin operation."
+            : "{$action} failed (HTTP ".($status ?? 'unknown').').';
+
+        $body = $e->responseBody();
+        $text = $this->failureBodyText($body);
+        if ($text === '') {
+            return $message;
         }
 
-        return "{$action} failed (HTTP ".($status ?? 'unknown').').';
+        if ($this->failureBodyIsWithheld($text)) {
+            return "{$message} Response body withheld (HTTP ".($status ?? 'unknown').').';
+        }
+
+        return "{$message} Tactical said: ".$this->failureBodyExcerpt($text);
+    }
+
+    /**
+     * The response body as one line: invalid UTF-8 replaced, whitespace runs
+     * collapsed to one space, other control and format characters removed.
+     * Returns '' for a null or empty body.
+     */
+    private function failureBodyText(?string $body): string
+    {
+        if ($body === null || $body === '') {
+            return '';
+        }
+
+        $text = mb_scrub($body, 'UTF-8');
+        $text = (string) preg_replace('/\s+/u', ' ', $text);
+        $text = (string) preg_replace('/\p{C}+/u', '', $text);
+
+        return trim((string) preg_replace('/ {2,}/', ' ', $text));
+    }
+
+    /**
+     * Whether a failure body is withheld from the message. The whole cleaned
+     * body, not only the part a message would keep, is checked for each word
+     * of FAILURE_BODY_WITHHOLD_WORDS as a plain substring in any case, and
+     * for a backslash-u escape ('\u' or '\U'). An unnamed secret in a body
+     * with none of these words is left to the shared redactor alone.
+     */
+    private function failureBodyIsWithheld(string $text): bool
+    {
+        foreach (self::FAILURE_BODY_WITHHOLD_WORDS as $word) {
+            if (mb_stripos($text, $word) !== false) {
+                return true;
+            }
+        }
+
+        return stripos($text, '\\u') !== false;
+    }
+
+    /**
+     * A cleaned failure body with the shared redactor applied, then cut to
+     * FAILURE_BODY_EXCERPT_MAX characters with a trailing ellipsis when cut.
+     */
+    private function failureBodyExcerpt(string $text): string
+    {
+        $text = $this->redactor->redactString($text);
+
+        return mb_strlen($text) > self::FAILURE_BODY_EXCERPT_MAX
+            ? mb_substr($text, 0, self::FAILURE_BODY_EXCERPT_MAX).'…'
+            : $text;
     }
 
     /** @return array<string, mixed> */
