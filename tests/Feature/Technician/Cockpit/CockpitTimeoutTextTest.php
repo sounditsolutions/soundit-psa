@@ -27,13 +27,15 @@ class CockpitTimeoutTextTest extends TestCase
 
     public const CHECKING = 'No answer after 12 s. The result is not known yet; checking the run…';
 
-    public const DONE = 'Done (confirmed after the wait).';
+    public const DONE = 'The run now reads done. Refresh to see what it did.';
 
-    public const AWAITING = 'Back in the queue. It may already have reached the vendor; check the result there before approving again.';
+    public const AWAITING = 'Back in the queue on the server. It may already have reached the vendor; refresh and check the result there before approving again.';
 
-    public const EXECUTING = 'Still running on the server. Do not approve again; refresh to see the result.';
+    public const EXECUTING = 'Still marked as running on the server; it may have stopped. Do not approve again; refresh to see the result.';
 
     public const UNKNOWN = 'Result not known. Refresh before acting again.';
+
+    public const NO_RUN = 'No answer after 12 s. Result not known; refresh before acting again.';
 
     private TechnicianRun $run;
 
@@ -71,11 +73,30 @@ class CockpitTimeoutTextTest extends TestCase
         return $script;
     }
 
+    /**
+     * The body of one method of the queue script, from its signature to the
+     * matching close brace. Fails when the signature is absent or not unique.
+     */
+    private function body(string $script, string $signature): string
+    {
+        $this->assertSame(1, substr_count($script, $signature), "one {$signature}");
+        $start = strpos($script, $signature) + strlen($signature);
+        $depth = 1;
+        for ($i = $start; $i < strlen($script); $i++) {
+            if ($script[$i] === '{') {
+                $depth++;
+            } elseif ($script[$i] === '}' && --$depth === 0) {
+                return substr($script, $start, $i - $start);
+            }
+        }
+        $this->fail("unbalanced body for {$signature}");
+    }
+
     public function test_every_new_text_is_on_the_page(): void
     {
         $script = $this->script($this->page());
 
-        foreach ([self::CHECKING, self::DONE, self::AWAITING, self::EXECUTING, self::UNKNOWN] as $text) {
+        foreach ([self::CHECKING, self::DONE, self::AWAITING, self::EXECUTING, self::UNKNOWN, self::NO_RUN] as $text) {
             $this->assertStringContainsString($text, $script);
         }
     }
@@ -86,6 +107,10 @@ class CockpitTimeoutTextTest extends TestCase
 
         $this->assertStringNotContainsString('Request timed out. Put back in the queue.', $script);
         $this->assertStringNotContainsString('Not run. Still waiting for approval.', $script);
+        // The r1 texts withdrawn in r2.
+        $this->assertStringNotContainsString('Done (confirmed after the wait).', $script);
+        $this->assertStringNotContainsString('Still running on the server. Do not approve again', $script);
+        $this->assertStringNotContainsString('Back in the queue. It may already', $script);
         // The optimistic path's non-timeout error keeps its text.
         $this->assertStringContainsString('That did not go through. Put back in the queue.', $script);
         // The 12 s limit is unchanged.
@@ -99,7 +124,7 @@ class CockpitTimeoutTextTest extends TestCase
         $this->assertStringContainsString("name = 'CockpitTimeout'", $script);
         $this->assertSame(1, substr_count($script, 'timeoutStateMessage(state, consecutiveAwaiting, outOfTime, doneState) {'));
         // Each outcome text appears once: inside timeoutStateMessage(), or as the one checking toast.
-        foreach ([self::DONE, self::AWAITING, self::EXECUTING, self::UNKNOWN, self::CHECKING] as $text) {
+        foreach ([self::DONE, self::AWAITING, self::EXECUTING, self::UNKNOWN, self::CHECKING, self::NO_RUN] as $text) {
             $this->assertSame(1, substr_count($script, $text), $text);
         }
         // Poll cadence and bound.
@@ -132,5 +157,148 @@ class CockpitTimeoutTextTest extends TestCase
             '#action="'.preg_quote(route('cockpit.deny', $this->run), '#').'"[^>]*data-run-id="'.$this->run->id.'" data-done-state="denied"#',
             $html,
         );
+    }
+
+    private const SUBMIT = 'async submit(event) {';
+
+    private const CONFIRMED = 'async confirmedSubmit(form, item) {';
+
+    private const DECIDE = 'timeoutStateMessage(state, consecutiveAwaiting, outOfTime, doneState) {';
+
+    private const SETTLE = 'async settleTimeout(form, item) {';
+
+    /** r2 (1), (2): each outcome text is decided in timeoutStateMessage(), and the state and its instruction travel in one toast string. */
+    public function test_the_outcome_texts_are_decided_in_the_one_function_with_their_instruction(): void
+    {
+        $decide = $this->body($this->script($this->page()), self::DECIDE);
+
+        foreach ([self::DONE, self::AWAITING, self::EXECUTING, self::UNKNOWN] as $text) {
+            $this->assertStringContainsString("'{$text}'", $decide, $text);
+        }
+        $this->assertStringContainsString('may have stopped', self::EXECUTING);
+        $this->assertStringContainsString('Do not approve again; refresh', self::EXECUTING);
+        $this->assertStringContainsString('refresh and check the result there before approving again', self::AWAITING);
+    }
+
+    /** r2 (2): the hand-back is gone; no outcome is approvable and nothing is released. */
+    public function test_no_outcome_hands_the_card_back(): void
+    {
+        $script = $this->script($this->page());
+        $decide = $this->body($script, self::DECIDE);
+        $settle = $this->body($script, self::SETTLE);
+
+        $this->assertStringNotContainsString('approvable', $script);
+        $this->assertStringNotContainsString('release', $settle);
+        $this->assertStringNotContainsString('setBusy(item, false)', $settle);
+        $this->assertStringNotContainsString('settleTimeout(form, item, ', $script);
+        // Awaiting (twice, or at the deadline) is one outcome, and it is not done.
+        $this->assertMatchesRegularExpression("#if \\(state === 'awaiting_approval'\\) \\{[^}]*'".preg_quote(self::AWAITING, '#')."', done: false \\}#", $decide);
+    }
+
+    /** r2 (3/a): one busy refusal in submit(), before anything is armed or posted. */
+    public function test_submit_refuses_a_busy_or_parked_card_before_anything_is_posted(): void
+    {
+        $html = $this->page();
+        $script = $this->script($html);
+        $submit = $this->body($script, self::SUBMIT);
+
+        $check = strpos($submit, 'if (this.isBusy(item)) return;');
+        $this->assertNotFalse($check, 'submit() carries the busy check');
+        foreach (['this.arm(form)', 'this.postForm(', 'this.confirmedSubmit(', 'this.removeItem(item)'] as $later) {
+            $at = strpos($submit, $later);
+            $this->assertNotFalse($at, $later);
+            $this->assertLessThan($at, $check, "the busy check precedes {$later}");
+        }
+        // isBusy covers both the in-flight flag and the parked flag; setBusy writes the in-flight flag.
+        $isBusy = $this->body($script, 'isBusy(item) {');
+        $this->assertStringContainsString("item?.dataset?.busy === 'true'", $isBusy);
+        $this->assertStringContainsString('this.isParked(item)', $isBusy);
+        $this->assertStringContainsString("if (busy) item.dataset.busy = 'true';", $this->body($script, 'setBusy(item, busy) {'));
+
+        // Every post goes through submit(): the one capture handler, one call of confirmedSubmit (inside submit),
+        // two postForm calls (the optimistic one in submit, the confirmed one in confirmedSubmit).
+        $this->assertSame(1, substr_count($html, '@submit.capture="submit($event)"'));
+        $this->assertSame(1, substr_count($script, 'this.confirmedSubmit('));
+        $this->assertStringContainsString('this.confirmedSubmit(', $submit);
+        $this->assertSame(2, substr_count($script, 'this.postForm('));
+        $this->assertSame(1, substr_count($this->body($script, self::CONFIRMED), 'this.postForm('));
+        // Keyboard entry points submit through requestSubmit(), so they reach submit(): a, h and Ctrl/Cmd+Enter.
+        $key = $this->body($script, 'key(event) {');
+        $this->assertStringContainsString("querySelector('form[data-keybind=\"approve\"]')?.requestSubmit()", $key);
+        $this->assertStringContainsString("querySelector('form[data-keybind=\"hold\"]')?.requestSubmit()", $key);
+        $this->assertStringContainsString('target.form?.requestSubmit()', $key);
+        $this->assertStringNotContainsString('fetch(', $key);
+        // The correction forms are cockpit forms, so the same handler and check cover them.
+        $this->assertMatchesRegularExpression('#action="'.preg_quote(route('cockpit.correct', $this->run), '#').'" data-cockpit-form data-mode="confirmed"#', $html);
+    }
+
+    /** r2 (a), (b): a parked card is never re-enabled: not by a later answer, release(), restore() or the undo. */
+    public function test_a_parked_card_is_never_made_actionable_again_in_the_page(): void
+    {
+        $script = $this->script($this->page());
+
+        $this->assertStringContainsString("item.dataset.parked = 'true';", $this->body($script, 'park(item) {'));
+        $this->assertSame(1, substr_count($script, 'dataset.parked ='));
+        $this->assertStringNotContainsString('delete item.dataset.parked', $script);
+        $this->assertStringContainsString('if (!busy && this.isParked(item)) return;', $this->body($script, 'setBusy(item, busy) {'));
+        // The confirmed path's non-timeout catch (already_handled and every other refusal) does not un-busy a parked card.
+        $confirmed = $this->body($script, self::CONFIRMED);
+        $this->assertStringContainsString('if (!this.isParked(item)) this.setBusy(item, false);', $confirmed);
+        $this->assertSame(1, substr_count($confirmed, 'setBusy(item, false)'));
+        // The timeout parks before any read or toast.
+        $settle = $this->body($script, self::SETTLE);
+        $this->assertStringStartsWith('this.park(item);', ltrim($settle));
+        // restore() (from removeItem) and the undo touch neither the busy nor the parked flag.
+        foreach (['removeItem(item) {', 'async undo(url, restore, item) {'] as $signature) {
+            $body = $this->body($script, $signature);
+            $this->assertStringNotContainsString('setBusy', $body, $signature);
+            $this->assertStringNotContainsString('parked', $body, $signature);
+            $this->assertStringNotContainsString('disabled', $body, $signature);
+        }
+        // The comment on the optimistic timeout path says what is true.
+        $submit = $this->body($script, self::SUBMIT);
+        $this->assertStringContainsString('only a page load', $submit);
+        $this->assertStringNotContainsString('it is never handed back on a guess', $submit);
+    }
+
+    /** r2 (4/c): a done read is an info toast, the card is removed, and no count is changed. */
+    public function test_a_done_read_is_info_and_leaves_the_counts_alone(): void
+    {
+        $script = $this->script($this->page());
+        $settle = $this->body($script, self::SETTLE);
+
+        $this->assertMatchesRegularExpression("#if \\(outcome\\.done\\) \\{[^}]*this\\.removeItem\\(item\\);[^}]*this\\.addToast\\('info', outcome\\.text\\);[^}]*\\}#", $settle);
+        $this->assertStringNotContainsString("'success'", $settle);
+        $this->assertStringNotContainsString('applyCounts', $settle);
+        $this->assertStringNotContainsString('counts', $settle);
+        $this->assertStringNotContainsString('counts', $this->body($script, self::DECIDE));
+        $this->assertStringContainsString("'".self::DONE."', done: true", $this->body($script, self::DECIDE));
+    }
+
+    /** r2 (5): a form with no run id is parked with its own text; nothing is read and "checking" is not said. */
+    public function test_a_form_with_no_run_id_reads_nothing_and_does_not_say_checking(): void
+    {
+        $html = $this->page();
+        $script = $this->script($html);
+        $settle = $this->body($script, self::SETTLE);
+
+        $this->assertMatchesRegularExpression(
+            "#^\\s*this\\.park\\(item\\);\\s*if \\(!form\\.dataset\\.runId \\|\\| !this\\.stateUrl\\) \\{\\s*this\\.addToast\\('error', '".preg_quote(self::NO_RUN, '#')."'\\);\\s*return null;\\s*\\}#",
+            $settle,
+        );
+        $noRun = strpos($settle, 'return null;');
+        $this->assertGreaterThan($noRun, strpos($settle, self::CHECKING), 'checking is said only after the no-run return');
+        $this->assertGreaterThan($noRun, strpos($settle, 'this.readRunState('), 'the read happens only after the no-run return');
+        $this->assertSame(1, substr_count($settle, 'readRunState('));
+        // Both paths hand every timeout to settleTimeout, with or without a run id.
+        $submit = $this->body($script, self::SUBMIT);
+        $this->assertStringContainsString("if (this.isTimeout(error)) {\n                            await this.settleTimeout(form, item);", $submit);
+        $this->assertStringNotContainsString('isTimeout(error) && form.dataset.runId', $script);
+        // The correction forms carry no run id: they take this branch.
+        preg_match_all('#<form[^>]*action="[^"]*/correct"[^>]*>#', $html, $correct);
+        $this->assertNotEmpty($correct[0]);
+        foreach ($correct[0] as $tag) {
+            $this->assertStringNotContainsString('data-run-id', $tag);
+        }
     }
 }

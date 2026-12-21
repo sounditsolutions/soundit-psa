@@ -948,6 +948,13 @@ document.addEventListener('alpine:init', function () {
                 if (!form) return;
                 event.preventDefault();
 
+                const item = form.closest('[data-cockpit-item]');
+                if (!item || item.classList.contains('is-leaving')) return;
+                // PSA-539: one busy check for every way a form is submitted (click, a/h, Enter,
+                // Ctrl/Cmd+Enter, the correction forms), before anything is armed or posted. A card
+                // with a request in flight, or parked after a timeout, refuses here.
+                if (this.isBusy(item)) return;
+
                 if (form.dataset.arm === 'true' && !this.isArmed(form)) {
                     if (!form.checkValidity()) {
                         form.reportValidity();
@@ -956,9 +963,6 @@ document.addEventListener('alpine:init', function () {
                     this.arm(form);
                     return;
                 }
-
-                const item = form.closest('[data-cockpit-item]');
-                if (!item || item.classList.contains('is-leaving')) return;
 
                 if (form.dataset.mode === 'optimistic') {
                     const restore = this.removeItem(item);
@@ -970,11 +974,12 @@ document.addEventListener('alpine:init', function () {
                         this.addToast('success', payload.message || 'Done.', undo);
                     } catch (error) {
                         restore();
-                        // PSA-539: no answer is not a failure. A run's card comes back busy
-                        // and the run is re-read; it is never handed back on a guess.
-                        if (this.isTimeout(error) && form.dataset.runId) {
-                            this.setBusy(item, true);
-                            await this.settleTimeout(form, item, () => this.setBusy(item, false));
+                        // PSA-539: no answer is not a failure. The card comes back in place and
+                        // parked: disabled, refused by submit(), and made actionable again by
+                        // nothing in the page (not restore(), not the undo); only a page load
+                        // brings it back. The run is re-read when the form names one.
+                        if (this.isTimeout(error)) {
+                            await this.settleTimeout(form, item);
                             return;
                         }
                         this.addToast('error', 'That did not go through. Put back in the queue.');
@@ -1009,12 +1014,13 @@ document.addEventListener('alpine:init', function () {
                             button.classList.remove('is-loading', 'is-armed');
                             button.innerHTML = button.dataset.originalText || button.innerHTML;
                         };
-                        await this.settleTimeout(form, item, () => this.setBusy(item, false));
-                        // Whatever the outcome, the spinner stops; a card not handed back stays disabled.
+                        await this.settleTimeout(form, item);
+                        // Whatever the outcome, the spinner stops; the parked card stays disabled.
                         resetButton();
                         return;
                     }
-                    this.setBusy(item, false);
+                    // A parked card is never re-enabled by a later answer (already_handled or any other).
+                    if (!this.isParked(item)) this.setBusy(item, false);
                     if (button) {
                         button.classList.remove('is-loading', 'is-armed');
                         button.innerHTML = button.dataset.originalText || button.innerHTML;
@@ -1068,29 +1074,35 @@ document.addEventListener('alpine:init', function () {
              * consecutiveAwaiting: how many reads in a row, ending with this one, said awaiting.
              * outOfTime: the 90 s poll window is spent.
              * doneState: the state this form's request would have moved the run to.
-             * Returns null to keep polling, else {text, done, approvable}.
+             * Returns null to keep polling, else {text, done}. No outcome hands the card back:
+             * two reads cannot tell "not claimed yet" from "released", and a released run may
+             * already have reached the vendor. The card stays parked until a page load.
              */
             timeoutStateMessage(state, consecutiveAwaiting, outOfTime, doneState) {
                 const inFlight = state === 'executing' || state === 'awaiting_approval';
                 if (inFlight && !outOfTime && !(state === 'awaiting_approval' && consecutiveAwaiting >= 2)) {
                     return null;
                 }
-                // A failed read, or a run still read as awaiting (but not twice in a row) when time is up.
-                if (state === null || (state === 'awaiting_approval' && consecutiveAwaiting < 2)) {
-                    return { text: 'Result not known. Refresh before acting again.', done: false, approvable: false };
+                // A failed read.
+                if (state === null) {
+                    return { text: 'Result not known. Refresh before acting again.', done: false };
                 }
                 if (state === doneState) {
-                    return { text: 'Done (confirmed after the wait).', done: true, approvable: false };
+                    // The state alone does not say what the run did (a fault or a dedup refusal
+                    // also reads done): an info toast, never success, and no count is changed.
+                    return { text: 'The run now reads done. Refresh to see what it did.', done: true };
                 }
-                if (state === 'awaiting_approval' && consecutiveAwaiting >= 2) {
-                    // A run back in the queue may already have made its vendor call (PSA-539 step 0).
-                    return { text: 'Back in the queue. It may already have reached the vendor; check the result there before approving again.', done: false, approvable: true };
+                if (state === 'awaiting_approval') {
+                    // Twice in a row, or at the deadline. A run back in the queue may already have
+                    // made its vendor call (PSA-539 step 0), or the first request may still be in flight.
+                    return { text: 'Back in the queue on the server. It may already have reached the vendor; refresh and check the result there before approving again.', done: false };
                 }
                 if (state === 'executing') {
-                    return { text: 'Still running on the server. Do not approve again; refresh to see the result.', done: false, approvable: false };
+                    // A claim left by a dead request also reads executing.
+                    return { text: 'Still marked as running on the server; it may have stopped. Do not approve again; refresh to see the result.', done: false };
                 }
                 // Any other state (declined, failed, queued, withdrawn, …): said as it is, never handed back.
-                return { text: `The run now reads "${String(state).replace(/_/g, ' ')}". It was not put back for approval; refresh to see the result.`, done: false, approvable: false };
+                return { text: `The run now reads "${String(state).replace(/_/g, ' ')}". It was not put back for approval; refresh to see the result.`, done: false };
             },
 
             async readRunState(runId) {
@@ -1114,28 +1126,31 @@ document.addEventListener('alpine:init', function () {
             },
 
             /**
-             * PSA-539: after a timeout the card stays busy and the run is re-read every 3 s for
-             * up to 90 s. release() hands the card back; it is called only when
-             * timeoutStateMessage() says approvable. Otherwise the card stays disabled.
+             * PSA-539: after a timeout the card is parked (disabled and refused by submit()) for
+             * the rest of the page's life. A form that names a run re-reads it every 3 s for up
+             * to 90 s; a form with no run id reads nothing. Nothing here hands the card back.
              */
-            async settleTimeout(form, item, release) {
+            async settleTimeout(form, item) {
+                this.park(item);
+                if (!form.dataset.runId || !this.stateUrl) {
+                    this.addToast('error', 'No answer after 12 s. Result not known; refresh before acting again.');
+                    return null;
+                }
                 this.addToast('info', 'No answer after 12 s. The result is not known yet; checking the run…');
                 const deadline = Date.now() + 90000;
                 const doneState = form.dataset.doneState || 'done';
                 let awaiting = 0;
                 let outcome = null;
                 while (outcome === null) {
-                    const state = form.dataset.runId
-                        ? await new Promise((resolve) => setTimeout(resolve, 3000)).then(() => this.readRunState(form.dataset.runId))
-                        : null;
+                    const state = await new Promise((resolve) => setTimeout(resolve, 3000)).then(() => this.readRunState(form.dataset.runId));
                     awaiting = state === 'awaiting_approval' ? awaiting + 1 : 0;
                     outcome = this.timeoutStateMessage(state, awaiting, Date.now() >= deadline, doneState);
                 }
                 if (outcome.done) {
+                    // Counts are left as they are; the next page load shows them.
                     this.removeItem(item);
-                    this.addToast('success', outcome.text);
+                    this.addToast('info', outcome.text);
                 } else {
-                    if (outcome.approvable) release();
                     this.addToast('error', outcome.text);
                 }
 
@@ -1269,7 +1284,25 @@ document.addEventListener('alpine:init', function () {
             },
 
             setBusy(item, busy) {
+                // A parked card is never un-busied (PSA-539).
+                if (!busy && this.isParked(item)) return;
+                if (busy) item.dataset.busy = 'true';
+                else delete item.dataset.busy;
                 item.querySelectorAll('button,textarea,input').forEach((control) => control.disabled = busy);
+            },
+
+            // PSA-539: a card whose request timed out. Disabled and refused by submit() until a page load.
+            park(item) {
+                item.dataset.parked = 'true';
+                this.setBusy(item, true);
+            },
+
+            isParked(item) {
+                return item?.dataset?.parked === 'true';
+            },
+
+            isBusy(item) {
+                return item?.dataset?.busy === 'true' || this.isParked(item);
             },
 
             selectable() {
