@@ -270,7 +270,7 @@ class TacticalFailureBodyExcerptTest extends TestCase
     {
         return [
             'quoted cookie value' => ['Set-Cookie: messages="synthquoted92"; Path=/', 'synthquoted92'],
-            'quoted token inside a cookie' => ['Cookie: a=1; token="synth93"', 'synth93'],
+            'quoted token inside a cookie' => ['Cookie: a=1; token="_synth93"', '_synth93'],
             'escaped quote inside a bracketed string' => [(string) json_encode(['x' => (string) json_encode(['secret' => ['q"]', 'synthLEAK']])]), 'synthLEAK'],
             'escaped quote opens, raw quote closes' => ['{"detail":"X-Webhook-Key=\\"synthLEAK"}', 'synthLEAK'],
             'single-quoted list' => ["{'token': [']', 'synthSQ']}", 'synthSQ'],
@@ -297,7 +297,11 @@ class TacticalFailureBodyExcerptTest extends TestCase
         $this->assertSame($this->withheld(), $result);
     }
 
-    /** @return array<string, array{0: string}> a body holding only one word of the list, keyed by that word */
+    /**
+     * @return array<string, array{0: string}> a body holding one word of the list, keyed by that word, except
+     *                                         'authorization': every body holding it also holds 'auth', so that
+     *                                         row only pins that such a body is withheld
+     */
     public static function oneWordBodies(): array
     {
         $bodies = [
