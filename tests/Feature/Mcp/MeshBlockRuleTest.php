@@ -1629,4 +1629,83 @@ class MeshBlockRuleTest extends TestCase
             }
         }
     }
+
+    // ---- PSA-539: a second Approve while the first is still in flight -------------
+
+    /**
+     * The text a second Approve gets while the first request still holds the run
+     * (TechnicianCockpitController::handledMessage() for a run read as Executing that is
+     * not recovery-safe). Recorded here because it is what the operator's second click shows.
+     */
+    private const MID_FLIGHT = 'This action is still finishing — if it stays stuck it’s flagged for manual review, because it may already have partly run. Check with your admin before retrying.';
+
+    /**
+     * Puts the staged run where the first request leaves it while its vendor calls are
+     * still running: Executing, with a claim stamp. Then posts cockpit.approve twice,
+     * once as the cockpit page does (JSON) and once as a plain form post, and returns the
+     * methods sent upstream after the mark.
+     *
+     * @return array{json: TestResponse, form: TestResponse, sent: list<string>}
+     */
+    private function approveMidFlight(array $f, int $runId): array
+    {
+        TechnicianRun::whereKey($runId)->update(['state' => TechnicianRunState::Executing->value, 'claimed_at' => now()->subSeconds(20)]);
+        $mark = count($this->history);
+
+        $json = $this->actingAs($f['actor'])->postJson(route('cockpit.approve', TechnicianRun::findOrFail($runId)));
+        $form = $this->approve($f, $runId);
+
+        return ['json' => $json, 'form' => $form, 'sent' => $this->requestsSince($mark)];
+    }
+
+    public function test_a_second_add_approve_while_the_first_is_in_flight_sends_nothing_and_says_still_finishing(): void
+    {
+        $f = $this->fixture();
+        $staged = $this->stageBlock($f);
+        $this->assertArrayHasKey('run_id', $staged, json_encode($staged));
+
+        $out = $this->approveMidFlight($f, $staged['run_id']);
+
+        $this->assertSame([], $out['sent'], 'no request of any kind went to Mesh');
+        $this->assertSame([], $this->sent('POST'));
+        $this->assertSame(0, MeshAllowRule::where('kind', MeshAllowRule::KIND_BLOCK)->count());
+
+        // What the operator's second click sees: HTTP 200, ok false, already_handled, and this text.
+        $out['json']->assertOk();
+        $this->assertFalse($out['json']->json('ok'));
+        $this->assertSame('already_handled', $out['json']->json('status'));
+        $this->assertSame(self::MID_FLIGHT, $out['json']->json('message'));
+        $out['form']->assertRedirect(route('cockpit.index'));
+        $out['form']->assertSessionHas('error', self::MID_FLIGHT);
+
+        // The first request's claim is untouched.
+        $run = TechnicianRun::findOrFail($staged['run_id']);
+        $this->assertSame(TechnicianRunState::Executing, $run->state);
+        $this->assertNotNull($run->claimed_at);
+    }
+
+    public function test_a_second_remove_approve_while_the_first_is_in_flight_sends_nothing_and_says_still_finishing(): void
+    {
+        $f = $this->fixture();
+        $this->upstream['rule-m1'] = $this->row('rule-m1', 'promo@junk.example.test', ['ab' => false]);
+        $record = $this->blockRecord($f['client'], 'rule-m1');
+        $staged = $this->stageRemoval($f, 'mesh_remove_block_rule', 'rule-m1', 'promo@junk.example.test');
+        $this->assertArrayHasKey('run_id', $staged, json_encode($staged));
+
+        $out = $this->approveMidFlight($f, $staged['run_id']);
+
+        $this->assertSame([], $out['sent'], 'no request of any kind went to Mesh');
+        $this->assertSame([], $this->sent('DELETE'));
+        $this->assertArrayHasKey('rule-m1', $this->upstream);
+        $this->assertSame(MeshAllowRule::STATE_ACTIVE, $record->fresh()->state);
+
+        $out['json']->assertOk();
+        $this->assertFalse($out['json']->json('ok'));
+        $this->assertSame('already_handled', $out['json']->json('status'));
+        $this->assertSame(self::MID_FLIGHT, $out['json']->json('message'));
+        $out['form']->assertRedirect(route('cockpit.index'));
+        $out['form']->assertSessionHas('error', self::MID_FLIGHT);
+
+        $this->assertSame(TechnicianRunState::Executing, TechnicianRun::findOrFail($staged['run_id'])->state);
+    }
 }

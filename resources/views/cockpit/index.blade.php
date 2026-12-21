@@ -115,7 +115,7 @@
 @include('cockpit.partials.scheduled-results')
 <div
     class="cockpit-shell"
-    x-data="cockpitQueue({ counts: @js($counts), csrf: @js(csrf_token()) })"
+    x-data="cockpitQueue({ counts: @js($counts), csrf: @js(csrf_token()), stateUrl: @js(route('cockpit.state', ['run' => '__RUN__'])) })"
     @submit.capture="submit($event)"
     @click="handleClick($event)"
     @click.window="disarmFromOutside($event)"
@@ -353,12 +353,12 @@
 
                         <div class="d-flex flex-wrap gap-2 align-items-center">
                             @if($canApproveStaged ?? false)
-                                <form id="approve-{{ $run->id }}" method="POST" action="{{ route('cockpit.approve', $run) }}" data-cockpit-form data-mode="confirmed" data-keybind="approve">
+                                <form id="approve-{{ $run->id }}" method="POST" action="{{ route('cockpit.approve', $run) }}" data-cockpit-form data-run-id="{{ $run->id }}" data-done-state="done" data-mode="confirmed" data-keybind="approve">
                                     @csrf
                                     <button type="submit" class="btn btn-success"><i class="bi {{ $sendIcon }} me-1"></i>{{ $sendLabel }}</button>
                                 </form>
                             @endif
-                            <form method="POST" action="{{ route('cockpit.deny', $run) }}" data-cockpit-form data-mode="optimistic" data-keybind="hold" data-undo-action="hold" data-target-type="run" data-target-id="{{ $run->id }}">
+                            <form method="POST" action="{{ route('cockpit.deny', $run) }}" data-cockpit-form data-run-id="{{ $run->id }}" data-done-state="denied" data-mode="optimistic" data-keybind="hold" data-undo-action="hold" data-target-type="run" data-target-id="{{ $run->id }}">
                                 @csrf
                                 <button type="submit" class="btn btn-outline-secondary"><i class="bi bi-x-lg me-1"></i>Hold it</button>
                             </form>
@@ -427,12 +427,12 @@
                             @endif
                             <div class="d-flex flex-wrap gap-2 align-items-center">
                                 @if($canApproveStaged ?? false)
-                                    <form id="approve-{{ $run->id }}" method="POST" action="{{ route('cockpit.approve', $run) }}" data-cockpit-form data-mode="{{ $isClose ? 'optimistic' : 'confirmed' }}" data-keybind="approve" data-arm="true" @if($isClose) data-undo-action="approve-close" data-target-type="run" data-target-id="{{ $run->id }}" @endif>
+                                    <form id="approve-{{ $run->id }}" method="POST" action="{{ route('cockpit.approve', $run) }}" data-cockpit-form data-run-id="{{ $run->id }}" data-done-state="done" data-mode="{{ $isClose ? 'optimistic' : 'confirmed' }}" data-keybind="approve" data-arm="true" @if($isClose) data-undo-action="approve-close" data-target-type="run" data-target-id="{{ $run->id }}" @endif>
                                         @csrf
                                         <button type="submit" class="btn btn-sm {{ $isClose ? 'btn-accent' : 'btn-primary' }}"><i class="bi {{ $isClose ? 'bi-check2' : 'bi-intersect' }} me-1"></i>{{ $isClose ? ($isResolve ? 'Resolve' : 'Close') : 'Approve merge' }}</button>
                                     </form>
                                 @endif
-                                <form method="POST" action="{{ route('cockpit.deny', $run) }}" data-cockpit-form data-mode="optimistic" data-keybind="hold" data-undo-action="hold" data-target-type="run" data-target-id="{{ $run->id }}">
+                                <form method="POST" action="{{ route('cockpit.deny', $run) }}" data-cockpit-form data-run-id="{{ $run->id }}" data-done-state="denied" data-mode="optimistic" data-keybind="hold" data-undo-action="hold" data-target-type="run" data-target-id="{{ $run->id }}">
                                     @csrf
                                     <button type="submit" class="btn btn-sm btn-outline-secondary"><i class="bi bi-x-lg me-1"></i>Hold it</button>
                                 </form>
@@ -527,12 +527,12 @@
 
                         <div class="d-flex flex-wrap gap-2 align-items-center cockpit-action-bar rounded p-2">
                             @if($canApproveStaged ?? false)
-                                <form id="approve-{{ $run->id }}" method="POST" action="{{ route('cockpit.approve', $run) }}" data-cockpit-form data-mode="confirmed" data-keybind="approve" data-arm="true">
+                                <form id="approve-{{ $run->id }}" method="POST" action="{{ route('cockpit.approve', $run) }}" data-cockpit-form data-run-id="{{ $run->id }}" data-done-state="done" data-mode="confirmed" data-keybind="approve" data-arm="true">
                                     @csrf
                                     <button type="submit" class="btn btn-danger"><i class="bi bi-check2-circle me-1"></i>Approve action</button>
                                 </form>
                             @endif
-                            <form method="POST" action="{{ route('cockpit.deny', $run) }}" data-cockpit-form data-mode="optimistic" data-keybind="hold" data-undo-action="hold" data-target-type="run" data-target-id="{{ $run->id }}">
+                            <form method="POST" action="{{ route('cockpit.deny', $run) }}" data-cockpit-form data-run-id="{{ $run->id }}" data-done-state="denied" data-mode="optimistic" data-keybind="hold" data-undo-action="hold" data-target-type="run" data-target-id="{{ $run->id }}">
                                 @csrf
                                 <button type="submit" class="btn btn-outline-secondary"><i class="bi bi-x-lg me-1"></i>Hold it</button>
                             </form>
@@ -911,6 +911,7 @@ document.addEventListener('alpine:init', function () {
         return {
             counts: config.counts,
             csrf: config.csrf,
+            stateUrl: config.stateUrl,
             filter: 'all',
             selected: null,
             toasts: [],
@@ -947,6 +948,13 @@ document.addEventListener('alpine:init', function () {
                 if (!form) return;
                 event.preventDefault();
 
+                const item = form.closest('[data-cockpit-item]');
+                if (!item || item.classList.contains('is-leaving')) return;
+                // PSA-539: one busy check for every way a form is submitted (click, a/h, Enter,
+                // Ctrl/Cmd+Enter, the correction forms), before anything is armed or posted. A card
+                // with a request in flight, or parked after a timeout, refuses here.
+                if (this.isBusy(item)) return;
+
                 if (form.dataset.arm === 'true' && !this.isArmed(form)) {
                     if (!form.checkValidity()) {
                         form.reportValidity();
@@ -955,9 +963,6 @@ document.addEventListener('alpine:init', function () {
                     this.arm(form);
                     return;
                 }
-
-                const item = form.closest('[data-cockpit-item]');
-                if (!item || item.classList.contains('is-leaving')) return;
 
                 if (form.dataset.mode === 'optimistic') {
                     const restore = this.removeItem(item);
@@ -969,6 +974,14 @@ document.addEventListener('alpine:init', function () {
                         this.addToast('success', payload.message || 'Done.', undo);
                     } catch (error) {
                         restore();
+                        // PSA-539: no answer is not a failure. The card comes back in place and
+                        // parked: disabled, refused by submit(), and made actionable again by
+                        // nothing in the page (not restore(), not the undo); only a page load
+                        // brings it back. The run is re-read when the form names one.
+                        if (this.isTimeout(error)) {
+                            await this.settleTimeout(form, item);
+                            return;
+                        }
                         this.addToast('error', 'That did not go through. Put back in the queue.');
                     }
                     return;
@@ -994,7 +1007,22 @@ document.addEventListener('alpine:init', function () {
                     this.removeItem(item);
                     this.addToast('success', payload.message || 'Done.', null, payload.secret || null);
                 } catch (error) {
-                    this.setBusy(item, false);
+                    if (this.isTimeout(error)) {
+                        // PSA-539: settleTimeout parks the card for the rest of the page's life (disabled and
+                        // refused by submit()); only a page load brings it back. It always shows a toast, and it
+                        // reads the run only when the form names one.
+                        const resetButton = () => {
+                            if (!button) return;
+                            button.classList.remove('is-loading', 'is-armed');
+                            button.innerHTML = button.dataset.originalText || button.innerHTML;
+                        };
+                        await this.settleTimeout(form, item);
+                        // Whatever the outcome, the spinner stops; the parked card stays disabled.
+                        resetButton();
+                        return;
+                    }
+                    // A parked card is never re-enabled by a later answer (already_handled or any other).
+                    if (!this.isParked(item)) this.setBusy(item, false);
                     if (button) {
                         button.classList.remove('is-loading', 'is-armed');
                         button.innerHTML = button.dataset.originalText || button.innerHTML;
@@ -1025,11 +1053,124 @@ document.addEventListener('alpine:init', function () {
                     if (!response.ok) throw new Error(payload.message || 'Request failed');
                     return payload;
                 } catch (error) {
-                    if (error.name === 'AbortError') throw new Error('Request timed out. Put back in the queue.');
+                    if (error.name === 'AbortError') {
+                        // PSA-539: distinct from a failure; the request may still land on the server.
+                        // The caller hands it to settleTimeout, which parks the card for the page's life
+                        // and always shows a toast; a form with no run id reads nothing.
+                        const timeout = new Error('No answer within the request limit.');
+                        timeout.name = 'CockpitTimeout';
+                        throw timeout;
+                    }
                     throw error;
                 } finally {
                     clearTimeout(cockpitRequestTimeout);
                 }
+            },
+
+            isTimeout(error) {
+                return !!error && error.name === 'CockpitTimeout';
+            },
+
+            /**
+             * PSA-539: every state-to-message decision for a request that got no answer.
+             * state: the run's state as read now, or null when the read failed.
+             * consecutiveAwaiting: how many reads in a row, ending with this one, said awaiting.
+             * outOfTime: the 90 s poll window is spent.
+             * doneState: the form's own data-done-state ('done' on approve forms, 'denied' on Hold
+             * forms; 'done' when the attribute is missing). It is the one state read that removes
+             * the card, and it is named as read. An approve admitted to a schedule or queued for an
+             * offline device reads scheduled or queued_offline, takes the other-state arm and stays
+             * parked. A Hold only moves an awaiting run to denied and makes no vendor call (PSA-539
+             * r3 step 0), so the Hold's awaiting and executing texts make no approve and no vendor
+             * claim.
+             * Returns null to keep polling, else {text, done}. No outcome hands the card back:
+             * two reads cannot tell "not claimed yet" from "released", and a released run may
+             * already have reached the vendor. The card stays parked until a page load.
+             */
+            timeoutStateMessage(state, consecutiveAwaiting, outOfTime, doneState) {
+                const inFlight = state === 'executing' || state === 'awaiting_approval';
+                if (inFlight && !outOfTime && !(state === 'awaiting_approval' && consecutiveAwaiting >= 2)) {
+                    return null;
+                }
+                // A failed read.
+                if (state === null) {
+                    return { text: 'Result not known. Refresh before acting again.', done: false };
+                }
+                if (state === doneState) {
+                    // The state alone does not say what the run did (a fault or a dedup refusal
+                    // also reads done): an info toast, never success, and no count is changed.
+                    return { text: `The run now reads "${String(state).replace(/_/g, ' ')}". Refresh to see what it did.`, done: true };
+                }
+                const isApprove = doneState === 'done';
+                if (state === 'awaiting_approval') {
+                    // Twice in a row, or at the deadline. A run back in the queue may already have
+                    // made its vendor call (PSA-539 step 0), or the first request may still be in flight.
+                    // For a Hold: not denied yet, or the hold did not land.
+                    return isApprove
+                        ? { text: 'Back in the queue on the server. It may already have reached the vendor; refresh and check the result there before approving again.', done: false }
+                        : { text: 'Still in the queue on the server and not yet denied; refresh to see whether the hold went through.', done: false };
+                }
+                if (state === 'executing') {
+                    // A claim left by a dead request also reads executing. A Hold never sets it.
+                    return isApprove
+                        ? { text: 'Still marked as running on the server; it may have stopped. Do not approve again; refresh to see the result.', done: false }
+                        : { text: 'The run reads "executing" on the server, which a hold does not set; refresh to see the result.', done: false };
+                }
+                // Any other state (scheduled, queued_offline, superseded, withdrawn, expired, cancelled,
+                // flagged, denied on an approve form, done on a Hold form, …): said as it is, never handed back.
+                return { text: `The run now reads "${String(state).replace(/_/g, ' ')}". It was not put back for approval; refresh to see the result.`, done: false };
+            },
+
+            async readRunState(runId) {
+                if (!runId || !this.stateUrl) return null;
+                const controller = new AbortController();
+                const readTimeout = setTimeout(() => controller.abort(), 10000);
+                try {
+                    const response = await fetch(this.stateUrl.replace('__RUN__', encodeURIComponent(runId)), {
+                        headers: { 'Accept': 'application/json' },
+                        cache: 'no-store',
+                        signal: controller.signal,
+                    });
+                    if (!response.ok) return null;
+                    const payload = await response.json().catch(() => null);
+                    return typeof payload?.state === 'string' ? payload.state : null;
+                } catch (error) {
+                    return null;
+                } finally {
+                    clearTimeout(readTimeout);
+                }
+            },
+
+            /**
+             * PSA-539: after a timeout the card is parked (disabled and refused by submit()) for
+             * the rest of the page's life. A form that names a run re-reads it every 3 s for up
+             * to 90 s; a form with no run id reads nothing. Nothing here hands the card back.
+             */
+            async settleTimeout(form, item) {
+                this.park(item);
+                if (!form.dataset.runId || !this.stateUrl) {
+                    this.addToast('error', 'No answer after 12 s. Result not known; refresh before acting again.');
+                    return null;
+                }
+                this.addToast('info', 'No answer after 12 s. The result is not known yet; checking the run…');
+                const deadline = Date.now() + 90000;
+                const doneState = form.dataset.doneState || 'done';
+                let awaiting = 0;
+                let outcome = null;
+                while (outcome === null) {
+                    const state = await new Promise((resolve) => setTimeout(resolve, 3000)).then(() => this.readRunState(form.dataset.runId));
+                    awaiting = state === 'awaiting_approval' ? awaiting + 1 : 0;
+                    outcome = this.timeoutStateMessage(state, awaiting, Date.now() >= deadline, doneState);
+                }
+                if (outcome.done) {
+                    // Counts are left as they are; the next page load shows them.
+                    this.removeItem(item);
+                    this.addToast('info', outcome.text);
+                } else {
+                    this.addToast('error', outcome.text);
+                }
+
+                return outcome;
             },
 
             async undo(url, restore, item) {
@@ -1159,7 +1300,25 @@ document.addEventListener('alpine:init', function () {
             },
 
             setBusy(item, busy) {
+                // A parked card is never un-busied (PSA-539).
+                if (!busy && this.isParked(item)) return;
+                if (busy) item.dataset.busy = 'true';
+                else delete item.dataset.busy;
                 item.querySelectorAll('button,textarea,input').forEach((control) => control.disabled = busy);
+            },
+
+            // PSA-539: a card whose request timed out. Disabled and refused by submit() until a page load.
+            park(item) {
+                item.dataset.parked = 'true';
+                this.setBusy(item, true);
+            },
+
+            isParked(item) {
+                return item?.dataset?.parked === 'true';
+            },
+
+            isBusy(item) {
+                return item?.dataset?.busy === 'true' || this.isParked(item);
             },
 
             selectable() {
