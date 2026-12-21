@@ -64,6 +64,9 @@ use Illuminate\Support\Str;
  * is Done and was not in done_run_ids, the ids of those runs already Done when this run was
  * staged (written into the payload at staging, read back at approval). A payload whose
  * done_run_ids is missing or not an array also refuses. Run ids are compared, not times.
+ * Staging also names, in a separate RECENTLY APPROVED line, the Done runs among those whose
+ * updated_at is within RECENT_DONE_WINDOW_MINUTES; that line says approval is not refused for
+ * the runs it names, and approval does not read it.
  *
  * ONE APPROVAL, ONE INVOICE. claimForExecution() is the single-use latch; the invoice is
  * created by PrepayOrderService::createPrepayInvoice() in the SAME transaction that moves
@@ -79,6 +82,9 @@ class StaffPrepayInvoiceToolExecutor
 
     /** Quantity is a count of the contract's prepaid blocks; anything above this is refused. */
     public const MAX_QUANTITY = 10;
+
+    /** How far back, in minutes, staging looks for Done runs to name in the RECENTLY APPROVED line. */
+    public const RECENT_DONE_WINDOW_MINUTES = 1440;
 
     /** ContractActivity action recorded on the invoice this verb creates. */
     public const ACTIVITY_ACTION = 'staff_prepay_invoice';
@@ -248,7 +254,11 @@ class StaffPrepayInvoiceToolExecutor
         $pins = $derived['pins'];
         $duplicates = $this->duplicateRuns($clientId, (int) $pins['contract_id']);
         // Runs for this contract already Done now: approval treats any other Done run as approved after staging.
-        $doneRunIds = array_map(fn (TechnicianRun $r): int => (int) $r->id, $this->duplicateRuns($clientId, (int) $pins['contract_id'], states: [TechnicianRunState::Done]));
+        $doneRuns = $this->duplicateRuns($clientId, (int) $pins['contract_id'], states: [TechnicianRunState::Done]);
+        $doneRunIds = array_map(fn (TechnicianRun $r): int => (int) $r->id, $doneRuns);
+        // The Done runs the card names: updated_at is when advanceTo(Done) committed the approval.
+        $since = now()->subMinutes(self::RECENT_DONE_WINDOW_MINUTES);
+        $recentDone = array_values(array_filter($doneRuns, fn (TechnicianRun $r): bool => $r->updated_at !== null && $r->updated_at->gte($since)));
 
         $existing = TechnicianRun::query()->where('ticket_id', $ticket->id)->where('action_type', $tool)->where('content_hash', $hash)->first();
         if ($existing !== null) {
@@ -264,7 +274,7 @@ class StaffPrepayInvoiceToolExecutor
         }
 
         $others = array_values(array_filter($duplicates, fn (TechnicianRun $r): bool => $existing === null || (int) $r->id !== (int) $existing->id));
-        $content = $this->card($derived, $others, (int) $ticket->id)."\n".$this->fence->fence('AGENT SUPPLIED REASON', $reason);
+        $content = $this->card($derived, $others, (int) $ticket->id, $recentDone)."\n".$this->fence->fence('AGENT SUPPLIED REASON', $reason);
         $meta = [
             ...DraftedByToken::meta($actorLabel, $tokenLabel),
             'reasons' => [$reason],
@@ -445,8 +455,9 @@ class StaffPrepayInvoiceToolExecutor
      * The approval card: every field approved (bar 2), in plain words. Record text is neutralized.
      *
      * @param  list<TechnicianRun>  $others  other runs for the same contract awaiting approval or being approved (duplicateRuns())
+     * @param  list<TechnicianRun>  $recentDone  Done runs for the same contract within RECENT_DONE_WINDOW_MINUTES
      */
-    private function card(array $derived, array $others = [], ?int $ticketId = null): string
+    private function card(array $derived, array $others = [], ?int $ticketId = null, array $recentDone = []): string
     {
         $pins = $derived['pins'];
         $n = fn (?string $text): string => $this->fence->neutralizeUntrusted((string) $text);
@@ -459,6 +470,7 @@ class StaffPrepayInvoiceToolExecutor
             ...($others === [] ? [] : ['WARNING (as of staging): another prepaid-block invoice proposal for this contract exists: '.implode('; ', array_map(fn (TechnicianRun $r): string => self::describeRun($r, $ticketId), $others)).'. Approval of this card is refused while another proposal for this contract is awaiting approval or being approved, or once one is approved after this card was staged'.(self::claimedRuns($others) === []
                 ? '; deny the one that is not wanted.'
                 : '. '.self::claimedAdvice($others))]),
+            ...($recentDone === [] ? [] : [self::recentDoneLine($recentDone, $ticketId)]),
             'Client: '.$n($derived['client']->name).' (#'.$derived['client']->id.')',
             'Contact: '.$n($derived['person']->full_name).' (#'.$pins['person_id'].')',
             'Contact email: '.$n($pins['contact_email']).' (on file and checked; not used for delivery: the PSA does not email it and does not push it to billing)',
@@ -472,6 +484,28 @@ class StaffPrepayInvoiceToolExecutor
             'Invoice line text: '.$n($derived['sku']->name).'. The invoice is posted, dated and due on the day it is approved.',
             'Approval reads every invoice value on this card again and refuses, with nothing created, if any changed (including the client, contact, contract and SKU names and the taxable flag). Deny and stage again then. Approval also refuses, with nothing created, while another proposal of this invoice type for this contract is awaiting approval or being approved, or if one was approved after this card was staged.',
         ]);
+    }
+
+    /**
+     * The RECENTLY APPROVED line: each Done run named with its ticket and its updated_at (UTC).
+     * Information only: approval does not read this line.
+     *
+     * @param  list<TechnicianRun>  $runs
+     */
+    private static function recentDoneLine(array $runs, ?int $ticketId): string
+    {
+        $minutes = self::RECENT_DONE_WINDOW_MINUTES;
+        $window = $minutes % 60 === 0 ? ($minutes === 60 ? 'hour' : ($minutes / 60).' hours') : $minutes.' minutes';
+        $named = implode('; ', array_map(function (TechnicianRun $r) use ($ticketId): string {
+            $ticket = (int) $r->ticket_id === $ticketId ? 'this ticket' : 'ticket '.(Ticket::find($r->ticket_id)?->display_id ?? '#'.$r->ticket_id);
+
+            return 'run #'.$r->id.' on '.$ticket.' at '.$r->updated_at->copy()->utc()->format('Y-m-d H:i:s').' UTC';
+        }, $runs));
+        $one = count($runs) === 1;
+
+        return 'RECENTLY APPROVED (as of staging): '.($one ? 'a prepaid-block invoice for this contract was' : 'prepaid-block invoices for this contract were')
+            .' approved in the last '.$window.', from '.$named.'. Approval of this card is not refused for that: if this card is approved, a further invoice is created. Deny this card if '
+            .($one ? 'that invoice already covers' : 'those invoices already cover').' what was asked.';
     }
 
     /**

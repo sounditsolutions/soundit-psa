@@ -26,6 +26,7 @@ use App\Support\McpConfig;
 use App\Support\McpToolModes;
 use App\Support\McpToolRegistry;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
@@ -1066,7 +1067,8 @@ class PrepayInvoiceStagedVerbTest extends TestCase
         $this->assertSame(TechnicianRunState::Done, $earlier->fresh()->state);
 
         $later = $this->stage($this->otherTicket($f), $this->token(label: 'agentbot-2'));
-        $this->assertStringNotContainsString('WARNING', $later->proposed_content, 'a Done run is not named on a new card');
+        $this->assertStringNotContainsString('WARNING', $later->proposed_content, 'a Done run is not named in the refusal warning');
+        $this->assertStringContainsString('RECENTLY APPROVED (as of staging): a prepaid-block invoice for this contract was approved in the last 24 hours, from run #'.$earlier->id.' on ticket '.$earlier->ticket->display_id.' at ', $later->proposed_content, 'a Done run within the window is named in its own line (#9257)');
 
         $this->assertSame('executed', $this->approveNow($later)->status);
         $this->assertSame(2, Invoice::count());
@@ -1395,5 +1397,201 @@ class PrepayInvoiceStagedVerbTest extends TestCase
         $this->assertStringContainsString('Nothing was created', (string) $result->message);
         $this->assertNothingWritten();
         $this->assertSame(TechnicianRunState::AwaitingApproval, $run->fresh()->state, 'the claim was released');
+    }
+
+    // ── #9257: a card staged after another approval for the contract names it, and is still approvable ──
+
+    /** The information line on a card, or null when the card has none. */
+    private static function recentLine(TechnicianRun $run): ?string
+    {
+        return collect(explode("\n", (string) $run->proposed_content))->first(fn (string $l): bool => str_starts_with($l, 'RECENTLY APPROVED'));
+    }
+
+    /** The line exactly as a card names ONE recently approved run. */
+    private static function expectedRecentLine(TechnicianRun $done, string $where, Carbon $at): string
+    {
+        return 'RECENTLY APPROVED (as of staging): a prepaid-block invoice for this contract was approved in the last 24 hours, from run #'.$done->id.' on '.$where.' at '.$at->copy()->utc()->format('Y-m-d H:i:s').' UTC.'
+            .' Approval of this card is not refused for that: if this card is approved, a further invoice is created. Deny this card if that invoice already covers what was asked.';
+    }
+
+    /** Mark a staged run Done at a given time, as an approval would leave it (state and updated_at). */
+    private function markDoneAt(TechnicianRun $run, Carbon $at): void
+    {
+        DB::table('technician_runs')->where('id', $run->id)->update(['state' => TechnicianRunState::Done->value, 'updated_at' => $at->copy()->utc()->format('Y-m-d H:i:s')]);
+    }
+
+    /**
+     * The #9257 scenario: run 1 is approved (invoice 1, Done), then card 2 for the same contract is
+     * staged a few minutes later. Card 2 names run 1 in its own line, carries no refusal WARNING, and
+     * is still approved: two invoices, as before.
+     */
+    public function test_a_card_staged_soon_after_an_approval_names_it_and_is_still_approved(): void
+    {
+        $f = $this->fixture();
+        $this->stripeOk();
+        $approvedAt = Carbon::parse('2026-03-10 14:00:05', 'UTC');
+        Carbon::setTestNow($approvedAt);
+        $first = $this->stage($f);
+        $this->assertSame('executed', $this->approveNow($first)->status);
+        $this->assertSame(TechnicianRunState::Done, $first->fresh()->state);
+        $this->assertNull(self::recentLine($first->fresh()), 'positive control: a card staged with no earlier approval has no such line');
+
+        Carbon::setTestNow($approvedAt->copy()->addMinutes(3));
+        $second = $this->stage($this->otherTicket($f), $this->token(label: 'agentbot-2'));
+
+        $this->assertSame(self::expectedRecentLine($first, 'ticket '.$f['ticket']->display_id, $approvedAt), self::recentLine($second));
+        $this->assertStringNotContainsString('WARNING', (string) $second->proposed_content, 'the refusal warning is not used for a Done run');
+
+        $result = $this->approveNow($second);
+        $this->assertSame('executed', $result->status, (string) $result->message);
+        $this->assertSame(2, Invoice::count());
+        $this->assertSame(2, $this->pushes);
+        Carbon::setTestNow();
+    }
+
+    /** @return array<string, array{0: int, 1: bool}> */
+    public static function windowEdges(): array
+    {
+        $window = StaffPrepayInvoiceToolExecutor::RECENT_DONE_WINDOW_MINUTES * 60;
+
+        return [
+            'Done this second' => [0, true],
+            'Done exactly the window ago' => [$window, true],
+            'Done one second outside the window' => [$window + 1, false],
+            'Done a day outside the window' => [$window + 86400, false],
+        ];
+    }
+
+    /** The window's two edges, at the stored one-second resolution, with time pinned. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('windowEdges')]
+    public function test_a_done_run_is_named_only_inside_the_window(int $secondsAgo, bool $named): void
+    {
+        $now = Carbon::parse('2026-03-10 14:00:00', 'UTC');
+        Carbon::setTestNow($now);
+        $f = $this->fixture();
+        $done = $this->stage($f);
+        $doneAt = $now->copy()->subSeconds($secondsAgo);
+        $this->markDoneAt($done, $doneAt);
+
+        $run = $this->stage($this->otherTicket($f), $this->token(label: 'agentbot-2'));
+
+        $this->assertSame($named ? self::expectedRecentLine($done, 'ticket '.$f['ticket']->display_id, $doneAt) : null, self::recentLine($run));
+        $this->assertStringNotContainsString('WARNING', (string) $run->proposed_content);
+        $this->assertNothingWritten();
+        Carbon::setTestNow();
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function recentDoneScope(): array
+    {
+        return [
+            'same client and contract, another ticket (positive control)' => ['same'],
+            'same client and contract, same ticket (positive control)' => ['same_ticket'],
+            'another contract of the same client' => ['other_contract'],
+            'another client with the same contract id in its run' => ['other_client'],
+        ];
+    }
+
+    /** Only a Done run for the same client and contract is named; each case is Done inside the window. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('recentDoneScope')]
+    public function test_only_a_recent_done_run_for_the_same_client_and_contract_is_named(string $case): void
+    {
+        $now = Carbon::parse('2026-03-10 14:00:00', 'UTC');
+        Carbon::setTestNow($now);
+        $f = $this->fixture();
+        $token2 = $this->token(label: 'agentbot-2');
+        if ($case === 'other_client') {
+            $b = $this->fixture(['name' => 'Other Example LLC', 'stripe_customer_id' => 'cus_synthetic2']);
+            $b['contract'] = $f['contract'];
+            DB::table('contracts')->where('id', $f['contract']->id)->update(['client_id' => $b['client']->id]);
+            $done = $this->stage($b, $token2);
+            DB::table('contracts')->where('id', $f['contract']->id)->update(['client_id' => $f['client']->id]);
+            $this->assertSame((int) $f['contract']->id, (int) $done->proposed_meta['redacted_params']['contract_id'], 'positive control: the run names this contract');
+        } elseif ($case === 'other_contract') {
+            $g = $this->otherTicket($f);
+            $g['contract'] = Contract::create([
+                'client_id' => $f['client']->id, 'name' => 'Example Second Agreement', 'type' => 'managed', 'status' => 'active',
+                'start_date' => '2026-01-01', 'prepay_as_amount' => false, 'prepay_total' => 0, 'prepay_used' => 0, 'prepay_balance' => 0,
+                'portal_prepay_sku_id' => $f['sku']->id,
+            ]);
+            $done = $this->stage($g, $token2);
+        } else {
+            $done = $this->stage($case === 'same_ticket' ? $f : $this->otherTicket($f), $token2);
+        }
+        $doneAt = $now->copy()->subMinutes(5);
+        $this->markDoneAt($done, $doneAt);
+
+        $run = $this->stage($f, $this->token(label: 'agentbot-3'), ['quantity' => 2]);
+
+        $expected = match ($case) {
+            'same' => self::expectedRecentLine($done, 'ticket '.$done->ticket->display_id, $doneAt),
+            'same_ticket' => self::expectedRecentLine($done, 'this ticket', $doneAt),
+            default => null,
+        };
+        $this->assertSame($expected, self::recentLine($run));
+        Carbon::setTestNow();
+    }
+
+    /** Two recent approvals are both named, in run order, in the plural form of the line. */
+    public function test_two_recent_done_runs_are_both_named(): void
+    {
+        $now = Carbon::parse('2026-03-10 14:00:00', 'UTC');
+        Carbon::setTestNow($now);
+        $f = $this->fixture();
+        $a = $this->stage($this->otherTicket($f), $this->token(label: 'agentbot-2'));
+        $b = $this->stage($this->otherTicket($f, 'Prepaid block request third'), $this->token(label: 'agentbot-3'));
+        $this->markDoneAt($a, $now->copy()->subMinutes(30));
+        $this->markDoneAt($b, $now->copy()->subMinutes(2));
+
+        $run = $this->stage($f);
+
+        $this->assertSame('RECENTLY APPROVED (as of staging): prepaid-block invoices for this contract were approved in the last 24 hours, from run #'.$a->id.' on ticket '.$a->ticket->display_id.' at 2026-03-10 13:30:00 UTC; run #'.$b->id.' on ticket '.$b->ticket->display_id.' at 2026-03-10 13:58:00 UTC.'
+            .' Approval of this card is not refused for that: if this card is approved, a further invoice is created. Deny this card if those invoices already cover what was asked.', self::recentLine($run));
+        Carbon::setTestNow();
+    }
+
+    /**
+     * A card staged while one proposal for the contract awaits approval and another was approved
+     * minutes ago carries both lines: the WARNING names the awaiting run only, and the RECENTLY
+     * APPROVED line names the Done run only.
+     */
+    public function test_a_card_with_an_awaiting_and_a_recent_done_run_carries_both_lines(): void
+    {
+        $now = Carbon::parse('2026-03-10 14:00:00', 'UTC');
+        Carbon::setTestNow($now);
+        $f = $this->fixture();
+        $g = $this->otherTicket($f);
+        $awaiting = $this->stage($g, $this->token(label: 'agentbot-2'));
+        $h = $this->otherTicket($f, 'Prepaid block request third');
+        $done = $this->stage($h, $this->token(label: 'agentbot-3'));
+        $doneAt = $now->copy()->subMinutes(5);
+        $this->markDoneAt($done, $doneAt);
+
+        $run = $this->stage($f);
+
+        $warning = collect(explode("\n", (string) $run->proposed_content))->first(fn (string $l): bool => str_starts_with($l, 'WARNING'));
+        $this->assertSame('WARNING (as of staging): another prepaid-block invoice proposal for this contract exists: run #'.$awaiting->id.' on ticket '.$g['ticket']->display_id.' (awaiting approval). '
+            .'Approval of this card is refused while another proposal for this contract is awaiting approval or being approved, or once one is approved after this card was staged; deny the one that is not wanted.', $warning);
+        $this->assertSame(self::expectedRecentLine($done, 'ticket '.$h['ticket']->display_id, $doneAt), self::recentLine($run));
+        $this->assertNothingWritten();
+        Carbon::setTestNow();
+    }
+
+    /** done_run_ids is the same list as before: every Done run for the contract, inside the window or not. */
+    public function test_done_run_ids_still_lists_every_done_run_for_the_contract(): void
+    {
+        $now = Carbon::parse('2026-03-10 14:00:00', 'UTC');
+        Carbon::setTestNow($now);
+        $f = $this->fixture();
+        $recent = $this->stage($this->otherTicket($f), $this->token(label: 'agentbot-2'));
+        $old = $this->stage($this->otherTicket($f, 'Prepaid block request third'), $this->token(label: 'agentbot-3'));
+        $this->markDoneAt($recent, $now->copy()->subMinutes(1));
+        $this->markDoneAt($old, $now->copy()->subDays(30));
+
+        $run = $this->stage($f);
+
+        $payload = json_decode(\Illuminate\Support\Facades\Crypt::decryptString($run->proposed_meta['encrypted_payload']), true);
+        $this->assertSame([(int) $recent->id, (int) $old->id], $payload['done_run_ids']);
+        Carbon::setTestNow();
     }
 }
