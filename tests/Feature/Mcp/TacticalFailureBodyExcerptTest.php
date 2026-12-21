@@ -294,6 +294,142 @@ class TacticalFailureBodyExcerptTest extends TestCase
         $this->assertSame(self::DENIED, $summary);
     }
 
+    /** Runs the tool against a 500 with $body and returns the tool error text. */
+    private function excerptFor(string $body): string
+    {
+        [$result, $summary, $mcpError] = $this->runAgainst(new Response(500, [], $body));
+        $this->assertSame($result, $summary);
+        $this->assertSame($result, $mcpError);
+
+        return $result;
+    }
+
+    /** @param list<string> $secrets */
+    private function assertNoneLeaked(array $secrets, string $text): void
+    {
+        foreach ($secrets as $secret) {
+            $this->assertStringNotContainsString($secret, $text, "{$secret} leaked");
+        }
+    }
+
+    public function test_a_scheme_credential_after_an_authorization_name_is_redacted_not_only_the_scheme_word(): void
+    {
+        $body = 'Authorization: Bearer synthtok123abc; Authorization: Basic c3ludGhiYXNpYzE= ; Authorization=Token synthtok456def'
+            .' {"Authorization":"Token synthquoted789"}';
+
+        $result = $this->excerptFor($body);
+
+        $this->assertNoneLeaked(['synthtok123abc', 'c3ludGhiYXNpYzE', 'synthtok456def', 'synthquoted789'], $result);
+        $this->assertSame(self::ACTION.' failed (HTTP 500). Tactical said: Authorization: Bearer [REDACTED:credential]; Authorization: Basic [REDACTED:credential] ;'
+            .' Authorization=Token [REDACTED:credential] {"Authorization":[REDACTED:credential]}', $result);
+    }
+
+    public function test_an_escaped_quote_inside_a_quoted_value_does_not_end_the_value(): void
+    {
+        $body = '{"password":"ab\\"synthtail99","detail":"kept one"}';
+
+        $result = $this->excerptFor($body);
+
+        $this->assertStringNotContainsString('synthtail99', $result);
+        $this->assertSame(self::ACTION.' failed (HTTP 500). Tactical said: {"password":[REDACTED:credential],"detail":"kept one"}', $result);
+    }
+
+    public function test_an_escaped_quote_inside_an_escaped_json_value_does_not_end_the_value(): void
+    {
+        $body = (string) json_encode(['rest_headers' => (string) json_encode(['password' => 'ab"synthtail88', 'detail' => 'kept two'])]);
+        $this->assertStringContainsString('\\"password\\":\\"ab\\\\\\"synthtail88', $body, 'the fixture holds an escaped quote inside an escaped JSON value');
+
+        $result = $this->excerptFor($body);
+
+        $this->assertStringNotContainsString('synthtail88', $result);
+        $this->assertStringContainsString('kept two', $result);
+    }
+
+    public function test_a_value_opening_with_a_bracket_is_redacted_to_its_close_or_the_end(): void
+    {
+        $body = '{"password":["synthval1"],"secret":{"a":["synthval2"],"b":"]}"},"detail":"kept three","token":["synthval3", "synthval4';
+
+        $result = $this->excerptFor($body);
+
+        $this->assertNoneLeaked(['synthval1', 'synthval2', 'synthval3', 'synthval4'], $result);
+        $this->assertSame(self::ACTION.' failed (HTTP 500). Tactical said: {"password":[REDACTED:credential],"secret":[REDACTED:credential],"detail":"kept three","token":[REDACTED:credential]', $result);
+    }
+
+    public function test_plural_names_are_redacted(): void
+    {
+        $body = '{"api_keys":"synthplural1","tokens":"synthplural2","secrets":["synthplural3"],"passwords":"synthplural4"} keys=synthplural5';
+
+        $result = $this->excerptFor($body);
+
+        $this->assertNoneLeaked(['synthplural1', 'synthplural2', 'synthplural3', 'synthplural4', 'synthplural5'], $result);
+        $this->assertStringContainsString('"api_keys":[REDACTED:credential]', $result);
+    }
+
+    public function test_the_arrow_separator_is_redacted_quoted_and_unquoted(): void
+    {
+        $body = "array ( 'token' => 'syntharrow5', 'api_key' => synthbarearrow6 ) end";
+
+        $result = $this->excerptFor($body);
+
+        $this->assertNoneLeaked(['syntharrow5', 'synthbarearrow6'], $result);
+        $this->assertSame(self::ACTION." failed (HTTP 500). Tactical said: array ( 'token' => [REDACTED:credential], 'api_key' => [REDACTED:credential] ) end", $result);
+    }
+
+    public function test_cookie_values_are_redacted(): void
+    {
+        $body = 'Cookie: sessionid=synthsess42; csrftoken=synthsess43 Set-Cookie: sessionid=synthsess44; Path=/; HttpOnly'
+            .' {"Set-Cookie":"sessionid=synthsess45; Path=/","detail":"kept four"}';
+
+        $result = $this->excerptFor($body);
+
+        $this->assertNoneLeaked(['synthsess42', 'synthsess43', 'synthsess44', 'synthsess45'], $result);
+        $this->assertSame(self::ACTION.' failed (HTTP 500). Tactical said: Cookie: [REDACTED:credential] Set-Cookie: [REDACTED:credential]'
+            .' {"Set-Cookie":[REDACTED:credential],"detail":"kept four"}', $result);
+    }
+
+    public function test_a_word_ending_a_longer_name_counts_and_a_word_followed_by_a_letter_does_not(): void
+    {
+        $body = 'hotkey=synthhot1 monkey_count=synthmonkey2 keyboard_layout=us tokens_used=5';
+
+        $result = $this->excerptFor($body);
+
+        $this->assertSame(self::ACTION.' failed (HTTP 500). Tactical said: hotkey=[REDACTED:credential] monkey_count=[REDACTED:credential] keyboard_layout=us tokens_used=5', $result);
+    }
+
+    public function test_a_secret_straddling_the_cap_is_redacted_before_the_cut_and_leaves_no_fragment(): void
+    {
+        // The password of the URL starts before character 300 and ends after it;
+        // cutting first would keep its first characters with no '@' left to
+        // match the shared redactor's URL-credential shape.
+        $body = str_repeat('a', 280).' https://svc:synthstraddlepw@tactical.example.test/x';
+        $this->assertSame(293, mb_strpos($body, 'synthstraddlepw'));
+
+        $result = $this->excerptFor($body);
+
+        $this->assertStringNotContainsString('synthst', $result);
+        $this->assertStringStartsWith(self::ACTION.' failed (HTTP 500). Tactical said: '.str_repeat('a', 280).' [REDACTED:cr', $result);
+        $this->assertStringEndsWith('…', $result);
+    }
+
+    public function test_a_shape_only_the_shared_redactor_knows_is_redacted(): void
+    {
+        $body = 'upstream https://svc:synthuserinfo9@tactical.example.test/api failed';
+
+        $result = $this->excerptFor($body);
+
+        $this->assertStringNotContainsString('synthuserinfo9', $result);
+        $this->assertSame(self::ACTION.' failed (HTTP 500). Tactical said: upstream [REDACTED:credential] failed', $result);
+    }
+
+    public function test_a_long_run_of_name_characters_gives_a_plain_capped_excerpt(): void
+    {
+        $body = str_repeat('key_', 5000);
+
+        $result = $this->excerptFor($body);
+
+        $this->assertSame(self::ACTION.' failed (HTTP 500). Tactical said: '.str_repeat('key_', 75).'…', $result);
+    }
+
     public function test_control_a_stray_http_facade_request_is_refused(): void
     {
         $this->expectException(StrayRequestException::class);

@@ -44,18 +44,53 @@ class StaffTacticalAdminToolExecutor
 
     private const FAILURE_BODY_REDACTED = '[REDACTED:credential]';
 
+    /** A name's separator: an optional closing quote (escaped or not), then ':', '=' or '=>'. */
+    private const FAILURE_BODY_SEPARATOR = '(\\\\?["\']?\s*(?:=>|[:=])\s*)';
+
+    /**
+     * A quoted value up to its closing quote or the end of the text, an escaped
+     * quote not closing it: \"…\" inside an escaped JSON string, "…" or '…'.
+     */
+    private const FAILURE_BODY_QUOTED_VALUE = '\\\\"(?:[^"\\\\]++|\\\\\\\\(?:\\\\.|[^\\\\])|\\\\[^"\\\\])*+(?:\\\\"|\z)'
+        .'|"(?:[^"\\\\]++|\\\\.)*+(?:"|\z)'
+        .'|\'(?:[^\'\\\\]++|\\\\.)*+(?:\'|\z)';
+
+    /** A quoted string inside a bracketed value: \"…\" in escaped JSON, "…", or one escaped character. */
+    private const FAILURE_BODY_BRACKET_STRING = '\\\\"(?:[^"\\\\]++|\\\\[^"])*+\\\\"|\\\\.|"(?:[^"\\\\]++|\\\\.)*+"';
+
+    /**
+     * A value opening with '[' or '{' up to its matching close, or to the end
+     * of the text; a bracket inside a quoted string does not count.
+     */
+    private const FAILURE_BODY_BRACKET_VALUE = '(?<sq>\[(?:[^\[\]"\\\\]++|'.self::FAILURE_BODY_BRACKET_STRING.'|(?&sq))*+\])'
+        .'|(?<cb>\{(?:[^{}"\\\\]++|'.self::FAILURE_BODY_BRACKET_STRING.'|(?&cb))*+\})'
+        .'|[\[{].*+';
+
     /**
      * Secret shapes removed from a failure body excerpt before it is capped.
-     * The first: a name in which key, token, password, passwd, pwd, secret,
-     * authorization or credential(s) ends the name or is followed by '_' or
-     * '-' (api_key, X-Webhook-Key, clientSecret, token_value), then its value
-     * after ':' or '='. A quoted value, including one inside an escaped JSON
-     * string, is replaced whole. A name holding the word inside a longer word
-     * (keyboard_layout, tokens_used) keeps its value.
-     * The second: the token after the word Bearer.
+     * This is a list of known shapes: a body holding a secret in another shape
+     * is not redacted by it.
+     * The first: a Cookie or Set-Cookie name, then its value after ':', '=' or
+     * '=>': a quoted value, or the run up to a quote or to a space that does
+     * not follow a ';' (so every pair of 'a=1; b=2' goes).
+     * The second: a name, then its value after ':', '=' or '=>'. The name is
+     * key, token, password, passwd, pwd, secret, authorization or
+     * credential(s), at the end of the name or followed by '_' or '-', or keys,
+     * tokens, passwords or secrets at the end of the name. Whatever comes
+     * before the word counts as part of the name (api_key, X-Webhook-Key,
+     * clientSecret, and also hotkey and monkey_count). A name in which the
+     * word is followed by a letter or digit (keyboard_layout), or a plural
+     * followed by anything (tokens_used), keeps its value. The value is,
+     * in this order: an unquoted Bearer, Basic or Token scheme word, which is
+     * kept, and the credential after it; a quoted value, including one inside
+     * an escaped JSON string; a value opening with '[' or '{'; or the run up to
+     * a space, ',', ';', '&', '}', ']' or quote.
+     * The third: the token after the word Bearer.
      */
     private const FAILURE_BODY_SECRET_PATTERNS = [
-        '/([A-Za-z0-9_\-]*(?:key|token|password|passwd|pwd|secret|authorization|credentials?)(?:[_\-][A-Za-z0-9_\-]*)?)(\\\\?["\']?\s*[:=]\s*)(?:\\\\?"[^"]*?\\\\?"|\'[^\']*\'|[^\s,;&}\]"\']+)/i' => '$1$2'.self::FAILURE_BODY_REDACTED,
+        '/(cookies?)'.self::FAILURE_BODY_SEPARATOR.'(?:'.self::FAILURE_BODY_QUOTED_VALUE.'|(?:[^\s"\';]|;\s?)++)/i' => '$1$2'.self::FAILURE_BODY_REDACTED,
+        '/((?:key|token|password|passwd|pwd|secret|authorization|credentials?)(?:[_\-][A-Za-z0-9_\-]*+)?|keys|tokens|passwords|secrets)'.self::FAILURE_BODY_SEPARATOR
+            .'(?:((?:bearer|basic|token)\s+)[^\s,;&}\]"\'\\\\]+|'.self::FAILURE_BODY_QUOTED_VALUE.'|'.self::FAILURE_BODY_BRACKET_VALUE.'|[^\s,;&}\]"\']+)/i' => '$1$2$3'.self::FAILURE_BODY_REDACTED,
         '/\b(bearer)\s+[A-Za-z0-9+\/=_.~\-]+/i' => '$1 '.self::FAILURE_BODY_REDACTED,
     ];
 
