@@ -70,9 +70,10 @@ class StaffTacticalAdminToolExecutor
      * Secret shapes removed from a failure body excerpt before it is capped.
      * This is a list of known shapes: a body holding a secret in another shape
      * is not redacted by it.
-     * The first: a Cookie or Set-Cookie name, then its value after ':', '=' or
-     * '=>': a quoted value, or the run up to a quote or to a space that does
-     * not follow a ';' (so every pair of 'a=1; b=2' goes).
+     * The first: a name ending in cookie or cookies (Cookie, Set-Cookie, and
+     * also mycookie), then its value after ':', '=' or '=>': a quoted value,
+     * or the run up to a quote or to a space that does not follow a ';' (so
+     * every pair of 'a=1; b=2' goes).
      * The second: a name, then its value after ':', '=' or '=>'. The name is
      * key, token, password, passwd, pwd, secret, authorization or
      * credential(s), at the end of the name or followed by '_' or '-', or keys,
