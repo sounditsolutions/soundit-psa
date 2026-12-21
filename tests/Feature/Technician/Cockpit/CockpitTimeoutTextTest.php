@@ -44,6 +44,12 @@ class CockpitTimeoutTextTest extends TestCase
 
     public const NO_RUN = 'No answer after 12 s. Result not known; refresh before acting again.';
 
+    /** r4: any other state, said as read and never handed back (the JS template literal as rendered). */
+    public const OTHER = 'The run now reads "${String(state).replace(/_/g, \' \')}". It was not put back for approval; refresh to see the result.';
+
+    /** r4: the word success in any JS quoting: 'success', "success" or `success`. */
+    private const SUCCESS = '#([\'"`])success\1#';
+
     private TechnicianRun $run;
 
     private TechnicianRun $close;
@@ -278,6 +284,8 @@ class CockpitTimeoutTextTest extends TestCase
 
         $this->assertMatchesRegularExpression("#if \\(outcome\\.done\\) \\{[^}]*this\\.removeItem\\(item\\);[^}]*this\\.addToast\\('info', outcome\\.text\\);[^}]*\\}#", $settle);
         $this->assertStringNotContainsString("'success'", $settle);
+        // r4 (contract:4): however it is quoted.
+        $this->assertDoesNotMatchRegularExpression(self::SUCCESS, $settle);
         $this->assertStringNotContainsString('applyCounts', $settle);
         $this->assertStringNotContainsString('counts', $settle);
         $this->assertStringNotContainsString('counts', $this->body($script, self::DECIDE));
@@ -369,7 +377,51 @@ class CockpitTimeoutTextTest extends TestCase
         $this->assertSame('if (!busy && this.isParked(item)) return;', $statements[0]);
         $this->assertSame("if (busy) item.dataset.busy = 'true';", $statements[1]);
         $this->assertSame('else delete item.dataset.busy;', $statements[2]);
-        $this->assertStringStartsWith("item.querySelectorAll('button,textarea,input')", $statements[3]);
+        // r4 (contract:5): the whole disable statement, not its prefix; it is the last statement.
+        $this->assertSame("item.querySelectorAll('button,textarea,input').forEach((control) => control.disabled = busy);", $statements[3] ?? null);
+        $this->assertCount(4, $statements);
+    }
+
+    /** r4 (diff:3, context:6, contract:3): only the done arm removes the card; a failed read is null and never 'done'. */
+    public function test_a_failed_read_and_any_other_state_are_not_done(): void
+    {
+        $script = $this->script($this->page());
+        $decide = $this->body($script, self::DECIDE);
+
+        // The failed-read arm and the other-state arm, each with its text and done: false.
+        $this->assertMatchesRegularExpression("#if \\(state === null\\) \\{\\s*return \\{ text: '".preg_quote(self::UNKNOWN, '#')."', done: false \\};\\s*\\}#", $decide);
+        $this->assertMatchesRegularExpression('#\\s*return \\{ text: `'.preg_quote(self::OTHER, '#').'`, done: false \\};\\s*$#', $decide);
+        $this->assertSame(1, substr_count($script, self::OTHER));
+        // The done arm is the one done: true.
+        $this->assertSame(1, substr_count($decide, 'done: true'));
+        $this->assertSame(substr_count($decide, 'done: false') + 1, preg_match_all('#\\bdone\\s*:#', $decide));
+
+        // readRunState: every return is null except the state the server read; nothing falls back to a state.
+        $read = $this->body($script, 'async readRunState(runId) {');
+        preg_match_all('#\\breturn\\b[^;]*;#', $read, $returns);
+        $this->assertSame([
+            'return null;',
+            'return null;',
+            "return typeof payload?.state === 'string' ? payload.state : null;",
+            'return null;',
+        ], $returns[0]);
+        $this->assertStringContainsString('if (!runId || !this.stateUrl) return null;', $read);
+        $this->assertStringContainsString('if (!response.ok) return null;', $read);
+        $this->assertMatchesRegularExpression('#\\} catch \\(error\\) \\{\\s*return null;\\s*\\} finally \\{#', $read);
+    }
+
+    /** r4 (context:2): postForm turns an abort, and only an abort, into the CockpitTimeout error. */
+    public function test_only_an_abort_becomes_the_timeout_error(): void
+    {
+        $post = $this->body($this->script($this->page()), 'async postForm(form, body) {');
+
+        $this->assertMatchesRegularExpression(
+            "#\\} catch \\(error\\) \\{\\s*if \\(error\\.name === 'AbortError'\\) \\{(\\s*//[^\\n]*)*\\s*const timeout = new Error\\('No answer within the request limit\\.'\\);\\s*timeout\\.name = 'CockpitTimeout';\\s*throw timeout;\\s*\\}\\s*throw error;\\s*\\} finally \\{#",
+            $post,
+        );
+        $this->assertSame(1, substr_count($post, "if (error.name === 'AbortError') {"));
+        $this->assertSame(1, substr_count($post, "name = 'CockpitTimeout'"));
+        $this->assertSame(1, substr_count($post, 'controller.abort()'));
     }
 
     /** r3 (guard pins): both paths send a timeout to settleTimeout and return; nothing after a timeout says success or moves a count. */
@@ -384,6 +436,8 @@ class CockpitTimeoutTextTest extends TestCase
             $catch = $catches[1];
             // Only the try part may say success or apply counts.
             $this->assertStringNotContainsString("'success'", $catch, $signature);
+            // r4 (contract:4): however it is quoted.
+            $this->assertDoesNotMatchRegularExpression(self::SUCCESS, $catch, $signature);
             $this->assertStringNotContainsString('applyCounts', $catch, $signature);
             $this->assertStringNotContainsString('counts', $catch, $signature);
             // The timeout arm comes first in the catch... (for the optimistic path, after restore()).
