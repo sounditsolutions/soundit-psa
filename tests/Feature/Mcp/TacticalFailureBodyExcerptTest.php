@@ -347,6 +347,8 @@ class TacticalFailureBodyExcerptTest extends TestCase
             'escape at the first character' => ['\\u0070assword=synthU0', 'synthU0'],
             'escape past the cap' => [str_repeat('lorem ipsum ', 30).'{"\\u0070assword":"synthUL"}', 'synthUL'],
             'escape not starting with 0' => ['{"\\uff50assword":"synthUF"}', 'synthUF'],
+            'escape with a braced code point' => ['{\\u{70}assword: synthUB}', 'synthUB'],
+            'escape as the last two characters' => ['synthUE \\u', 'synthUE'],
         ];
     }
 
@@ -363,12 +365,17 @@ class TacticalFailureBodyExcerptTest extends TestCase
         $this->assertSame($this->withheld(), $result);
     }
 
-    public function test_the_escape_rows_sit_at_the_first_character_and_past_the_cap(): void
+    public function test_the_escape_rows_sit_at_the_first_character_past_the_cap_and_at_the_end(): void
     {
         $bodies = self::backslashUBodies();
 
         $this->assertSame(0, strpos($bodies['escape at the first character'][0], '\\u'));
         $this->assertGreaterThan(300, strpos($bodies['escape past the cap'][0], '\\u'));
+
+        $last = $bodies['escape as the last two characters'][0];
+        $this->assertSame($last, trim($last), 'cleaning leaves the row unchanged at its end');
+        $this->assertSame(strlen($last) - 2, strpos($last, '\\u'));
+        $this->assertStringEndsWith('\\u', $last);
     }
 
     /** @return array<string, array{0: string, 1: string}> a listed word spelled with a non-ASCII case variant, the synthetic value */
