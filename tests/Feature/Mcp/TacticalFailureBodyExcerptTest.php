@@ -25,12 +25,14 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\StrayRequestException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Testing\TestResponse;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
  * A failed Tactical call through StaffTacticalAdminToolExecutor keeps a
  * bounded, sanitised excerpt of the response body in its error message, so
- * in the tool result, the TechnicianActionLog row and the McpAuditLog row.
+ * in the tool result, the TechnicianActionLog row and the McpAuditLog row;
+ * a body holding a credential word or a backslash-u escape is withheld whole.
  *
  * Every case enters through the MCP staff endpoint with tactical_run_agent_task:
  * the agent task list read answers 200, then the run POST answers the case's
@@ -194,53 +196,6 @@ class TacticalFailureBodyExcerptTest extends TestCase
         $this->assertSame(self::ACTION.' failed (HTTP 500). Tactical said: '.$body, $result);
     }
 
-    public function test_secret_shaped_values_are_redacted_before_the_excerpt_is_kept(): void
-    {
-        $body = (string) json_encode([
-            'detail' => 'bad request header',
-            'api_key' => 'synthkeyvalue111',
-            'X-Webhook-Key' => 'synthhookvalue222',
-            'Authorization' => 'Bearer synthbearervalue333',
-            'password' => 'synthpassvalue444',
-            'client_secret' => 'synthsecretvalue555',
-        ]).' token=synthtokenvalue666 sent with Bearer synthbarevalue777';
-
-        [$result, $summary, $mcpError] = $this->runAgainst(new Response(500, [], $body));
-
-        foreach ([$result, $summary, $mcpError] as $where => $text) {
-            foreach (['synthkeyvalue111', 'synthhookvalue222', 'synthbearervalue333', 'synthpassvalue444', 'synthsecretvalue555', 'synthtokenvalue666', 'synthbarevalue777'] as $secret) {
-                $this->assertStringNotContainsString($secret, $text, "{$secret} leaked into output {$where}");
-            }
-        }
-        $this->assertStringStartsWith(self::ACTION.' failed (HTTP 500). Tactical said: {"detail":"bad request header","api_key":[REDACTED:credential]', $result);
-        $this->assertStringContainsString('"X-Webhook-Key":[REDACTED:credential]', $result);
-        $this->assertStringContainsString('"Authorization":[REDACTED:credential]', $result);
-        $this->assertStringContainsString('"password":[REDACTED:credential]', $result);
-        $this->assertStringContainsString('"client_secret":[REDACTED:credential]', $result);
-        $this->assertStringEndsWith(' sent with Bearer [REDACTED:credential]', $result);
-        $this->assertSame($result, $summary);
-    }
-
-    public function test_a_value_in_an_escaped_json_string_is_redacted(): void
-    {
-        $body = (string) json_encode(['rest_headers' => (string) json_encode(['X-Webhook-Key' => 'synthnestedvalue888'])]);
-
-        [$result, $summary] = $this->runAgainst(new Response(400, [], $body));
-
-        $this->assertStringNotContainsString('synthnestedvalue888', $result);
-        $this->assertStringNotContainsString('synthnestedvalue888', $summary);
-        $this->assertStringContainsString('X-Webhook-Key', $result);
-    }
-
-    public function test_a_name_holding_a_secret_word_inside_a_longer_word_keeps_its_value(): void
-    {
-        $body = '{"detail":"Not found.","keyboard_layout":"us","tokens_used":5}';
-
-        [$result] = $this->runAgainst(new Response(404, [], $body));
-
-        $this->assertSame(self::ACTION.' failed (HTTP 404). Tactical said: '.$body, $result);
-    }
-
     public function test_control_characters_are_stripped_and_whitespace_collapsed(): void
     {
         $body = "  line one\r\n\tline\x00 two\x07\u{200B}  end  ";
@@ -294,106 +249,127 @@ class TacticalFailureBodyExcerptTest extends TestCase
         $this->assertSame(self::DENIED, $summary);
     }
 
-    /** Runs the tool against a 500 with $body and returns the tool error text. */
-    private function excerptFor(string $body): string
+    /** Runs the tool against $body with $status and returns the tool error text, the same in all three outputs. */
+    private function messageFor(string $body, int $status = 500): string
     {
-        [$result, $summary, $mcpError] = $this->runAgainst(new Response(500, [], $body));
+        [$result, $summary, $mcpError] = $this->runAgainst(new Response($status, [], $body));
         $this->assertSame($result, $summary);
         $this->assertSame($result, $mcpError);
 
         return $result;
     }
 
-    /** @param list<string> $secrets */
-    private function assertNoneLeaked(array $secrets, string $text): void
+    private function withheld(string $reason, int $status = 500): string
     {
-        foreach ($secrets as $secret) {
-            $this->assertStringNotContainsString($secret, $text, "{$secret} leaked");
+        return self::ACTION." failed (HTTP {$status}). Response body withheld (HTTP {$status}): it may hold a credential; it contains {$reason}.";
+    }
+
+    /** @return array<string, array{0: string, 1: string, 2: string}> body, the word the line names, the synthetic value */
+    public static function credentialBodies(): array
+    {
+        return [
+            'quoted cookie value' => ['Set-Cookie: messages="synthquoted92"; Path=/', 'cookie', 'synthquoted92'],
+            'quoted token inside a cookie' => ['Cookie: a=1; token="synth93"', 'token', 'synth93'],
+            'escaped quote inside a bracketed string' => [(string) json_encode(['x' => (string) json_encode(['secret' => ['q"]', 'synthLEAK']])]), 'secret', 'synthLEAK'],
+            'escaped quote opens, raw quote closes' => ['{"detail":"X-Webhook-Key=\\"synthLEAK"}', 'key', 'synthLEAK'],
+            'single-quoted list' => ["{'token': [']', 'synthSQ']}", 'token', 'synthSQ'],
+            'trailing backslash' => ['{"password":"synthEND\\', 'password', 'synthEND'],
+            'negotiate scheme' => ['Authorization: Negotiate synthneg77abc', 'authorization', 'synthneg77abc'],
+            'cookie pairs split by a comma' => ['Set-Cookie: a=1, sessionid=synthsess5', 'cookie', 'synthsess5'],
+            'print_r form' => ['Array ( [password] => synthpr [detail] => bad )', 'password', 'synthpr'],
+            'bearer with an escaped slash' => ['{"auth":"Bearer synthA\\/synthB"}', 'bearer', 'synthB'],
+            'basic with an escaped slash' => ['{"auth":"Basic synthC\\/synthD"}', 'auth', 'synthC'],
+            'var_export nested array' => ["array ( 'token' => array ( 0 => 'synthnest', ), )", 'token', 'synthnest'],
+            'mixed case' => ['{"PassWord":"synthmixed"}', 'password', 'synthmixed'],
+            'a zero-width space inside the word' => ["{\"pass\u{200B}word\":\"synthzw\"}", 'password', 'synthzw'],
+            'a word inside a longer word' => ['hotkey=synthhot1 monkey_count=synthmonkey2 keyboard_layout=us', 'key', 'synthhot1'],
+        ];
+    }
+
+    #[DataProvider('credentialBodies')]
+    public function test_a_body_holding_a_credential_word_is_withheld_whole(string $body, string $word, string $secret): void
+    {
+        $result = $this->messageFor($body);
+
+        $this->assertStringNotContainsString($secret, $result);
+        $this->assertStringNotContainsString('Tactical said', $result);
+        $this->assertSame($this->withheld("the word '{$word}'"), $result);
+    }
+
+    /** @return array<string, array{0: string, 1: string}> a body holding only one word of the list, and that word */
+    public static function oneWordBodies(): array
+    {
+        $bodies = [
+            'key' => 'missing key', 'token' => 'bad token', 'password' => 'wrong password', 'passwd' => 'no passwd file',
+            'pwd' => 'pwd unset', 'secret' => 'secret missing', 'authorization' => 'authorization required',
+            'credential' => 'credential expired', 'cookie' => 'cookie expired', 'bearer' => 'bearer required',
+            'session' => 'session expired', 'auth' => 'auth failed', 'signature' => 'signature mismatch',
+        ];
+
+        $cases = [];
+        foreach ($bodies as $word => $body) {
+            $cases[$word] = [$body, $word];
         }
+
+        return $cases;
     }
 
-    public function test_a_scheme_credential_after_an_authorization_name_is_redacted_not_only_the_scheme_word(): void
+    #[DataProvider('oneWordBodies')]
+    public function test_each_word_of_the_list_withholds_and_is_named(string $body, string $word): void
     {
-        $body = 'Authorization: Bearer synthtok123abc; Authorization: Basic c3ludGhiYXNpYzE= ; Authorization=Token synthtok456def'
-            .' {"Authorization":"Token synthquoted789"}';
-
-        $result = $this->excerptFor($body);
-
-        $this->assertNoneLeaked(['synthtok123abc', 'c3ludGhiYXNpYzE', 'synthtok456def', 'synthquoted789'], $result);
-        $this->assertSame(self::ACTION.' failed (HTTP 500). Tactical said: Authorization: Bearer [REDACTED:credential]; Authorization: Basic [REDACTED:credential] ;'
-            .' Authorization=Token [REDACTED:credential] {"Authorization":[REDACTED:credential]}', $result);
+        $this->assertSame($this->withheld("the word '{$word}'"), $this->messageFor($body));
     }
 
-    public function test_an_escaped_quote_inside_a_quoted_value_does_not_end_the_value(): void
+    public function test_a_word_after_the_cap_still_withholds_the_body(): void
     {
-        $body = '{"password":"ab\\"synthtail99","detail":"kept one"}';
+        $body = str_repeat('lorem ipsum ', 30).'password=synthlate';
+        $this->assertGreaterThan(300, mb_strpos($body, 'password'));
 
-        $result = $this->excerptFor($body);
+        $result = $this->messageFor($body);
 
-        $this->assertStringNotContainsString('synthtail99', $result);
-        $this->assertSame(self::ACTION.' failed (HTTP 500). Tactical said: {"password":[REDACTED:credential],"detail":"kept one"}', $result);
+        $this->assertStringNotContainsString('synthlate', $result);
+        $this->assertStringNotContainsString('lorem', $result);
+        $this->assertSame($this->withheld("the word 'password'"), $result);
     }
 
-    public function test_an_escaped_quote_inside_an_escaped_json_value_does_not_end_the_value(): void
+    /** @return array<string, array{0: string, 1: string}> */
+    public static function backslashUBodies(): array
     {
-        $body = (string) json_encode(['rest_headers' => (string) json_encode(['password' => 'ab"synthtail88', 'detail' => 'kept two'])]);
-        $this->assertStringContainsString('\\"password\\":\\"ab\\\\\\"synthtail88', $body, 'the fixture holds an escaped quote inside an escaped JSON value');
-
-        $result = $this->excerptFor($body);
-
-        $this->assertStringNotContainsString('synthtail88', $result);
-        $this->assertStringContainsString('kept two', $result);
+        return [
+            'lowercase escape' => ['{"\\u0070assword":"synthU"}', 'synthU'],
+            'uppercase escape' => ['{"\\U0070assword":"synthUU"}', 'synthUU'],
+            'escape split by a control character' => ["{\"\\\x00u0070assword\":\"synthUC\"}", 'synthUC'],
+        ];
     }
 
-    public function test_a_value_opening_with_a_bracket_is_redacted_to_its_close_or_the_end(): void
+    #[DataProvider('backslashUBodies')]
+    public function test_a_body_holding_a_backslash_u_escape_is_withheld(string $body, string $secret): void
     {
-        $body = '{"password":["synthval1"],"secret":{"a":["synthval2"],"b":"]}"},"detail":"kept three","token":["synthval3", "synthval4';
+        foreach (['key', 'token', 'password', 'passwd', 'pwd', 'secret', 'authorization', 'credential', 'cookie', 'bearer', 'session', 'auth', 'signature'] as $word) {
+            $this->assertStringNotContainsStringIgnoringCase($word, $body, 'the fixture holds no plain word of the list');
+        }
 
-        $result = $this->excerptFor($body);
+        $result = $this->messageFor($body);
 
-        $this->assertNoneLeaked(['synthval1', 'synthval2', 'synthval3', 'synthval4'], $result);
-        $this->assertSame(self::ACTION.' failed (HTTP 500). Tactical said: {"password":[REDACTED:credential],"secret":[REDACTED:credential],"detail":"kept three","token":[REDACTED:credential]', $result);
+        $this->assertStringNotContainsString($secret, $result);
+        $this->assertSame($this->withheld('a backslash-u escape'), $result);
     }
 
-    public function test_plural_names_are_redacted(): void
+    public function test_a_clean_body_still_comes_through_as_the_excerpt(): void
     {
-        $body = '{"api_keys":"synthplural1","tokens":"synthplural2","secrets":["synthplural3"],"passwords":"synthplural4"} keys=synthplural5';
-
-        $result = $this->excerptFor($body);
-
-        $this->assertNoneLeaked(['synthplural1', 'synthplural2', 'synthplural3', 'synthplural4', 'synthplural5'], $result);
-        $this->assertStringContainsString('"api_keys":[REDACTED:credential]', $result);
+        $this->assertSame(self::ACTION.' failed (HTTP 500). Tactical said: Agent is offline', $this->messageFor('Agent is offline'));
     }
 
-    public function test_the_arrow_separator_is_redacted_quoted_and_unquoted(): void
+    public function test_the_withheld_line_carries_the_http_status(): void
     {
-        $body = "array ( 'token' => 'syntharrow5', 'api_key' => synthbarearrow6 ) end";
-
-        $result = $this->excerptFor($body);
-
-        $this->assertNoneLeaked(['syntharrow5', 'synthbarearrow6'], $result);
-        $this->assertSame(self::ACTION." failed (HTTP 500). Tactical said: array ( 'token' => [REDACTED:credential], 'api_key' => [REDACTED:credential] ) end", $result);
+        $this->assertSame($this->withheld("the word 'token'", 400), $this->messageFor('{"token":"synthstatus"}', 400));
     }
 
-    public function test_cookie_values_are_redacted(): void
+    public function test_a_403_body_holding_a_word_is_withheld_after_the_permission_sentence(): void
     {
-        $body = 'Cookie: sessionid=synthsess42; csrftoken=synthsess43 Set-Cookie: sessionid=synthsess44; Path=/; HttpOnly'
-            .' {"Set-Cookie":"sessionid=synthsess45; Path=/","detail":"kept four"}';
+        $result = $this->messageFor('{"detail":"Invalid token synth403"}', 403);
 
-        $result = $this->excerptFor($body);
-
-        $this->assertNoneLeaked(['synthsess42', 'synthsess43', 'synthsess44', 'synthsess45'], $result);
-        $this->assertSame(self::ACTION.' failed (HTTP 500). Tactical said: Cookie: [REDACTED:credential] Set-Cookie: [REDACTED:credential]'
-            .' {"Set-Cookie":[REDACTED:credential],"detail":"kept four"}', $result);
-    }
-
-    public function test_a_word_ending_a_longer_name_counts_and_a_word_followed_by_a_letter_does_not(): void
-    {
-        $body = 'hotkey=synthhot1 monkey_count=synthmonkey2 keyboard_layout=us tokens_used=5';
-
-        $result = $this->excerptFor($body);
-
-        $this->assertSame(self::ACTION.' failed (HTTP 500). Tactical said: hotkey=[REDACTED:credential] monkey_count=[REDACTED:credential] keyboard_layout=us tokens_used=5', $result);
+        $this->assertSame(self::DENIED." Response body withheld (HTTP 403): it may hold a credential; it contains the word 'token'.", $result);
     }
 
     public function test_a_secret_straddling_the_cap_is_redacted_before_the_cut_and_leaves_no_fragment(): void
@@ -404,7 +380,7 @@ class TacticalFailureBodyExcerptTest extends TestCase
         $body = str_repeat('a', 280).' https://svc:synthstraddlepw@tactical.example.test/x';
         $this->assertSame(293, mb_strpos($body, 'synthstraddlepw'));
 
-        $result = $this->excerptFor($body);
+        $result = $this->messageFor($body);
 
         $this->assertStringNotContainsString('synthst', $result);
         $this->assertStringStartsWith(self::ACTION.' failed (HTTP 500). Tactical said: '.str_repeat('a', 280).' [REDACTED:cr', $result);
@@ -415,19 +391,10 @@ class TacticalFailureBodyExcerptTest extends TestCase
     {
         $body = 'upstream https://svc:synthuserinfo9@tactical.example.test/api failed';
 
-        $result = $this->excerptFor($body);
+        $result = $this->messageFor($body);
 
         $this->assertStringNotContainsString('synthuserinfo9', $result);
         $this->assertSame(self::ACTION.' failed (HTTP 500). Tactical said: upstream [REDACTED:credential] failed', $result);
-    }
-
-    public function test_a_long_run_of_name_characters_gives_a_plain_capped_excerpt(): void
-    {
-        $body = str_repeat('key_', 5000);
-
-        $result = $this->excerptFor($body);
-
-        $this->assertSame(self::ACTION.' failed (HTTP 500). Tactical said: '.str_repeat('key_', 75).'…', $result);
     }
 
     public function test_control_a_stray_http_facade_request_is_refused(): void

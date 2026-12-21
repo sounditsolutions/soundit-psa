@@ -42,57 +42,13 @@ class StaffTacticalAdminToolExecutor
     /** Most characters of a Tactical response body kept in a failure message. */
     private const FAILURE_BODY_EXCERPT_MAX = 300;
 
-    private const FAILURE_BODY_REDACTED = '[REDACTED:credential]';
-
-    /** A name's separator: an optional closing quote (escaped or not), then ':', '=' or '=>'. */
-    private const FAILURE_BODY_SEPARATOR = '(\\\\?["\']?\s*(?:=>|[:=])\s*)';
-
     /**
-     * A quoted value up to its closing quote or the end of the text, an escaped
-     * quote not closing it: \"…\" inside an escaped JSON string, "…" or '…'.
+     * Words that withhold a whole failure body: one of them anywhere in it,
+     * in any case and also inside a longer word (hotkey, monkey, author).
      */
-    private const FAILURE_BODY_QUOTED_VALUE = '\\\\"(?:[^"\\\\]++|\\\\\\\\(?:\\\\.|[^\\\\])|\\\\[^"\\\\])*+(?:\\\\"|\z)'
-        .'|"(?:[^"\\\\]++|\\\\.)*+(?:"|\z)'
-        .'|\'(?:[^\'\\\\]++|\\\\.)*+(?:\'|\z)';
-
-    /** A quoted string inside a bracketed value: \"…\" in escaped JSON, "…", or one escaped character. */
-    private const FAILURE_BODY_BRACKET_STRING = '\\\\"(?:[^"\\\\]++|\\\\[^"])*+\\\\"|\\\\.|"(?:[^"\\\\]++|\\\\.)*+"';
-
-    /**
-     * A value opening with '[' or '{' up to its matching close, or to the end
-     * of the text; a bracket inside a quoted string does not count.
-     */
-    private const FAILURE_BODY_BRACKET_VALUE = '(?<sq>\[(?:[^\[\]"\\\\]++|'.self::FAILURE_BODY_BRACKET_STRING.'|(?&sq))*+\])'
-        .'|(?<cb>\{(?:[^{}"\\\\]++|'.self::FAILURE_BODY_BRACKET_STRING.'|(?&cb))*+\})'
-        .'|[\[{].*+';
-
-    /**
-     * Secret shapes removed from a failure body excerpt before it is capped.
-     * This is a list of known shapes: a body holding a secret in another shape
-     * is not redacted by it.
-     * The first: a name ending in cookie or cookies (Cookie, Set-Cookie, and
-     * also mycookie), then its value after ':', '=' or '=>': a quoted value,
-     * or the run up to a quote or to a space that does not follow a ';' (so
-     * every pair of 'a=1; b=2' goes).
-     * The second: a name, then its value after ':', '=' or '=>'. The name is
-     * key, token, password, passwd, pwd, secret, authorization or
-     * credential(s), at the end of the name or followed by '_' or '-', or keys,
-     * tokens, passwords or secrets at the end of the name. Whatever comes
-     * before the word counts as part of the name (api_key, X-Webhook-Key,
-     * clientSecret, and also hotkey and monkey_count). A name in which the
-     * word is followed by a letter or digit (keyboard_layout), or a plural
-     * followed by anything (tokens_used), keeps its value. The value is,
-     * in this order: an unquoted Bearer, Basic or Token scheme word, which is
-     * kept, and the credential after it; a quoted value, including one inside
-     * an escaped JSON string; a value opening with '[' or '{'; or the run up to
-     * a space, ',', ';', '&', '}', ']' or quote.
-     * The third: the token after the word Bearer.
-     */
-    private const FAILURE_BODY_SECRET_PATTERNS = [
-        '/(cookies?)'.self::FAILURE_BODY_SEPARATOR.'(?:'.self::FAILURE_BODY_QUOTED_VALUE.'|(?:[^\s"\';]|;\s?)++)/i' => '$1$2'.self::FAILURE_BODY_REDACTED,
-        '/((?:key|token|password|passwd|pwd|secret|authorization|credentials?)(?:[_\-][A-Za-z0-9_\-]*+)?|keys|tokens|passwords|secrets)'.self::FAILURE_BODY_SEPARATOR
-            .'(?:((?:bearer|basic|token)\s+)[^\s,;&}\]"\'\\\\]+|'.self::FAILURE_BODY_QUOTED_VALUE.'|'.self::FAILURE_BODY_BRACKET_VALUE.'|[^\s,;&}\]"\']+)/i' => '$1$2$3'.self::FAILURE_BODY_REDACTED,
-        '/\b(bearer)\s+[A-Za-z0-9+\/=_.~\-]+/i' => '$1 '.self::FAILURE_BODY_REDACTED,
+    private const FAILURE_BODY_WITHHOLD_WORDS = [
+        'key', 'token', 'password', 'passwd', 'pwd', 'secret', 'authorization', 'credential',
+        'cookie', 'bearer', 'session', 'auth', 'signature',
     ];
 
     /** @var array<int, string> */
@@ -6093,18 +6049,27 @@ class StaffTacticalAdminToolExecutor
             ? "{$action} failed: Tactical API key lacks permission for this admin operation."
             : "{$action} failed (HTTP ".($status ?? 'unknown').').';
 
-        $excerpt = $this->failureBodyExcerpt($e->responseBody());
+        $body = $e->responseBody();
+        $text = $this->failureBodyText($body);
+        if ($text === '') {
+            return $message;
+        }
 
-        return $excerpt === '' ? $message : "{$message} Tactical said: {$excerpt}";
+        $withheldFor = $this->failureBodyWithheldFor($text);
+        if ($withheldFor !== null) {
+            return "{$message} Response body withheld (HTTP ".($status ?? 'unknown')
+                ."): it may hold a credential; it contains {$withheldFor}.";
+        }
+
+        return "{$message} Tactical said: ".$this->failureBodyExcerpt($text);
     }
 
     /**
      * The response body as one line: invalid UTF-8 replaced, whitespace runs
-     * collapsed to one space, other control and format characters removed,
-     * secret shapes redacted, then cut to FAILURE_BODY_EXCERPT_MAX characters
-     * with a trailing ellipsis when cut. Returns '' for a null or empty body.
+     * collapsed to one space, other control and format characters removed.
+     * Returns '' for a null or empty body.
      */
-    private function failureBodyExcerpt(?string $body): string
+    private function failureBodyText(?string $body): string
     {
         if ($body === null || $body === '') {
             return '';
@@ -6113,18 +6078,40 @@ class StaffTacticalAdminToolExecutor
         $text = mb_scrub($body, 'UTF-8');
         $text = (string) preg_replace('/\s+/u', ' ', $text);
         $text = (string) preg_replace('/\p{C}+/u', '', $text);
-        $text = trim((string) preg_replace('/ {2,}/', ' ', $text));
-        if ($text === '') {
-            return '';
+
+        return trim((string) preg_replace('/ {2,}/', ' ', $text));
+    }
+
+    /**
+     * Why a failure body is withheld from the message, or null when it is not.
+     * The whole cleaned body, not only the part a message would keep, is
+     * checked for each word of FAILURE_BODY_WITHHOLD_WORDS as a plain
+     * substring in any case, and for a backslash-u escape ('\u' or '\U').
+     * The reason names only the word or the escape, never anything taken
+     * from the body. An unnamed secret in a body with none of these words is
+     * left to the shared redactor alone.
+     */
+    private function failureBodyWithheldFor(string $text): ?string
+    {
+        foreach (self::FAILURE_BODY_WITHHOLD_WORDS as $word) {
+            if (mb_stripos($text, $word) !== false) {
+                return "the word '{$word}'";
+            }
         }
 
-        foreach (self::FAILURE_BODY_SECRET_PATTERNS as $pattern => $replacement) {
-            $next = preg_replace($pattern, $replacement, $text);
-            if ($next === null) {
-                return self::FAILURE_BODY_REDACTED;
-            }
-            $text = $next;
+        if (stripos($text, '\\u') !== false) {
+            return 'a backslash-u escape';
         }
+
+        return null;
+    }
+
+    /**
+     * A cleaned failure body with the shared redactor applied, then cut to
+     * FAILURE_BODY_EXCERPT_MAX characters with a trailing ellipsis when cut.
+     */
+    private function failureBodyExcerpt(string $text): string
+    {
         $text = $this->redactor->redactString($text);
 
         return mb_strlen($text) > self::FAILURE_BODY_EXCERPT_MAX
