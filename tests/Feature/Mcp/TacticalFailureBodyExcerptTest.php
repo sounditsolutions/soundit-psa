@@ -259,44 +259,45 @@ class TacticalFailureBodyExcerptTest extends TestCase
         return $result;
     }
 
-    private function withheld(string $reason, int $status = 500): string
+    /** The whole message for a withheld body: the status line and the fixed withheld line, nothing else. */
+    private function withheld(int $status = 500): string
     {
-        return self::ACTION." failed (HTTP {$status}). Response body withheld (HTTP {$status}): it may hold a credential; it contains {$reason}.";
+        return self::ACTION." failed (HTTP {$status}). Response body withheld (HTTP {$status}).";
     }
 
-    /** @return array<string, array{0: string, 1: string, 2: string}> body, the word the line names, the synthetic value */
+    /** @return array<string, array{0: string, 1: string}> body, the synthetic value */
     public static function credentialBodies(): array
     {
         return [
-            'quoted cookie value' => ['Set-Cookie: messages="synthquoted92"; Path=/', 'cookie', 'synthquoted92'],
-            'quoted token inside a cookie' => ['Cookie: a=1; token="synth93"', 'token', 'synth93'],
-            'escaped quote inside a bracketed string' => [(string) json_encode(['x' => (string) json_encode(['secret' => ['q"]', 'synthLEAK']])]), 'secret', 'synthLEAK'],
-            'escaped quote opens, raw quote closes' => ['{"detail":"X-Webhook-Key=\\"synthLEAK"}', 'key', 'synthLEAK'],
-            'single-quoted list' => ["{'token': [']', 'synthSQ']}", 'token', 'synthSQ'],
-            'trailing backslash' => ['{"password":"synthEND\\', 'password', 'synthEND'],
-            'negotiate scheme' => ['Authorization: Negotiate synthneg77abc', 'authorization', 'synthneg77abc'],
-            'cookie pairs split by a comma' => ['Set-Cookie: a=1, sessionid=synthsess5', 'cookie', 'synthsess5'],
-            'print_r form' => ['Array ( [password] => synthpr [detail] => bad )', 'password', 'synthpr'],
-            'bearer with an escaped slash' => ['{"auth":"Bearer synthA\\/synthB"}', 'bearer', 'synthB'],
-            'basic with an escaped slash' => ['{"auth":"Basic synthC\\/synthD"}', 'auth', 'synthC'],
-            'var_export nested array' => ["array ( 'token' => array ( 0 => 'synthnest', ), )", 'token', 'synthnest'],
-            'mixed case' => ['{"PassWord":"synthmixed"}', 'password', 'synthmixed'],
-            'a zero-width space inside the word' => ["{\"pass\u{200B}word\":\"synthzw\"}", 'password', 'synthzw'],
-            'a word inside a longer word' => ['hotkey=synthhot1 monkey_count=synthmonkey2 keyboard_layout=us', 'key', 'synthhot1'],
+            'quoted cookie value' => ['Set-Cookie: messages="synthquoted92"; Path=/', 'synthquoted92'],
+            'quoted token inside a cookie' => ['Cookie: a=1; token="synth93"', 'synth93'],
+            'escaped quote inside a bracketed string' => [(string) json_encode(['x' => (string) json_encode(['secret' => ['q"]', 'synthLEAK']])]), 'synthLEAK'],
+            'escaped quote opens, raw quote closes' => ['{"detail":"X-Webhook-Key=\\"synthLEAK"}', 'synthLEAK'],
+            'single-quoted list' => ["{'token': [']', 'synthSQ']}", 'synthSQ'],
+            'trailing backslash' => ['{"password":"synthEND\\', 'synthEND'],
+            'negotiate scheme' => ['Authorization: Negotiate synthneg77abc', 'synthneg77abc'],
+            'cookie pairs split by a comma' => ['Set-Cookie: a=1, sessionid=synthsess5', 'synthsess5'],
+            'print_r form' => ['Array ( [password] => synthpr [detail] => bad )', 'synthpr'],
+            'bearer with an escaped slash' => ['{"auth":"Bearer synthA\\/synthB"}', 'synthB'],
+            'basic with an escaped slash' => ['{"auth":"Basic synthC\\/synthD"}', 'synthC'],
+            'var_export nested array' => ["array ( 'token' => array ( 0 => 'synthnest', ), )", 'synthnest'],
+            'mixed case' => ['{"PassWord":"synthmixed"}', 'synthmixed'],
+            'a zero-width space inside the word' => ["{\"pass\u{200B}word\":\"synthzw\"}", 'synthzw'],
+            'a word inside a longer word' => ['hotkey=synthhot1 monkey_count=synthmonkey2 keyboard_layout=us', 'synthhot1'],
         ];
     }
 
     #[DataProvider('credentialBodies')]
-    public function test_a_body_holding_a_credential_word_is_withheld_whole(string $body, string $word, string $secret): void
+    public function test_a_body_holding_a_credential_word_is_withheld_whole(string $body, string $secret): void
     {
         $result = $this->messageFor($body);
 
         $this->assertStringNotContainsString($secret, $result);
         $this->assertStringNotContainsString('Tactical said', $result);
-        $this->assertSame($this->withheld("the word '{$word}'"), $result);
+        $this->assertSame($this->withheld(), $result);
     }
 
-    /** @return array<string, array{0: string, 1: string}> a body holding only one word of the list, and that word */
+    /** @return array<string, array{0: string}> a body holding only one word of the list, keyed by that word */
     public static function oneWordBodies(): array
     {
         $bodies = [
@@ -308,16 +309,16 @@ class TacticalFailureBodyExcerptTest extends TestCase
 
         $cases = [];
         foreach ($bodies as $word => $body) {
-            $cases[$word] = [$body, $word];
+            $cases[$word] = [$body];
         }
 
         return $cases;
     }
 
     #[DataProvider('oneWordBodies')]
-    public function test_each_word_of_the_list_withholds_and_is_named(string $body, string $word): void
+    public function test_each_word_of_the_list_withholds_the_body(string $body): void
     {
-        $this->assertSame($this->withheld("the word '{$word}'"), $this->messageFor($body));
+        $this->assertSame($this->withheld(), $this->messageFor($body));
     }
 
     public function test_a_word_after_the_cap_still_withholds_the_body(): void
@@ -329,7 +330,7 @@ class TacticalFailureBodyExcerptTest extends TestCase
 
         $this->assertStringNotContainsString('synthlate', $result);
         $this->assertStringNotContainsString('lorem', $result);
-        $this->assertSame($this->withheld("the word 'password'"), $result);
+        $this->assertSame($this->withheld(), $result);
     }
 
     /** @return array<string, array{0: string, 1: string}> */
@@ -352,7 +353,7 @@ class TacticalFailureBodyExcerptTest extends TestCase
         $result = $this->messageFor($body);
 
         $this->assertStringNotContainsString($secret, $result);
-        $this->assertSame($this->withheld('a backslash-u escape'), $result);
+        $this->assertSame($this->withheld(), $result);
     }
 
     public function test_a_clean_body_still_comes_through_as_the_excerpt(): void
@@ -362,14 +363,18 @@ class TacticalFailureBodyExcerptTest extends TestCase
 
     public function test_the_withheld_line_carries_the_http_status(): void
     {
-        $this->assertSame($this->withheld("the word 'token'", 400), $this->messageFor('{"token":"synthstatus"}', 400));
+        $result = $this->messageFor('{"token":"synthstatus"}', 400);
+
+        $this->assertStringNotContainsString('synthstatus', $result);
+        $this->assertSame($this->withheld(400), $result);
     }
 
     public function test_a_403_body_holding_a_word_is_withheld_after_the_permission_sentence(): void
     {
         $result = $this->messageFor('{"detail":"Invalid token synth403"}', 403);
 
-        $this->assertSame(self::DENIED." Response body withheld (HTTP 403): it may hold a credential; it contains the word 'token'.", $result);
+        $this->assertStringNotContainsString('synth403', $result);
+        $this->assertSame(self::DENIED.' Response body withheld (HTTP 403).', $result);
     }
 
     public function test_a_secret_straddling_the_cap_is_redacted_before_the_cut_and_leaves_no_fragment(): void

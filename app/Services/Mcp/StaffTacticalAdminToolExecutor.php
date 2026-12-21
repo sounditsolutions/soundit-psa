@@ -6055,10 +6055,8 @@ class StaffTacticalAdminToolExecutor
             return $message;
         }
 
-        $withheldFor = $this->failureBodyWithheldFor($text);
-        if ($withheldFor !== null) {
-            return "{$message} Response body withheld (HTTP ".($status ?? 'unknown')
-                ."): it may hold a credential; it contains {$withheldFor}.";
+        if ($this->failureBodyIsWithheld($text)) {
+            return "{$message} Response body withheld (HTTP ".($status ?? 'unknown').').';
         }
 
         return "{$message} Tactical said: ".$this->failureBodyExcerpt($text);
@@ -6083,27 +6081,21 @@ class StaffTacticalAdminToolExecutor
     }
 
     /**
-     * Why a failure body is withheld from the message, or null when it is not.
-     * The whole cleaned body, not only the part a message would keep, is
-     * checked for each word of FAILURE_BODY_WITHHOLD_WORDS as a plain
-     * substring in any case, and for a backslash-u escape ('\u' or '\U').
-     * The reason names only the word or the escape, never anything taken
-     * from the body. An unnamed secret in a body with none of these words is
-     * left to the shared redactor alone.
+     * Whether a failure body is withheld from the message. The whole cleaned
+     * body, not only the part a message would keep, is checked for each word
+     * of FAILURE_BODY_WITHHOLD_WORDS as a plain substring in any case, and
+     * for a backslash-u escape ('\u' or '\U'). An unnamed secret in a body
+     * with none of these words is left to the shared redactor alone.
      */
-    private function failureBodyWithheldFor(string $text): ?string
+    private function failureBodyIsWithheld(string $text): bool
     {
         foreach (self::FAILURE_BODY_WITHHOLD_WORDS as $word) {
             if (mb_stripos($text, $word) !== false) {
-                return "the word '{$word}'";
+                return true;
             }
         }
 
-        if (stripos($text, '\\u') !== false) {
-            return 'a backslash-u escape';
-        }
-
-        return null;
+        return stripos($text, '\\u') !== false;
     }
 
     /**
