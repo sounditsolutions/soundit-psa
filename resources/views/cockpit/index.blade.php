@@ -1076,10 +1076,13 @@ document.addEventListener('alpine:init', function () {
              * state: the run's state as read now, or null when the read failed.
              * consecutiveAwaiting: how many reads in a row, ending with this one, said awaiting.
              * outOfTime: the 90 s poll window is spent.
-             * doneState: the state this form's request would have moved the run to ('done' for an
-             * approve, 'denied' for a Hold). A done read is named as read. A Hold only moves an
-             * awaiting run to denied and makes no vendor call (PSA-539 r3 step 0), so a form whose
-             * done state is not 'done' gets texts with no approve and no vendor claim.
+             * doneState: the form's own data-done-state ('done' on approve forms, 'denied' on Hold
+             * forms; 'done' when the attribute is missing). It is the one state read that removes
+             * the card, and it is named as read. An approve admitted to a schedule or queued for an
+             * offline device reads scheduled or queued_offline, takes the other-state arm and stays
+             * parked. A Hold only moves an awaiting run to denied and makes no vendor call (PSA-539
+             * r3 step 0), so the Hold's awaiting and executing texts make no approve and no vendor
+             * claim.
              * Returns null to keep polling, else {text, done}. No outcome hands the card back:
              * two reads cannot tell "not claimed yet" from "released", and a released run may
              * already have reached the vendor. The card stays parked until a page load.
@@ -1113,7 +1116,8 @@ document.addEventListener('alpine:init', function () {
                         ? { text: 'Still marked as running on the server; it may have stopped. Do not approve again; refresh to see the result.', done: false }
                         : { text: 'The run reads "executing" on the server, which a hold does not set; refresh to see the result.', done: false };
                 }
-                // Any other state (declined, failed, queued, withdrawn, …): said as it is, never handed back.
+                // Any other state (scheduled, queued_offline, superseded, withdrawn, expired, cancelled,
+                // flagged, denied on an approve form, done on a Hold form, …): said as it is, never handed back.
                 return { text: `The run now reads "${String(state).replace(/_/g, ' ')}". It was not put back for approval; refresh to see the result.`, done: false };
             },
 
