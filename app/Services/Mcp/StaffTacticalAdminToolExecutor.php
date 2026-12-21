@@ -39,6 +39,26 @@ class StaffTacticalAdminToolExecutor
 
     private const ALERT_TEMPLATE_NAME = 'PSA Auto-Ticket';
 
+    /** Most characters of a Tactical response body kept in a failure message. */
+    private const FAILURE_BODY_EXCERPT_MAX = 300;
+
+    private const FAILURE_BODY_REDACTED = '[REDACTED:credential]';
+
+    /**
+     * Secret shapes removed from a failure body excerpt before it is capped.
+     * The first: a name in which key, token, password, passwd, pwd, secret,
+     * authorization or credential(s) ends the name or is followed by '_' or
+     * '-' (api_key, X-Webhook-Key, clientSecret, token_value), then its value
+     * after ':' or '='. A quoted value, including one inside an escaped JSON
+     * string, is replaced whole. A name holding the word inside a longer word
+     * (keyboard_layout, tokens_used) keeps its value.
+     * The second: the token after the word Bearer.
+     */
+    private const FAILURE_BODY_SECRET_PATTERNS = [
+        '/([A-Za-z0-9_\-]*(?:key|token|password|passwd|pwd|secret|authorization|credentials?)(?:[_\-][A-Za-z0-9_\-]*)?)(\\\\?["\']?\s*[:=]\s*)(?:\\\\?"[^"]*?\\\\?"|\'[^\']*\'|[^\s,;&}\]"\']+)/i' => '$1$2'.self::FAILURE_BODY_REDACTED,
+        '/\b(bearer)\s+[A-Za-z0-9+\/=_.~\-]+/i' => '$1 '.self::FAILURE_BODY_REDACTED,
+    ];
+
     /** @var array<int, string> */
     private const CLIENT_SCOPED_TOOLS = [
         'tactical_create_client_site',
@@ -6033,11 +6053,47 @@ class StaffTacticalAdminToolExecutor
     {
         $status = $e->statusCode();
 
-        if ($status === 403) {
-            return "{$action} failed: Tactical API key lacks permission for this admin operation.";
+        $message = $status === 403
+            ? "{$action} failed: Tactical API key lacks permission for this admin operation."
+            : "{$action} failed (HTTP ".($status ?? 'unknown').').';
+
+        $excerpt = $this->failureBodyExcerpt($e->responseBody());
+
+        return $excerpt === '' ? $message : "{$message} Tactical said: {$excerpt}";
+    }
+
+    /**
+     * The response body as one line: invalid UTF-8 replaced, whitespace runs
+     * collapsed to one space, other control and format characters removed,
+     * secret shapes redacted, then cut to FAILURE_BODY_EXCERPT_MAX characters
+     * with a trailing ellipsis when cut. Returns '' for a null or empty body.
+     */
+    private function failureBodyExcerpt(?string $body): string
+    {
+        if ($body === null || $body === '') {
+            return '';
         }
 
-        return "{$action} failed (HTTP ".($status ?? 'unknown').').';
+        $text = mb_scrub($body, 'UTF-8');
+        $text = (string) preg_replace('/\s+/u', ' ', $text);
+        $text = (string) preg_replace('/\p{C}+/u', '', $text);
+        $text = trim((string) preg_replace('/ {2,}/', ' ', $text));
+        if ($text === '') {
+            return '';
+        }
+
+        foreach (self::FAILURE_BODY_SECRET_PATTERNS as $pattern => $replacement) {
+            $next = preg_replace($pattern, $replacement, $text);
+            if ($next === null) {
+                return self::FAILURE_BODY_REDACTED;
+            }
+            $text = $next;
+        }
+        $text = $this->redactor->redactString($text);
+
+        return mb_strlen($text) > self::FAILURE_BODY_EXCERPT_MAX
+            ? mb_substr($text, 0, self::FAILURE_BODY_EXCERPT_MAX).'…'
+            : $text;
     }
 
     /** @return array<string, mixed> */
