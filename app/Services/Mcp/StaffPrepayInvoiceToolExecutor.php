@@ -65,8 +65,8 @@ use Illuminate\Support\Str;
  * staged (written into the payload at staging, read back at approval). A payload whose
  * done_run_ids is missing or not an array also refuses. Run ids are compared, not times.
  * Staging also names, in a separate RECENTLY APPROVED line, the Done runs among those whose
- * updated_at is within RECENT_DONE_WINDOW_MINUTES; that line says the card is still approvable,
- * and approval does not read it.
+ * updated_at is within RECENT_DONE_WINDOW_MINUTES; that line says approval is not refused for
+ * the runs it names, and approval does not read it.
  *
  * ONE APPROVAL, ONE INVOICE. claimForExecution() is the single-use latch; the invoice is
  * created by PrepayOrderService::createPrepayInvoice() in the SAME transaction that moves
@@ -488,7 +488,7 @@ class StaffPrepayInvoiceToolExecutor
 
     /**
      * The RECENTLY APPROVED line: each Done run named with its ticket and its updated_at (UTC).
-     * Information only; this card stays approvable.
+     * Information only: approval does not read this line.
      *
      * @param  list<TechnicianRun>  $runs
      */

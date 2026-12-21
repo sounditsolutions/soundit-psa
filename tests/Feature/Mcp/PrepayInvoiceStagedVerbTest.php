@@ -1550,6 +1550,33 @@ class PrepayInvoiceStagedVerbTest extends TestCase
         Carbon::setTestNow();
     }
 
+    /**
+     * A card staged while one proposal for the contract awaits approval and another was approved
+     * minutes ago carries both lines: the WARNING names the awaiting run only, and the RECENTLY
+     * APPROVED line names the Done run only.
+     */
+    public function test_a_card_with_an_awaiting_and_a_recent_done_run_carries_both_lines(): void
+    {
+        $now = Carbon::parse('2026-03-10 14:00:00', 'UTC');
+        Carbon::setTestNow($now);
+        $f = $this->fixture();
+        $g = $this->otherTicket($f);
+        $awaiting = $this->stage($g, $this->token(label: 'agentbot-2'));
+        $h = $this->otherTicket($f, 'Prepaid block request third');
+        $done = $this->stage($h, $this->token(label: 'agentbot-3'));
+        $doneAt = $now->copy()->subMinutes(5);
+        $this->markDoneAt($done, $doneAt);
+
+        $run = $this->stage($f);
+
+        $warning = collect(explode("\n", (string) $run->proposed_content))->first(fn (string $l): bool => str_starts_with($l, 'WARNING'));
+        $this->assertSame('WARNING (as of staging): another prepaid-block invoice proposal for this contract exists: run #'.$awaiting->id.' on ticket '.$g['ticket']->display_id.' (awaiting approval). '
+            .'Approval of this card is refused while another proposal for this contract is awaiting approval or being approved, or once one is approved after this card was staged; deny the one that is not wanted.', $warning);
+        $this->assertSame(self::expectedRecentLine($done, 'ticket '.$h['ticket']->display_id, $doneAt), self::recentLine($run));
+        $this->assertNothingWritten();
+        Carbon::setTestNow();
+    }
+
     /** done_run_ids is the same list as before: every Done run for the contract, inside the window or not. */
     public function test_done_run_ids_still_lists_every_done_run_for_the_contract(): void
     {
