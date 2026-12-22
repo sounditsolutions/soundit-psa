@@ -291,6 +291,20 @@ class EmailRetryLockProofTest extends TestCase
         $this->assertMariaDbForUpdate($locks);
     }
 
+    public function test_linking_a_vendor_locks_the_ticket_then_the_vendor(): void
+    {
+        // Ticket first, as in mergeTickets, so a link and a merge of the same ticket wait for each other.
+        $ticket = Ticket::factory()->create();
+        $vendor = \App\Models\Vendor::create(['name' => 'Example Backup Co.']);
+        $this->timeline = [];
+
+        app(\App\Services\Vendors\VendorService::class)->linkTicket($ticket, $vendor);
+
+        $this->assertDatabaseCount('ticket_vendor', 1);
+        $this->assertSame(['tickets', 'vendors'], array_column($this->events('lock'), 'table'));
+        $this->assertMariaDbForUpdate($this->events('lock'));
+    }
+
     // ── #5451: the other entry points, and a caller-held transaction ──
 
     /** A Graph webhook import of MSG-1 for a known contact, so processInbound auto-creates. */

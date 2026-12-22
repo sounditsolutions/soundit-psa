@@ -389,6 +389,18 @@ class VendorServiceTest extends TestCase
         $this->assertSame([$linked->id], $vendor->tickets()->pluck('tickets.id')->all());
     }
 
+    public function test_a_merged_ticket_is_refused_even_when_the_caller_read_it_before_the_merge(): void
+    {
+        [$primary, $secondary] = Ticket::factory()->count(2)->create(['client_id' => Client::factory()->create()->id])->all();
+        $vendor = $this->vendor();
+        $readBefore = $secondary->fresh();
+        app(TicketService::class)->mergeTickets($primary, $secondary, User::factory()->create()->id);
+
+        $this->assertRefused('ticket_id', "merged into ticket {$primary->id}", fn () => $this->service()->linkTicket($readBefore, $vendor));
+        $this->assertDatabaseCount('ticket_vendor', 0);
+        $this->assertTrue($this->service()->linkTicket($primary, $vendor));
+    }
+
     public function test_unlinking_a_vendor_that_is_not_linked_is_refused(): void
     {
         $ticket = Ticket::factory()->create();

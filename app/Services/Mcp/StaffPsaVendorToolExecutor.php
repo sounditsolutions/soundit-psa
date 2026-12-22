@@ -102,11 +102,11 @@ class StaffPsaVendorToolExecutor
                 ...$contactFields,
                 'is_active' => ['type' => 'boolean', 'description' => 'false deactivates the contact, true reactivates it.'],
             ], ['vendor_contact_id']),
-            self::tool('link_ticket_vendor', 'Link a vendor to a ticket immediately, recording who linked it. An inactive vendor is refused. Linking a vendor that is already linked changes nothing. Writes an action audit row when it adds a link. Requires an explicit token grant.', [
+            self::tool('link_ticket_vendor', 'Link a vendor to a ticket immediately, recording who linked it. An inactive vendor is refused, and so is a ticket that was merged into another; the refusal gives the surviving ticket ID. Linking a vendor that is already linked changes nothing. Writes an action audit row when it adds a link. Requires an explicit token grant.', [
                 'ticket_id' => $ticketId,
                 'vendor_id' => $vendorId,
             ], ['ticket_id', 'vendor_id']),
-            self::tool('unlink_ticket_vendor', 'Remove the link between a vendor and a ticket immediately. The vendor and the ticket are otherwise unchanged. Writes an action audit row. Requires an explicit token grant.', [
+            self::tool('unlink_ticket_vendor', 'Remove the link between a vendor and a ticket immediately. The vendor and the ticket are otherwise unchanged. Works on a merged ticket too. Writes an action audit row. Requires an explicit token grant.', [
                 'ticket_id' => $ticketId,
                 'vendor_id' => $vendorId,
             ], ['ticket_id', 'vendor_id']),

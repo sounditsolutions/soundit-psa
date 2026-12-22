@@ -72,6 +72,13 @@ class VendorService
     {
         try {
             return DB::transaction(function () use ($ticket, $vendor, $user, $label): bool {
+                // Locked and read again, as a ticket merge does, so a link made during a merge is either
+                // there for the merge to move or refused here.
+                $survivorId = Ticket::lockForUpdate()->findOrFail($ticket->id)->parent_ticket_id;
+                if ($survivorId !== null) {
+                    $this->refuse('ticket_id', "This ticket was merged into ticket {$survivorId}. A vendor cannot be linked to a merged ticket.");
+                }
+
                 if (! Vendor::lockForUpdate()->findOrFail($vendor->id)->is_active) {
                     $this->refuse('vendor_id', 'This vendor is inactive. Reactivate the vendor before linking it to a ticket.');
                 }

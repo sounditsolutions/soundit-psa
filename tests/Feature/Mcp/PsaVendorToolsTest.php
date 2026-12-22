@@ -379,6 +379,22 @@ class PsaVendorToolsTest extends TestCase
         $this->assertDatabaseCount('ticket_vendor', 0);
     }
 
+    public function test_a_merged_ticket_is_not_linked_but_can_be_unlinked(): void
+    {
+        $vendor = $this->vendor();
+        [$surviving, $merged] = Ticket::factory()->count(2)->create()->all();
+        $arguments = ['ticket_id' => $merged->id, 'vendor_id' => $vendor->id];
+        $merged->forceFill(['parent_ticket_id' => $surviving->id])->save();
+
+        $this->assertRefused("This ticket was merged into ticket {$surviving->id}", 'link_ticket_vendor', $arguments);
+        $this->assertDatabaseCount('ticket_vendor', 0);
+        $this->assertSame(0, TechnicianActionLog::count());
+
+        $merged->vendors()->attach($vendor->id);
+        $this->ok('unlink_ticket_vendor', $arguments);
+        $this->assertDatabaseCount('ticket_vendor', 0);
+    }
+
     public function test_ticket_tools_refuse_held_clientless_and_missing_tickets(): void
     {
         $vendor = $this->vendor();
