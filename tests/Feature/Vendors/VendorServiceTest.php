@@ -20,6 +20,8 @@ class VendorServiceTest extends TestCase
 {
     use RefreshDatabase;
 
+    private const PERSON_REFUSAL = "This address belongs to a person in People. A vendor address must be the vendor's own. If it really is the vendor's, remove it from that person first.";
+
     private function service(): VendorService
     {
         return app(VendorService::class);
@@ -49,7 +51,9 @@ class VendorServiceTest extends TestCase
             $save();
         } catch (ValidationException $e) {
             $this->assertArrayHasKey($field, $e->errors());
-            $this->assertStringContainsString($needle, $e->errors()[$field][0]);
+            $needle === self::PERSON_REFUSAL
+                ? $this->assertSame($needle, $e->errors()[$field][0])
+                : $this->assertStringContainsString($needle, $e->errors()[$field][0]);
 
             return;
         }
@@ -84,14 +88,14 @@ class VendorServiceTest extends TestCase
     public function test_an_active_persons_primary_address_is_refused(string $field): void
     {
         $this->person(['email' => 'Alex@Example.test']);
-        $this->assertRefused($field, 'active person in People', fn () => $this->saveAddress($field, 'ALEX@example.test'));
+        $this->assertRefused($field, self::PERSON_REFUSAL, fn () => $this->saveAddress($field, 'ALEX@example.test'));
     }
 
     #[DataProvider('addressFields')]
     public function test_an_active_persons_additional_address_is_refused(string $field): void
     {
         PersonEmail::create(['person_id' => $this->person()->id, 'email' => 'second@example.test', 'is_primary' => false]);
-        $this->assertRefused($field, 'active person in People', fn () => $this->saveAddress($field, 'second@example.test'));
+        $this->assertRefused($field, self::PERSON_REFUSAL, fn () => $this->saveAddress($field, 'second@example.test'));
     }
 
     #[DataProvider('addressFields')]
@@ -99,6 +103,21 @@ class VendorServiceTest extends TestCase
     {
         $this->person(['is_active' => false]);
         $this->assertSame('alex@example.test', $this->saveAddress($field, 'alex@example.test')->fresh()->{$field});
+    }
+
+    #[DataProvider('addressFields')]
+    public function test_an_inactive_or_deleted_persons_additional_address_is_accepted(string $field): void
+    {
+        $inactive = $this->person(['is_active' => false]);
+        PersonEmail::create(['person_id' => $inactive->id, 'email' => 'second@example.test', 'is_primary' => false]);
+        $deleted = $this->person(['email' => 'gone@example.test']);
+        PersonEmail::create(['person_id' => $deleted->id, 'email' => 'third@example.test', 'is_primary' => false]);
+        $deleted->delete();
+        $this->assertTrue(Person::withTrashed()->find($deleted->id)->is_active);
+
+        foreach (['second@example.test', 'gone@example.test', 'third@example.test'] as $address) {
+            $this->assertSame($address, $this->saveAddress($field, $address)->fresh()->{$field});
+        }
     }
 
     #[DataProvider('addressFields')]
@@ -202,10 +221,10 @@ class VendorServiceTest extends TestCase
         $this->service()->updateVendor($vendor, ['is_active' => false]);
         $person = $this->person();
 
-        $this->assertRefused('support_email', 'active person', fn () => $this->service()->updateVendor($vendor, ['is_active' => true]));
+        $this->assertRefused('support_email', self::PERSON_REFUSAL, fn () => $this->service()->updateVendor($vendor, ['is_active' => true]));
 
         $person->update(['email' => 'second@example.test']);
-        $this->assertRefused('email', 'active person', fn () => $this->service()->updateContact($contact->fresh(), ['is_active' => true]));
+        $this->assertRefused('email', self::PERSON_REFUSAL, fn () => $this->service()->updateContact($contact->fresh(), ['is_active' => true]));
 
         $person->update(['is_active' => false]);
         $this->assertTrue($this->service()->updateContact($contact->fresh(), ['is_active' => true])->fresh()->is_active);

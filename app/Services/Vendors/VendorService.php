@@ -175,7 +175,7 @@ class VendorService
     private function assertAddressFree(string $field, string $email, ?int $vendorId, string $prefix = ''): void
     {
         if (Person::query()->active()->whereEmailMatch($email)->exists()) {
-            $this->refuse($field, $prefix.'This address belongs to an active person in People. Make that person inactive, or remove the address from them, then save again.');
+            $this->refuse($field, $prefix."This address belongs to a person in People. A vendor address must be the vendor's own. If it really is the vendor's, remove it from that person first.");
         }
 
         if (User::query()->whereRaw('LOWER(email) = ?', [$email])->exists()) {

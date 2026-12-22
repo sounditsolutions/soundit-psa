@@ -18,6 +18,7 @@ use App\Support\McpToolRegistry;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /** The vendor tools over real HTTP against the staff MCP endpoint. */
@@ -128,6 +129,31 @@ class PsaVendorToolsTest extends TestCase
         $this->assertSame($links, \DB::table('ticket_vendor')->count());
     }
 
+    /** @return array<string, array{0: string}> */
+    public static function toolNames(): array
+    {
+        return array_combine(StaffPsaVendorToolExecutor::TOOLS, array_map(fn (string $name): array => [$name], StaffPsaVendorToolExecutor::TOOLS));
+    }
+
+    #[DataProvider('toolNames')]
+    public function test_a_token_with_the_other_seven_tools_is_refused(string $name): void
+    {
+        $others = array_values(array_diff(StaffPsaVendorToolExecutor::TOOLS, [$name]));
+        $this->assertCount(7, $others);
+        $token = McpConfig::rotateStaffToken(allowedTools: $others, label: 'other-seven');
+
+        $this->assertEqualsCanonicalizing($others, array_intersect(StaffPsaVendorToolExecutor::TOOLS, array_column($this->rpc($token, 'tools/list')['tools'], 'name')));
+        $this->assertRefused('not allowed for this token', $name, $this->validCalls()[$name], $token);
+    }
+
+    public function test_the_notes_field_warns_against_secrets(): void
+    {
+        $tools = array_column(StaffPsaVendorToolExecutor::definitions(), null, 'name');
+        foreach (['create_vendor', 'update_vendor'] as $name) {
+            $this->assertStringContainsString('No passwords or keys here.', $tools[$name]['input_schema']['properties']['notes']['description']);
+        }
+    }
+
     public function test_an_explicit_grant_allows_exactly_the_named_tool(): void
     {
         foreach ($this->validCalls() as $name => $arguments) {
@@ -224,8 +250,8 @@ class PsaVendorToolsTest extends TestCase
         Person::create(['client_id' => Client::factory()->create()->id, 'first_name' => 'Alex', 'last_name' => 'Example', 'email' => 'jordan@vendor.example', 'is_active' => true]);
         $vendor = $this->vendor();
 
-        $this->assertRefused('active person in People', 'create_vendor', ['name' => 'Other', 'support_email' => 'jordan@vendor.example'] + self::SECRETS);
-        $this->assertRefused('active person in People', 'create_vendor_contact', ['vendor_id' => $vendor->id, 'name' => 'Jordan', 'email' => 'jordan@vendor.example', 'phone' => '555-0142']);
+        $this->assertRefused("This address belongs to a person in People. A vendor address must be the vendor's own. If it really is the vendor's, remove it from that person first.", 'create_vendor', ['name' => 'Other', 'support_email' => 'jordan@vendor.example'] + self::SECRETS);
+        $this->assertRefused("This address belongs to a person in People. A vendor address must be the vendor's own. If it really is the vendor's, remove it from that person first.", 'create_vendor_contact', ['vendor_id' => $vendor->id, 'name' => 'Jordan', 'email' => 'jordan@vendor.example', 'phone' => '555-0142']);
         $this->assertRefused('not allowed', 'create_vendor', ['name' => 'Other'] + self::SECRETS, McpConfig::rotateStaffToken());
         $this->assertSame([1, 0], [Vendor::count(), VendorContact::count()]);
         $this->assertNoValuesInAudit();

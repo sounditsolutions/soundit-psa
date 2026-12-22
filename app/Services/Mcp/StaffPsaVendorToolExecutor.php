@@ -67,7 +67,7 @@ class StaffPsaVendorToolExecutor
             'support_portal_url' => ['type' => ['string', 'null'], 'description' => 'The vendor\'s support portal, starting http:// or https://.'],
             'account_number' => ['type' => ['string', 'null'], 'description' => 'Our account or partner number with this vendor.'],
             'relationship_owner_id' => ['type' => ['integer', 'null'], 'description' => 'Staff user ID of the person who holds this relationship.'],
-            'notes' => ['type' => ['string', 'null'], 'description' => 'Internal notes.'],
+            'notes' => ['type' => ['string', 'null'], 'description' => 'Internal notes, read by all staff. No passwords or keys here.'],
         ];
         $contactFields = [
             'name' => ['type' => 'string', 'description' => 'Contact name.'],
