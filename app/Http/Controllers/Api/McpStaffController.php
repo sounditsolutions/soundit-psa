@@ -2757,9 +2757,10 @@ class McpStaffController extends Controller
     }
 
     /**
-     * The vendor tools: record ids and flags pass through when they have the declared
-     * type. Everything else is reduced to the names of the fields sent, so an address,
-     * phone number, account number or note never reaches the audit log.
+     * The vendor tools: record ids, the limit and flags pass through when they have the
+     * declared type; a malformed value is dropped. `fields` names which of the fields
+     * listed below were sent, never their values, so these arguments put no address,
+     * phone number, account number, note or search text in the audit log.
      *
      * @return array<string, mixed>
      */

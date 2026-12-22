@@ -17,6 +17,8 @@ use App\Support\McpConfig;
 use App\Support\McpToolRegistry;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -195,6 +197,25 @@ class PsaVendorToolsTest extends TestCase
         $this->assertSame([1, 2, true], [$page['count'], $page['total'], $page['truncated']]);
     }
 
+    public function test_list_vendors_keeps_the_limit_between_1_and_500(): void
+    {
+        Vendor::insert(array_map(fn (int $i): array => ['name' => "Example {$i}", 'is_active' => true], range(1, 501)));
+
+        foreach ([[1000, 500], [0, 1], [-5, 1]] as [$limit, $expected]) {
+            $page = $this->ok('list_vendors', ['limit' => $limit]);
+            $this->assertSame([$expected, 501, true], [$page['count'], $page['total'], $page['truncated']]);
+        }
+    }
+
+    public function test_search_text_does_not_reach_the_audit_log(): void
+    {
+        $this->ok('list_vendors', ['search' => 'jordan@vendor.example']);
+
+        $call = McpAuditLog::where('tool_name', 'list_vendors')->firstOrFail();
+        $this->assertSame(['fields' => ['search']], $call->arguments);
+        $this->assertStringNotContainsString('jordan', $call->toJson());
+    }
+
     public function test_get_vendor_returns_contacts_and_linked_tickets_but_not_held_tickets(): void
     {
         $service = app(VendorService::class);
@@ -259,11 +280,17 @@ class PsaVendorToolsTest extends TestCase
 
     public function test_a_database_error_does_not_leak_bound_values(): void
     {
+        $logged = [];
+        Event::listen(MessageLogged::class, function (MessageLogged $entry) use (&$logged): void {
+            $logged[] = $entry->message.' '.json_encode($entry->context, JSON_UNESCAPED_SLASHES);
+        });
         $this->mock(VendorService::class)->shouldReceive('createVendor')
             ->andThrow(new QueryException('testing', 'insert into vendors values (?)', ['support@vendor.example'], new \Exception('example')));
 
         $this->assertRefused('A database error stopped this call', 'create_vendor', ['name' => 'Other'] + self::SECRETS);
         $this->assertNoValuesInAudit();
+        $this->assertStringContainsString('[Vendors] Vendor tool database error', implode("\n", $logged));
+        $this->assertStringNotContainsString('support@vendor.example', implode("\n", $logged));
     }
 
     private function assertNoValuesInAudit(): void
@@ -281,6 +308,8 @@ class PsaVendorToolsTest extends TestCase
         $this->assertRefused('name', 'create_vendor', []);
         $this->assertRefused('Unsupported MCP argument(s): is_active', 'create_vendor', ['name' => 'Other', 'is_active' => false]);
         $this->assertRefused('Send at least one field', 'update_vendor', ['vendor_id' => $vendor->id]);
+        $contact = app(VendorService::class)->createContact($vendor, ['name' => 'Jordan Example', 'email' => 'jordan@vendor.example']);
+        $this->assertRefused('Send at least one field', 'update_vendor_contact', ['vendor_contact_id' => $contact->id]);
         $this->assertRefused('vendor_id is required', 'update_vendor', ['vendor_id' => 'x', 'name' => 'Other']);
         $this->assertRefused('URL', 'update_vendor', ['vendor_id' => $vendor->id, 'support_portal_url' => 'ftp://vendor.example']);
         $this->assertRefused('Vendor not found', 'create_vendor_contact', ['vendor_id' => 999999, 'name' => 'A', 'email' => 'a@vendor.example']);
@@ -344,7 +373,7 @@ class PsaVendorToolsTest extends TestCase
         foreach ($calls as $name => $arguments) {
             in_array($name, ['list_vendors', 'get_vendor'], true)
                 ? $this->ok($name, $arguments)
-                : $this->assertRefused('kill-switch', $name, $arguments);
+                : $this->assertRefused('Technician kill-switch engaged; vendor write refused. Nothing was changed.', $name, $arguments);
         }
     }
 

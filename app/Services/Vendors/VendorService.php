@@ -17,7 +17,8 @@ use Illuminate\Validation\ValidationException;
  * that saves them goes through here, so the rules cannot differ between surfaces.
  *
  * A refusal is a ValidationException keyed by field. Its messages never repeat the
- * submitted address or name the record's holder, because callers log them.
+ * submitted address or name a person or staff user, because callers log them. When
+ * another vendor holds the address, the message gives that vendor's id.
  *
  * There is no delete: vendors and contacts are deactivated and reactivated.
  */
@@ -101,17 +102,21 @@ class VendorService
     /**
      * For a ticket merge. A vendor linked to both tickets keeps the link $to already has.
      * The other rows move whole, so who linked the vendor is kept. An inactive vendor's link moves too.
+     * Only those duplicates are deleted, so a link this method did not see is never removed.
      *
      * @return int the number of links moved
      */
     public function moveTicketLinks(Ticket $from, Ticket $to): int
     {
         return DB::transaction(function () use ($from, $to): int {
+            // Locked, so a vendor counted as linked to $to cannot be unlinked before the delete below.
+            $kept = DB::table('ticket_vendor')->where('ticket_id', $to->id)->lockForUpdate()->pluck('vendor_id')->all();
+
             $moved = DB::table('ticket_vendor')
                 ->where('ticket_id', $from->id)
-                ->whereNotIn('vendor_id', $to->vendors()->pluck('vendors.id')->all())
+                ->whereNotIn('vendor_id', $kept)
                 ->update(['ticket_id' => $to->id]);
-            $from->vendors()->detach();
+            DB::table('ticket_vendor')->where('ticket_id', $from->id)->whereIn('vendor_id', $kept)->delete();
 
             return $moved;
         });
@@ -124,7 +129,9 @@ class VendorService
         $reactivated = $vendor->exists && $vendor->isDirty('is_active') && $vendor->is_active;
 
         // An address that did not change is not re-checked, so an overlap created later
-        // elsewhere never blocks an unrelated edit. Reactivation re-checks everything.
+        // elsewhere never blocks an unrelated edit. Reactivating a vendor re-checks its support
+        // address and its active contacts. An inactive contact is re-checked when it is itself
+        // reactivated.
         if ($vendor->support_email !== null && ($vendor->isDirty('support_email') || $reactivated)) {
             $this->assertAddressFree('support_email', $vendor->support_email, $vendor->id);
         }

@@ -25,7 +25,7 @@ use Illuminate\Validation\ValidationException;
  * save rules live in VendorService, not here. Undeclared arguments are refused by the
  * controller against the published schema before a call reaches this class.
  *
- * Audit rows carry record ids and field names, never the values that were saved.
+ * Audit rows carry record ids, field names and the active flag, never any other saved value.
  */
 class StaffPsaVendorToolExecutor
 {
@@ -76,6 +76,7 @@ class StaffPsaVendorToolExecutor
             'role' => ['type' => ['string', 'null'], 'description' => 'What this contact does at the vendor.'],
         ];
         $addressRule = 'An address held by an active person, a staff user or another vendor is refused.';
+        $changedAddressRule = 'A changed address is refused if an active person, a staff user or another vendor holds it. An unchanged address is not checked again, except on reactivation';
 
         return [
             self::tool('list_vendors', 'List vendors (the companies we buy from): id, name, what we buy, support email, active flag and number of contacts. Active vendors only by default. The response reports total and truncated. Requires an explicit token grant.', [
@@ -87,7 +88,7 @@ class StaffPsaVendorToolExecutor
                 'vendor_id' => $vendorId,
             ], ['vendor_id']),
             self::tool('create_vendor', "Create a vendor immediately. {$addressRule} Writes an action audit row. Requires an explicit token grant.", $vendorFields, ['name']),
-            self::tool('update_vendor', "Update a vendor immediately. Only the fields sent are changed; null clears an optional field. Vendors are never deleted: set is_active to false to deactivate one and true to reactivate it. {$addressRule} Writes an action audit row. Requires an explicit token grant.", [
+            self::tool('update_vendor', "Update a vendor immediately. Only the fields sent are changed; null clears an optional field. Vendors are never deleted: set is_active to false to deactivate one and true to reactivate it. {$changedAddressRule}, which checks the support address and the active contacts. Writes an action audit row. Requires an explicit token grant.", [
                 'vendor_id' => $vendorId,
                 ...$vendorFields,
                 'is_active' => ['type' => 'boolean', 'description' => 'false deactivates the vendor, true reactivates it.'],
@@ -96,12 +97,12 @@ class StaffPsaVendorToolExecutor
                 'vendor_id' => $vendorId,
                 ...$contactFields,
             ], ['vendor_id', 'name', 'email']),
-            self::tool('update_vendor_contact', "Update a vendor contact immediately. Only the fields sent are changed; null clears an optional field. Contacts are never deleted: set is_active to false to deactivate one and true to reactivate it. {$addressRule} Writes an action audit row. Requires an explicit token grant.", [
+            self::tool('update_vendor_contact', "Update a vendor contact immediately. Only the fields sent are changed; null clears an optional field. Contacts are never deleted: set is_active to false to deactivate one and true to reactivate it. {$changedAddressRule}. Writes an action audit row. Requires an explicit token grant.", [
                 'vendor_contact_id' => ['type' => 'integer', 'description' => 'The vendor contact ID, from get_vendor.'],
                 ...$contactFields,
                 'is_active' => ['type' => 'boolean', 'description' => 'false deactivates the contact, true reactivates it.'],
             ], ['vendor_contact_id']),
-            self::tool('link_ticket_vendor', 'Link a vendor to a ticket immediately, recording who linked it. An inactive vendor is refused. Linking a vendor that is already linked changes nothing. Writes an action audit row. Requires an explicit token grant.', [
+            self::tool('link_ticket_vendor', 'Link a vendor to a ticket immediately, recording who linked it. An inactive vendor is refused. Linking a vendor that is already linked changes nothing. Writes an action audit row when it adds a link. Requires an explicit token grant.', [
                 'ticket_id' => $ticketId,
                 'vendor_id' => $vendorId,
             ], ['ticket_id', 'vendor_id']),
@@ -143,7 +144,7 @@ class StaffPsaVendorToolExecutor
     private function write(Closure $action): array
     {
         if (TechnicianConfig::killSwitchEngaged()) {
-            return ['error' => 'Technician kill-switch engaged; direct client-facing action refused'];
+            return ['error' => 'Technician kill-switch engaged; vendor write refused. Nothing was changed.'];
         }
 
         return DB::transaction($action);

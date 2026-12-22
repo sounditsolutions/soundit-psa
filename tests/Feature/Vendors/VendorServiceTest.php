@@ -6,13 +6,16 @@ use App\Models\Client;
 use App\Models\Person;
 use App\Models\PersonEmail;
 use App\Models\Ticket;
+use App\Models\TicketNote;
 use App\Models\User;
 use App\Models\Vendor;
 use App\Models\VendorContact;
 use App\Services\TicketService;
 use App\Services\Vendors\VendorService;
 use Closure;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -153,6 +156,48 @@ class VendorServiceTest extends TestCase
         }
     }
 
+    /** @return array<string, array{0: string, 1: string}> */
+    public static function otherHolders(): array
+    {
+        return [
+            'staff user' => ['staff', 'staff user'],
+            'other vendor' => ['vendor', 'support email of another vendor'],
+            'other vendor contact' => ['contact', 'contact of another vendor'],
+            'own vendor contact' => ['duplicate', 'already belongs to a vendor contact'],
+        ];
+    }
+
+    #[DataProvider('otherHolders')]
+    public function test_no_other_refusal_repeats_the_address(string $holder, string $expected): void
+    {
+        $vendor = $this->vendor();
+        $other = $this->vendor(['name' => 'Example Voice Ltd.']);
+        match ($holder) {
+            'staff' => User::factory()->create(['email' => 'taken@example.test']),
+            'vendor' => $this->service()->updateVendor($other, ['support_email' => 'taken@example.test']),
+            'contact' => $this->contact($other, ['email' => 'taken@example.test']),
+            'duplicate' => $this->contact($vendor, ['email' => 'taken@example.test']),
+        };
+
+        try {
+            $this->contact($vendor, ['email' => 'Taken@Example.test']);
+            $this->fail('The save was not refused.');
+        } catch (ValidationException $e) {
+            $this->assertStringContainsString($expected, $e->getMessage());
+            $this->assertStringNotContainsString('taken', mb_strtolower($e->getMessage()));
+        }
+    }
+
+    public function test_a_contact_saved_by_someone_else_after_the_check_is_refused_as_a_duplicate(): void
+    {
+        $vendor = $this->vendor();
+        VendorContact::creating(function () use ($vendor): void {
+            DB::table('vendor_contacts')->insert(['vendor_id' => $vendor->id, 'name' => 'Riley Example', 'email' => 'jordan@vendor.example']);
+        });
+
+        $this->assertRefused('email', 'already belongs to a vendor contact', fn () => $this->contact($vendor));
+    }
+
     public function test_a_support_address_may_equal_the_vendors_own_contact(): void
     {
         $vendor = $this->vendor(['support_email' => 'support@vendor.example']);
@@ -256,6 +301,31 @@ class VendorServiceTest extends TestCase
         $this->assertDatabaseHas('ticket_vendor', ['ticket_id' => $ticket->id, 'vendor_id' => $vendor->id, 'linked_by_user_id' => $user->id, 'linked_by_label' => null]);
     }
 
+    /** Runs $action once, straight after the first query on ticket_vendor that starts with $verb. */
+    private function afterFirstLinkQuery(string $verb, Closure $action): void
+    {
+        $done = false;
+        DB::listen(function (QueryExecuted $query) use ($verb, $action, &$done): void {
+            $sql = strtolower($query->sql);
+            if (! $done && str_starts_with($sql, $verb) && str_contains($sql, 'ticket_vendor')) {
+                $done = true;
+                $action();
+            }
+        });
+        $this->beforeApplicationDestroyed(function () use (&$done): void {
+            $this->assertTrue($done, 'the simultaneous write never ran');
+        });
+    }
+
+    public function test_a_link_made_by_someone_else_after_the_check_counts_as_already_linked(): void
+    {
+        $ticket = Ticket::factory()->create();
+        $vendor = $this->vendor();
+        $this->afterFirstLinkQuery('select', fn () => DB::table('ticket_vendor')->insert(['ticket_id' => $ticket->id, 'vendor_id' => $vendor->id]));
+
+        $this->assertFalse($this->service()->linkTicket($ticket, $vendor));
+    }
+
     public function test_an_inactive_vendor_cannot_be_linked_but_keeps_its_links(): void
     {
         [$linked, $new] = Ticket::factory()->count(2)->create()->all();
@@ -295,5 +365,38 @@ class VendorServiceTest extends TestCase
         $this->assertDatabaseHas('ticket_vendor', ['ticket_id' => $primary->id, 'vendor_id' => $shared->id, 'linked_by_user_id' => $first->id]);
         $this->assertDatabaseHas('ticket_vendor', ['ticket_id' => $primary->id, 'vendor_id' => $moved->id, 'linked_by_user_id' => $second->id]);
         $this->assertStringContainsString('1 vendor link moved.', $secondary->notes()->latest('id')->value('body'));
+    }
+
+    public function test_a_link_added_to_the_merged_ticket_during_the_move_is_not_deleted(): void
+    {
+        [$primary, $secondary] = Ticket::factory()->count(2)->create()->all();
+        [$moved, $late] = [$this->vendor(), $this->vendor(['name' => 'Example Phone Co.'])];
+        $this->service()->linkTicket($secondary, $moved);
+        $this->afterFirstLinkQuery('update', fn () => DB::table('ticket_vendor')->insert(['ticket_id' => $secondary->id, 'vendor_id' => $late->id]));
+
+        $this->assertSame(1, $this->service()->moveTicketLinks($secondary, $primary));
+
+        $this->assertDatabaseCount('ticket_vendor', 2);
+        $this->assertDatabaseHas('ticket_vendor', ['ticket_id' => $primary->id, 'vendor_id' => $moved->id]);
+        $this->assertDatabaseHas('ticket_vendor', ['ticket_id' => $secondary->id, 'vendor_id' => $late->id]);
+    }
+
+    public function test_a_merge_that_fails_later_leaves_the_vendor_links_where_they_were(): void
+    {
+        $client = Client::factory()->create();
+        [$primary, $secondary] = Ticket::factory()->count(2)->create(['client_id' => $client->id])->all();
+        $vendor = $this->vendor();
+        $this->service()->linkTicket($secondary, $vendor);
+        TicketNote::creating(fn () => throw new \RuntimeException('example note failure'));
+
+        try {
+            app(TicketService::class)->mergeTickets($primary, $secondary, User::factory()->create()->id);
+            $this->fail('The merge did not fail.');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('example note failure', $e->getMessage());
+        }
+
+        $this->assertSame([$secondary->id], DB::table('ticket_vendor')->pluck('ticket_id')->all());
+        $this->assertNull($secondary->fresh()->parent_ticket_id);
     }
 }
