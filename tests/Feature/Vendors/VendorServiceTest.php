@@ -9,6 +9,7 @@ use App\Models\Ticket;
 use App\Models\User;
 use App\Models\Vendor;
 use App\Models\VendorContact;
+use App\Services\TicketService;
 use App\Services\Vendors\VendorService;
 use Closure;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -275,5 +276,24 @@ class VendorServiceTest extends TestCase
         $this->service()->linkTicket($ticket, $vendor);
         $this->service()->unlinkTicket($ticket, $vendor);
         $this->assertDatabaseCount('ticket_vendor', 0);
+    }
+
+    public function test_merging_tickets_moves_vendor_links_to_the_surviving_ticket(): void
+    {
+        $client = Client::factory()->create();
+        [$primary, $secondary] = Ticket::factory()->count(2)->create(['client_id' => $client->id])->all();
+        [$first, $second, $merger] = User::factory()->count(3)->create()->all();
+        [$shared, $moved] = [$this->vendor(), $this->vendor(['name' => 'Example Phone Co.'])];
+        $this->service()->linkTicket($primary, $shared, $first);
+        $this->service()->linkTicket($secondary, $shared, $second);
+        $this->service()->linkTicket($secondary, $moved, $second);
+        $this->service()->updateVendor($moved, ['is_active' => false]);
+
+        app(TicketService::class)->mergeTickets($primary, $secondary, $merger->id);
+
+        $this->assertDatabaseCount('ticket_vendor', 2);
+        $this->assertDatabaseHas('ticket_vendor', ['ticket_id' => $primary->id, 'vendor_id' => $shared->id, 'linked_by_user_id' => $first->id]);
+        $this->assertDatabaseHas('ticket_vendor', ['ticket_id' => $primary->id, 'vendor_id' => $moved->id, 'linked_by_user_id' => $second->id]);
+        $this->assertStringContainsString('1 vendor link moved.', $secondary->notes()->latest('id')->value('body'));
     }
 }

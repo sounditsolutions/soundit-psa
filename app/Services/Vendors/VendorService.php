@@ -98,6 +98,25 @@ class VendorService
         }
     }
 
+    /**
+     * For a ticket merge. A vendor linked to both tickets keeps the link $to already has.
+     * The other rows move whole, so who linked the vendor is kept. An inactive vendor's link moves too.
+     *
+     * @return int the number of links moved
+     */
+    public function moveTicketLinks(Ticket $from, Ticket $to): int
+    {
+        return DB::transaction(function () use ($from, $to): int {
+            $moved = DB::table('ticket_vendor')
+                ->where('ticket_id', $from->id)
+                ->whereNotIn('vendor_id', $to->vendors()->pluck('vendors.id')->all())
+                ->update(['ticket_id' => $to->id]);
+            $from->vendors()->detach();
+
+            return $moved;
+        });
+    }
+
     /** @param array<string, mixed> $data */
     private function saveVendor(Vendor $vendor, array $data): Vendor
     {
