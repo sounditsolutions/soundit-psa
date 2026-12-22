@@ -18,7 +18,7 @@ return new class extends Migration
             $table->id();
             $table->string('name');
             $table->string('what_we_buy')->nullable();
-            $table->string('support_email')->nullable()->index();
+            $table->string('support_email')->nullable();
             $table->string('support_portal_url', 500)->nullable();
             $table->string('account_number', 100)->nullable();
             $table->foreignId('relationship_owner_id')->nullable()->constrained('users')->nullOnDelete();
