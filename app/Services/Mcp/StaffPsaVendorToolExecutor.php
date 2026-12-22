@@ -10,12 +10,12 @@ use App\Models\VendorContact;
 use App\Services\Vendors\VendorService;
 use App\Support\TechnicianConfig;
 use Closure;
-use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use PDOException;
 
 /**
  * Read and manage vendors, their contacts and their ticket links over MCP. Explicit
@@ -67,7 +67,7 @@ class StaffPsaVendorToolExecutor
             'support_portal_url' => ['type' => ['string', 'null'], 'description' => 'The vendor\'s support portal, starting http:// or https://.'],
             'account_number' => ['type' => ['string', 'null'], 'description' => 'Our account or partner number with this vendor.'],
             'relationship_owner_id' => ['type' => ['integer', 'null'], 'description' => 'Staff user ID of the person who holds this relationship.'],
-            'notes' => ['type' => ['string', 'null'], 'description' => 'Internal notes, read by all staff. No passwords or keys here.'],
+            'notes' => ['type' => ['string', 'null'], 'description' => 'Internal notes, meant for all staff. No passwords or keys here.'],
         ];
         $contactFields = [
             'name' => ['type' => 'string', 'description' => 'Contact name.'],
@@ -132,8 +132,9 @@ class StaffPsaVendorToolExecutor
             };
         } catch (ValidationException $e) {
             return ['error' => $e->validator->errors()->first()];
-        } catch (QueryException $e) {
-            // Its message holds the bound values, and the controller audits a thrown message.
+        } catch (PDOException $e) {
+            // Covers QueryException and the DeadlockException a nested transaction throws. Both
+            // messages hold the bound values, and the controller audits a thrown message.
             Log::warning('[Vendors] Vendor tool database error', ['tool' => $name, 'sqlstate' => $e->getCode()]);
 
             return ['error' => 'A database error stopped this call. Nothing was changed.'];
@@ -311,9 +312,11 @@ class StaffPsaVendorToolExecutor
 
     private function requiredId(array $arguments, string $key): int
     {
-        $id = filter_var($arguments[$key] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $value = $arguments[$key] ?? null;
+        $id = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
 
-        return is_int($id) ? $id : $this->refuse("{$key} is required");
+        // filter_var reads true as 1.
+        return is_int($id) && ! is_bool($value) ? $id : $this->refuse("{$key} is required");
     }
 
     private function requireFields(array $fields): void

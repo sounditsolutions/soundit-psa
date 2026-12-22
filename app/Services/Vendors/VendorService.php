@@ -18,7 +18,7 @@ use Illuminate\Validation\ValidationException;
  *
  * A refusal is a ValidationException keyed by field. Its messages never repeat the
  * submitted address or name a person or staff user, because callers log them. When
- * another vendor holds the address, the message gives that vendor's id.
+ * the address check finds another vendor holding it, the message gives that vendor's id.
  *
  * There is no delete: vendors and contacts are deactivated and reactivated.
  */
@@ -30,7 +30,7 @@ class VendorService
         'support_email' => ['nullable', 'string', 'email', 'max:255'],
         'support_portal_url' => ['nullable', 'string', 'url:http,https', 'max:500'],
         'account_number' => ['nullable', 'string', 'max:100'],
-        'relationship_owner_id' => ['nullable', 'integer', 'exists:users,id'],
+        'relationship_owner_id' => ['nullable', 'integer', 'numeric', 'exists:users,id'],
         'notes' => ['nullable', 'string', 'max:10000'],
         'is_active' => ['required', 'boolean'],
     ];
@@ -102,7 +102,7 @@ class VendorService
     /**
      * For a ticket merge. A vendor linked to both tickets keeps the link $to already has.
      * The other rows move whole, so who linked the vendor is kept. An inactive vendor's link moves too.
-     * Only those duplicates are deleted, so a link this method did not see is never removed.
+     * Only those duplicates are deleted. A link from $from to any other vendor is never removed.
      *
      * @return int the number of links moved
      */

@@ -2757,8 +2757,8 @@ class McpStaffController extends Controller
     }
 
     /**
-     * The vendor tools: record ids, the limit and flags pass through when they have the
-     * declared type; a malformed value is dropped. `fields` names which of the fields
+     * The vendor tools: record ids and the limit pass through when they are positive
+     * integers, flags when they are booleans; any other value is dropped. `fields` names which of the fields
      * listed below were sent, never their values, so these arguments put no address,
      * phone number, account number, note or search text in the audit log.
      *

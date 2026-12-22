@@ -259,6 +259,58 @@ class VendorServiceTest extends TestCase
         $this->assertSame('Backup', $vendor->fresh()->what_we_buy);
     }
 
+    public function test_an_unchanged_held_address_never_blocks_an_edit_or_a_deactivation(): void
+    {
+        $vendor = $this->vendor(['support_email' => 'alex@example.test']);
+        $contact = $this->contact($vendor, ['email' => 'alex@example.test']);
+        $this->person();
+
+        $this->assertSame('555-0142', $this->service()->updateContact($contact, ['phone' => '555-0142'])->fresh()->phone);
+        $this->assertSame('Renamed', $this->service()->updateVendor($vendor, ['name' => 'Renamed'])->fresh()->name);
+        $this->assertFalse($this->service()->updateContact($contact, ['is_active' => false])->fresh()->is_active);
+        $this->assertFalse($this->service()->updateVendor($vendor, ['is_active' => false])->fresh()->is_active);
+    }
+
+    public function test_an_inactive_contact_does_not_block_reactivating_its_vendor(): void
+    {
+        $vendor = $this->vendor();
+        $contact = $this->contact($vendor, ['email' => 'alex@example.test']);
+        $this->service()->updateContact($contact, ['is_active' => false]);
+        $this->service()->updateVendor($vendor, ['is_active' => false]);
+        $this->person();
+
+        $this->assertTrue($this->service()->updateVendor($vendor, ['is_active' => true])->fresh()->is_active);
+        $this->assertFalse($contact->fresh()->is_active);
+    }
+
+    /** @return array<string, array{0: string, 1: mixed}> */
+    public static function badVendorValues(): array
+    {
+        return [
+            'unknown owner' => ['relationship_owner_id', 999999],
+            'true as owner' => ['relationship_owner_id', true],
+            'long name' => ['name', str_repeat('a', 256)],
+            'long what we buy' => ['what_we_buy', str_repeat('a', 256)],
+            'long account number' => ['account_number', str_repeat('a', 101)],
+            'long notes' => ['notes', str_repeat('a', 10001)],
+        ];
+    }
+
+    #[DataProvider('badVendorValues')]
+    public function test_an_unknown_owner_or_an_over_long_vendor_value_is_refused(string $field, mixed $value): void
+    {
+        DB::table('users')->where('id', 1)->exists() ?: User::factory()->create(['id' => 1]);
+        $this->assertRefused($field, '', fn () => $this->vendor([$field => $value]));
+    }
+
+    public function test_an_over_long_contact_value_is_refused(): void
+    {
+        $vendor = $this->vendor();
+        foreach (['name' => 256, 'phone' => 51, 'role' => 101] as $field => $length) {
+            $this->assertRefused($field, '', fn () => $this->contact($vendor, [$field => str_repeat('a', $length)]));
+        }
+    }
+
     public function test_reactivation_checks_the_addresses_again(): void
     {
         $vendor = $this->vendor(['support_email' => 'alex@example.test']);

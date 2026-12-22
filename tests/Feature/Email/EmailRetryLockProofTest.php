@@ -268,9 +268,9 @@ class EmailRetryLockProofTest extends TestCase
 
     public function test_merge_tickets_locks_its_ticket_rows_before_it_writes_notes_or_emails(): void
     {
-        // The other side of the ordering claim: mergeTickets' only FOR UPDATE reads are its two
-        // ticket rows, taken before it writes any note or email row, so its order is ticket
-        // first, as the retry's is.
+        // The other side of the ordering claim: mergeTickets locks its two ticket rows before it
+        // writes any note or email row, so its order is ticket first, as the retry's is. Its only
+        // other FOR UPDATE read is the surviving ticket's vendor links, taken after those writes.
         $client = Client::create(['name' => 'Example Client']);
         $user = \App\Models\User::factory()->create();
         $a = Ticket::create(['subject' => 'A', 'client_id' => $client->id, 'type' => 'incident', 'status' => 'new', 'priority' => 'p3']);
@@ -283,11 +283,11 @@ class EmailRetryLockProofTest extends TestCase
 
         $this->assertSame($a->id, $b->fresh()->parent_ticket_id, 'positive control: the merge ran');
         $locks = $this->events('lock');
-        $this->assertSame(['tickets', 'tickets'], array_column($locks, 'table'), 'mergeTickets locks only its two ticket rows');
+        $this->assertSame(['tickets', 'tickets', 'ticket_vendor'], array_column($locks, 'table'), 'mergeTickets locks its two ticket rows, then the vendor links');
         $order = array_map(fn ($e) => $e['event'].':'.$e['table'], array_values(array_filter(
             $this->timeline, fn ($e) => $e['event'] === 'lock' || in_array($e['table'] ?? null, ['ticket_notes', 'emails'], true),
         )));
-        $this->assertSame(['lock:tickets', 'lock:tickets', 'write:ticket_notes', 'write:emails'], array_slice($order, 0, 4), 'ticket locks, then notes, then emails');
+        $this->assertSame(['lock:tickets', 'lock:tickets', 'write:ticket_notes', 'write:emails', 'lock:ticket_vendor'], array_slice($order, 0, 5), 'ticket locks, then notes, then emails, then the vendor links');
         $this->assertMariaDbForUpdate($locks);
     }
 

@@ -293,6 +293,38 @@ class PsaVendorToolsTest extends TestCase
         $this->assertStringNotContainsString('support@vendor.example', implode("\n", $logged));
     }
 
+    public function test_a_deadlock_inside_a_nested_save_does_not_leak_bound_values(): void
+    {
+        $vendor = $this->ok('create_vendor', ['name' => 'Example Backup Co.'])['vendor_id'];
+        VendorContact::creating(fn () => throw new QueryException('testing', 'insert into vendor_contacts values (?, ?)', ['jordan@vendor.example', '555-0142'], new \Exception('Deadlock found when trying to get lock')));
+
+        $this->assertRefused('A database error stopped this call', 'create_vendor_contact', ['vendor_id' => $vendor, 'name' => 'Jordan Example', 'email' => 'jordan@vendor.example', 'phone' => '555-0142']);
+        $this->assertNoValuesInAudit();
+    }
+
+    public function test_malformed_ids_and_flags_and_values_read_back_do_not_reach_the_audit_log(): void
+    {
+        $vendorId = $this->ok('create_vendor', ['name' => 'Example Backup Co.'] + self::SECRETS)['vendor_id'];
+        $this->ok('create_vendor_contact', ['vendor_id' => $vendorId, 'name' => 'Jordan Example', 'email' => 'jordan@vendor.example', 'phone' => '555-0142']);
+
+        $this->assertSame('EXAMPLE-0001', $this->ok('get_vendor', ['vendor_id' => $vendorId])['account_number']);
+        $this->assertSame('support@vendor.example', $this->ok('list_vendors')['vendors'][0]['support_email']);
+        $this->assertRefused('vendor_id is required', 'update_vendor', ['vendor_id' => 'support@vendor.example', 'name' => 'Other']);
+        $this->assertRefused('', 'update_vendor', ['vendor_id' => $vendorId, 'is_active' => 'EXAMPLE-0001']);
+
+        $this->assertNoValuesInAudit();
+    }
+
+    public function test_get_vendor_lists_at_most_200_linked_tickets(): void
+    {
+        $vendor = $this->vendor();
+        $clientId = Client::factory()->create()->id;
+        $vendor->tickets()->attach(Ticket::factory()->count(201)->create(['client_id' => $clientId])->modelKeys());
+
+        $result = $this->ok('get_vendor', ['vendor_id' => $vendor->id]);
+        $this->assertSame([200, 201], [count($result['linked_ticket_ids']), $result['linked_tickets_total']]);
+    }
+
     private function assertNoValuesInAudit(): void
     {
         $logged = McpAuditLog::where('method', 'tools/call')->get()->toJson(JSON_UNESCAPED_SLASHES).TechnicianActionLog::all()->toJson(JSON_UNESCAPED_SLASHES);
@@ -311,6 +343,7 @@ class PsaVendorToolsTest extends TestCase
         $contact = app(VendorService::class)->createContact($vendor, ['name' => 'Jordan Example', 'email' => 'jordan@vendor.example']);
         $this->assertRefused('Send at least one field', 'update_vendor_contact', ['vendor_contact_id' => $contact->id]);
         $this->assertRefused('vendor_id is required', 'update_vendor', ['vendor_id' => 'x', 'name' => 'Other']);
+        $this->assertRefused('vendor_id is required', 'update_vendor', ['vendor_id' => true, 'name' => 'Other']);
         $this->assertRefused('URL', 'update_vendor', ['vendor_id' => $vendor->id, 'support_portal_url' => 'ftp://vendor.example']);
         $this->assertRefused('Vendor not found', 'create_vendor_contact', ['vendor_id' => 999999, 'name' => 'A', 'email' => 'a@vendor.example']);
         $this->assertRefused('Vendor contact not found', 'update_vendor_contact', ['vendor_contact_id' => 999999, 'name' => 'A']);
