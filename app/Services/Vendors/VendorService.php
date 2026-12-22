@@ -1,0 +1,205 @@
+<?php
+
+namespace App\Services\Vendors;
+
+use App\Models\Person;
+use App\Models\Ticket;
+use App\Models\User;
+use App\Models\Vendor;
+use App\Models\VendorContact;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\ValidationException;
+
+/**
+ * The one write path for vendors, vendor contacts and ticket links. Every surface
+ * that saves them goes through here, so the rules cannot differ between surfaces.
+ *
+ * A refusal is a ValidationException keyed by field. Its messages never repeat the
+ * submitted address or name the record's holder, because callers log them.
+ *
+ * There is no delete: vendors and contacts are deactivated and reactivated.
+ */
+class VendorService
+{
+    private const VENDOR_RULES = [
+        'name' => ['required', 'string', 'max:255'],
+        'what_we_buy' => ['nullable', 'string', 'max:255'],
+        'support_email' => ['nullable', 'string', 'email', 'max:255'],
+        'support_portal_url' => ['nullable', 'string', 'url:http,https', 'max:500'],
+        'account_number' => ['nullable', 'string', 'max:100'],
+        'relationship_owner_id' => ['nullable', 'integer', 'exists:users,id'],
+        'notes' => ['nullable', 'string', 'max:10000'],
+        'is_active' => ['required', 'boolean'],
+    ];
+
+    private const CONTACT_RULES = [
+        'name' => ['required', 'string', 'max:255'],
+        'email' => ['required', 'string', 'email', 'max:255'],
+        'phone' => ['nullable', 'string', 'max:50'],
+        'role' => ['nullable', 'string', 'max:100'],
+        'is_active' => ['required', 'boolean'],
+    ];
+
+    /** @param array<string, mixed> $data */
+    public function createVendor(array $data): Vendor
+    {
+        return $this->saveVendor(new Vendor, $data);
+    }
+
+    /** @param array<string, mixed> $data only the fields to change */
+    public function updateVendor(Vendor $vendor, array $data): Vendor
+    {
+        return $this->saveVendor($vendor, $data);
+    }
+
+    /** @param array<string, mixed> $data */
+    public function createContact(Vendor $vendor, array $data): VendorContact
+    {
+        return $this->saveContact(new VendorContact(['vendor_id' => $vendor->id]), $data);
+    }
+
+    /** @param array<string, mixed> $data only the fields to change */
+    public function updateContact(VendorContact $contact, array $data): VendorContact
+    {
+        return $this->saveContact($contact, $data);
+    }
+
+    /** @return bool false when the vendor was already linked; the first link is kept as it was */
+    public function linkTicket(Ticket $ticket, Vendor $vendor, ?User $user = null, ?string $label = null): bool
+    {
+        try {
+            return DB::transaction(function () use ($ticket, $vendor, $user, $label): bool {
+                if (! Vendor::lockForUpdate()->findOrFail($vendor->id)->is_active) {
+                    $this->refuse('vendor_id', 'This vendor is inactive. Reactivate the vendor before linking it to a ticket.');
+                }
+
+                if ($ticket->vendors()->whereKey($vendor->id)->exists()) {
+                    return false;
+                }
+
+                $ticket->vendors()->attach($vendor->id, [
+                    'linked_by_user_id' => $user?->id,
+                    'linked_by_label' => $label,
+                ]);
+
+                return true;
+            });
+        } catch (UniqueConstraintViolationException) {
+            return false;
+        }
+    }
+
+    public function unlinkTicket(Ticket $ticket, Vendor $vendor): void
+    {
+        if ($ticket->vendors()->detach($vendor->id) === 0) {
+            $this->refuse('vendor_id', 'This vendor is not linked to this ticket.');
+        }
+    }
+
+    /** @param array<string, mixed> $data */
+    private function saveVendor(Vendor $vendor, array $data): Vendor
+    {
+        $vendor->fill($this->validated($vendor, $data, self::VENDOR_RULES, 'support_email'));
+        $reactivated = $vendor->exists && $vendor->isDirty('is_active') && $vendor->is_active;
+
+        // An address that did not change is not re-checked, so an overlap created later
+        // elsewhere never blocks an unrelated edit. Reactivation re-checks everything.
+        if ($vendor->support_email !== null && ($vendor->isDirty('support_email') || $reactivated)) {
+            $this->assertAddressFree('support_email', $vendor->support_email, $vendor->id);
+        }
+        if ($reactivated) {
+            foreach ($vendor->contacts()->where('is_active', true)->get() as $contact) {
+                $this->assertAddressFree('is_active', $contact->email, $vendor->id, "Contact {$contact->id} blocks reactivation. ");
+            }
+        }
+
+        $vendor->save();
+
+        return $vendor;
+    }
+
+    /** @param array<string, mixed> $data */
+    private function saveContact(VendorContact $contact, array $data): VendorContact
+    {
+        $contact->fill($this->validated($contact, $data, self::CONTACT_RULES, 'email'));
+        $reactivated = $contact->exists && $contact->isDirty('is_active') && $contact->is_active;
+
+        if ($contact->isDirty('email') || $reactivated) {
+            $this->assertAddressFree('email', $contact->email, (int) $contact->vendor_id);
+        }
+        if ($contact->isDirty('email')
+            && VendorContact::where('email', $contact->email)->whereKeyNot($contact->id ?? 0)->exists()) {
+            $this->refuseDuplicateContact();
+        }
+
+        try {
+            // Own savepoint: a caller may already be inside a transaction.
+            DB::transaction(fn () => $contact->save());
+        } catch (UniqueConstraintViolationException) {
+            $this->refuseDuplicateContact();
+        }
+
+        return $contact;
+    }
+
+    /**
+     * Normalise and validate the known fields. A new record is checked against every
+     * rule; an update only against the fields that were sent.
+     *
+     * @param  array<string, mixed>  $data
+     * @param  array<string, array<int, string>>  $rules
+     * @return array<string, mixed>
+     */
+    private function validated(Vendor|VendorContact $record, array $data, array $rules, string $emailField): array
+    {
+        $data = array_intersect_key($data, $rules);
+        foreach ($data as $field => $value) {
+            if (is_string($value)) {
+                $value = trim($value);
+                $data[$field] = $value === '' ? null : ($field === $emailField ? mb_strtolower($value) : $value);
+            }
+        }
+
+        if ($record->exists) {
+            $rules = array_intersect_key($rules, $data);
+        } else {
+            $data += ['is_active' => true];
+        }
+
+        return Validator::make($data, $rules)->validate();
+    }
+
+    /** $vendorId is the vendor being saved, whose own addresses are allowed to repeat. */
+    private function assertAddressFree(string $field, string $email, ?int $vendorId, string $prefix = ''): void
+    {
+        if (Person::query()->active()->whereEmailMatch($email)->exists()) {
+            $this->refuse($field, $prefix.'This address belongs to an active person in People. Make that person inactive, or remove the address from them, then save again.');
+        }
+
+        if (User::query()->whereRaw('LOWER(email) = ?', [$email])->exists()) {
+            $this->refuse($field, $prefix.'This address belongs to a staff user. Use an address at the vendor.');
+        }
+
+        $other = Vendor::where('support_email', $email)->whereKeyNot($vendorId ?? 0)->value('id');
+        if ($other !== null) {
+            $this->refuse($field, $prefix."This address is the support email of another vendor (vendor {$other}). Use that vendor, or change the address there first.");
+        }
+
+        $other = VendorContact::where('email', $email)->where('vendor_id', '!=', $vendorId ?? 0)->value('vendor_id');
+        if ($other !== null) {
+            $this->refuse($field, $prefix."This address belongs to a contact of another vendor (vendor {$other}). Use that vendor, or change the address there first.");
+        }
+    }
+
+    private function refuseDuplicateContact(): never
+    {
+        $this->refuse('email', 'This address already belongs to a vendor contact. Update or reactivate that contact instead.');
+    }
+
+    private function refuse(string $field, string $message): never
+    {
+        throw ValidationException::withMessages([$field => $message]);
+    }
+}

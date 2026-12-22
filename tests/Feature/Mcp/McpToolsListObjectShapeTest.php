@@ -187,6 +187,7 @@ class McpToolsListObjectShapeTest extends TestCase
             McpToolRegistry::psaReadTools(),
             McpToolRegistry::intakeManageTools(),
             McpToolRegistry::taxonomyTools(),
+            McpToolRegistry::vendorTools(),
             McpToolRegistry::billingWriteTools(),
             McpToolRegistry::calendarTools(),
             McpToolRegistry::assetWatchTools(),

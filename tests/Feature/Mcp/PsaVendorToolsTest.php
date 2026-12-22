@@ -1,0 +1,332 @@
+<?php
+
+namespace Tests\Feature\Mcp;
+
+use App\Models\Client;
+use App\Models\McpAuditLog;
+use App\Models\Person;
+use App\Models\Setting;
+use App\Models\TechnicianActionLog;
+use App\Models\Ticket;
+use App\Models\User;
+use App\Models\Vendor;
+use App\Models\VendorContact;
+use App\Services\Mcp\StaffPsaVendorToolExecutor;
+use App\Services\Vendors\VendorService;
+use App\Support\McpConfig;
+use App\Support\McpToolRegistry;
+use Illuminate\Database\QueryException;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
+use Tests\TestCase;
+
+/** The vendor tools over real HTTP against the staff MCP endpoint. */
+class PsaVendorToolsTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const SECRETS = ['support_email' => 'support@vendor.example', 'support_portal_url' => 'https://portal.vendor.example', 'account_number' => 'EXAMPLE-0001', 'notes' => 'Quote the account number.'];
+
+    private User $actor;
+
+    private string $token;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Http::fake();
+        Http::preventStrayRequests();
+
+        $this->actor = User::factory()->create(['name' => 'AI Actor']);
+        Setting::setValue('triage_system_user_id', (string) $this->actor->id);
+        $this->token = McpConfig::rotateStaffToken(allowedTools: StaffPsaVendorToolExecutor::TOOLS, label: 'example-agent');
+    }
+
+    private function rpc(string $token, string $method, array $params = []): array
+    {
+        return $this->withHeaders(['Authorization' => 'Bearer '.$token])
+            ->postJson('/api/mcp/staff', ['jsonrpc' => '2.0', 'id' => 1, 'method' => $method, 'params' => $params])
+            ->assertOk()->json('result');
+    }
+
+    /** @return array<string, mixed> */
+    private function ok(string $name, array $arguments = []): array
+    {
+        $result = $this->rpc($this->token, 'tools/call', ['name' => $name, 'arguments' => $arguments]);
+        $this->assertFalse($result['isError'], $result['content'][0]['text']);
+
+        return json_decode($result['content'][0]['text'], true);
+    }
+
+    private function assertRefused(string $needle, string $name, array $arguments, ?string $token = null): void
+    {
+        $actions = TechnicianActionLog::count();
+        $result = $this->rpc($token ?? $this->token, 'tools/call', ['name' => $name, 'arguments' => $arguments]);
+        $this->assertTrue($result['isError'], "{$name} was not refused");
+        $this->assertStringContainsString($needle, $result['content'][0]['text']);
+        $this->assertSame($actions, TechnicianActionLog::count(), 'a refusal must not leave an action row');
+    }
+
+    private function vendor(array $data = []): Vendor
+    {
+        return app(VendorService::class)->createVendor($data + ['name' => 'Example Backup Co.']);
+    }
+
+    private function lastAction(): TechnicianActionLog
+    {
+        return TechnicianActionLog::query()->latest('id')->firstOrFail();
+    }
+
+    /** @return array<string, array<string, mixed>> valid arguments for every tool */
+    private function validCalls(): array
+    {
+        $vendor = $this->vendor();
+        $contact = app(VendorService::class)->createContact($vendor, ['name' => 'Jordan Example', 'email' => 'jordan@vendor.example']);
+        [$free, $linked] = Ticket::factory()->count(2)->create()->all();
+        app(VendorService::class)->linkTicket($linked, $vendor);
+
+        return [
+            'list_vendors' => [],
+            'get_vendor' => ['vendor_id' => $vendor->id],
+            'create_vendor' => ['name' => 'Example Voice Ltd.'],
+            'update_vendor' => ['vendor_id' => $vendor->id, 'name' => 'Renamed'],
+            'create_vendor_contact' => ['vendor_id' => $vendor->id, 'name' => 'Riley Example', 'email' => 'riley@vendor.example'],
+            'update_vendor_contact' => ['vendor_contact_id' => $contact->id, 'name' => 'Renamed'],
+            'link_ticket_vendor' => ['ticket_id' => $free->id, 'vendor_id' => $vendor->id],
+            'unlink_ticket_vendor' => ['ticket_id' => $linked->id, 'vendor_id' => $vendor->id],
+        ];
+    }
+
+    public function test_the_group_is_sensitive_and_covers_every_tool(): void
+    {
+        $group = McpToolRegistry::groups()['vendors'];
+        $this->assertTrue($group['sensitive']);
+        $this->assertSame(StaffPsaVendorToolExecutor::TOOLS, array_column($group['tools'], 'name'));
+
+        $tier = collect(McpToolRegistry::integrationGroups()['psa']['tiers'])->firstWhere('key', 'vendors');
+        $this->assertTrue($tier['sensitive']);
+        $this->assertCount(count(StaffPsaVendorToolExecutor::TOOLS), $tier['tools']);
+    }
+
+    public function test_no_grant_and_the_legacy_full_surface_token_are_both_refused(): void
+    {
+        $calls = $this->validCalls();
+        $this->assertSame(StaffPsaVendorToolExecutor::TOOLS, array_keys($calls));
+        $links = \DB::table('ticket_vendor')->count();
+
+        foreach ([McpConfig::rotateStaffToken(allowedTools: ['create_ticket'], label: 'other'), McpConfig::rotateStaffToken()] as $token) {
+            $listed = array_column($this->rpc($token, 'tools/list')['tools'], 'name');
+            $this->assertNotEmpty($listed);
+            $this->assertSame([], array_values(array_intersect(StaffPsaVendorToolExecutor::TOOLS, $listed)));
+            foreach ($calls as $name => $arguments) {
+                $this->assertRefused('not allowed for this token', $name, $arguments, $token);
+            }
+        }
+
+        $this->assertSame(1, Vendor::count());
+        $this->assertSame(1, VendorContact::count());
+        $this->assertSame($links, \DB::table('ticket_vendor')->count());
+    }
+
+    public function test_an_explicit_grant_allows_exactly_the_named_tool(): void
+    {
+        foreach ($this->validCalls() as $name => $arguments) {
+            $token = McpConfig::rotateStaffToken(allowedTools: [$name], label: 'one-tool');
+            $listed = array_column($this->rpc($token, 'tools/list')['tools'], 'name');
+            $this->assertSame([$name], array_values(array_intersect(StaffPsaVendorToolExecutor::TOOLS, $listed)));
+
+            $result = $this->rpc($token, 'tools/call', ['name' => $name, 'arguments' => $arguments]);
+            $this->assertFalse($result['isError'], $name.': '.$result['content'][0]['text']);
+        }
+    }
+
+    public function test_every_tool_refuses_a_client_id(): void
+    {
+        foreach ($this->validCalls() as $name => $arguments) {
+            $this->assertRefused("client_id must be omitted for {$name}; vendors are global.", $name, $arguments + ['client_id' => 1]);
+        }
+    }
+
+    public function test_descriptions_do_not_offer_email_sending(): void
+    {
+        foreach (StaffPsaVendorToolExecutor::definitions() as $tool) {
+            $this->assertDoesNotMatchRegularExpression('/\b(send|sends|sending|reply|replies|stage[ds]?)\b/i', json_encode($tool), $tool['name']);
+        }
+    }
+
+    public function test_list_vendors_filters_and_reports_truncation(): void
+    {
+        $this->vendor(['what_we_buy' => 'Backup', 'support_email' => 'support@vendor.example']);
+        $this->vendor(['name' => 'Example Voice Ltd.', 'what_we_buy' => 'Phone lines']);
+        $this->vendor(['name' => 'Old Vendor', 'is_active' => false]);
+
+        $this->assertSame(['Example Backup Co.', 'Example Voice Ltd.'], array_column($this->ok('list_vendors')['vendors'], 'name'));
+        $this->assertSame(3, $this->ok('list_vendors', ['include_inactive' => true])['total']);
+        $this->assertSame(['Example Voice Ltd.'], array_column($this->ok('list_vendors', ['search' => 'phone'])['vendors'], 'name'));
+        $this->assertSame(0, $this->ok('list_vendors', ['search' => '%'])['total']);
+
+        $page = $this->ok('list_vendors', ['limit' => 1]);
+        $this->assertSame([1, 2, true], [$page['count'], $page['total'], $page['truncated']]);
+    }
+
+    public function test_get_vendor_returns_contacts_and_linked_tickets_but_not_held_tickets(): void
+    {
+        $service = app(VendorService::class);
+        $vendor = $this->vendor(self::SECRETS + ['relationship_owner_id' => $this->actor->id]);
+        $contact = $service->createContact($vendor, ['name' => 'Jordan Example', 'email' => 'jordan@vendor.example']);
+        $service->updateContact($contact, ['is_active' => false]);
+        [$first, $second, $held] = Ticket::factory()->count(3)->create()->all();
+        foreach ([$first, $second, $held] as $ticket) {
+            $service->linkTicket($ticket, $vendor);
+        }
+        $held->forceFill(['contact_intake_origin' => true])->save();
+
+        $result = $this->ok('get_vendor', ['vendor_id' => $vendor->id]);
+
+        $this->assertSame('EXAMPLE-0001', $result['account_number']);
+        $this->assertSame('AI Actor', $result['relationship_owner']);
+        $this->assertSame([[$contact->id, false]], array_map(fn (array $c): array => [$c['id'], $c['is_active']], $result['contacts']));
+        $this->assertSame([$second->id, $first->id], $result['linked_ticket_ids']);
+        $this->assertSame(2, $result['linked_tickets_total']);
+        $this->assertRefused('Vendor not found', 'get_vendor', ['vendor_id' => 999999]);
+    }
+
+    public function test_vendor_and_contact_writes_leave_audit_rows_without_values(): void
+    {
+        $vendorId = $this->ok('create_vendor', ['name' => 'Example Backup Co.'] + self::SECRETS)['vendor_id'];
+        $this->assertDatabaseHas('vendors', ['id' => $vendorId] + self::SECRETS);
+        $log = $this->lastAction();
+        $this->assertSame(['create_vendor', 'executed', $this->actor->id, null, null], [$log->action_type, $log->result_status, (int) $log->actor_id, $log->ticket_id, $log->client_id]);
+        $this->assertSame('mcp-staff:example-agent', $log->actor_label);
+        $this->assertSame("[vendor#{$vendorId}] Vendor created. Fields: name, support_email, support_portal_url, account_number, notes.", $log->summary);
+
+        $this->ok('update_vendor', ['vendor_id' => $vendorId, 'account_number' => 'EXAMPLE-0002', 'is_active' => false]);
+        $this->assertDatabaseHas('vendors', ['id' => $vendorId, 'account_number' => 'EXAMPLE-0002', 'is_active' => false]);
+        $this->assertSame("[vendor#{$vendorId}] Vendor updated. Fields: account_number, is_active. Deactivated.", $this->lastAction()->summary);
+
+        $contactId = $this->ok('create_vendor_contact', ['vendor_id' => $vendorId, 'name' => 'Jordan Example', 'email' => 'jordan@vendor.example', 'phone' => '555-0142'])['vendor_contact_id'];
+        $this->assertDatabaseHas('vendor_contacts', ['id' => $contactId, 'vendor_id' => $vendorId, 'phone' => '555-0142']);
+        $this->assertSame("[vendor#{$vendorId}] Contact {$contactId} created. Fields: name, email, phone.", $this->lastAction()->summary);
+
+        $this->ok('update_vendor_contact', ['vendor_contact_id' => $contactId, 'phone' => '555-0143', 'is_active' => false]);
+        $this->assertSame("[vendor#{$vendorId}] Contact {$contactId} updated. Fields: phone, is_active. Deactivated.", $this->lastAction()->summary);
+        $this->ok('update_vendor_contact', ['vendor_contact_id' => $contactId, 'is_active' => true]);
+        $this->assertTrue(VendorContact::find($contactId)->is_active);
+
+        $this->assertSame(5, TechnicianActionLog::count());
+        $this->assertNoValuesInAudit();
+        $arguments = McpAuditLog::where('tool_name', 'update_vendor')->firstOrFail()->arguments;
+        $this->assertEquals(['vendor_id' => $vendorId, 'is_active' => false, 'fields' => ['account_number', 'is_active']], $arguments);
+    }
+
+    public function test_refused_calls_do_not_leak_values_into_the_audit_log(): void
+    {
+        Person::create(['client_id' => Client::factory()->create()->id, 'first_name' => 'Alex', 'last_name' => 'Example', 'email' => 'jordan@vendor.example', 'is_active' => true]);
+        $vendor = $this->vendor();
+
+        $this->assertRefused('active person in People', 'create_vendor', ['name' => 'Other', 'support_email' => 'jordan@vendor.example'] + self::SECRETS);
+        $this->assertRefused('active person in People', 'create_vendor_contact', ['vendor_id' => $vendor->id, 'name' => 'Jordan', 'email' => 'jordan@vendor.example', 'phone' => '555-0142']);
+        $this->assertRefused('not allowed', 'create_vendor', ['name' => 'Other'] + self::SECRETS, McpConfig::rotateStaffToken());
+        $this->assertSame([1, 0], [Vendor::count(), VendorContact::count()]);
+        $this->assertNoValuesInAudit();
+    }
+
+    public function test_a_database_error_does_not_leak_bound_values(): void
+    {
+        $this->mock(VendorService::class)->shouldReceive('createVendor')
+            ->andThrow(new QueryException('testing', 'insert into vendors values (?)', ['support@vendor.example'], new \Exception('example')));
+
+        $this->assertRefused('A database error stopped this call', 'create_vendor', ['name' => 'Other'] + self::SECRETS);
+        $this->assertNoValuesInAudit();
+    }
+
+    private function assertNoValuesInAudit(): void
+    {
+        $logged = McpAuditLog::where('method', 'tools/call')->get()->toJson(JSON_UNESCAPED_SLASHES).TechnicianActionLog::all()->toJson(JSON_UNESCAPED_SLASHES);
+        $this->assertStringContainsString('create_vendor', $logged);
+        foreach ([...array_values(self::SECRETS), 'EXAMPLE-0002', 'jordan@vendor.example', '555-0142', '555-0143'] as $value) {
+            $this->assertStringNotContainsString($value, $logged);
+        }
+    }
+
+    public function test_bad_arguments_are_refused(): void
+    {
+        $vendor = $this->vendor();
+        $this->assertRefused('name', 'create_vendor', []);
+        $this->assertRefused('Unsupported MCP argument(s): is_active', 'create_vendor', ['name' => 'Other', 'is_active' => false]);
+        $this->assertRefused('Send at least one field', 'update_vendor', ['vendor_id' => $vendor->id]);
+        $this->assertRefused('vendor_id is required', 'update_vendor', ['vendor_id' => 'x', 'name' => 'Other']);
+        $this->assertRefused('URL', 'update_vendor', ['vendor_id' => $vendor->id, 'support_portal_url' => 'ftp://vendor.example']);
+        $this->assertRefused('Vendor not found', 'create_vendor_contact', ['vendor_id' => 999999, 'name' => 'A', 'email' => 'a@vendor.example']);
+        $this->assertRefused('Vendor contact not found', 'update_vendor_contact', ['vendor_contact_id' => 999999, 'name' => 'A']);
+        $this->assertSame('Example Backup Co.', $vendor->fresh()->name);
+    }
+
+    public function test_link_and_unlink_record_the_agent_and_the_ticket(): void
+    {
+        $ticket = Ticket::factory()->create();
+        $vendor = $this->vendor();
+        $arguments = ['ticket_id' => $ticket->id, 'vendor_id' => $vendor->id];
+
+        $this->assertFalse($this->ok('link_ticket_vendor', $arguments)['already_linked']);
+        $this->assertDatabaseHas('ticket_vendor', $arguments + ['linked_by_user_id' => null, 'linked_by_label' => 'mcp-staff:example-agent']);
+        $log = $this->lastAction();
+        $this->assertSame(['link_ticket_vendor', $ticket->id, $ticket->client_id], [$log->action_type, (int) $log->ticket_id, (int) $log->client_id]);
+        $call = McpAuditLog::where('tool_name', 'link_ticket_vendor')->firstOrFail();
+        $this->assertSame([$ticket->id, $log->id], [(int) $call->ticket_id, (int) $call->action_log_id]);
+
+        $this->assertTrue($this->ok('link_ticket_vendor', $arguments)['already_linked']);
+        $this->assertSame(1, TechnicianActionLog::count());
+
+        $this->ok('unlink_ticket_vendor', $arguments);
+        $this->assertDatabaseCount('ticket_vendor', 0);
+        $this->assertSame('unlink_ticket_vendor', $this->lastAction()->action_type);
+        $this->assertRefused('not linked to this ticket', 'unlink_ticket_vendor', $arguments);
+    }
+
+    public function test_an_inactive_vendor_is_not_linked(): void
+    {
+        $vendor = $this->vendor(['is_active' => false]);
+        $this->assertRefused('vendor is inactive', 'link_ticket_vendor', ['ticket_id' => Ticket::factory()->create()->id, 'vendor_id' => $vendor->id]);
+        $this->assertDatabaseCount('ticket_vendor', 0);
+    }
+
+    public function test_ticket_tools_refuse_held_clientless_and_missing_tickets(): void
+    {
+        $vendor = $this->vendor();
+        [$held, $clientless, $deleted] = Ticket::factory()->count(3)->create()->all();
+        foreach ([$held, $clientless, $deleted] as $ticket) {
+            app(VendorService::class)->linkTicket($ticket, $vendor);
+        }
+        $held->forceFill(['contact_intake_origin' => true])->save();
+        $clientless->forceFill(['client_id' => null])->save();
+        $deleted->delete();
+
+        foreach (['link_ticket_vendor', 'unlink_ticket_vendor'] as $tool) {
+            $this->assertRefused('unverified web-form intake held for staff verification', $tool, ['ticket_id' => $held->id, 'vendor_id' => $vendor->id]);
+            $this->assertRefused('is not linked to a client', $tool, ['ticket_id' => $clientless->id, 'vendor_id' => $vendor->id]);
+            $this->assertRefused('must resolve to an existing ticket', $tool, ['ticket_id' => $deleted->id, 'vendor_id' => $vendor->id]);
+        }
+        $this->assertDatabaseCount('ticket_vendor', 3);
+    }
+
+    public function test_the_kill_switch_stops_writes_but_not_reads(): void
+    {
+        $calls = $this->validCalls();
+        Setting::setValue('technician_kill_switch', '1');
+
+        foreach ($calls as $name => $arguments) {
+            in_array($name, ['list_vendors', 'get_vendor'], true)
+                ? $this->ok($name, $arguments)
+                : $this->assertRefused('kill-switch', $name, $arguments);
+        }
+    }
+
+    public function test_a_write_is_rolled_back_when_its_audit_row_cannot_be_written(): void
+    {
+        TechnicianActionLog::creating(fn () => throw new \RuntimeException('example audit failure'));
+
+        $this->assertRefused('example audit failure', 'create_vendor', ['name' => 'Other']);
+        $this->assertSame(0, Vendor::count());
+    }
+}

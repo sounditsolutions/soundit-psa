@@ -1,0 +1,260 @@
+<?php
+
+namespace Tests\Feature\Vendors;
+
+use App\Models\Client;
+use App\Models\Person;
+use App\Models\PersonEmail;
+use App\Models\Ticket;
+use App\Models\User;
+use App\Models\Vendor;
+use App\Models\VendorContact;
+use App\Services\Vendors\VendorService;
+use Closure;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Validation\ValidationException;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\TestCase;
+
+class VendorServiceTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private function service(): VendorService
+    {
+        return app(VendorService::class);
+    }
+
+    private function vendor(array $data = []): Vendor
+    {
+        return $this->service()->createVendor($data + ['name' => 'Example Backup Co.']);
+    }
+
+    private function contact(Vendor $vendor, array $data = []): VendorContact
+    {
+        return $this->service()->createContact($vendor, $data + ['name' => 'Jordan Example', 'email' => 'jordan@vendor.example']);
+    }
+
+    private function person(array $data = []): Person
+    {
+        return Person::create($data + [
+            'client_id' => Client::factory()->create()->id, 'first_name' => 'Alex', 'last_name' => 'Example',
+            'email' => 'alex@example.test', 'is_active' => true,
+        ]);
+    }
+
+    private function assertRefused(string $field, string $needle, Closure $save): void
+    {
+        try {
+            $save();
+        } catch (ValidationException $e) {
+            $this->assertArrayHasKey($field, $e->errors());
+            $this->assertStringContainsString($needle, $e->errors()[$field][0]);
+
+            return;
+        }
+        $this->fail('The save was not refused.');
+    }
+
+    public function test_addresses_are_stored_trimmed_and_lowercased(): void
+    {
+        $vendor = $this->vendor(['support_email' => '  Support@Vendor.EXAMPLE ', 'notes' => '  ']);
+        $contact = $this->contact($vendor, ['email' => ' Jordan@Vendor.Example ']);
+
+        $this->assertSame('support@vendor.example', $vendor->fresh()->support_email);
+        $this->assertNull($vendor->fresh()->notes);
+        $this->assertTrue($vendor->fresh()->is_active);
+        $this->assertSame('jordan@vendor.example', $contact->fresh()->email);
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function addressFields(): array
+    {
+        return ['vendor support address' => ['support_email'], 'vendor contact address' => ['email']];
+    }
+
+    private function saveAddress(string $field, string $address): Vendor|VendorContact
+    {
+        return $field === 'support_email'
+            ? $this->vendor(['support_email' => $address])
+            : $this->contact($this->vendor(), ['email' => $address]);
+    }
+
+    #[DataProvider('addressFields')]
+    public function test_an_active_persons_primary_address_is_refused(string $field): void
+    {
+        $this->person(['email' => 'Alex@Example.test']);
+        $this->assertRefused($field, 'active person in People', fn () => $this->saveAddress($field, 'ALEX@example.test'));
+    }
+
+    #[DataProvider('addressFields')]
+    public function test_an_active_persons_additional_address_is_refused(string $field): void
+    {
+        PersonEmail::create(['person_id' => $this->person()->id, 'email' => 'second@example.test', 'is_primary' => false]);
+        $this->assertRefused($field, 'active person in People', fn () => $this->saveAddress($field, 'second@example.test'));
+    }
+
+    #[DataProvider('addressFields')]
+    public function test_an_inactive_persons_address_is_accepted(string $field): void
+    {
+        $this->person(['is_active' => false]);
+        $this->assertSame('alex@example.test', $this->saveAddress($field, 'alex@example.test')->fresh()->{$field});
+    }
+
+    #[DataProvider('addressFields')]
+    public function test_a_staff_address_is_refused(string $field): void
+    {
+        User::factory()->create(['email' => 'Sam@Staff.test']);
+        $this->assertRefused($field, 'staff user', fn () => $this->saveAddress($field, 'sam@staff.test'));
+    }
+
+    #[DataProvider('addressFields')]
+    public function test_another_vendors_support_address_is_refused(string $field): void
+    {
+        $this->vendor(['name' => 'Example Voice Ltd.', 'support_email' => 'help@voice.example']);
+        $this->assertRefused($field, 'support email of another vendor', fn () => $this->saveAddress($field, 'help@voice.example'));
+    }
+
+    #[DataProvider('addressFields')]
+    public function test_another_vendors_contact_address_is_refused(string $field): void
+    {
+        $this->contact($this->vendor(['name' => 'Example Voice Ltd.']), ['email' => 'riley@voice.example']);
+        $this->assertRefused($field, 'contact of another vendor', fn () => $this->saveAddress($field, 'riley@voice.example'));
+    }
+
+    public function test_a_refusal_never_repeats_the_address_or_names_the_holder(): void
+    {
+        $this->person();
+        try {
+            $this->vendor(['support_email' => 'alex@example.test']);
+            $this->fail('The save was not refused.');
+        } catch (ValidationException $e) {
+            $this->assertStringNotContainsString('alex', mb_strtolower($e->getMessage()));
+        }
+    }
+
+    public function test_a_support_address_may_equal_the_vendors_own_contact(): void
+    {
+        $vendor = $this->vendor(['support_email' => 'support@vendor.example']);
+        $this->contact($vendor, ['email' => 'support@vendor.example']);
+
+        $other = $this->vendor(['name' => 'Example Voice Ltd.']);
+        $this->contact($other, ['email' => 'help@voice.example']);
+        $this->service()->updateVendor($other, ['support_email' => 'help@voice.example']);
+
+        $this->assertSame('help@voice.example', $other->fresh()->support_email);
+    }
+
+    public function test_a_second_contact_with_the_same_address_is_refused(): void
+    {
+        $vendor = $this->vendor();
+        $this->contact($vendor);
+        $this->assertRefused('email', 'already belongs to a vendor contact', fn () => $this->contact($vendor, ['name' => 'Riley Example']));
+        $this->assertSame(1, VendorContact::count());
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function badPortalUrls(): array
+    {
+        return ['script' => ['javascript:alert(1)'], 'ftp' => ['ftp://portal.vendor.example'], 'no scheme' => ['portal.vendor.example']];
+    }
+
+    #[DataProvider('badPortalUrls')]
+    public function test_a_portal_url_that_is_not_http_or_https_is_refused(string $url): void
+    {
+        $this->assertRefused('support_portal_url', 'URL', fn () => $this->vendor(['support_portal_url' => $url]));
+    }
+
+    public function test_http_and_https_portal_urls_are_accepted(): void
+    {
+        foreach (['http://portal.vendor.example', 'https://portal.vendor.example/login'] as $url) {
+            $this->assertSame($url, $this->vendor(['support_portal_url' => $url])->fresh()->support_portal_url);
+        }
+    }
+
+    public function test_an_update_changes_only_the_fields_sent(): void
+    {
+        $vendor = $this->vendor(['support_email' => 'support@vendor.example', 'account_number' => 'EXAMPLE-0001']);
+        $this->service()->updateVendor($vendor, ['account_number' => null, 'is_active' => false]);
+
+        $fresh = $vendor->fresh();
+        $this->assertSame('support@vendor.example', $fresh->support_email);
+        $this->assertNull($fresh->account_number);
+        $this->assertFalse($fresh->is_active);
+        $this->assertRefused('name', 'required', fn () => $this->service()->updateVendor($vendor, ['name' => ' ']));
+    }
+
+    public function test_a_later_overlap_does_not_block_an_unrelated_edit(): void
+    {
+        $vendor = $this->vendor(['support_email' => 'alex@example.test']);
+        $this->person();
+
+        $this->service()->updateVendor($vendor, ['what_we_buy' => 'Backup', 'support_email' => 'alex@example.test']);
+
+        $this->assertSame('Backup', $vendor->fresh()->what_we_buy);
+    }
+
+    public function test_reactivation_checks_the_addresses_again(): void
+    {
+        $vendor = $this->vendor(['support_email' => 'alex@example.test']);
+        $contact = $this->contact($vendor, ['email' => 'second@example.test']);
+        $this->service()->updateContact($contact, ['is_active' => false]);
+        $this->service()->updateVendor($vendor, ['is_active' => false]);
+        $person = $this->person();
+
+        $this->assertRefused('support_email', 'active person', fn () => $this->service()->updateVendor($vendor, ['is_active' => true]));
+
+        $person->update(['email' => 'second@example.test']);
+        $this->assertRefused('email', 'active person', fn () => $this->service()->updateContact($contact->fresh(), ['is_active' => true]));
+
+        $person->update(['is_active' => false]);
+        $this->assertTrue($this->service()->updateContact($contact->fresh(), ['is_active' => true])->fresh()->is_active);
+        $this->assertTrue($this->service()->updateVendor($vendor->fresh(), ['is_active' => true])->fresh()->is_active);
+    }
+
+    public function test_reactivating_a_vendor_checks_its_active_contacts(): void
+    {
+        $vendor = $this->vendor();
+        $contact = $this->contact($vendor, ['email' => 'alex@example.test']);
+        $this->service()->updateVendor($vendor, ['is_active' => false]);
+        $this->person();
+
+        $this->assertRefused('is_active', "Contact {$contact->id} blocks reactivation", fn () => $this->service()->updateVendor($vendor, ['is_active' => true]));
+        $this->assertFalse($vendor->fresh()->is_active);
+    }
+
+    public function test_linking_records_who_linked_and_is_idempotent(): void
+    {
+        $ticket = Ticket::factory()->create();
+        $user = User::factory()->create();
+        $vendor = $this->vendor();
+
+        $this->assertTrue($this->service()->linkTicket($ticket, $vendor, $user));
+        $this->assertFalse($this->service()->linkTicket($ticket, $vendor, label: 'someone else'));
+
+        $this->assertDatabaseCount('ticket_vendor', 1);
+        $this->assertDatabaseHas('ticket_vendor', ['ticket_id' => $ticket->id, 'vendor_id' => $vendor->id, 'linked_by_user_id' => $user->id, 'linked_by_label' => null]);
+    }
+
+    public function test_an_inactive_vendor_cannot_be_linked_but_keeps_its_links(): void
+    {
+        [$linked, $new] = Ticket::factory()->count(2)->create()->all();
+        $vendor = $this->vendor();
+        $this->service()->linkTicket($linked, $vendor);
+        $this->service()->updateVendor($vendor, ['is_active' => false]);
+
+        $this->assertRefused('vendor_id', 'inactive', fn () => $this->service()->linkTicket($new, $vendor));
+        $this->assertSame([$linked->id], $vendor->tickets()->pluck('tickets.id')->all());
+    }
+
+    public function test_unlinking_a_vendor_that_is_not_linked_is_refused(): void
+    {
+        $ticket = Ticket::factory()->create();
+        $vendor = $this->vendor();
+        $this->assertRefused('vendor_id', 'not linked', fn () => $this->service()->unlinkTicket($ticket, $vendor));
+
+        $this->service()->linkTicket($ticket, $vendor);
+        $this->service()->unlinkTicket($ticket, $vendor);
+        $this->assertDatabaseCount('ticket_vendor', 0);
+    }
+}
