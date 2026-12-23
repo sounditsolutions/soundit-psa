@@ -109,7 +109,15 @@ class TacticalDeviceTasksWithholdTest extends TestCase
             'result field this read does not know' => ['task_result.new_field', self::WITHHELD_VALUE],
             'action of another type' => ['actions.2', ['type' => self::WITHHELD_VALUE, 'command' => self::WITHHELD_VALUE]],
             'action that is not an object' => ['actions.2', self::WITHHELD_VALUE],
+            'action with a type that is not a text' => ['actions.2', ['type' => [self::WITHHELD_VALUE], 'command' => self::WITHHELD_VALUE]],
+            'action without a type' => ['actions.2', ['command' => self::WITHHELD_VALUE]],
+            'action with this field name' => ['actions.2', ['type' => 'other', self::WITHHELD_VALUE => 'x']],
             'known field holding a list' => ['schedule', [self::WITHHELD_VALUE]],
+            'shell holding a list' => ['actions.0.shell', [self::WITHHELD_VALUE]],
+            'script name holding a list' => ['actions.1.name', [self::WITHHELD_VALUE]],
+            'result field holding a list' => ['task_result.status', [self::WITHHELD_VALUE]],
+            'actions that are not a list' => ['actions', self::WITHHELD_VALUE],
+            'result that is not an object' => ['task_result', self::WITHHELD_VALUE],
         ];
     }
 
@@ -122,7 +130,7 @@ class TacticalDeviceTasksWithholdTest extends TestCase
         $answer = $this->read($task);
 
         $this->assertSame('Nightly cleanup', $answer['tasks'][0]['name']);
-        $this->assertStringNotContainsString(self::WITHHELD_VALUE, json_encode($answer, JSON_THROW_ON_ERROR));
+        $this->assertStringNotContainsStringIgnoringCase(self::WITHHELD_VALUE, json_encode($answer, JSON_THROW_ON_ERROR));
     }
 
     #[DataProvider('hiddenPlaces')]
@@ -134,7 +142,7 @@ class TacticalDeviceTasksWithholdTest extends TestCase
         $answer = $this->read($task, 'tactical_diagnose_device');
 
         $this->assertSame('Nightly cleanup', $answer['tasks']['tasks'][0]['name']);
-        $this->assertStringNotContainsString(self::WITHHELD_VALUE, json_encode($answer, JSON_THROW_ON_ERROR));
+        $this->assertStringNotContainsStringIgnoringCase(self::WITHHELD_VALUE, json_encode($answer, JSON_THROW_ON_ERROR));
     }
 
     public function test_the_name_schedule_and_state_are_shown_as_tactical_sent_them(): void
@@ -198,6 +206,8 @@ class TacticalDeviceTasksWithholdTest extends TestCase
             'null, as before a first run' => [null, false],
             'empty' => ['', false],
             'some output' => ['done', true],
+            'the digit nought' => ['0', true],
+            'a line ending only' => ["\r\n", true],
         ];
     }
 
@@ -214,6 +224,16 @@ class TacticalDeviceTasksWithholdTest extends TestCase
         }
     }
 
+    public function test_a_result_without_an_output_field_has_no_flag_for_it(): void
+    {
+        $task = $this->task();
+        unset($task['task_result']['stdout']);
+        $result = $this->read($task)['tasks'][0]['task_result'];
+
+        $this->assertArrayNotHasKey('stdout_withheld', $result);
+        $this->assertFalse($result['stderr_withheld']);
+    }
+
     public function test_the_keys_of_an_actions_object_never_reach_the_caller(): void
     {
         $task = $this->task();
@@ -222,7 +242,7 @@ class TacticalDeviceTasksWithholdTest extends TestCase
         $answer = $this->read($task);
 
         $this->assertSame('cmd', $answer['tasks'][0]['actions'][0]['type']);
-        $this->assertStringNotContainsString(self::WITHHELD_VALUE, json_encode($answer, JSON_THROW_ON_ERROR));
+        $this->assertStringNotContainsStringIgnoringCase(self::WITHHELD_VALUE, json_encode($answer, JSON_THROW_ON_ERROR));
     }
 
     public function test_an_action_type_in_capitals_is_recognised(): void
