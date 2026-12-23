@@ -127,20 +127,21 @@ class VendorServiceTest extends TestCase
             'another vendor' => fn () => DB::table('vendors')->insert(['name' => 'Example Voice Ltd.', 'support_email' => $held]),
             'contact of another vendor' => fn () => DB::table('vendor_contacts')->insert(['vendor_id' => $this->vendor()->id, 'name' => 'Riley Example', 'email' => $held]),
         ];
-        $saved = [];
+        $results = [];
         foreach ($holders as $holder => $create) {
             DB::beginTransaction();
             $create();
             try {
                 $this->saveAddress($field, $address);
-                $saved[] = $holder;
+                $results[$holder] = 'saved';
             } catch (ValidationException $e) {
-                $this->assertSame([$field => [$refusal]], $e->errors(), $holder);
+                $results[$holder] = $e->errors();
             }
             DB::rollBack();
         }
 
-        $this->assertSame([], $saved, 'Saved although held by these.');
+        // Asserted after the last rollback, so a failure leaves no transaction open for the next test.
+        $this->assertSame(array_fill_keys(array_keys($holders), [$field => [$refusal]]), $results);
     }
 
     /** @return array<string, array{0: string, 1: string}> */
