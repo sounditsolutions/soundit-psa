@@ -212,8 +212,8 @@ class BillingApplyOnSign
      * everything again under lock and writes only if the code still fits.
      *
      * It differs from apply() in five ways and no others: lines added, removed or
-     * counted differently are left to the pairing; a changed volume card passes
-     * when the product has that card now; a billing run since the document was
+     * counted differently are left to the pairing; an added or changed volume card
+     * passes when the product has that card now; a billing run since the document was
      * sent is allowed with the code; a restored document may be applied again;
      * and a later document in the chain stops it only while that one is applied.
      *
@@ -432,15 +432,18 @@ class BillingApplyOnSign
 
     /**
      * Billing reads the product's volume card as it is now, so where the change
-     * order changed that card, the signed card must be the product's card today.
+     * order added or changed that card, the signed card must be the product's card
+     * today. Unchanged and removed lines are not checked, nor is an added line
+     * signed without a card.
      */
     private function refuseStaleVolumeCards(array $diff): void
     {
         foreach ($diff['lines'] as $change) {
-            if (! isset($change['fields']['sku_volume_tiers'])) {
+            $line = $change['becomes'];
+            $cardAdded = $change['change'] === 'added' && ! empty($line['sku_volume_tiers']);
+            if (! $cardAdded && ! isset($change['fields']['sku_volume_tiers'])) {
                 continue;
             }
-            $line = $change['becomes'];
             // Read under lock: a plain read here could be older than the locks this transaction waited for.
             $sku = $this->sku($line['sku_id'] ?? null) === null ? null
                 : Sku::query()->with(['backupStorageTiers' => fn ($tiers) => $tiers->sharedLock()])->sharedLock()->find($line['sku_id']);

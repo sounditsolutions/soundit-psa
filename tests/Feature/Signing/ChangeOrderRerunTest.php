@@ -358,6 +358,76 @@ class ChangeOrderRerunTest extends TestCase
         $this->assertRerunApplies($change);
     }
 
+    /** A storage product with this volume card, or with none. */
+    private function storage(?string $rate): Sku
+    {
+        $sku = Sku::create(['name' => 'Example storage', 'sku_code' => 'EX-GB', 'unit_price' => 1, 'is_taxable' => false, 'is_active' => true]);
+        if ($rate !== null) {
+            $sku->backupStorageTiers()->create(['up_to_gb' => null, 'unit_price' => $rate]);
+        }
+
+        return $sku;
+    }
+
+    /** A final change order that adds a storage line, with staff's matching row already on the profile. */
+    private function addedStorageLine(Sku $sku): SignableDocument
+    {
+        $this->agreement();
+        $line = ['description' => 'Example storage', 'sku_id' => $sku->id, 'quantity_type' => 'per_backup_storage_gb', 'unit_price' => '2.00'];
+        $change = $this->finalChangeOrder([0 => ['unit_price' => '48.00'], 3 => $line]);
+        $this->profile->lines()->create(['unit_price' => '1.00', 'fixed_quantity' => '1.00', 'is_taxable' => false, 'sort_order' => 3] + $line);
+
+        return $change;
+    }
+
+    public function test_an_added_line_applies_while_the_product_still_has_the_signed_card(): void
+    {
+        $change = $this->addedStorageLine($this->storage('0.50'));
+        $this->assertEquals([['up_to_gb' => null, 'unit_price' => 0.5]], $change->rendered_lines[3]['sku_volume_tiers']);
+        $this->assertRerunApplies($change);
+        $this->assertEquals(48, $this->profileLine(0)['unit_price']);
+    }
+
+    public function test_an_added_line_whose_product_card_moved_refuses_and_writes_nothing(): void
+    {
+        $sku = $this->storage('0.50');
+        $change = $this->addedStorageLine($sku);
+        $code = $this->printed($change);
+        $sku->backupStorageTiers()->update(['unit_price' => '0.60']);
+        $this->assertRerunRefuses('change_unappliable_volume_tiers', $change);
+        $this->assertRerunRefuses('change_unappliable_volume_tiers', $change, $code);
+        $this->assertEquals(45, $this->profileLine(0)['unit_price']);
+    }
+
+    public function test_an_added_line_with_no_card_applies(): void
+    {
+        $change = $this->addedStorageLine($this->storage(null));
+        $this->assertArrayNotHasKey('sku_volume_tiers', $change->rendered_lines[3]);
+        $this->assertRerunApplies($change);
+        $this->assertEquals(48, $this->profileLine(0)['unit_price']);
+    }
+
+    /**
+     * This change order added or changed none of these cards, so a moved product
+     * card does not stop it: line 0 changes in another field, line 1 stays as it
+     * was, line 2 is removed.
+     */
+    public function test_unchanged_and_removed_lines_are_not_checked_against_the_products_card(): void
+    {
+        $sku = $this->storage('0.50');
+        $storage = ['sku_id' => $sku->id, 'quantity_type' => 'per_backup_storage_gb', 'pricing_tiers' => null];
+        foreach ([0, 1, 2] as $position) {
+            $this->contract->lines()->where('sort_order', $position)->update($storage);
+            $this->editProfile($position, $storage);
+        }
+        $this->agreement();
+        $change = $this->finalChangeOrder([0 => ['is_taxable' => true], 2 => null]);
+        DB::table('recurring_invoice_profile_lines')->where('id', $this->rows[2])->delete();
+        $sku->backupStorageTiers()->update(['unit_price' => '0.60']);
+        $this->assertRerunApplies($change);
+        $this->assertEquals(1, $this->profileLine(0)['is_taxable']);
+    }
+
     public function test_a_billing_run_since_the_document_was_sent_needs_the_code_and_is_recorded(): void
     {
         $this->agreement();
