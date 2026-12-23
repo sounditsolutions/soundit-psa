@@ -359,13 +359,13 @@ class ChangeOrderGenerateTest extends TestCase
     }
 
     /**
-     * Ours is stored first, and "acceptance" is first in the index on the role. An agreement never has
-     * that one; it is here so that neither order gives the client's date and only the role can.
+     * The client's record is neither the first nor the last stored, and "acceptance" is first in the index
+     * on the role. An agreement never has that one; it is here so that the client's date needs the role.
      */
     public function test_the_pdf_shows_the_date_the_client_signed_and_not_ours(): void
     {
         $agreement = $this->service()->generate($this->contract, $this->template, ['name' => 'Alex Example', 'email' => 'alex@example.test']);
-        foreach (['msp' => '2026-12-24 20:00:00', 'acceptance' => '2026-12-18 20:00:00', 'client' => '2026-12-22 20:00:00'] as $role => $signedAt) {
+        foreach (['acceptance' => '2026-12-18 20:00:00', 'client' => '2026-12-22 20:00:00', 'msp' => '2026-12-24 20:00:00'] as $role => $signedAt) {
             $agreement->snapshots()->create([
                 'role' => $role, 'lines' => $agreement->rendered_lines, 'lines_sha256' => $agreement->rendered_lines_sha256, 'pdf_sha256' => $agreement->pdf_sha256,
                 'signer_name' => 'Example', 'signer_email' => 'example@example.test', 'typed_name' => 'Example', 'ip' => '127.0.0.1', 'user_agent' => 'Example', 'signed_at' => $signedAt,

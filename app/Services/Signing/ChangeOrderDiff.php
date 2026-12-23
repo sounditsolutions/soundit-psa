@@ -310,19 +310,25 @@ class ChangeOrderDiff
             if ($value !== null && ! isset(self::SHOWN[$field]) && ! in_array($field, [...self::BOOKKEEPING, ...self::UNSHOWN_ON_NEW_LINE], true)) {
                 $this->refuseNewLine($line, $field, 'there is no client wording for its "'.$field.'" value');
             }
-            if (($key = $this->unshownBandKey($field, $value)) !== null) {
-                $this->refuseNewLine($line, $field, 'the "'.$key.'" value inside a band has no client wording');
+            if (($why = $this->unshownInBands($field, $value)) !== null) {
+                $this->refuseNewLine($line, $field, $why);
             }
         }
     }
 
-    /** The Rate cell shows a band's limit and price only, so any other key in a changed or new list of bands refuses. */
-    private function unshownBandKey(string $field, mixed $tiers): int|string|null
+    /** Why a changed or new list of bands refuses: it is not a list of bands, or a band has a key besides the limit and price the Rate cell shows. */
+    private function unshownInBands(string $field, mixed $tiers): ?string
     {
         $bound = ['pricing_tiers' => 'up_to', 'sku_volume_tiers' => 'up_to_gb'][$field] ?? null;
-        foreach ($bound !== null && is_array($tiers) ? $tiers : [] as $tier) {
-            foreach (is_array($tier) ? array_diff(array_keys($tier), [$bound, 'unit_price']) : [] as $key) {
-                return $key;
+        if ($bound === null || $tiers === null) {
+            return null;
+        }
+        foreach (is_array($tiers) ? $tiers : [$tiers] as $tier) {
+            if (! is_array($tier)) {
+                return 'the value is not stored as a list of bands';
+            }
+            foreach (array_diff(array_keys($tier), [$bound, 'unit_price']) as $key) {
+                return 'the "'.$key.'" value inside a band has no client wording';
             }
         }
 
@@ -346,8 +352,14 @@ class ChangeOrderDiff
             if ($field === 'pricing_mode' && ! ($this->hasBands($old) && $this->hasBands($new))) {
                 $this->refuseField($new, $field, 'the line does not have rate bands both before and after');
             }
-            if (($key = $this->unshownBandKey($field, $was) ?? $this->unshownBandKey($field, $becomes)) !== null) {
-                $this->refuseField($new, $field, 'the "'.$key.'" value inside a band has no client wording');
+            if (($why = $this->unshownInBands($field, $was) ?? $this->unshownInBands($field, $becomes)) !== null) {
+                $this->refuseField($new, $field, $why);
+            }
+            // A changed key in the Rate cell prints the line's rate, so bands the cell cannot show refuse even when they did not change.
+            foreach (self::SHOWN[$field] === 'rate_card.rate' ? ['pricing_tiers', 'sku_volume_tiers'] : [] as $bands) {
+                if (($why = $this->unshownInBands($bands, $old[$bands] ?? null) ?? $this->unshownInBands($bands, $new[$bands] ?? null)) !== null) {
+                    $this->refuseField($new, $field, 'its '.self::STAFF_NAMES[$bands].' cannot be shown, because '.$why);
+                }
             }
             // An unchanged mode has no Pricing row here, and without one new bands read as graduated. A changed mode refuses as itself, above.
             if ($field === 'pricing_tiers' && ! $this->hasBands($old) && $this->hasBands($new)
