@@ -11,6 +11,8 @@ use App\Services\Vendors\VendorService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\MessageBag;
+use Illuminate\Support\ViewErrorBag;
 use Tests\TestCase;
 
 class TicketVendorsCardTest extends TestCase
@@ -197,6 +199,14 @@ class TicketVendorsCardTest extends TestCase
         $this->assertSame(['vendors' => [], 'no_match' => false], $this->offered('backup'));
     }
 
+    public function test_the_picker_lists_by_name(): void
+    {
+        foreach (['Example Middle', 'Example Apple', 'Example Zebra'] as $name) {
+            $this->vendor(['name' => $name]);
+        }
+        $this->assertSame(['Example Apple', 'Example Middle', 'Example Zebra'], array_column($this->offered('example')['vendors'], 'name'));
+    }
+
     public function test_the_picker_answer_is_capped(): void
     {
         foreach (range(1, 21) as $n) {
@@ -267,6 +277,26 @@ class TicketVendorsCardTest extends TestCase
         DB::table('vendors')->where('id', $vendor->id)->update(['support_email' => self::HOSTILE]);
 
         $this->actingAs($this->tech)->page()->assertDontSee(self::HOSTILE, false)->assertSee(self::HOSTILE);
+    }
+
+    public function test_the_unlink_form_sends_delete_to_the_unlink_address(): void
+    {
+        $this->link($vendor = $this->vendor());
+
+        $this->assertMatchesRegularExpression('#<form method="POST" action="'.preg_quote(route('tickets.vendors.destroy', [$this->ticket, $vendor]), '#')
+            .'">(?:(?!</form>).)*<input type="hidden" name="_method" value="DELETE">#s', $this->actingAs($this->tech)->card());
+    }
+
+    public function test_the_cards_refusal_and_notice_are_escaped(): void
+    {
+        $this->actingAs($this->tech);
+        foreach (['errors' => (new ViewErrorBag)->put('vendors', new MessageBag(['vendor_id' => [self::HOSTILE]])), 'vendorNotice' => self::HOSTILE] as $key => $value) {
+            $this->withSession([$key => $value]);
+            $card = $this->card();
+            $this->assertStringContainsString(e(self::HOSTILE), $card);
+            $this->assertStringNotContainsString(self::HOSTILE, $card);
+            $this->flushSession();
+        }
     }
 
     public function test_the_card_does_not_query_per_vendor(): void

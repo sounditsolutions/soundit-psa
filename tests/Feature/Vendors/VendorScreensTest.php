@@ -12,6 +12,9 @@ use App\Services\Vendors\VendorService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\MessageBag;
+use Illuminate\Support\Str;
+use Illuminate\Support\ViewErrorBag;
 use Illuminate\Validation\ValidationException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -145,7 +148,8 @@ class VendorScreensTest extends TestCase
         foreach ([$this->admin, $this->tech] as $user) {
             $this->actingAs($user)->get(route('vendors.index'))->assertOk()
                 ->assertSeeInOrder(['data-bs-title="Assets"', 'data-bs-title="Vendors"', 'data-bs-title="Tags"'], false)
-                ->assertSee('aria-current="page"', false);
+                ->assertSee('aria-current="page"', false)
+                ->assertSeeInOrder(['<a href="'.route('vendors.index').'"', 'class="sidebar-link', 'data-bs-title="Vendors"'], false);
         }
     }
 
@@ -295,6 +299,24 @@ class VendorScreensTest extends TestCase
             DB::table('vendors')->where('id', $vendor->id)->update(['support_portal_url' => $address]);
             $this->get(route('vendors.show', $vendor))->assertSee($address)->assertDontSee('href="'.$address, false);
         }
+        // Shaped like a web address, or only starting like one. The portal link is the page's only link with noopener.
+        foreach (['javascript://vendor.example/%0Aalert(1)', 'JAVASCRIPT://vendor.example/%0Aalert(1)', 'httpx://host.example', 'http://', 'http:host.example'] as $address) {
+            DB::table('vendors')->where('id', $vendor->id)->update(['support_portal_url' => $address]);
+            $this->get(route('vendors.show', $vendor))->assertSee($address)->assertDontSee('noopener', false);
+        }
+    }
+
+    /** The link rule accepts markup characters in a host name, so being a link does not make an address safe to print. */
+    public function test_a_portal_address_that_is_a_link_is_escaped_in_the_link_and_in_its_text(): void
+    {
+        $address = 'https://a<b>c.example/?x=1&y=2';
+        $this->assertTrue(Str::isUrl($address, ['http', 'https']));
+        $vendor = $this->vendor();
+        DB::table('vendors')->where('id', $vendor->id)->update(['support_portal_url' => $address]);
+
+        $html = $this->actingAs($this->tech)->get(route('vendors.show', $vendor))->assertOk()->getContent();
+        $this->assertStringContainsString('<a href="'.e($address).'" target="_blank" rel="noopener noreferrer">'.e($address).' <i', $html);
+        $this->assertStringNotContainsString($address, $html);
     }
 
     public function test_linked_tickets_are_newest_link_first_with_who_linked_them(): void
@@ -370,8 +392,16 @@ class VendorScreensTest extends TestCase
         $this->assertSame(['Renamed', $owner->id], [$vendor->fresh()->name, (int) $vendor->fresh()->relationship_owner_id]);
     }
 
-    /** What a browser sends when the form on this page is saved as drawn, with each line break as two characters. */
-    private function formValues(string $url): array
+    public function test_the_owner_chosen_before_a_refusal_stays_chosen(): void
+    {
+        $vendor = $this->vendor();
+        $this->actingAs($this->admin)->patch(route('vendors.update', $vendor), ['name' => '', 'relationship_owner_id' => (string) $this->tech->id])->assertSessionHasErrors('name');
+
+        $this->get(route('vendors.edit', $vendor))->assertSee('<option value="'.$this->tech->id.'" selected>', false);
+    }
+
+    /** What a browser sends when the form on this page is saved as drawn, or with its boxes unticked, with each line break as two characters. */
+    private function formValues(string $url, bool $untick = false): array
     {
         $dom = new \DOMDocument;
         @$dom->loadHTML('<?xml encoding="utf-8"?>'.$this->get($url)->assertOk()->getContent());
@@ -379,7 +409,7 @@ class VendorScreensTest extends TestCase
         $form = $xpath->query("//form[.//*[@id='name']]")->item(0);
         $values = [];
         foreach ($xpath->query('.//input[@name] | .//select[@name] | .//textarea[@name]', $form) as $field) {
-            if ($field->getAttribute('type') === 'checkbox' && ! $field->hasAttribute('checked')) {
+            if ($field->getAttribute('type') === 'checkbox' && ($untick || ! $field->hasAttribute('checked'))) {
                 continue;
             }
             $values[$field->getAttribute('name')] = match ($field->nodeName) {
@@ -443,6 +473,44 @@ class VendorScreensTest extends TestCase
         $this->patch($save, ['is_active' => '1', 'name' => ''] + $this->formValues($form))->assertSessionHasErrors('name');
         $this->patch($save, ['name' => 'Renamed'] + $this->formValues($form))->assertSessionHasNoErrors();
         $this->assertTrue($record->fresh()->is_active);
+    }
+
+    /** A browser sends nothing for an unticked box, so only the form's own hidden 0 can say it was unticked. */
+    #[DataProvider('editForms')]
+    public function test_unticking_active_on_the_drawn_form_deactivates(string $which): void
+    {
+        $this->actingAs($this->admin);
+        [$record, $form, $save] = $this->editForm($which);
+
+        $this->patch($save, $this->formValues($form, untick: true))->assertSessionHasNoErrors();
+        $this->assertFalse($record->fresh()->is_active);
+    }
+
+    #[DataProvider('editForms')]
+    public function test_an_opened_with_value_that_only_looks_equal_does_not_hide_a_change(string $which): void
+    {
+        $this->actingAs($this->admin);
+        [$record, $form, $save] = $this->editForm($which, false);
+
+        $this->patch($save, ['is_active' => '1', 'is_active_was' => '01'] + $this->formValues($form))->assertSessionHasNoErrors();
+        $this->assertTrue($record->fresh()->is_active);
+    }
+
+    public function test_a_refused_odd_active_value_does_not_tick_the_box(): void
+    {
+        [$vendor, $form, $save] = $this->editForm('vendor', false);
+        $this->actingAs($this->admin)->patch($save, ['name' => 'Renamed', 'is_active' => 'on', 'is_active_was' => '0'])->assertSessionHasErrors('is_active');
+
+        $this->assertDoesNotMatchRegularExpression('/id="is_active"[^>]*checked/', $this->get($form)->assertSee('value="Renamed"', false)->getContent());
+        $this->assertFalse($vendor->fresh()->is_active);
+    }
+
+    public function test_only_the_two_character_line_break_in_notes_is_changed(): void
+    {
+        $vendor = $this->vendor();
+        $this->actingAs($this->admin)->patch(route('vendors.update', $vendor), ['name' => 'Renamed', 'notes' => "a\rb\r\nc"])->assertSessionHasNoErrors();
+
+        $this->assertSame("a\rb\nc", $vendor->fresh()->notes);
     }
 
     public function test_notes_with_line_breaks_are_saved_as_stored_and_counted_once_per_break(): void
@@ -597,6 +665,17 @@ class VendorScreensTest extends TestCase
         $this->assertSame(['Jordan E.', false], [$contact->fresh()->name, $contact->fresh()->is_active]);
     }
 
+    public function test_a_create_form_sets_neither_active_nor_another_vendor(): void
+    {
+        $other = $this->vendor(['name' => 'Other Vendor']);
+        $this->actingAs($this->admin)->post(route('vendors.store'), ['name' => 'New Vendor', 'is_active' => '0'])->assertSessionHasNoErrors();
+        $vendor = Vendor::where('name', 'New Vendor')->sole();
+        $this->post(route('vendors.contacts.store', $vendor), ['name' => 'Jordan Example', 'email' => 'jordan@vendor.example', 'is_active' => '0', 'vendor_id' => (string) $other->id])->assertSessionHasNoErrors();
+
+        $contact = VendorContact::sole();
+        $this->assertSame([true, true, $vendor->id], [$vendor->is_active, $contact->is_active, (int) $contact->vendor_id]);
+    }
+
     public function test_a_contact_is_not_found_under_another_vendor(): void
     {
         $contact = $this->contact($this->vendor());
@@ -705,6 +784,14 @@ class VendorScreensTest extends TestCase
         foreach (['email', 'portal', 'contact'] as $field) {
             $page->assertSee($stored($field));
         }
+    }
+
+    public function test_the_refusal_beside_active_is_escaped(): void
+    {
+        $errors = (new ViewErrorBag)->put('default', new MessageBag(['is_active' => [self::HOSTILE]]));
+
+        $this->actingAs($this->admin)->withSession(['errors' => $errors])->get(route('vendors.edit', $this->vendor()))
+            ->assertOk()->assertSee(self::HOSTILE)->assertDontSee(self::HOSTILE, false);
     }
 
     public function test_no_vendor_screen_offers_a_delete(): void
