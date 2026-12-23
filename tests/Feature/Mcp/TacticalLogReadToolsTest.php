@@ -428,6 +428,36 @@ class TacticalLogReadToolsTest extends TestCase
         ]], $this->requests);
     }
 
+    public function test_each_debug_level_is_accepted_and_sent(): void
+    {
+        foreach (['info', 'warning', 'error', 'critical'] as $level) {
+            $this->debugServer([$this->debugRow(1, over: ['log_level' => $level])]);
+
+            $this->assertSame([$level], array_column($this->read(self::DEBUG, ['log_level' => $level])['entries'] ?? [], 'log_level'));
+            $this->assertSame(['logLevelFilter' => $level], $this->requests[0]['body']);
+        }
+    }
+
+    #[DataProvider('tools')]
+    public function test_a_device_with_no_usable_tactical_link_is_refused_before_any_call(string $tool): void
+    {
+        ['client' => $client, 'asset' => $asset] = $this->device('PC-01', '');
+        // Mapped to the client's site, so only the link itself is wrong here.
+        $this->assertSame('', $asset->fresh()->tacticalAsset->agent_id);
+        $unlinked = Asset::factory()->create(['client_id' => $client->id, 'hostname' => 'PC-02']);
+        $this->serve($tool, []);
+
+        $this->assertSame(
+            ['error' => "Asset {$asset->id}'s Tactical link is missing or inconsistent, so it was not read. Reconcile the device link first."],
+            $this->read($tool, ['client_id' => $client->id, 'asset_id' => $asset->id]),
+        );
+        $this->assertSame(
+            ['error' => "Asset {$unlinked->id} is not linked to a Tactical agent."],
+            $this->read($tool, ['client_id' => $client->id, 'asset_id' => $unlinked->id]),
+        );
+        $this->assertSame([], $this->requests);
+    }
+
     #[DataProvider('tools')]
     public function test_a_bad_device_scope_is_refused_before_any_call(string $tool): void
     {
@@ -515,6 +545,18 @@ class TacticalLogReadToolsTest extends TestCase
         ]);
 
         $this->assertSame([false, false], array_column($this->read(self::AUDIT)['entries'], 'details_withheld'));
+    }
+
+    public function test_a_before_or_after_value_of_zero_or_false_is_called_withheld(): void
+    {
+        $rows = [];
+        foreach ([0, '0', false] as $value) {
+            $rows[] = $this->auditRow(6 - count($rows), over: ['before_value' => $value, 'after_value' => null]);
+            $rows[] = $this->auditRow(6 - count($rows), over: ['before_value' => null, 'after_value' => $value]);
+        }
+        $this->auditServer($rows);
+
+        $this->assertSame(array_fill(0, 6, true), array_column($this->read(self::AUDIT)['entries'], 'details_withheld'));
     }
 
     public function test_at_most_30_changed_field_names_are_returned(): void
@@ -637,7 +679,7 @@ class TacticalLogReadToolsTest extends TestCase
             'audit row not an object' => [self::AUDIT, '{"audit_logs":[1],"total":1}'],
             'audit without total' => [self::AUDIT, '{"audit_logs":[]}'],
             'audit total as text' => [self::AUDIT, '{"audit_logs":[],"total":"0"}'],
-            'audit total as a fraction' => [self::AUDIT, '{"audit_logs":[],"total":0.0}'],
+            'audit total with a decimal point' => [self::AUDIT, '{"audit_logs":[],"total":0.0}'],
             'audit negative total' => [self::AUDIT, '{"audit_logs":[],"total":-1}'],
             'audit not UTF-8' => [self::AUDIT, "{\"audit_logs\":[],\"total\":0,\"x\":\"\xff\"}"],
             'debug not UTF-8' => [self::DEBUG, "[{\"message\":\"\xff\"}]"],
@@ -729,6 +771,23 @@ class TacticalLogReadToolsTest extends TestCase
             $this->ownLines($logged),
         );
         $this->assertStringNotContainsString('MARKER', (string) json_encode($logged->getArrayCopy()));
+    }
+
+    public function test_a_failure_after_page_1_is_an_error_and_the_rows_already_read_are_not_returned(): void
+    {
+        $rows = $this->auditRows(150);
+        $this->tactical(fn (array $body): Response => $body['pagination']['page'] === 1
+            ? $this->auditPage($body, $rows)
+            : new Response(502, [], 'MARKER-BODY'));
+
+        $result = $this->read(self::AUDIT, ['limit' => 200]);
+
+        $this->assertCount(2, $this->requests);
+        $this->assertSame([
+            'error' => 'Tactical audit log query failed',
+            'status' => 502,
+            'class' => class_basename(TacticalClientException::class),
+        ], $result);
     }
 
     /** @return \ArrayObject<int, array{0: string, 1: string, 2: array<string, mixed>}> */
@@ -1018,6 +1077,16 @@ class TacticalLogReadToolsTest extends TestCase
         $this->assertCount(1, $this->requests);
     }
 
+    public function test_an_audit_message_is_capped_at_500_characters(): void
+    {
+        $this->auditServer([$this->auditRow(1, over: ['message' => str_repeat('long ', 1000)])]);
+
+        $message = $this->read(self::AUDIT)['entries'][0]['message'];
+
+        $this->assertGreaterThanOrEqual(490, substr_count($message, 'long ') * 5);
+        $this->assertLessThanOrEqual(500, substr_count($message, 'long ') * 5);
+    }
+
     public function test_a_secret_shape_in_a_username_is_redacted_and_the_username_is_capped(): void
     {
         $token = str_repeat('Ab1', 14);
@@ -1073,7 +1142,7 @@ class TacticalLogReadToolsTest extends TestCase
 
     public function test_an_invisible_character_does_not_hide_a_secret(): void
     {
-        // Format and control characters, then every other entry of LOG_INVISIBLE: each single one, and both ends of each range.
+        // Format and control characters, then all the remaining entries of LOG_INVISIBLE: each single one, and both ends of each range.
         $marks = ["\u{200B}", "\u{00AD}", "\u{200E}", "\u{2066}", "\0", "\u{E0041}",
             "\u{034F}", "\u{115F}", "\u{1160}", "\u{17B4}", "\u{17B5}", "\u{180B}", "\u{180F}", "\u{2065}", "\u{2800}", "\u{3164}",
             "\u{FE00}", "\u{FE0F}", "\u{FFA0}", "\u{FFF0}", "\u{FFF8}", "\u{E0000}", "\u{E0100}", "\u{E01EF}", "\u{E0FFF}"];
@@ -1257,6 +1326,9 @@ class TacticalLogReadToolsTest extends TestCase
         $this->assertStringContainsString('On a failed login the user name and Tactical\'s message are withheld, because Tactical stores whatever was typed as the user name and that can be a password', $audit);
         $this->assertStringContainsString('the IP address field', $audit);
         $this->assertStringContainsString('An IP address written inside a message or user name can still appear', $audit);
+        foreach ([self::AUDIT, self::DEBUG] as $tool) {
+            $this->assertStringEndsWith('At most 90 days back.', collect(TacticalReadOnlyToolset::definitions())->firstWhere('name', $tool)['input_schema']['properties']['from']['description']);
+        }
         $debug = $definitions[self::DEBUG]['description'];
         $this->assertStringContainsString('an IP address inside a message can appear', $debug);
         $this->assertStringContainsString('over 100000 characters (as stored or after clean-up)', $debug);
