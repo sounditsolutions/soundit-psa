@@ -169,7 +169,8 @@ class ChangeOrderDiffTest extends TestCase
         $name = ['pricing_tiers' => 'rate bands', 'sku_volume_tiers' => 'product volume rate card'][$field];
         $refusal = $this->assertRefuses('change_order_field_unsupported', $was, $becomes, $field);
         $start = count($becomes) > count($was) ? 'A change order cannot add the line "Example line 1": its '.$name.' cannot be shown, because' : 'A change order cannot change the '.$name.' on the line "Example line 0":';
-        $this->assertSame($start.' the "note" value inside a band has no client wording.', $refusal->reason);
+        $signed = str_contains(json_encode($was[0][$field] ?? null), 'note') ? ' as signed,' : '';
+        $this->assertSame($start.$signed.' the "note" value inside a band has no client wording.', $refusal->reason);
     }
 
     #[DataProvider('unreadableBands')]
@@ -182,9 +183,9 @@ class ChangeOrderDiffTest extends TestCase
 
         $added = $this->assertRefuses('change_order_field_unsupported', [$this->line(1)], [$bad, $this->line(1)], $field);
         $this->assertSame('A change order cannot add the line "Example line 0": its '.$name.' cannot be shown, because '.$why, $added->reason);
-        foreach ([[$good, $bad], [$bad, $good], [$this->line(0), $bad]] as [$was, $becomes]) {
+        foreach ([[$good, $bad, ''], [$bad, $good, 'as signed, '], [$this->line(0), $bad, '']] as [$was, $becomes, $side]) {
             $changed = $this->assertRefuses('change_order_field_unsupported', [$was], [$becomes], $field);
-            $this->assertSame('A change order cannot change the '.$name.' on the line "Example line 0": '.$why, $changed->reason);
+            $this->assertSame('A change order cannot change the '.$name.' on the line "Example line 0": '.$side.$why, $changed->reason);
         }
     }
 
@@ -218,12 +219,49 @@ class ChangeOrderDiffTest extends TestCase
 
         $added = $this->assertRefuses('change_order_field_unsupported', [$this->line(0)], [$this->line(0), $this->line(1, $odd)], $field);
         $this->assertSame('A change order cannot add the line "Example line 1": its '.$name.' cannot be shown, because '.$why.'.', $added->reason);
-        foreach ([[$good, $odd], [$odd, $good]] as [$was, $becomes]) {
+        foreach ([[$good, $odd, ''], [$odd, $good, 'as signed, ']] as [$was, $becomes, $side]) {
             $changed = $this->assertRefuses('change_order_field_unsupported', [$this->line(0, $was)], [$this->line(0, $becomes)], $field);
-            $this->assertSame('A change order cannot change the '.$name.' on the line "Example line 0": '.$why.'.', $changed->reason);
+            $this->assertSame('A change order cannot change the '.$name.' on the line "Example line 0": '.$side.$why.'.', $changed->reason);
         }
         $beside = $this->assertRefuses('change_order_field_unsupported', [$this->line(0, $odd)], [$this->line(0, $odd + ['unit_price' => '48.00'])], 'unit_price');
-        $this->assertSame('A change order cannot change the rate on the line "Example line 0": its '.$name.' cannot be shown, because '.$why.'.', $beside->reason);
+        $this->assertSame('A change order cannot change the rate on the line "Example line 0": its '.$name.' cannot be shown, because as signed, '.$why.'.', $beside->reason);
+    }
+
+    /** An empty limit and none are the same bands, so only the rate changed. The sentence names the side that cannot be shown. */
+    public function test_bands_that_are_the_same_but_unshown_on_one_side_say_which_side(): void
+    {
+        $good = $this->line(0, ['pricing_tiers' => [['up_to' => null, 'unit_price' => 9]]]);
+        $odd = $this->line(0, ['pricing_tiers' => [['up_to' => '', 'unit_price' => 9]]]);
+        $this->assertSame([], $this->diff([$odd], [$good])['lines']);
+        foreach ([[$odd, $good, 'as signed, '], [$good, $odd, '']] as [$was, $becomes, $side]) {
+            $refusal = $this->assertRefuses('change_order_field_unsupported', [$was], [array_replace($becomes, ['unit_price' => '48.00'])], 'unit_price');
+            $this->assertSame('A change order cannot change the rate on the line "Example line 0": its rate bands cannot be shown, because '.$side.'billing would not use the limit "" in a band as it is written.', $refusal->reason);
+        }
+    }
+
+    /**
+     * Keys in the order the columns have, so the rate is asked about first. The Rate cell prints the
+     * signed side too, so signed bands it cannot show refuse beside a new rate even when they go away.
+     */
+    public function test_signed_bands_that_cannot_be_shown_refuse_beside_a_new_rate_when_they_change(): void
+    {
+        foreach ([
+            ['pricing_tiers', 'rate bands', [['up_to' => null, 'unit_price' => 9], 'x']],
+            ['sku_volume_tiers', 'product volume rate card', [['up_to_gb' => null, 'unit_price' => '0.20'], 'x']],
+        ] as [$field, $name, $odd]) {
+            $refusal = $this->assertRefuses('change_order_field_unsupported', [array_replace($this->line(0), [$field => $odd])], [array_replace($this->line(0), ['unit_price' => '48.00'])], 'unit_price');
+            $this->assertSame('A change order cannot change the rate on the line "Example line 0": its '.$name.' cannot be shown, because as signed, the value is not stored as a list of bands.', $refusal->reason);
+        }
+    }
+
+    /** An empty limit and none are the same card, so only the bands changed. Gained bands leave the signed card in the cell the client compares with. */
+    public function test_an_unchanged_volume_card_that_cannot_be_shown_as_signed_refuses_beside_new_bands(): void
+    {
+        $with = fn (?array $bands, ?string $limit) => $this->line(0, ['pricing_tiers' => $bands, 'sku_volume_tiers' => [['up_to_gb' => $limit, 'unit_price' => '0.20']]]);
+        foreach ([null, [['up_to' => null, 'unit_price' => 8]]] as $signed) {
+            $refusal = $this->assertRefuses('change_order_field_unsupported', [$with($signed, '')], [$with(self::BANDS, null)], 'pricing_tiers');
+            $this->assertSame('A change order cannot change the rate bands on the line "Example line 0": its product volume rate card cannot be shown, because as signed, billing would not use the limit "" in a band as it is written.', $refusal->reason);
+        }
     }
 
     public static function bandsBillingReadsDifferently(): array
@@ -233,9 +271,15 @@ class ChangeOrderDiffTest extends TestCase
         $card = ['up_to_gb' => null, 'unit_price' => '0.18'];
         $not = fn (string $what, string $value = '') => 'billing would not use the '.$what.$value.' in a band as it is written';
         $same = 'two bands have the same limit, so the client could not tell which one is charged';
+        $order = 'the bands are not in order of their limits';
+        $second = ['up_to' => 20, 'unit_price' => 5];
 
         return [
             'price with three decimals' => ['pricing_tiers', [['up_to' => null, 'unit_price' => 9.125]], $not('price', ' "9.125"')],
+            // PHP writes a number with 14 digits unless set otherwise, so the first two would print as another amount than the one billing charges.
+            'price with more digits than are printed' => ['pricing_tiers', [['up_to' => null, 'unit_price' => 1234567890123.455]], $not('price', ' "1234567890123.5"')],
+            'price printed with an exponent' => ['pricing_tiers', [['up_to' => null, 'unit_price' => 1.0E+15]], $not('price', ' "1.0E+15"')],
+            'price as text with that many digits' => ['pricing_tiers', [['up_to' => null, 'unit_price' => '1234567890123.46']], $not('price', ' "1234567890123.46"')],
             'price that is text' => ['pricing_tiers', [$first, ['up_to' => 20, 'unit_price' => 'ask us'], $last], $not('price', ' "ask us"')],
             'price that is a list' => ['pricing_tiers', [['up_to' => null, 'unit_price' => ['amount' => 9]]], $not('price')],
             'price that is true' => ['pricing_tiers', [['up_to' => null, 'unit_price' => true]], $not('price')],
@@ -249,12 +293,21 @@ class ChangeOrderDiffTest extends TestCase
             'limit that is empty text' => ['pricing_tiers', [['up_to' => '', 'unit_price' => 5]], $not('limit', ' ""')],
             'limit that is a list' => ['pricing_tiers', [['up_to' => ['x'], 'unit_price' => 5], $last], $not('limit')],
             'two bands with one limit' => ['pricing_tiers', [$first, ['up_to' => '10', 'unit_price' => 11], $last], $same],
+            'one limit written in two ways' => ['pricing_tiers', [$first, ['up_to' => '10.00', 'unit_price' => 11], $last], $same],
+            'one limit in two bands that are apart' => ['pricing_tiers', [$first, $second, ['up_to' => 10, 'unit_price' => 11], $last], $same],
+            'limit that is true' => ['pricing_tiers', [['up_to' => true, 'unit_price' => 5], $last], $not('limit')],
+            'limit written with an exponent' => ['pricing_tiers', [['up_to' => '1e1', 'unit_price' => 5], $last], $not('limit', ' "1e1"')],
+            'limits that fall' => ['pricing_tiers', [$second, $first, $last], $order],
+            'unlimited band first' => ['pricing_tiers', [$last, $first], $order],
+            'unlimited band between two others' => ['pricing_tiers', [$first, $last, $second], $order],
             'two unlimited bands' => ['pricing_tiers', [$last, ['up_to' => null, 'unit_price' => 8]], $same],
             'no unlimited band' => ['pricing_tiers', [$first], 'the highest band has a limit, and billing would charge its price above that limit too'],
             'list where a band should be' => ['pricing_tiers', [[$first, $last]], 'a list is stored where a band should be'],
             'volume card, price with three decimals' => ['sku_volume_tiers', [['up_to_gb' => null, 'unit_price' => '0.185']], $not('price', ' "0.185"')],
             'volume card, no price' => ['sku_volume_tiers', [['up_to_gb' => 100, 'unit_price' => null], $card], 'a band has no price'],
             'volume card, no limit' => ['sku_volume_tiers', [['unit_price' => '0.18']], 'a band has no limit'],
+            'volume card, limit that is not whole' => ['sku_volume_tiers', [['up_to_gb' => '100.5', 'unit_price' => '0.20'], $card], $not('limit', ' "100.5"')],
+            'volume card, price with more digits than are printed' => ['sku_volume_tiers', [['up_to_gb' => null, 'unit_price' => 1234567890123.455]], $not('price', ' "1234567890123.5"')],
             'volume card, limit of zero' => ['sku_volume_tiers', [['up_to_gb' => 0, 'unit_price' => '0.20'], $card], $not('limit', ' "0"')],
             'volume card, two bands with one limit' => ['sku_volume_tiers', [['up_to_gb' => 100, 'unit_price' => '0.20'], ['up_to_gb' => 100, 'unit_price' => '0.19'], $card], $same],
         ];
@@ -287,8 +340,13 @@ class ChangeOrderDiffTest extends TestCase
         foreach ([
             ['pricing_tiers', [['up_to' => '10', 'unit_price' => '12.50'], ['up_to' => null, 'unit_price' => 9.1]], 'Up to 10: 12.50; Up to unlimited: 9.1'],
             ['pricing_tiers', [['unit_price' => 0]], 'Up to unlimited: 0'],
+            'lowest limit' => ['pricing_tiers', [['up_to' => 1, 'unit_price' => 12], ['up_to' => null, 'unit_price' => 9]], 'Up to 1: 12; Up to unlimited: 9'],
+            'lowest limit, volume card' => ['sku_volume_tiers', [['up_to_gb' => 1, 'unit_price' => '0.20'], ['up_to_gb' => null, 'unit_price' => '0.18']], null],
             ['pricing_tiers', [['up_to' => 10, 'unit_price' => '12.500'], ['up_to' => null, 'unit_price' => 9]], 'Up to 10: 12.500; Up to unlimited: 9'],
+            ['pricing_tiers', [['up_to' => 9, 'unit_price' => 12], ['up_to' => '10', 'unit_price' => 11], ['up_to' => 100, 'unit_price' => 10], ['unit_price' => 9]], 'Up to 9: 12; Up to 10: 11; Up to 100: 10; Up to unlimited: 9'],
             ['sku_volume_tiers', [['up_to_gb' => 100, 'unit_price' => '0.20']], null],
+            'stored out of order, printed in order' => ['sku_volume_tiers', [['up_to_gb' => null, 'unit_price' => '0.10'], ['up_to_gb' => 200, 'unit_price' => '0.15'], ['up_to_gb' => 100, 'unit_price' => '0.20']],
+                TemplateMerge::rate($this->line(0, ['sku_volume_tiers' => [['up_to_gb' => 100, 'unit_price' => '0.20'], ['up_to_gb' => 200, 'unit_price' => '0.15'], ['up_to_gb' => null, 'unit_price' => '0.10']]]))],
         ] as [$field, $tiers, $cell]) {
             $rows = $this->rows($this->diff([$this->line(0)], [$this->line(0, [$field => $tiers])]));
             $this->assertSame('Rate', $rows[0][1]);
@@ -308,8 +366,8 @@ class ChangeOrderDiffTest extends TestCase
     {
         $band = ['up_to' => null, 'unit_price' => 9];
         $card = ['up_to_gb' => null, 'unit_price' => '0.20'];
-        $notAList = ' cannot be shown, because the value is not stored as a list of bands';
-        $note = ' cannot be shown, because the "note" value inside a band has no client wording';
+        $notAList = ' cannot be shown, because as signed, the value is not stored as a list of bands';
+        $note = ' cannot be shown, because as signed, the "note" value inside a band has no client wording';
         $line = ' on the line "Example line 0": its ';
 
         return [
@@ -602,8 +660,7 @@ class ChangeOrderDiffTest extends TestCase
         foreach (['45.01', '45.001', '450.00', '-45.00'] as $price) {
             $this->assertCounts(1, 0, 0, $this->diff([$this->line(0)], [$this->line(0, ['unit_price' => $price])]));
         }
-        $reversed = array_reverse(self::BANDS);
-        $this->assertCounts(1, 0, 0, $this->diff([$was], [array_replace($was, ['pricing_tiers' => $reversed])]));
+        $this->assertRefuses('change_order_field_unsupported', [$was], [array_replace($was, ['pricing_tiers' => array_reverse(self::BANDS)])], 'pricing_tiers');
     }
 
     /** Only numbers may be written differently: this is text the client reads. */
@@ -719,6 +776,15 @@ class ChangeOrderDiffTest extends TestCase
                 $this->assertRefuses('change_order_field_unsupported', $was, [$this->line(0), $this->line(2, $moved + ['source_profile_line_id' => 7])], 'sort_order');
             }
         }
+    }
+
+    public function test_a_line_moved_and_reworded_whose_old_position_is_taken_is_paired_by_product_or_refuses(): void
+    {
+        $was = [$this->line(1, ['sku_id' => 5, 'description' => 'Example'])];
+        $moved = $this->line(2, ['sku_id' => 5, 'description' => 'Example reworded']);
+        $diff = $this->diff($was, [$this->line(1, ['sku_id' => 5, 'description' => 'Another']), $moved]);
+        $this->assertSame([['Example', 'Description'], ['Example reworded', 'Added line']], array_map(fn (array $row) => [$row[0], $row[1]], $this->rows($diff)));
+        $this->assertRefuses('change_order_position_reused', $was, [$this->line(1, ['sku_id' => 6, 'description' => 'Another']), $moved], 'sku_id');
     }
 
     public function test_a_line_without_a_position_refuses_on_either_side(): void

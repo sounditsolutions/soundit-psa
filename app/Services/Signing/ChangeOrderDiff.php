@@ -200,10 +200,14 @@ class ChangeOrderDiff
     /**
      * Which line became which. Three steps, each on what the earlier ones left:
      * the same profile link; the same product, description and basis; the same
-     * position and product. A half-match refuses. What no step matches is read as
-     * removed or added. So a line with no profile link that is both moved, to a
-     * position no signed line has, and reworded or given a new basis, is read as
-     * one line removed and another added.
+     * position and product. Two lines left at the same position with different
+     * products refuse, and so does a pair tied to two different profile lines, or
+     * a pair with no product while another line without one is also left. What no
+     * step matches is read as removed or added. So a line with no profile link
+     * that is both moved, to a position no signed line has, and reworded or given
+     * a new basis, is read as one line removed and another added. That is not so
+     * when a line no earlier step matched now has its old position: with the same
+     * product those two are paired, and with another product it refuses.
      *
      * @return array{0: list<array{0: array, 1: array}>, 1: list<array>, 2: list<array>} pairs, removed, added
      */
@@ -349,7 +353,8 @@ class ChangeOrderDiff
      * Why a list of bands refuses. It is asked about the bands of an added line,
      * both sides of changed bands, and unchanged bands beside another change in
      * the Rate cell; not about a removed line. Each printed limit and price must
-     * be the one billing uses, and every printed band one billing can charge.
+     * be the one billing uses, every printed band one billing can charge, and a
+     * line's own bands must stand in the order billing reads them.
      */
     private function unshownInBands(string $field, mixed $tiers): ?string
     {
@@ -375,7 +380,9 @@ class ChangeOrderDiff
             if ($price === '') {
                 return 'a band has no price';
             }
-            if ($this->number($price) !== $this->number(round((float) $price, 2))) {
+            // Billing rounds to the cent. The second form writes every digit of that, which PHP's own text for a large number does not.
+            $billed = round((float) $price, 2);
+            if ($this->number($price) !== $this->number($billed) || $this->number($price) !== $this->number(number_format($billed, 2, '.', ''))) {
                 return $this->notAsWritten('price', $price);
             }
             // The volume card's cell reads the limit of every band; a line's own band without one is unlimited.
@@ -395,8 +402,23 @@ class ChangeOrderDiff
         if ($field === 'pricing_tiers' && ! in_array('unlimited', $limits, true)) {
             return 'the highest band has a limit, and billing would charge its price above that limit too';
         }
+        // Billing sorts the bands first. The cell prints a line's own bands as stored, and sorts only the volume card.
+        $limits = array_map(fn (string $limit) => $limit === 'unlimited' ? INF : (int) $limit, $limits);
+        $sorted = $limits;
+        sort($sorted);
+        if ($field === 'pricing_tiers' && $limits !== $sorted) {
+            return 'the bands are not in order of their limits';
+        }
 
         return null;
+    }
+
+    /** The signed bands are asked first, and a fault in them says so: the new ones may not have it. */
+    private function unshownOnEitherSide(string $field, mixed $was, mixed $becomes): ?string
+    {
+        $signed = $this->unshownInBands($field, $was);
+
+        return $signed === null ? $this->unshownInBands($field, $becomes) : 'as signed, '.$signed;
     }
 
     /** A stored value for a refusal: plain text, cut short, and not escaped here. Whatever prints it must escape it. */
@@ -427,16 +449,18 @@ class ChangeOrderDiff
             if ($field === 'pricing_mode' && ! ($this->hasBands($old) && $this->hasBands($new))) {
                 $this->refuseField($new, $field, 'the line does not have rate bands both before and after');
             }
-            if (($why = $this->unshownInBands($field, $was) ?? $this->unshownInBands($field, $becomes)) !== null) {
+            if (($why = $this->unshownOnEitherSide($field, $was, $becomes)) !== null) {
                 $this->refuseField($new, $field, $why);
             }
             // A changed key in the Rate cell prints the line's rate, so bands the cell cannot show refuse even when they did not change.
             foreach (self::SHOWN[$field] === 'rate_card.rate' ? ['pricing_tiers', 'sku_volume_tiers'] : [] as $bands) {
-                if (($why = $this->unshownInBands($bands, $old[$bands] ?? null) ?? $this->unshownInBands($bands, $new[$bands] ?? null)) !== null) {
+                if (($why = $this->unshownOnEitherSide($bands, $old[$bands] ?? null, $new[$bands] ?? null)) !== null) {
                     $this->refuseField($new, $field, 'its '.self::STAFF_NAMES[$bands].' cannot be shown, because '.$why);
                 }
             }
-            // Either change prints a Quantity cell. Only the new quantity is checked, so a signed fraction can be corrected.
+            // A Fixed line whose quantity or basis changed prints its quantity. A counted one prints no number, so its quantity is
+            // not checked; from one counted basis to another there is no Quantity cell at all. Only the new quantity is checked,
+            // so a signed fraction can be corrected.
             if (in_array($field, ['quantity_type', 'fixed_quantity'], true) && ($why = $this->unbillableQuantity($new)) !== null) {
                 $this->refuseField($new, 'fixed_quantity', $why);
             }
