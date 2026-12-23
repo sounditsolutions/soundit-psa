@@ -193,7 +193,7 @@ class HuntressSetupTacticalOrgKeyField extends Command
      * check: two of the messages speak of a text field. Tactical gives a text field's scripts only
      * default_value_string (core/models.py CustomField.default_value), and its form shows only
      * that one for a text field, so a checkbox or list default is named separately, also when
-     * there is a text default too. The messages name keys, never a value.
+     * there is a text default too. A default's current value is never printed.
      *
      * @param  array<array-key, mixed>  $field
      */

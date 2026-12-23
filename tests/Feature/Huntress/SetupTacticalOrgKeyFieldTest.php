@@ -42,7 +42,7 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
     /** @var list<array{string, string, array<string, mixed>}> level, message and context of the command's own log lines */
     private array $logged = [];
 
-    /** @var list<array{string, string, array<string, mixed>}> the same for every log line, whoever wrote it */
+    /** @var list<array{string, string, array<string, mixed>}> the same for every line written through Laravel's logger, whoever wrote it; a line written straight to Monolog is not seen */
     private array $everyLog = [];
 
     protected function setUp(): void
@@ -163,6 +163,23 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
         ];
     }
 
+    public function test_another_saved_id_is_refused_and_the_message_says_the_saved_id_was_not_changed(): void
+    {
+        Setting::setValue(HuntressConfig::TACTICAL_CLIENT_ORG_KEY_FIELD_SETTING, '44');
+
+        foreach ([[], ['--write' => true]] as $options) {
+            $this->tactical([$this->list([$this->field(57)])]);
+
+            $output = $this->assertRun(1, [], $options);
+            $this->assertSame([
+                'Saved field ID now: 44',
+                'The field in Tactical is 57, but 44 is saved. Check it, then clear it with --clear --write. The saved field ID was not changed.',
+            ], explode("\n", trim($output)));
+            $this->assertSame([self::LIST], $this->requests());
+            $this->assertSaved('44');
+        }
+    }
+
     /** Each message belongs to one cause, so the whole output is compared. */
     #[DataProvider('defaults')]
     public function test_a_field_with_a_default_or_no_answer_about_one_is_refused(string $message, array $overrides, array $without = []): void
@@ -171,7 +188,7 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
         $message .= ' The saved field ID was not changed.';
         $row = array_diff_key($this->field(57, $overrides), array_flip($without));
 
-        foreach ([[null, []], [null, ['--write' => true]], [(string) $row['id'], ['--write' => true]]] as [$saved, $options]) {
+        foreach ([[null, []], [null, ['--write' => true]], [(string) $row['id'], []], [(string) $row['id'], ['--write' => true]]] as [$saved, $options]) {
             Setting::setValue(HuntressConfig::TACTICAL_CLIENT_ORG_KEY_FIELD_SETTING, $saved);
             $this->tactical([$this->list([$row])]);
 
@@ -210,6 +227,7 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
             'a checkbox default, the others null' => [$hidden, ['default_value_string' => null, 'default_value_bool' => true, 'default_values_multiple' => null]],
             'a list default' => [$hidden, ['default_values_multiple' => ['SENTINEL']]],
             'a list default and a null text default' => [$hidden, ['default_value_string' => null, 'default_values_multiple' => ['SENTINEL']]],
+            'a checkbox default and a list default' => [$hidden, ['default_value_bool' => true, 'default_values_multiple' => ['SENTINEL']]],
             'text default not shown' => [$unclear('missing: default_value_string'), [], ['default_value_string']],
             'checkbox default not shown' => [$unclear('missing: default_value_bool'), [], ['default_value_bool']],
             'list default not shown' => [$unclear('missing: default_values_multiple'), [], ['default_values_multiple']],
@@ -231,6 +249,10 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
             'id 18 with a default' => ['Field 18 is reserved for Control D.', ['id' => 18, 'default_value_string' => 'SENTINEL']],
             'the configured Control D id, not text, with a default' => ['Field 61 is not a text field.', ['id' => 61, 'type' => 'multiple', 'default_values_multiple' => ['SENTINEL']]],
             'the configured Control D id with a default' => ['Field 61 is reserved for Control D.', ['id' => 61, 'default_value_string' => 'SENTINEL']],
+            'a number field, checkbox default not shown' => ['Field 57 is not a text field.', ['type' => 'number'], ['default_value_bool']],
+            'id 18, not text, list default not shown' => ['Field 18 is not a text field.', ['id' => 18, 'type' => 'number'], ['default_values_multiple']],
+            'id 18, text default not shown' => ['Field 18 is reserved for Control D.', ['id' => 18], ['default_value_string']],
+            'the configured Control D id, checkbox default not shown' => ['Field 61 is reserved for Control D.', ['id' => 61], ['default_value_bool']],
         ];
     }
 
@@ -262,7 +284,10 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
         $this->assertSaved('57');
     }
 
-    /** A default could be a real key. Every log line is captured, at any level and from any class. */
+    /**
+     * A default could be a real key. The capture covers lines written through Laravel's logger, from
+     * any class and at any level the log channel accepts. A line written straight to Monolog is not seen.
+     */
     #[DataProvider('refusedWithADefault')]
     public function test_no_log_line_carries_a_default_of_a_refused_field(array $rows, array $without = []): void
     {
