@@ -141,6 +141,23 @@ class VendorAddressLockNativeTest extends TestCase
         $this->assertSame(1, Vendor::count());
     }
 
+    public function test_reactivating_a_vendor_sees_a_contact_changed_while_it_waited_native_mariadb(): void
+    {
+        $inactive = Vendor::create(['name' => 'Inactive Example', 'is_active' => false]);
+        $contact = VendorContact::create(['vendor_id' => $inactive->id, 'name' => 'Jordan Example', 'email' => 'jordan@vendor.example']);
+        $this->service()->createVendor(['name' => 'Second Example', 'support_email' => self::ADDRESS]);
+
+        $this->assertWaitsAndIsRefused('is_active', "Contact {$contact->id} blocks reactivation. ".self::HELD_BY_VENDOR,
+            function () use ($contact): void {
+                // A plain write inside the first save gives the contact an address its own check would refuse.
+                VendorContact::updating(fn (VendorContact $changed) => $changed->email = self::ADDRESS);
+                $this->service()->updateContact($contact, ['name' => 'Riley Example']);
+            },
+            fn () => $this->afterARead(fn () => $this->service()->updateVendor($inactive, ['is_active' => true])));
+
+        $this->assertFalse($inactive->fresh()->is_active);
+    }
+
     public function test_the_record_is_read_again_after_waiting_native_mariadb(): void
     {
         $vendor = $this->vendorWithLockRow();

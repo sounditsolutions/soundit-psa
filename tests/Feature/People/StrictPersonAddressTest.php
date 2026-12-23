@@ -151,6 +151,13 @@ class StrictPersonAddressTest extends TestCase
         $this->assertSame([$address, 'Changed Example'], [$user->fresh()->email, $user->fresh()->name]);
     }
 
+    public function test_a_change_of_capitals_in_a_main_address_is_saved(): void
+    {
+        $person = $this->person(['email' => 'Alex@Client.example']);
+        $this->actingAs($this->admin)->patch(route('people.update', $person), ['client_id' => $this->client->id, 'email' => 'alex@client.example'])->assertSessionHasNoErrors();
+        $this->assertSame('alex@client.example', $person->fresh()->email);
+    }
+
     public function test_an_odd_address_stored_elsewhere_does_not_excuse_the_same_one_here(): void
     {
         $this->person(['email' => self::ODD]);
