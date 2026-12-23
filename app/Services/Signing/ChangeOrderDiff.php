@@ -449,14 +449,14 @@ class ChangeOrderDiff
         };
     }
 
-    /** An added or removed line in one cell. Its description is in the Line column. */
+    /** An added or removed line in one cell, every number with its label. Its description is in the Line column. */
     private function summary(array $line): string
     {
         $parts = [$this->text('rate_card.basis', $line)];
         if (! $this->basis($line)->isDynamic()) {
-            $parts[] = $this->text('rate_card.quantity', $line);
+            $parts[] = __('signing.rate_card.quantity').': '.$this->text('rate_card.quantity', $line);
         }
-        $parts[] = $this->text('rate_card.rate', $line);
+        $parts[] = __('signing.rate_card.rate').': '.$this->text('rate_card.rate', $line);
         if ($this->hasBands($line)) {
             $parts[] = __('signing.change_order.pricing').': '.$this->text('change_order.pricing', $line);
         }

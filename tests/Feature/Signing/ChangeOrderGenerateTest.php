@@ -213,8 +213,8 @@ class ChangeOrderGenerateTest extends TestCase
         $this->nextLines([1 => null]);
         $this->addLine(2, 2, ['description' => '<b>Example</b>', 'source' => 'staff']);
         $pdf = Storage::disk('local')->get($this->changeOrder()->pdf_path);
-        $this->assertStringContainsString('<tr><td>Example support</td><td>Removed line</td><td>Fixed · 2.00 · 45.00 · Taxable: No</td><td></td></tr>', $pdf);
-        $this->assertStringContainsString('<tr><td>&lt;b&gt;Example&lt;/b&gt;</td><td>Added line</td><td></td><td>Fixed · 2.00 · 45.00 · Taxable: No</td></tr>', $pdf);
+        $this->assertStringContainsString('<tr><td>Example support</td><td>Removed line</td><td>Fixed · Quantity: 2.00 · Rate: 45.00 · Taxable: No</td><td></td></tr>', $pdf);
+        $this->assertStringContainsString('<tr><td>&lt;b&gt;Example&lt;/b&gt;</td><td>Added line</td><td></td><td>Fixed · Quantity: 2.00 · Rate: 45.00 · Taxable: No</td></tr>', $pdf);
         $this->assertStringNotContainsString('Example care', $pdf);
         $this->assertStringNotContainsString('Example template body', $pdf);
     }

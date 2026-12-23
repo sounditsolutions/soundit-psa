@@ -142,11 +142,40 @@ class ChangeOrderDiffTest extends TestCase
         );
         $this->assertCounts(0, 1, 1, $diff);
         $this->assertSame([
-            ['Example line 1', 'Removed line', 'Fixed · 2.00 · 45.00 · Taxable: No', ''],
-            ['Example line 2', 'Added line', '', 'Per User · Up to 10: 12; Up to unlimited: 9 · Pricing: the whole quantity at one rate · Taxable: Yes'],
+            ['Example line 1', 'Removed line', 'Fixed · Quantity: 2.00 · Rate: 45.00 · Taxable: No', ''],
+            ['Example line 2', 'Added line', '', 'Per User · Rate: Up to 10: 12; Up to unlimited: 9 · Pricing: the whole quantity at one rate · Taxable: Yes'],
         ], $this->rows($diff));
         $this->assertSame(['removed', 'added'], array_column($diff['not_applied'], 'change'));
         $this->assertFalse($diff['applies_at_signing']);
+    }
+
+    #[DataProvider('summaries')]
+    public function test_an_added_or_removed_line_labels_its_numbers_and_says_how_bands_are_charged_only_with_bands(array $line, string $cell): void
+    {
+        $added = $this->diff([$this->line(0)], [$this->line(0), $this->line(1, $line)]);
+        $this->assertSame([['Example line 1', 'Added line', '', $cell]], $this->rows($added));
+        $removed = $this->diff([$this->line(0), $this->line(1, $line)], [$this->line(0)]);
+        $this->assertSame([['Example line 1', 'Removed line', $cell, '']], $this->rows($removed));
+    }
+
+    public static function summaries(): array
+    {
+        $plain = 'Fixed · Quantity: 2.00 · Rate: 45.00 · Taxable: No';
+        $bands = 'Fixed · Quantity: 2.00 · Rate: Up to 10: 12; Up to unlimited: 9 · Pricing: ';
+
+        return [
+            'no bands' => [[], $plain],
+            'no bands, volume mode stored' => [['pricing_mode' => 'volume'], $plain],
+            'no bands, graduated mode stored' => [['pricing_mode' => 'graduated', 'pricing_tiers' => []], $plain],
+            'counted, no bands' => [['quantity_type' => 'per_user', 'fixed_quantity' => null], 'Per User · Rate: 45.00 · Taxable: No'],
+            'product volume card' => [
+                ['quantity_type' => 'per_backup_storage_gb', 'fixed_quantity' => null, 'pricing_mode' => 'volume', 'sku_volume_tiers' => [['up_to_gb' => null, 'unit_price' => '0.18']]],
+                'Backup Storage (GB) · Rate: Volume pricing, every GB at one rate: above that: 0.18 · Taxable: No',
+            ],
+            'bands, no mode stored' => [['pricing_tiers' => self::BANDS], $bands.'each band at its own rate · Taxable: No'],
+            'bands, graduated' => [['pricing_tiers' => self::BANDS, 'pricing_mode' => 'graduated'], $bands.'each band at its own rate · Taxable: No'],
+            'bands, volume' => [['pricing_tiers' => self::BANDS, 'pricing_mode' => 'volume'], $bands.'the whole quantity at one rate · Taxable: No'],
+        ];
     }
 
     #[DataProvider('unsupported')]
