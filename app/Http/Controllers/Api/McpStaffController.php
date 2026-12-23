@@ -466,6 +466,10 @@ class McpStaffController extends Controller
         // mapping, so a malformed client_id collapsing to null would widen exactly as
         // above. The device reads already require client_id. Only ADDS a refusal.
         'tactical_list_clients_sites',
+        // The two reads of Tactical's own logs: omitted, client_id means the whole log,
+        // so a malformed one must not collapse to null. Only ADDS a refusal.
+        'tactical_list_audit_log',
+        'tactical_list_debug_log',
 
         // Card 3vhEBCDG: list_prepay_transactions honours client_id as an ownership
         // fence on the contract. A malformed one collapsing to null would silently
@@ -959,6 +963,11 @@ class McpStaffController extends Controller
                 ."{$name} refuses a malformed scope rather than widening the sweep fleet-wide. "
                 .'Pass a positive integer client_id to sweep one client, or OMIT client_id entirely '
                 .'to sweep the fleet on purpose.';
+            if (in_array($name, ['tactical_list_audit_log', 'tactical_list_debug_log'], true)) {
+                // These two read one device or the whole log; they refuse a client alone.
+                $message = "client_id {$this->renderRejectedArgument($rawClientIdArgument)} is not a positive integer, so {$name} did not read the log. "
+                    .'Pass a positive integer client_id together with asset_id to read one device, or omit both to read every client\'s rows.';
+            }
             $this->audit('tools/call', (string) $name, $auditArguments, 'error', $message, $start, $request);
 
             return response()->json([
