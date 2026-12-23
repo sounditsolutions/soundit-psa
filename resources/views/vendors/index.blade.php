@@ -14,7 +14,7 @@
 @if($vendors->total() === 0 && $search === '' && $status === 'all')
     <div class="card">
         <div class="card-body text-center py-5">
-            <p class="fw-bold text-primary fs-5 mb-3">No vendors yet</p>
+            <p class="fw-bold mb-3" style="color: var(--primary); font-size: 1.1rem;">No vendors yet</p>
             <p class="text-muted mx-auto mb-3" style="max-width: 56ch;">A vendor is a company you buy from. Vendors and their contacts are kept apart from clients and people, so they never show in client contact lists, billing or reports.</p>
             @if($isAdmin)
                 <a href="{{ route('vendors.create') }}" class="btn btn-primary btn-sm"><i class="bi bi-plus-lg me-1"></i>New vendor</a>

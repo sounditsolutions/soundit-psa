@@ -328,7 +328,7 @@ class VendorScreensTest extends TestCase
     {
         $this->actingAs($this->admin)->get(route('vendors.create'))->assertOk()
             ->assertSee('No passwords or keys here.')
-            ->assertSee('Optional. Saved in lower case. Cannot be an address held by an active person, a staff user, or another vendor or its contacts. Unaccented English letters, digits and ordinary keyboard symbols only.')
+            ->assertSee('Optional. Saved in lower case. Cannot be an address held by an active person, a staff user, or another vendor or its contacts. Unaccented English letters, digits and ordinary keyboard symbols only, and no domain part starting with <span class="text-nowrap">xn--</span>.', false)
             ->assertDontSee('name="is_active"', false)->assertDontSee('type="email"', false);
 
         $this->post(route('vendors.store'), ['name' => ' Example Backup Co. ', 'what_we_buy' => '', 'support_email' => 'Support@Vendor.example',

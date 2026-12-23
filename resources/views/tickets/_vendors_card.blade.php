@@ -48,6 +48,7 @@
 <style>
 .ticket-vendor { overflow-wrap: anywhere; min-width: 0; }
 .ticket-vendor a { color: var(--primary); font-weight: 500; text-decoration: none; }
+#vendorPicker .btn-primary:disabled { background: var(--primary); border-color: var(--primary); }
 .vendor-picker-list { border: 1px solid #e5e7eb; border-radius: 8px; margin-top: 6px; max-height: 16rem; overflow-y: auto; }
 .vendor-picker-option { padding: 8px 12px; font-size: 0.875rem; cursor: pointer; border-bottom: 1px solid #e5e7eb; }
 .vendor-picker-option:last-child { border-bottom: 0; }

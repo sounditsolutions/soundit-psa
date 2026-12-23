@@ -40,11 +40,11 @@
     <div class="card-body">
         <div class="row vendor-details">
             <div class="col-md-6">
-                <dl class="row mb-0">
-                    <dt class="col-sm-4">What we buy</dt><dd class="col-sm-8">{{ $vendor->what_we_buy ?? '-' }}</dd>
-                    <dt class="col-sm-4">Support email</dt><dd class="col-sm-8">{{ $vendor->support_email ?? '-' }}</dd>
-                    <dt class="col-sm-4">Support portal</dt>
-                    <dd class="col-sm-8">
+                <dl class="mb-0">
+                    <dt>What we buy</dt><dd>{{ $vendor->what_we_buy ?? '-' }}</dd>
+                    <dt>Support email</dt><dd>{{ $vendor->support_email ?? '-' }}</dd>
+                    <dt>Support portal</dt>
+                    <dd>
                         @if(\Illuminate\Support\Str::isUrl($vendor->support_portal_url, ['http', 'https']))
                             <a href="{{ $vendor->support_portal_url }}" target="_blank" rel="noopener noreferrer">{{ $vendor->support_portal_url }} <i class="bi bi-box-arrow-up-right"></i></a>
                         @else
@@ -54,10 +54,10 @@
                 </dl>
             </div>
             <div class="col-md-6">
-                <dl class="row mb-0">
-                    <dt class="col-sm-4">Account number</dt><dd class="col-sm-8">{{ $vendor->account_number ?? '-' }}</dd>
-                    <dt class="col-sm-4">Relationship owner</dt><dd class="col-sm-8">{{ $vendor->relationshipOwner?->name ?? '-' }}</dd>
-                    <dt class="col-sm-4">Notes</dt><dd class="col-sm-8 vendor-notes">{{ $vendor->notes ?? '-' }}</dd>
+                <dl class="mb-0">
+                    <dt>Account number</dt><dd>{{ $vendor->account_number ?? '-' }}</dd>
+                    <dt>Relationship owner</dt><dd>{{ $vendor->relationshipOwner?->name ?? '-' }}</dd>
+                    <dt>Notes</dt><dd class="vendor-notes">{{ $vendor->notes ?? '-' }}</dd>
                 </dl>
             </div>
         </div>
@@ -79,7 +79,7 @@
                 <thead class="thead-plain">
                     <tr>
                         <th class="ps-3">Name</th><th>Role</th><th>Email</th><th>Phone</th><th>Status</th>
-                        @if($isAdmin)<th class="pe-3"><span class="visually-hidden">Actions</span></th>@endif
+                        @if($isAdmin)<th class="pe-3"></th>@endif
                     </tr>
                 </thead>
                 <tbody>
@@ -95,7 +95,7 @@
                                     <a href="{{ route('vendors.contacts.edit', [$vendor, $contact]) }}" class="btn btn-link btn-sm py-0 px-1" aria-label="Edit {{ $contact->name }}">Edit</a>
                                     <form method="POST" action="{{ route($contact->is_active ? 'vendors.contacts.deactivate' : 'vendors.contacts.reactivate', [$vendor, $contact]) }}" class="d-inline">
                                         @csrf
-                                        <button type="submit" class="btn btn-link btn-sm py-0 px-1 text-decoration-none" aria-label="{{ $contact->is_active ? 'Deactivate' : 'Reactivate' }} {{ $contact->name }}">{{ $contact->is_active ? 'Deactivate' : 'Reactivate' }}</button>
+                                        <button type="submit" class="btn btn-link btn-sm py-0 px-1 vendor-action" aria-label="{{ $contact->is_active ? 'Deactivate' : 'Reactivate' }} {{ $contact->name }}">{{ $contact->is_active ? 'Deactivate' : 'Reactivate' }}</button>
                                     </form>
                                 </td>
                             @endif
@@ -142,9 +142,11 @@
 @push('styles')
 <style>
 .thead-plain th { background: #f8f9fc; color: var(--primary); font-family: 'Montserrat', sans-serif; font-weight: 600; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.5px; }
-.vendor-details dt { font-weight: 600; color: #6b7280; }
-.vendor-details dd { overflow-wrap: anywhere; }
+.vendor-details dl { display: grid; grid-template-columns: 160px minmax(0, 1fr); }
+.vendor-details dt { font-weight: 600; color: #6b7280; padding: 6px 8px 6px 0; }
+.vendor-details dd { margin: 0; padding: 6px 0; overflow-wrap: anywhere; }
 .vendor-details a { color: var(--primary); font-weight: 500; text-decoration: none; }
+.vendor-action { color: var(--primary); text-decoration: none; }
 .vendor-notes { white-space: pre-line; }
 .vendor-add-contact { text-transform: none; letter-spacing: normal; color: var(--primary); background: #fff; font-family: 'Inter', sans-serif; font-weight: 400; }
 .vendor-add-contact i { color: inherit; }

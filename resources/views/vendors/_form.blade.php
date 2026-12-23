@@ -4,7 +4,7 @@
 <div class="mb-3">@include('vendors._field', ['name' => 'what_we_buy', 'label' => 'What we buy', 'record' => $vendor])</div>
 <div class="row">
     <div class="col-md-6 mb-3">@include('vendors._field', ['name' => 'support_email', 'label' => 'Support email', 'record' => $vendor, 'inputmode' => 'email',
-        'help' => 'Optional. Saved in lower case. Cannot be an address held by an active person, a staff user, or another vendor or its contacts. Unaccented English letters, digits and ordinary keyboard symbols only.'])</div>
+        'help' => new \Illuminate\Support\HtmlString('Optional. Saved in lower case. Cannot be an address held by an active person, a staff user, or another vendor or its contacts. Unaccented English letters, digits and ordinary keyboard symbols only, and no domain part starting with <span class="text-nowrap">xn--</span>.')])</div>
     <div class="col-md-6 mb-3">@include('vendors._field', ['name' => 'support_portal_url', 'label' => 'Support portal', 'record' => $vendor, 'inputmode' => 'url',
         'help' => 'Starts with http:// or https://'])</div>
     <div class="col-md-6 mb-3">@include('vendors._field', ['name' => 'account_number', 'label' => 'Account number', 'record' => $vendor,
