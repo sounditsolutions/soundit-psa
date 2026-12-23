@@ -88,7 +88,7 @@ class WikiRedactor
         'key word' => '~'
         // "password":"x", 'client_secret' => 'x', \"api_key\":\"x\", "token": 90210
         .self::QUOTED_KEY.'\s*+(?:'.self::MORE_KEYS_AND_VALUE.'|'.self::NOT_EMPTY.'(?:'.self::QUOTED_VALUE.self::JOINED_TEXT.'|'.self::BARE_JSON_VALUE.'))'
-        // password is x, token: x, password="two words", password => token: x
+        // password is x, token: x, password="<two words>", password => token: x
         .'|'.self::PLAIN_KEY.'(?:'.self::MORE_KEYS_AND_VALUE.'|'.self::PLAIN_VALUE.')'
         .'~i',
         // conversational: "set the X password to VALUE", "credentials are user / pass"

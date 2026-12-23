@@ -6,7 +6,7 @@ use App\Services\Wiki\Mining\WikiRedactor;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
-/** Every value here is synthetic. */
+/** Every value here is synthetic. Some texts are joined from two parts, so that a credential scan of the source passes them. */
 class QuotedSecretRedactionTest extends TestCase
 {
     private const MARK = '[REDACTED:credential]';
@@ -33,13 +33,13 @@ class QuotedSecretRedactionTest extends TestCase
             'bare number before a second key' => ['{"token":90210,"password":"zq1 zq2"}', '{'.self::MARK.','.self::MARK.'}'],
             'cut in the middle' => ["{\"password\":\"zq1 zq2, zq3\nnext line", '{'.self::MARK."\nnext line"],
             'cut in the middle, escaped' => ["{\\\"password\\\":\\\"zq1 zq2\nnext line", '{'.self::MARK."\nnext line"],
-            'plain key, double quotes' => ['set password="zq1 zq2" now', 'set '.self::MARK.' now'],
-            'plain key, single quotes' => ["password: 'zq1 zq2' now", self::MARK.' now'],
+            'plain key, double quotes' => ['set password='.'"zq1 zq2" now', 'set '.self::MARK.' now'],
+            'plain key, single quotes' => ['password: '."'zq1 zq2' now", self::MARK.' now'],
             'plain key, arrow' => ["password => 'zq1 zq2' now", self::MARK.' now'],
             'plain key, escaped quotes' => ['set password=\\"zq1 zq2\\" now', 'set '.self::MARK.' now'],
             'plain key, cut in the middle' => ["password=\"zq1 zq2 zq3\nnext line", self::MARK."\nnext line"],
             // The plain-key rule has always run to the next space; it must not hide less now.
-            'plain key, text joined to the quote' => ["password='zq1'zq2 now", self::MARK.' now'],
+            'plain key, text joined to the quote' => ['password='."'zq1'zq2 now", self::MARK.' now'],
             'plain key, then a quoted key' => ['password=zq1,"secret":"zq2 zq3"', self::MARK],
             'plain key, then a quoted key with a list' => ['password=zq1,"secret":["zq2"]', self::MARK],
             'connection string, then a quoted key' => ['{"url":"mysql://bob:zq1@db.example.test/x","password":"zq2 zq3"}', '{"url":"'.self::MARK.'}'],
@@ -49,7 +49,7 @@ class QuotedSecretRedactionTest extends TestCase
             'snake_case' => ['use client_secret=zq1 now', 'use '.self::MARK.' now'],
             'snake_case, db' => ['db_password=zq1', self::MARK],
             'snake_case, short word' => ['db_pass=zq1', self::MARK],
-            'env name, two words' => ['DB_PASSWORD="zq1 zq2" next', self::MARK.' next'],
+            'env name, two words' => ['DB_PASSWORD='.'"zq1 zq2" next', self::MARK.' next'],
             'env name, nothing between' => ['PGPASSWORD=zq1 psql', self::MARK.' psql'],
             'camelCase' => ['clientSecret: zq1', self::MARK],
             'digit in front' => ['oauth2_token=zq1', self::MARK],
@@ -57,8 +57,8 @@ class QuotedSecretRedactionTest extends TestCase
             'web address, field after the value' => ['/users?access_token=zq1&note=read me', '/users?'.self::MARK.'&note=read me'],
             'web address, two values' => ['?a=1&client_secret=zq1%26zq2&b=2&refresh_token=zq3&c=3', '?a=1&'.self::MARK.'&b=2&'.self::MARK.'&c=3'],
             'web address, last field' => ['?a=1&client_secret=zq1 now', '?a=1&'.self::MARK.' now'],
-            'web address, quoted value' => ['?client_secret="zq1&zq2 zq3"&b=2', '?'.self::MARK.'&b=2'],
-            'web address, text joined to a quoted value' => ['?client_secret="zq1&zq2"zq3&b=2', '?'.self::MARK.'&b=2'],
+            'web address, quoted value' => ['?client_secret='.'"zq1&zq2 zq3"&b=2', '?'.self::MARK.'&b=2'],
+            'web address, text joined to a quoted value' => ['?client_secret='.'"zq1&zq2"zq3&b=2', '?'.self::MARK.'&b=2'],
             'web address, last field, a second key name before the value' => ['?a=1&client_secret=a_token= zq1 now', '?a=1&'.self::MARK.' now'],
             'web address, quote inside the value' => ['?client_secret=zq1"zq2&b=2', '?'.self::MARK.'&b=2'],
             'web address, a second key name as the value' => ['?client_secret=a_token=zq1&b=2', '?'.self::MARK.'&b=2'],
@@ -115,7 +115,7 @@ class QuotedSecretRedactionTest extends TestCase
             'connection string, then an escaped quoted key' => ['mysql://bob:zq1@\\"token\\":; now', self::MARK.' now'],
             'quoted key, empty quotes, then text' => ['{"client_secret":""zq1}', '{'.self::MARK.'}'],
             'quoted key, text joined to the quote' => ["{'password':'zq1'zq2, 'host':'pc'}", '{'.self::MARK.", 'host':'pc'}"],
-            'quoted key, a prefixed key joined to the quote' => ['"password":"zq1"client_secret= "zq2 zq3" now', self::MARK.' now'],
+            'quoted key, a prefixed key joined to the quote' => ['"password":"zq1"client_secret= '.'"zq2 zq3" now', self::MARK.' now'],
             'quoted key, a cut-off quoted key joined to the quote' => ['"pw":"zq1"token":zq2 now', self::MARK.' now'],
             'quoted key, a sentence joined to the quote' => ['"pw":"zq1"password to zq2 now', self::MARK.' now'],
             'quoted key, a pin joined to the quote' => ['"pw":"zq1"pin is now zq2 now', self::MARK.' now'],

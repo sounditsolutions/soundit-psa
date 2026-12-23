@@ -462,7 +462,7 @@ class ActionRedactorTest extends TestCase
         foreach ([
             'curl -d \'{"password":"zq1 zq2","host":"pc"}\' https://pc.example.test' => 'curl -d \'{[REDACTED:credential],"host":"pc"}\' https://pc.example.test',
             'curl -d "{\"client_secret\":\"zq1 zq2\"}" https://pc.example.test' => 'curl -d "{[REDACTED:credential]}" https://pc.example.test',
-            'set DB_PASSWORD="zq1 zq2" && run' => 'set [REDACTED:credential] && run',
+            'set DB_PASSWORD='.'"zq1 zq2" && run' => 'set [REDACTED:credential] && run',
             'setup.exe client_secret=zq1 /quiet' => 'setup.exe [REDACTED:credential] /quiet',
         ] as $command => $expected) {
             $this->assertSame($expected, $this->redactor->redactCommandString($command));

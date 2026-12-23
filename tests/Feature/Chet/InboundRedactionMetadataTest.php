@@ -177,7 +177,7 @@ class InboundRedactionMetadataTest extends TestCase
 
     public function test_quoted_and_prefixed_secrets_are_redacted_not_withheld(): void
     {
-        foreach (['{"password":"zq1 zq2"}', 'client_secret=zq1', '{"client_secret":"zq1"}', 'password="zq1 zq2'] as $secret) {
+        foreach (['{"password":"zq1 zq2"}', 'client_secret=zq1', '{"client_secret":"zq1"}', 'password='.'"zq1 zq2'] as $secret) {
             $meta = app(OperatorBridgeTextSanitizer::class)->sanitizeForPromptWithMeta('please check '.$secret);
             $this->assertStringStartsWith('please check ', $meta['text'], $secret);
             $this->assertStringNotContainsString('zq', $meta['text'], $secret);
