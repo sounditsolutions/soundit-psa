@@ -111,13 +111,15 @@ class TicketVendorsCardTest extends TestCase
         $this->assertStringContainsString('Linked by Example agent, ', $this->card());
     }
 
-    public function test_a_second_link_keeps_the_first_linker_and_claims_nothing(): void
+    public function test_a_second_link_keeps_the_first_linker_and_says_it_was_already_linked(): void
     {
         $vendor = $this->vendor();
         $this->link($vendor, $this->tech);
 
         $this->actingAs(User::factory()->tech()->create())->post(route('tickets.vendors.store', $this->ticket), ['vendor_id' => $vendor->id])
             ->assertRedirect(route('tickets.show', $this->ticket))->assertSessionMissing('success')->assertSessionHasNoErrors();
+        $this->assertStringContainsString('This vendor is already linked.', $this->card());
+        $this->assertStringNotContainsString('This vendor is already linked.', $this->card(), 'Said once, not on the next visit');
         $this->assertSame([$this->tech->id], DB::table('ticket_vendor')->pluck('linked_by_user_id')->all());
     }
 
@@ -210,11 +212,26 @@ class TicketVendorsCardTest extends TestCase
         foreach (['Link a vendor', 'Active vendors only.', 'No active vendor matches.', 'name="vendor_id"', e(route('tickets.vendors.options', $this->ticket))] as $text) {
             $this->assertStringContainsString($text, $card);
         }
+        // Each line is on the page, hidden until the script shows it.
+        foreach (['None' => 'No active vendor matches.', 'Linked' => 'Already linked to this ticket.', 'Failed' => 'Vendor search failed. Try again.'] as $id => $text) {
+            $this->assertMatchesRegularExpression('#<div id="vendorPicker'.$id.'" class="[^"]*\bd-none\b[^"]*" role="\w+">'.preg_quote($text, '#').'</div>#', $card);
+        }
         $this->page()->assertSee('js/ticket-vendor-picker.js', false);
 
         $script = file_get_contents(public_path('js/ticket-vendor-picker.js'));
         $this->assertStringContainsString('name.textContent = vendor.name;', $script);
         $this->assertDoesNotMatchRegularExpression('/innerHTML|outerHTML|insertAdjacentHTML|document\.write/', $script);
+    }
+
+    /** The suite runs no JavaScript, so this holds the script's text: any failed search shows the fixed line, and nothing from the error. */
+    public function test_a_failed_search_shows_the_fixed_line_only(): void
+    {
+        $script = preg_replace('/\s+/', ' ', file_get_contents(public_path('js/ticket-vendor-picker.js')));
+        $this->assertStringContainsString("failed: document.getElementById('vendorPickerFailed'),", $script);
+        $this->assertStringContainsString("(r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)))", $script);
+        $this->assertStringContainsString(".catch(function (e) { console.error('Vendor lookup failed', e); if (request === latest) { show([], 'failed'); } });", $script);
+        $this->assertStringContainsString("show(data.vendors, data.vendors.length ? null : (data.no_match ? 'none' : 'linked'));", $script);
+        $this->assertStringContainsString("Object.keys(notes).forEach((name) => notes[name].classList.toggle('d-none', name !== note));", $script);
     }
 
     public function test_a_hostile_vendor_name_is_escaped_in_the_card_and_the_picker_answer(): void

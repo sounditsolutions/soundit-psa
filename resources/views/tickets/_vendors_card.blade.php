@@ -6,6 +6,9 @@
         @foreach($errors->getBag('vendors')->all() as $message)
             <div class="text-danger small mb-2" role="alert">{{ $message }}</div>
         @endforeach
+        @if(session('vendorNotice'))
+            <div class="text-muted small mb-2" role="status">{{ session('vendorNotice') }}</div>
+        @endif
         @forelse($linkedVendors as $vendor)
             <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
                 <div class="ticket-vendor">
@@ -34,6 +37,8 @@
                        role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="vendorPickerList">
                 <div id="vendorPickerList" class="vendor-picker-list d-none" role="listbox" aria-label="Link a vendor"></div>
                 <div id="vendorPickerNone" class="small text-muted mt-1 d-none" role="status">No active vendor matches.</div>
+                <div id="vendorPickerLinked" class="small text-muted mt-1 d-none" role="status">Already linked to this ticket.</div>
+                <div id="vendorPickerFailed" class="small text-danger mt-1 d-none" role="alert">Vendor search failed. Try again.</div>
                 <div class="form-text">Active vendors only.</div>
                 <div class="d-flex gap-2 mt-2">
                     <button type="submit" class="btn btn-primary btn-sm" disabled>Link</button>

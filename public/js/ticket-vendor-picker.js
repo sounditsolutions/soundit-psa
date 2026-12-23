@@ -8,7 +8,12 @@ document.addEventListener('DOMContentLoaded', function () {
     const openBtn = document.getElementById('vendorPickerOpen');
     const search = document.getElementById('vendorPickerSearch');
     const list = document.getElementById('vendorPickerList');
-    const none = document.getElementById('vendorPickerNone');
+    // What the picker says when it has no match to offer.
+    const notes = {
+        none: document.getElementById('vendorPickerNone'),
+        linked: document.getElementById('vendorPickerLinked'),
+        failed: document.getElementById('vendorPickerFailed'),
+    };
     const vendorId = form.elements.vendor_id;
     const linkBtn = form.querySelector('button[type="submit"]');
     let timer = null;
@@ -26,7 +31,7 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     }
 
-    function show(vendors, noMatch) {
+    function show(vendors, note) {
         list.replaceChildren(...vendors.map(function (vendor) {
             const option = document.createElement('div');
             const name = document.createElement('strong');
@@ -44,7 +49,7 @@ document.addEventListener('DOMContentLoaded', function () {
         }));
         list.classList.toggle('d-none', vendors.length === 0);
         search.setAttribute('aria-expanded', vendors.length === 0 ? 'false' : 'true');
-        none.classList.toggle('d-none', !noMatch);
+        Object.keys(notes).forEach((name) => notes[name].classList.toggle('d-none', name !== note));
         select(list.firstElementChild);
     }
 
@@ -54,7 +59,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const request = ++latest;
         const text = search.value.trim();
         clearTimeout(timer);
-        show([], false);
+        show([], null);
         if (text === '') {
             return;
         }
@@ -63,10 +68,15 @@ document.addEventListener('DOMContentLoaded', function () {
                 .then((r) => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))))
                 .then(function (data) {
                     if (request === latest) {
-                        show(data.vendors, data.no_match);
+                        show(data.vendors, data.vendors.length ? null : (data.no_match ? 'none' : 'linked'));
                     }
                 })
-                .catch((e) => console.error('Vendor lookup failed', e));
+                .catch(function (e) {
+                    console.error('Vendor lookup failed', e);
+                    if (request === latest) {
+                        show([], 'failed');
+                    }
+                });
         }, 200);
     }
 

@@ -32,7 +32,7 @@ class TicketVendorController extends Controller
 
         return response()->json([
             'vendors' => $vendors,
-            // False when the only matches are already linked: "no match" would then be untrue.
+            // False with no vendors when the only matches are already linked: the picker says that instead.
             'no_match' => $vendors->isEmpty() && ! $matches->exists(),
         ]);
     }
@@ -47,7 +47,9 @@ class TicketVendorController extends Controller
 
         $page = redirect()->route('tickets.show', $ticket);
 
-        return $linked ? $page->with('success', 'Vendor linked.') : $page;
+        return $linked
+            ? $page->with('success', 'Vendor linked.')
+            : $page->with('vendorNotice', 'This vendor is already linked.');
     }
 
     public function destroy(Ticket $ticket, Vendor $vendor): RedirectResponse
