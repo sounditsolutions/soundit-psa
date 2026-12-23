@@ -300,6 +300,7 @@ class TacticalLogReadToolsTest extends TestCase
         $this->assertSame([], $result['entries']);
         $this->assertFalse($result['complete']);
         $this->assertSame(['page_cap'], $result['incomplete_reasons']);
+        $this->assertStringEndsWith('Paging stopped at its limit of 40 pages of 100 rows, so older rows in the window may not have been read.', $result['note']);
         $this->assertStringStartsWith('INCOMPLETE', $result['note']);
         $this->assertStringNotContainsString('does not mean nothing ran', $result['note']);
     }
@@ -318,7 +319,28 @@ class TacticalLogReadToolsTest extends TestCase
         $this->assertCount(3, $this->requests);
         $this->assertFalse($result['complete']);
         $this->assertSame(['time_cap'], $result['incomplete_reasons']);
+        $this->assertStringEndsWith('Paging stopped at its limit of 45 seconds, so older rows in the window may not have been read.', $result['note']);
         $this->assertSame([15.0, 15.0, 5.0], $this->timeouts, 'a page gets 15 seconds, or what is left of the 45');
+    }
+
+    public function test_a_page_is_not_asked_for_with_less_than_a_millisecond_left(): void
+    {
+        $rows = $this->auditRows(1000, '2026-01-11T06:00:00Z');
+        // Microseconds spent on page 1 => requests made. cURL reads under 1 ms as 0, no timeout.
+        foreach ([44_999_500 => 1, 44_998_500 => 2] as $spent => $requests) {
+            $this->tactical(function (array $body) use ($rows, $spent): Response {
+                $this->travelTo(now()->addMicroseconds($spent));
+
+                return $this->auditPage($body, $rows);
+            });
+
+            $result = $this->read(self::AUDIT);
+
+            $this->assertCount($requests, $this->requests);
+            $this->assertSame(['time_cap'], $result['incomplete_reasons'] ?? null);
+            $this->assertGreaterThanOrEqual(1, (int) (min($this->timeouts) * 1000));
+            $this->travelTo(CarbonImmutable::parse('2026-01-12T12:00:00Z'));
+        }
     }
 
     #[DataProvider('tools')]
@@ -330,6 +352,7 @@ class TacticalLogReadToolsTest extends TestCase
         $this->assertSame([3, 2], array_column($cut['entries'], 'id'));
         $this->assertFalse($cut['complete']);
         $this->assertSame(['limit'], $cut['incomplete_reasons']);
+        $this->assertStringEndsWith('only the newest are returned. Narrow the window or raise limit (at most 200).', $cut['note']);
 
         $exact = $this->read($tool, ['limit' => 3]);
         $this->assertSame(3, $exact['count']);
@@ -342,7 +365,12 @@ class TacticalLogReadToolsTest extends TestCase
         $this->serve($tool, array_map(fn (int $id): array => $this->row($tool, $id, '2026-01-10T12:00:00Z'), range(300, 1)));
 
         $this->assertSame(50, $this->read($tool)['count']);
-        $this->assertSame(200, $this->read($tool, ['limit' => 5000])['count']);
+        foreach ([200, 5000] as $limit) {
+            $result = $this->read($tool, ['limit' => $limit]);
+            $this->assertSame(200, $result['count']);
+            $this->assertStringEndsWith('only the newest are returned. Narrow the window; limit is already at its maximum of 200.', $result['note']);
+            $this->assertStringNotContainsString('raise limit', $result['note']);
+        }
     }
 
     public function test_1000_debug_rows_that_do_not_reach_from_give_complete_false(): void
@@ -407,7 +435,7 @@ class TacticalLogReadToolsTest extends TestCase
         $scopes = [
             'belongs to a different client' => ['client_id' => $other->id, 'asset_id' => $asset->id],
             'client_id is required with asset_id' => ['asset_id' => $asset->id],
-            'client_id is used only with asset_id' => ['client_id' => $other->id],
+            'client_id is used only with asset_id: this tool does not read the log for a whole client. Add asset_id' => ['client_id' => $other->id],
             'is not a positive integer' => ['client_id' => 'garbage'],
             'asset_id must be a positive integer' => ['client_id' => $other->id, 'asset_id' => 'garbage'],
         ];
@@ -486,6 +514,78 @@ class TacticalLogReadToolsTest extends TestCase
         $this->assertSame(array_slice($fields, 0, 30), $this->read(self::AUDIT)['entries'][0]['changed_fields']);
     }
 
+    public function test_a_changed_field_name_over_64_characters_is_dropped(): void
+    {
+        $longest = str_repeat('a', 64);
+        $this->auditServer([$this->auditRow(1, over: ['before_value' => [], 'after_value' => [$longest => 1, $longest.'b' => 1]])]);
+
+        $this->assertSame([$longest], $this->read(self::AUDIT)['entries'][0]['changed_fields']);
+    }
+
+    public function test_an_action_or_type_that_is_not_a_code_word_is_dropped(): void
+    {
+        foreach (['MARKER two words', 'MARKER:x', "MARKER\n", '', str_repeat('a', 101), 7] as $value) {
+            $this->auditServer([$this->auditRow(1, over: ['action' => $value, 'object_type' => $value])]);
+            $entry = $this->read(self::AUDIT)['entries'][0];
+            $this->assertSame([null, null], [$entry['action'], $entry['object_type']]);
+
+            $this->debugServer([$this->debugRow(1, over: ['log_level' => $value, 'log_type' => $value])]);
+            $entry = $this->read(self::DEBUG)['entries'][0];
+            $this->assertSame([null, null], [$entry['log_level'], $entry['log_type']]);
+        }
+    }
+
+    public function test_a_text_of_only_invisible_characters_is_empty_not_withheld(): void
+    {
+        $this->debugServer([$this->debugRow(1, over: ['message' => "\u{200B}\u{2800}\u{3164}\0"])]);
+
+        $entry = $this->read(self::DEBUG)['entries'][0];
+
+        $this->assertArrayHasKey('message', $entry);
+        $this->assertNull($entry['message']);
+    }
+
+    /** @return array<string, array{0: string, 1: string}> Tactical's message after the typed name, then ours. */
+    public static function failedLogins(): array
+    {
+        $withheld = ' Tactical\'s own message is withheld because it ';
+
+        return [
+            'password' => [' failed to login: Credentials were rejected', 'A login failed: the credentials were rejected.'.$withheld.'repeats what was typed as the user name.'],
+            'two-factor' => [' failed to login: Two Factor token rejected', 'A login failed: the two-factor token was rejected.'.$withheld.'repeats what was typed as the user name.'],
+            // Tactical cuts a message over 255 characters, so the ending can be missing.
+            'ending not known' => [' failed to lo..', 'A login failed.'.$withheld.'can repeat what was typed as the user name. This read did not recognise the reason in it.'],
+        ];
+    }
+
+    #[DataProvider('failedLogins')]
+    public function test_the_name_typed_on_a_failed_login_is_nowhere_in_the_answer(string $ending, string $message): void
+    {
+        $this->auditServer([
+            $this->auditRow(2, over: ['action' => 'failed_login', 'object_type' => 'user', 'username' => 'sunflower', 'message' => 'sunflower'.$ending]),
+            $this->auditRow(1, over: ['action' => 'login', 'object_type' => 'user', 'message' => 'tech-one logged in successfully']),
+        ]);
+
+        $response = $this->callTool(self::AUDIT, ['from' => self::FROM, 'to' => self::TO]);
+
+        $this->assertStringNotContainsStringIgnoringCase('sunflower', (string) $response->getContent());
+        [$failed, $normal] = json_decode((string) $response->json('result.content.0.text'), true)['entries'];
+        $this->assertSame([
+            'id' => 2,
+            'entry_time' => '2026-01-10T12:00:00.123456Z',
+            'username' => 'Withheld: on a failed login, Tactical stores whatever was typed as the user name, and that can be a password. Read it in Tactical.',
+            'agent' => null,
+            'action' => 'failed_login',
+            'object_type' => 'user',
+            'object_id' => null,
+            'changed_fields' => [],
+            'message' => $message,
+            'details_withheld' => false,
+        ], $failed);
+        $this->assertStringContainsString("\ntech-one\n", $normal['username']);
+        $this->assertStringContainsString('tech-one logged in successfully', $normal['message']);
+    }
+
     public function test_a_secret_shape_in_a_debug_message_is_redacted_and_the_message_is_capped(): void
     {
         $token = str_repeat('Ab1', 14);
@@ -525,6 +625,10 @@ class TacticalLogReadToolsTest extends TestCase
             'audit negative total' => [self::AUDIT, '{"audit_logs":[],"total":-1}'],
             'audit not UTF-8' => [self::AUDIT, "{\"audit_logs\":[],\"total\":0,\"x\":\"\xff\"}"],
             'debug not UTF-8' => [self::DEBUG, "[{\"message\":\"\xff\"}]"],
+            'audit more rows than total' => [self::AUDIT, json_encode(['audit_logs' => [[
+                'id' => 1, 'entry_time' => '2026-01-10T12:00:00Z', 'username' => 'tech-one', 'agent' => null, 'agent_id' => null,
+                'action' => 'modify', 'object_type' => 'script', 'before_value' => null, 'after_value' => null, 'message' => 'x',
+            ]], 'total' => 0])],
             'audit fewer rows than total' => [self::AUDIT, '{"audit_logs":[],"total":3}'],
             'debug envelope' => [self::DEBUG, '{"results":[]}'],
             'debug row not an object' => [self::DEBUG, '[[]]'],
@@ -540,9 +644,11 @@ class TacticalLogReadToolsTest extends TestCase
         $result = $this->read($tool);
 
         $this->assertSame(['error'], array_keys($result));
-        $this->assertStringContainsString('unexpected shape', $result['error']);
+        $this->assertStringContainsString('did not have the form or the rows this read expects', $result['error']);
         $log = $tool === self::AUDIT ? 'audit' : 'debug';
-        $this->assertSame([['warning', "[ChetDataSurface] Tactical {$log} log response had an unexpected shape", []]], $this->ownLines($logged));
+        $this->assertSame("Tactical's {$log} log answer did not have the form or the rows this read expects, so it was not used. This does not mean the log is empty."
+            .($log === 'audit' ? ' A row deleted while Tactical was counting can also cause this; if so, trying again can work.' : ''), $result['error']);
+        $this->assertSame([['warning', "[ChetDataSurface] Tactical {$log} log answer was not what this read expects", []]], $this->ownLines($logged));
     }
 
     #[DataProvider('tools')]
@@ -558,7 +664,7 @@ class TacticalLogReadToolsTest extends TestCase
         ];
         foreach ($bad as $case => $row) {
             $this->serve($tool, [$row]);
-            $this->assertStringContainsString('unexpected shape', $this->read($tool)['error'] ?? '', $case);
+            $this->assertStringContainsString('did not have the form or the rows this read expects', $this->read($tool)['error'] ?? '', $case);
         }
     }
 
@@ -576,16 +682,16 @@ class TacticalLogReadToolsTest extends TestCase
     {
         ['client' => $client, 'asset' => $asset] = $this->device('PC-01', 'agent-one');
         $this->auditServer([$this->auditRow(1, over: ['agent' => 'PC-02', 'agent_id' => 'agent-two'])]);
-        $this->assertStringContainsString('unexpected shape', $this->read(self::AUDIT, ['client_id' => $client->id, 'asset_id' => $asset->id])['error'] ?? '');
+        $this->assertStringContainsString('did not have the form or the rows this read expects', $this->read(self::AUDIT, ['client_id' => $client->id, 'asset_id' => $asset->id])['error'] ?? '');
 
         // The row is modify / automatedtask, then error / scripting.
         $this->auditServer([$this->auditRow(1)]);
-        $this->assertStringContainsString('unexpected shape', $this->read(self::AUDIT, ['action' => 'delete'])['error'] ?? '', 'action');
-        $this->assertStringContainsString('unexpected shape', $this->read(self::AUDIT, ['object_type' => 'agent'])['error'] ?? '', 'object_type');
+        $this->assertStringContainsString('did not have the form or the rows this read expects', $this->read(self::AUDIT, ['action' => 'delete'])['error'] ?? '', 'action');
+        $this->assertStringContainsString('did not have the form or the rows this read expects', $this->read(self::AUDIT, ['object_type' => 'agent'])['error'] ?? '', 'object_type');
 
         $this->debugServer([$this->debugRow(1)]);
-        $this->assertStringContainsString('unexpected shape', $this->read(self::DEBUG, ['log_level' => 'info'])['error'] ?? '', 'log_level');
-        $this->assertStringContainsString('unexpected shape', $this->read(self::DEBUG, ['log_type' => 'agent_update'])['error'] ?? '', 'log_type');
+        $this->assertStringContainsString('did not have the form or the rows this read expects', $this->read(self::DEBUG, ['log_level' => 'info'])['error'] ?? '', 'log_level');
+        $this->assertStringContainsString('did not have the form or the rows this read expects', $this->read(self::DEBUG, ['log_type' => 'agent_update'])['error'] ?? '', 'log_type');
     }
 
     #[DataProvider('tools')]
@@ -680,7 +786,7 @@ class TacticalLogReadToolsTest extends TestCase
         ['client' => $other, 'asset' => $twin] = $this->device('pc-01', 'agent-two');
         $this->debugServer([]);
         $scope = ['client_id' => $client->id, 'asset_id' => $asset->id];
-        $refusal = ['error' => 'Another Tactical device the PSA knows of has the same name as this one, and debug log rows carry only the name, so their rows could not be told apart. The log was not read.'];
+        $refusal = ['error' => 'Another Tactical device the PSA knows of has the same name as this one, or a name the PSA treats as the same (for example, one that differs only in upper and lower case). Debug log rows carry only a name, so the log was not read.'];
 
         $this->assertSame($refusal, $this->read(self::DEBUG, $scope), 'another client, another letter case');
         $this->assertStringNotContainsString($other->name, $refusal['error']);
@@ -741,6 +847,72 @@ class TacticalLogReadToolsTest extends TestCase
         $this->assertCount(1, $this->requests);
     }
 
+    public function test_a_failed_login_with_no_message_does_not_say_one_was_withheld(): void
+    {
+        $this->auditServer([
+            $this->auditRow(2, over: ['action' => 'failed_login', 'message' => null]),
+            $this->auditRow(1, over: ['action' => 'failed_login', 'message' => '']),
+        ]);
+
+        $this->assertSame([null, null], array_column($this->read(self::AUDIT)['entries'], 'message'));
+    }
+
+    /** @return array<string, array{0: string, 1: string, 2: string}> */
+    public static function filters(): array
+    {
+        return [
+            'action' => [self::AUDIT, 'action', 'login, failed_login'],
+            'object_type' => [self::AUDIT, 'object_type', 'agent, alerttemplate'],
+            'log_type' => [self::DEBUG, 'log_type', 'agent_update, agent_issues'],
+            'log_level' => [self::DEBUG, 'log_level', 'info, warning'],
+        ];
+    }
+
+    #[DataProvider('filters')]
+    public function test_an_empty_filter_is_refused_and_only_an_omitted_one_reads_all(string $tool, string $filter, string $choices): void
+    {
+        $this->serve($tool, []);
+        $window = ['from' => self::FROM, 'to' => self::TO];
+
+        // Over MCP the framework trims, then turns "" into null; directly they arrive as given.
+        $answers = [
+            'MCP ""' => $this->read($tool, [$filter => '']),
+            'MCP blanks' => $this->read($tool, [$filter => '  ']),
+            'MCP null' => $this->read($tool, [$filter => null]),
+            'direct ""' => app(TacticalReadOnlyToolset::class)->execute($tool, $window + [$filter => ''], null),
+            'direct null' => app(TacticalReadOnlyToolset::class)->execute($tool, $window + [$filter => null], null),
+        ];
+        foreach ($answers as $case => $answer) {
+            $this->assertSame(['error'], array_keys($answer), $case);
+            $this->assertStringStartsWith("{$filter} was given but is empty. Pass one of: {$choices}", $answer['error'], $case);
+            $this->assertStringEndsWith(". Or omit {$filter} to read every {$filter}.", $answer['error'], $case);
+        }
+        $this->assertSame([], $this->requests);
+
+        $this->assertTrue($this->read($tool)['complete'] ?? null);
+        $this->assertCount(1, $this->requests);
+    }
+
+    public function test_debug_rows_out_of_newest_first_order_are_an_error_with_no_rows(): void
+    {
+        $error = ['error' => 'Tactical\'s debug log answer was not newest first, so rows could have been missed. No rows are returned.'];
+        $cases = [
+            'oldest first' => ['2026-01-10T11:00:00Z', '2026-01-10T12:00:00Z'],
+            'a rise of a microsecond after a fall' => ['2026-01-10T12:00:00Z', '2026-01-10T11:00:00.000001Z', '2026-01-10T11:00:00.000002Z'],
+            'a rise outside the window' => ['2026-01-10T12:00:00Z', '2026-01-08T11:00:00Z', '2026-01-09T11:00:00Z'],
+        ];
+        foreach ($cases as $case => $times) {
+            $logged = $this->captureLog();
+            $this->debugServer(array_map(fn (int $i): array => $this->debugRow(9 - $i, $times[$i]), array_keys($times)));
+            $this->assertSame($error, $this->read(self::DEBUG), $case);
+            $this->assertSame([['warning', '[ChetDataSurface] Tactical debug log rows were not newest first', []]], $this->ownLines($logged), $case);
+        }
+
+        // Tactical sorts by time only, so rows of one instant can come in any id order.
+        $this->debugServer([$this->debugRow(1), $this->debugRow(3), $this->debugRow(2)]);
+        $this->assertSame([1, 3, 2], array_column($this->read(self::DEBUG)['entries'] ?? [], 'id'));
+    }
+
     public function test_a_malformed_client_id_gets_advice_that_works_for_the_tool_it_was_given_to(): void
     {
         foreach ([self::AUDIT, self::DEBUG] as $tool) {
@@ -760,7 +932,7 @@ class TacticalLogReadToolsTest extends TestCase
 
     public function test_audit_rows_out_of_order_are_an_error_never_a_complete_answer(): void
     {
-        $error = ['error' => 'Tactical did not return its audit log in the order asked for, so rows could have been missed. No rows are returned.'];
+        $error = ['error' => 'The row ids in Tactical\'s audit log answer did not fall from row to row and page to page, so rows could have been missed. No rows are returned. This also happens when 100 or more new rows arrive between two pages; if so, trying again can work.'];
         $old = fn (int $from, int $to): array => array_map(fn (int $id): array => $this->auditRow($id, '2026-01-09T06:00:00Z'), range($from, $to));
 
         $cases = [
@@ -774,7 +946,7 @@ class TacticalLogReadToolsTest extends TestCase
             $logged = $this->captureLog();
             $this->auditServer($rows);
             $this->assertSame($error, $this->read(self::AUDIT, ['limit' => 200]), $case);
-            $this->assertSame([['warning', '[ChetDataSurface] Tactical audit log rows were not in the order asked for', []]], $this->ownLines($logged), $case);
+            $this->assertSame([['warning', '[ChetDataSurface] Tactical audit log row ids did not fall from row to row and page to page', []]], $this->ownLines($logged), $case);
         }
     }
 
@@ -783,7 +955,7 @@ class TacticalLogReadToolsTest extends TestCase
         $page = array_slice($this->auditRows(300), 0, 100);
         $this->tactical(fn (): Response => new Response(200, [], json_encode(['audit_logs' => $page, 'total' => 300])));
 
-        $this->assertStringContainsString('in the order asked for', $this->read(self::AUDIT, ['limit' => 200])['error'] ?? '');
+        $this->assertStringContainsString('did not fall from row to row and page to page', $this->read(self::AUDIT, ['limit' => 200])['error'] ?? '');
         $this->assertCount(2, $this->requests);
 
         // The same with a short last page.
@@ -791,7 +963,7 @@ class TacticalLogReadToolsTest extends TestCase
             'audit_logs' => array_slice($page, 0, $body['pagination']['page'] === 1 ? 100 : 50),
             'total' => 150,
         ])));
-        $this->assertStringContainsString('in the order asked for', $this->read(self::AUDIT, ['limit' => 200])['error'] ?? '');
+        $this->assertStringContainsString('did not fall from row to row and page to page', $this->read(self::AUDIT, ['limit' => 200])['error'] ?? '');
     }
 
     public function test_rows_written_during_the_walk_repeat_at_the_page_boundary_and_are_returned_once(): void
@@ -823,8 +995,8 @@ class TacticalLogReadToolsTest extends TestCase
     {
         $token = str_repeat('Ab1', 14);
         $this->auditServer([
-            $this->auditRow(2, over: ['action' => 'failed_login', 'username' => $token]),
-            $this->auditRow(1, over: ['action' => 'failed_login', 'username' => str_repeat('name ', 200)]),
+            $this->auditRow(2, over: ['username' => $token]),
+            $this->auditRow(1, over: ['username' => str_repeat('name ', 200)]),
         ]);
 
         $entries = $this->read(self::AUDIT)['entries'];
@@ -874,8 +1046,8 @@ class TacticalLogReadToolsTest extends TestCase
 
     public function test_an_invisible_character_does_not_hide_a_secret(): void
     {
-        // Zero-width space, soft hyphen, bidi mark, bidi isolate, NUL, variation selector, filler, tag.
-        $marks = ["\u{200B}", "\u{00AD}", "\u{200E}", "\u{2066}", "\0", "\u{FE0F}", "\u{3164}", "\u{E0041}"];
+        // Zero-width space, soft hyphen, bidi mark, bidi isolate, NUL, variation selector, filler, tag, braille blank.
+        $marks = ["\u{200B}", "\u{00AD}", "\u{200E}", "\u{2066}", "\0", "\u{FE0F}", "\u{3164}", "\u{E0041}", "\u{2800}"];
         $rows = [];
         foreach ($marks as $i => $mark) {
             $rows[] = $this->debugRow(count($marks) - $i, over: ['message' => 'seen '.implode($mark, str_split(str_repeat('Ab1', 14), 7))]);
@@ -898,7 +1070,7 @@ class TacticalLogReadToolsTest extends TestCase
         ]);
 
         $this->assertSame(
-            array_fill(0, 3, 'Withheld: this text could not be checked for secrets. Read it in Tactical.'),
+            array_fill(0, 3, 'Withheld: this text holds what looks like a secret, or it could not be checked for secrets. Read it in Tactical.'),
             array_column($this->read(self::DEBUG)['entries'], 'message'),
         );
     }
@@ -922,7 +1094,7 @@ class TacticalLogReadToolsTest extends TestCase
         }
 
         $this->assertStringNotContainsString('MARKER', implode("\n", $answers));
-        $this->assertContains('Withheld: this text could not be checked for secrets. Read it in Tactical.', $answers);
+        $this->assertContains('Withheld: this text holds what looks like a secret, or it could not be checked for secrets. Read it in Tactical.', $answers);
     }
 
     public function test_a_message_over_100000_characters_is_withheld_and_the_answer_says_so(): void
@@ -938,14 +1110,14 @@ class TacticalLogReadToolsTest extends TestCase
 
         $entries = $this->read(self::DEBUG)['entries'];
 
-        $withheld = 'Withheld: this text is over 100000 characters, too long to check for secrets. Read it in Tactical.';
+        $withheld = 'Withheld: this text is over 100000 characters, as stored or after clean-up, and that is too long to check for secrets. Read it in Tactical.';
         $this->assertStringContainsString('é é', $entries[0]['message'], 'exactly 100,000 is read');
         $this->assertSame([$withheld, $withheld, $withheld], array_column(array_slice($entries, 1), 'message'));
     }
 
     public function test_a_text_the_redactor_fails_on_is_withheld(): void
     {
-        $withheld = 'Withheld: this text could not be checked for secrets. Read it in Tactical.';
+        $withheld = 'Withheld: this text holds what looks like a secret, or it could not be checked for secrets. Read it in Tactical.';
         $this->debugServer([$this->debugRow(1, over: ['message' => 'MARKER-RAW'])]);
 
         $failures = [
@@ -1039,14 +1211,21 @@ class TacticalLogReadToolsTest extends TestCase
             $this->assertStringContainsString('withheld', $description);
             $this->assertStringContainsString('only rows that the PSA\'s Tactical API user can see and that Tactical has not yet deleted', $description);
         }
+        foreach ([self::AUDIT, self::DEBUG] as $tool) {
+            $this->assertStringContainsString('If a row is saved while the read runs, that row or, in the audit log, an older one can be missed', $definitions[$tool]['description']);
+        }
         $audit = $definitions[self::AUDIT]['description'];
+        $this->assertStringContainsString('object_id, which is the id held in them and is Tactical\'s own id, not a PSA id', $audit);
+        $this->assertStringContainsString('changed_fields, which gives field names only', $audit);
+        $this->assertStringNotContainsString('before/after values, request details', $audit);
+        $this->assertStringContainsString('On a failed login the user name and Tactical\'s message are withheld, because Tactical stores whatever was typed as the user name and that can be a password', $audit);
         $this->assertStringContainsString('the IP address field', $audit);
         $this->assertStringContainsString('An IP address written inside a message or user name can still appear', $audit);
         $debug = $definitions[self::DEBUG]['description'];
         $this->assertStringContainsString('an IP address inside a message can appear', $debug);
-        $this->assertStringContainsString('over 100000 characters', $debug);
+        $this->assertStringContainsString('over 100000 characters (as stored or after clean-up)', $debug);
         $this->assertStringContainsString('Rows carry only the device\'s name, not its id', $debug);
-        $this->assertStringContainsString('is refused when another Tactical device the PSA knows of has the same name', $debug);
+        $this->assertStringContainsString('is refused when another Tactical device the PSA knows of has the same name or one that differs only in upper and lower case', $debug);
         $this->assertStringContainsString('gives an error until the next device sync', $debug);
         $this->assertStringContainsString('cannot see a same-named device it has not synced', $debug);
         $this->assertStringContainsString('no code that writes an audit entry for a scheduled task run', $definitions[self::AUDIT]['description']);

@@ -109,8 +109,14 @@ class TacticalReadOnlyToolset
 
     private const AUDIT_PAGE_CAP = 40;
 
-    /** Whole-read budget, under the 60s after which the web server ends the request. */
+    /**
+     * Budget for paging only, under the 60s after which the web server ends the request.
+     * Cleaning and redacting the rows comes after it and is not covered by it.
+     */
     private const AUDIT_TIME_CAP_S = 45;
+
+    /** cURL takes whole milliseconds: a shorter timeout reaches it as 0, which means no timeout. */
+    private const AUDIT_PAGE_TIMEOUT_MIN_S = 0.001;
 
     private const AUDIT_PAGE_TIMEOUT_S = 15;
 
@@ -123,18 +129,42 @@ class TacticalReadOnlyToolset
     private const LOG_TEXT_MAX = 100000;
 
     /**
-     * Format and control characters except tab, LF and CR, and the blank fillers,
-     * variation selectors and unassigned invisibles that are in neither class.
+     * The one list of characters removed as invisible: every format and control character
+     * (Cf, Cc) except tab, LF and CR, and these, most of them in neither class: combining
+     * grapheme joiner (034F), Hangul fillers (115F, 1160, 3164, FFA0), Khmer inherent
+     * vowels (17B4, 17B5), Mongolian variation selectors and vowel separator (180B-180F),
+     * braille blank (2800), variation selectors (FE00-FE0F, and E0100-E01EF within
+     * E0000-E0FFF), and the unassigned ignorables 2065, FFF0-FFF8 and the rest of
+     * E0000-E0FFF.
      */
-    private const LOG_INVISIBLE = '/(?![\t\n\r])[\p{Cf}\p{Cc}\x{034F}\x{115F}\x{1160}\x{17B4}\x{17B5}\x{180B}-\x{180F}\x{2065}\x{3164}\x{FE00}-\x{FE0F}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]/u';
+    private const LOG_INVISIBLE = '/(?![\t\n\r])[\p{Cf}\p{Cc}\x{034F}\x{115F}\x{1160}\x{17B4}\x{17B5}\x{180B}-\x{180F}\x{2065}\x{2800}\x{3164}\x{FE00}-\x{FE0F}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]/u';
 
-    private const LOG_TEXT_TOO_LONG = 'Withheld: this text is over '.self::LOG_TEXT_MAX.' characters, too long to check for secrets. Read it in Tactical.';
+    private const LOG_TEXT_TOO_LONG = 'Withheld: this text is over '.self::LOG_TEXT_MAX.' characters, as stored or after clean-up, and that is too long to check for secrets. Read it in Tactical.';
 
-    private const LOG_TEXT_UNCHECKED = 'Withheld: this text could not be checked for secrets. Read it in Tactical.';
+    /** One sentence for both cases: a redactor that failed can look like one that found something. */
+    private const LOG_TEXT_UNCHECKED = 'Withheld: this text holds what looks like a secret, or it could not be checked for secrets. Read it in Tactical.';
 
-    private const LOG_COMPLETE_NOTE = 'complete is true only when every matching row in the window was read and returned; it covers only rows that the PSA\'s Tactical API user can see and that Tactical has not yet deleted. Otherwise incomplete_reasons says why, and rows may be missing.';
+    private const LOG_COMPLETE_NOTE = 'complete is true when the read was not cut short by a limit and returned every matching row it was given; it covers only rows that the PSA\'s Tactical API user can see and that Tactical has not yet deleted. If a row is saved while the read runs, that row or, in the audit log, an older one can be missed. When complete is false, incomplete_reasons says why, and rows may be missing.';
 
     private const URL_ACTION_MESSAGE = 'A URL action was run or tested. The URL is withheld because it can carry a token; read it in Tactical.';
+
+    /**
+     * AuditLog.audit_user_failed_login and audit_user_failed_twofactor, the two writers of
+     * this action in logs/models.py, store the typed name as username and again at the start of message, and
+     * set neither agent nor before/after values.
+     */
+    private const FAILED_LOGIN_ACTION = 'failed_login';
+
+    private const FAILED_LOGIN_USERNAME = 'Withheld: on a failed login, Tactical stores whatever was typed as the user name, and that can be a password. Read it in Tactical.';
+
+    /** How each writer ends its message => our sentence. */
+    private const FAILED_LOGIN_MESSAGES = [
+        ' failed to login: Credentials were rejected' => 'A login failed: the credentials were rejected. Tactical\'s own message is withheld because it repeats what was typed as the user name.',
+        ' failed to login: Two Factor token rejected' => 'A login failed: the two-factor token was rejected. Tactical\'s own message is withheld because it repeats what was typed as the user name.',
+    ];
+
+    /** Also for a long typed name: Tactical cuts a message over 255 characters, and the ending goes. */
+    private const FAILED_LOGIN_MESSAGE_UNKNOWN = 'A login failed. Tactical\'s own message is withheld because it can repeat what was typed as the user name. This read did not recognise the reason in it.';
 
     private const LOG_EMPTY_NOTE = 'An empty list means the log returned no row to the PSA\'s Tactical API user in this window. It does not mean nothing ran.';
 
@@ -420,7 +450,7 @@ class TacticalReadOnlyToolset
             ],
             [
                 'name' => 'tactical_list_audit_log',
-                'description' => 'Read Tactical\'s OWN audit log: who did what in Tactical, when, and to which device. This is not the PSA\'s log (tactical_list_recent_actions is the PSA\'s). Newest first. '.self::LOG_EMPTY_NOTE.' Tactical\'s source has no code that writes an audit entry for a scheduled task run, so a missing task run here says nothing about whether the task ran. Values are withheld: command text, script contents, before/after values, request details, the IP address field and URL action URLs are never returned. An IP address written inside a message or user name can still appear. details_withheld says a row held before/after values, and changed_fields gives field names only (at most '.self::CHANGED_FIELDS_MAX.'). '.self::LOG_COMPLETE_NOTE,
+                'description' => 'Read Tactical\'s OWN audit log: who did what in Tactical, when, and to which device. This is not the PSA\'s log (tactical_list_recent_actions is the PSA\'s). Newest first. '.self::LOG_EMPTY_NOTE.' Tactical\'s source has no code that writes an audit entry for a scheduled task run, so a missing task run here says nothing about whether the task ran. Values are withheld: command text, script contents, request details, the IP address field and URL action URLs are never returned. From a row\'s before/after values only two things are returned: object_id, which is the id held in them and is Tactical\'s own id, not a PSA id; and changed_fields, which gives field names only (at most '.self::CHANGED_FIELDS_MAX.'). details_withheld says a row held before/after values. On a failed login the user name and Tactical\'s message are withheld, because Tactical stores whatever was typed as the user name and that can be a password. An IP address written inside a message or user name can still appear. '.self::LOG_COMPLETE_NOTE,
                 'input_schema' => [
                     'type' => 'object',
                     'properties' => [
@@ -433,7 +463,7 @@ class TacticalReadOnlyToolset
             ],
             [
                 'name' => 'tactical_list_debug_log',
-                'description' => 'Read Tactical\'s OWN debug log: messages the Tactical server recorded about itself and its agents. This is not the PSA\'s log (tactical_list_recent_actions is the PSA\'s). Newest first. '.self::LOG_EMPTY_NOTE.' Tactical gives only its newest '.self::DEBUG_SERVER_CAP.' matching rows, so an older window can be out of reach; complete is then false. Secret-shaped values in messages are withheld, and so is a whole message over '.self::LOG_TEXT_MAX.' characters; an IP address inside a message can appear. Rows carry only the device\'s name, not its id. So a read for one device is refused when another Tactical device the PSA knows of has the same name, and a device renamed in Tactical gives an error until the next device sync. The PSA cannot see a same-named device it has not synced. '.self::LOG_COMPLETE_NOTE,
+                'description' => 'Read Tactical\'s OWN debug log: messages the Tactical server recorded about itself and its agents. This is not the PSA\'s log (tactical_list_recent_actions is the PSA\'s). Newest first. '.self::LOG_EMPTY_NOTE.' Tactical gives only its newest '.self::DEBUG_SERVER_CAP.' matching rows, so an older window can be out of reach; complete is then false. Secret-shaped values in messages are withheld, and so is a whole message over '.self::LOG_TEXT_MAX.' characters (as stored or after clean-up); an IP address inside a message can appear. Rows carry only the device\'s name, not its id. So a read for one device is refused when another Tactical device the PSA knows of has the same name or one that differs only in upper and lower case, and a device renamed in Tactical gives an error until the next device sync. The PSA cannot see a same-named device it has not synced. '.self::LOG_COMPLETE_NOTE,
                 'input_schema' => [
                     'type' => 'object',
                     'properties' => [
@@ -1131,8 +1161,11 @@ class TacticalReadOnlyToolset
      * back from its own clock, so the window is cut here. Rows are walked newest first
      * by id (unique, so a page boundary cannot split a tie) until the total is read or
      * a whole page is older than the window. A page past the end repeats the last page
-     * (Django get_page), so an empty page is never the signal to stop. An answer that is
-     * not in the order asked for is an error: see auditIdsFall().
+     * (Django get_page), so an empty page is never the signal to stop. Pages whose ids do
+     * not fall are an error: see auditIdsFall(). A row saved while the walk runs can be
+     * missed. One saved between Tactical's count and its fetch of the last page can also
+     * push the oldest row out of that page (Django cuts the page to the count). Neither
+     * shows here, so complete can still be true.
      */
     private function listAuditLog(array $input, ?int $clientId): array
     {
@@ -1164,7 +1197,7 @@ class TacticalReadOnlyToolset
 
         for ($page = 1; ; $page++) {
             $budget = self::AUDIT_TIME_CAP_S - $startedAt->diffInSeconds(CarbonImmutable::now(), true);
-            if ($page > self::AUDIT_PAGE_CAP || $budget <= 0) {
+            if ($page > self::AUDIT_PAGE_CAP || $budget < self::AUDIT_PAGE_TIMEOUT_MIN_S) {
                 $incomplete[] = $page > self::AUDIT_PAGE_CAP ? 'page_cap' : 'time_cap';
                 break;
             }
@@ -1189,9 +1222,9 @@ class TacticalReadOnlyToolset
             }
             $ids = array_map(fn (array $entry): int => $entry[1]['id'], $rows);
             if (! $this->auditIdsFall($ids, $previousIds)) {
-                Log::warning('[ChetDataSurface] Tactical audit log rows were not in the order asked for');
+                Log::warning('[ChetDataSurface] Tactical audit log row ids did not fall from row to row and page to page');
 
-                return ['error' => 'Tactical did not return its audit log in the order asked for, so rows could have been missed. No rows are returned.'];
+                return ['error' => 'The row ids in Tactical\'s audit log answer did not fall from row to row and page to page, so rows could have been missed. No rows are returned. This also happens when '.self::AUDIT_PAGE_SIZE.' or more new rows arrive between two pages; if so, trying again can work.'];
             }
             $previousIds = $ids;
 
@@ -1216,7 +1249,7 @@ class TacticalReadOnlyToolset
         return $this->logAnswer($request, array_map(
             fn (array $entry): array => $this->mapAuditRow(...$entry),
             array_slice(array_values($matched), 0, $limit),
-        ), $incomplete);
+        ), $incomplete, $limit);
     }
 
     /**
@@ -1227,9 +1260,10 @@ class TacticalReadOnlyToolset
      *
      * The repeats are legitimate: rows written between two requests go on top and push
      * the same number of already-read rows onto the next page. They only push rows down,
-     * so no unread row is jumped over. Anything else is a rise, or the same page served
-     * again, and rows could be missed. (100 or more rows written between two requests
-     * look like that too, and are an error.)
+     * so they do not make the next page start past an unread row. (What a row saved during
+     * the walk can still do is in listAuditLog().) Anything else is a rise, or the same page served
+     * again, and rows could be missed. 100 or more rows written between two requests look
+     * like that too, and are an error.
      *
      * @param  list<int>  $ids
      * @param  list<int>  $previousIds
@@ -1253,7 +1287,10 @@ class TacticalReadOnlyToolset
     /**
      * Tactical's own debug log for [from, to). The server has no time filter and no
      * paging: it answers its newest DEBUG_SERVER_CAP rows, so a full answer that does
-     * not reach past `from` cannot show the whole window.
+     * not reach past `from` cannot show the whole window. It sorts by entry_time only
+     * (order_by("-entry_time")), so equal times are legitimate in any id order; a row newer
+     * than the row before it is an error, because what the answer reaches back to, and
+     * which rows are the newest, could then not be known.
      *
      * A row names its agent only by hostname (DebugLogSerializer: source="agent.hostname"),
      * so a device read checks every row against the name the device sync copied from that
@@ -1276,7 +1313,7 @@ class TacticalReadOnlyToolset
             return ['error' => 'The PSA holds no Tactical name for this device, so rows in the debug log could not be checked against it. The log was not read. Run the Tactical device sync, then retry.'];
         }
         if ($agentId !== null && $this->agentNameIsShared($agentId, $agentName)) {
-            return ['error' => 'Another Tactical device the PSA knows of has the same name as this one, and debug log rows carry only the name, so their rows could not be told apart. The log was not read.'];
+            return ['error' => 'Another Tactical device the PSA knows of has the same name as this one, or a name the PSA treats as the same (for example, one that differs only in upper and lower case). Debug log rows carry only a name, so the log was not read.'];
         }
 
         $body = array_filter([
@@ -1303,6 +1340,14 @@ class TacticalReadOnlyToolset
             }
         }
 
+        for ($i = 1; $i < count($rows); $i++) {
+            if ($rows[$i][0]->greaterThan($rows[$i - 1][0])) {
+                Log::warning('[ChetDataSurface] Tactical debug log rows were not newest first');
+
+                return ['error' => 'Tactical\'s debug log answer was not newest first, so rows could have been missed. No rows are returned.'];
+            }
+        }
+
         $limit = $this->limit($input, default: self::LOG_DEFAULT_LIMIT, max: self::LOG_MAX_LIMIT);
         $reachesPastFrom = false;
         $matched = [];
@@ -1324,7 +1369,7 @@ class TacticalReadOnlyToolset
         return $this->logAnswer($request, array_map(
             fn (array $entry): array => $this->mapDebugRow(...$entry),
             array_slice($matched, 0, $limit),
-        ), $incomplete);
+        ), $incomplete, $limit);
     }
 
     /** Every other synced agent counts, of any client and with or without a PSA asset. */
@@ -1369,9 +1414,13 @@ class TacticalReadOnlyToolset
 
         $filters = [];
         foreach ($choices as $name => $accepted) {
-            $value = $input[$name] ?? null;
-            if ($value === null || $value === '') {
+            if (! array_key_exists($name, $input)) {
                 continue;
+            }
+            $value = $input[$name];
+            if ($value === null || $value === '') {
+                // Only an omitted key means no filter. Over MCP the framework turns "" into null.
+                return ['error' => "{$name} was given but is empty. Pass one of: ".implode(', ', $accepted).". Or omit {$name} to read every {$name}."];
             }
             if (! in_array($value, $accepted, true)) {
                 return ['error' => $name.' must be one of: '.implode(', ', $accepted).'.'];
@@ -1397,7 +1446,7 @@ class TacticalReadOnlyToolset
             $agentId = $resolved['agent_id'];
             $agentName = $resolved['tactical_asset']->hostname;
         } elseif ($clientId !== null) {
-            return ['error' => 'client_id is used only with asset_id: this log cannot be read for a whole client. Add asset_id, or omit client_id to read every client\'s rows.'];
+            return ['error' => 'client_id is used only with asset_id: this tool does not read the log for a whole client. Add asset_id, or omit client_id to read every client\'s rows.'];
         }
 
         // A window still open is read up to now, so complete never covers time that has not passed.
@@ -1446,8 +1495,12 @@ class TacticalReadOnlyToolset
     }
 
     /**
-     * The only audit row keys that leave this class. before_value, after_value,
-     * debug_info and ip_address are read for names and presence at most.
+     * The only audit row keys that leave this class. Three things come from before_value
+     * and after_value: object_id, the integer id held in them, which is Tactical's own id
+     * and not a PSA id; the names of the fields that differ; and whether they held
+     * anything. Nothing else in them leaves, and debug_info and ip_address are not read.
+     *
+     * A failed login repeats the typed name in message, so both texts are replaced there.
      *
      * @param  array<array-key, mixed>  $row
      * @return array<string, mixed>
@@ -1456,23 +1509,42 @@ class TacticalReadOnlyToolset
     {
         $before = $row['before_value'];
         $after = $row['after_value'];
+        $failedLogin = $row['action'] === self::FAILED_LOGIN_ACTION;
         $objectId = (is_array($after) ? $after['id'] ?? null : null) ?? (is_array($before) ? $before['id'] ?? null : null);
 
         return [
             'id' => $row['id'],
             'entry_time' => $at->format('Y-m-d\TH:i:s.u\Z'),
-            // A failed login stores whatever was typed as the user name.
-            'username' => $this->logText('Tactical audit username', $row['username'], 255),
+            'username' => $failedLogin
+                ? self::FAILED_LOGIN_USERNAME
+                : $this->logText('Tactical audit username', $row['username'], 255),
             'agent' => $this->logText('Tactical agent name', $row['agent'], 255),
             'action' => $this->logCode($row['action']),
             'object_type' => $this->logCode($row['object_type']),
             'object_id' => is_int($objectId) ? $objectId : null,
             'changed_fields' => $this->changedFieldNames($before, $after),
-            'message' => $row['action'] === 'url_action'
-                ? self::URL_ACTION_MESSAGE
-                : $this->logText('Tactical audit message', $row['message'], 500),
+            'message' => match (true) {
+                $failedLogin => $this->failedLoginMessage($row['message']),
+                $row['action'] === 'url_action' => self::URL_ACTION_MESSAGE,
+                default => $this->logText('Tactical audit message', $row['message'], 500),
+            },
             'details_withheld' => ! in_array($before, [null, '', []], true) || ! in_array($after, [null, '', []], true),
         ];
+    }
+
+    /** Our sentence for the known ending of a failed login's message; never any of its text. */
+    private function failedLoginMessage(mixed $message): ?string
+    {
+        if (! is_string($message) || trim($message) === '') {
+            return null;
+        }
+        foreach (self::FAILED_LOGIN_MESSAGES as $ending => $sentence) {
+            if (str_ends_with($message, $ending)) {
+                return $sentence;
+            }
+        }
+
+        return self::FAILED_LOGIN_MESSAGE_UNKNOWN;
     }
 
     /**
@@ -1581,12 +1653,14 @@ class TacticalReadOnlyToolset
      * @param  list<string>  $incomplete
      * @return array<string, mixed>
      */
-    private function logAnswer(array $request, array $entries, array $incomplete): array
+    private function logAnswer(array $request, array $entries, array $incomplete, int $limit): array
     {
         $why = [
-            'page_cap' => 'The read stopped after '.self::AUDIT_PAGE_CAP * self::AUDIT_PAGE_SIZE.' rows, before it reached the start of the window.',
-            'time_cap' => 'The read stopped after '.self::AUDIT_TIME_CAP_S.' seconds, before it reached the start of the window.',
-            'limit' => 'More rows matched than limit; only the newest are returned. Narrow the window or raise limit.',
+            'page_cap' => 'Paging stopped at its limit of '.self::AUDIT_PAGE_CAP.' pages of '.self::AUDIT_PAGE_SIZE.' rows, so older rows in the window may not have been read.',
+            'time_cap' => 'Paging stopped at its limit of '.self::AUDIT_TIME_CAP_S.' seconds, so older rows in the window may not have been read.',
+            'limit' => 'More rows matched than limit; only the newest are returned. '.($limit < self::LOG_MAX_LIMIT
+                ? 'Narrow the window or raise limit (at most '.self::LOG_MAX_LIMIT.').'
+                : 'Narrow the window; limit is already at its maximum of '.self::LOG_MAX_LIMIT.'.'),
             'server_cap' => 'Tactical only gives its newest '.self::DEBUG_SERVER_CAP.' matching rows, and they do not reach back past the start of the window.',
         ];
 
@@ -1612,11 +1686,13 @@ class TacticalReadOnlyToolset
         return ['error' => "Tactical {$log} log query failed", 'status' => $status, 'class' => class_basename($e)];
     }
 
+    /** A wrong shape, an unreadable row, a row our filters should have kept out, or a wrong row count. */
     private function logShapeError(string $log): array
     {
-        Log::warning("[ChetDataSurface] Tactical {$log} log response had an unexpected shape");
+        Log::warning("[ChetDataSurface] Tactical {$log} log answer was not what this read expects");
 
-        return ['error' => "Tactical {$log} log response had an unexpected shape, so it could not be read. This is not an empty log."];
+        return ['error' => "Tactical's {$log} log answer did not have the form or the rows this read expects, so it was not used. This does not mean the log is empty."
+            .($log === 'audit' ? ' A row deleted while Tactical was counting can also cause this; if so, trying again can work.' : '')];
     }
 
     private function getCoreSettings(): array
