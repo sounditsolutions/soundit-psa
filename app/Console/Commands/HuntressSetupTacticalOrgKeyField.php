@@ -1,0 +1,181 @@
+<?php
+
+namespace App\Console\Commands;
+
+use App\Models\Setting;
+use App\Services\Tactical\TacticalClient;
+use App\Services\Tactical\TacticalClientException;
+use App\Support\ControlDConfig;
+use App\Support\HuntressConfig;
+use App\Support\TacticalConfig;
+use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Log;
+
+/**
+ * One-time setup for the Huntress org key: finds the Tactical client custom field the key is
+ * stored in, creates it when it is missing, and saves its id in the PSA.
+ *
+ * Tactical's create call (tacticalrmm, core/views.py GetAddCustomFields.post) answers "ok"
+ * without an id, so the id always comes from reading the field list again.
+ */
+class HuntressSetupTacticalOrgKeyField extends Command
+{
+    /** Refused by id, whatever the Control D setting holds. */
+    private const RESERVED_FIELD_ID = 18;
+
+    protected $signature = 'huntress:setup-tactical-org-key-field
+                            {--write : Create the field if it is missing and save its ID. Without this, nothing is changed}
+                            {--clear : Clear the saved field ID instead. Tactical is not called}';
+
+    protected $description = 'Find or create the Tactical client field for the Huntress org key and save its ID';
+
+    public function handle(): int
+    {
+        $saved = trim((string) HuntressConfig::get('tactical_client_org_key_field_id'));
+        $this->line('Saved field ID now: '.($saved === '' ? 'not set' : $saved));
+
+        if ($this->option('clear')) {
+            return $this->clear($saved);
+        }
+        if (! HuntressConfig::isEnabled() || ! TacticalConfig::isEnabled()) {
+            return $this->refuse('Huntress must be switched on, and Tactical configured and switched on, in Settings > Integrations.');
+        }
+
+        $client = app(TacticalClient::class);
+        $name = HuntressConfig::TACTICAL_CLIENT_ORG_KEY_FIELD_NAME;
+
+        try {
+            $matches = $this->matches($client);
+        } catch (TacticalClientException $e) {
+            return $this->refuse("The field list could not be read: {$e->getMessage()}.");
+        }
+        if ($matches === null) {
+            return $this->refuse('Tactical\'s answer was not a field list.');
+        }
+
+        if ($matches === []) {
+            if ($saved !== '') {
+                return $this->refuse("Tactical has no client field named {$name}, but a field ID is saved. Check it, then clear it with --clear --write.");
+            }
+            if (! $this->option('write')) {
+                $this->info("Dry run: would create the client text field {$name} in Tactical and save its ID. Nothing was changed.");
+
+                return self::SUCCESS;
+            }
+
+            try {
+                $answer = $client->post('core/customfields/', ['model' => 'client', 'name' => $name, 'type' => 'text']);
+            } catch (TacticalClientException $e) {
+                $status = $e->statusCode();
+                if ($status !== null && $status >= 400 && $status < 500 && $status !== 408) {
+                    return $this->refuse("Tactical refused to create the field (HTTP {$status}).");
+                }
+
+                return $this->unclear($e->getMessage());
+            }
+            // The client does not follow redirects, so a redirect or a web page also arrives here.
+            if ($answer !== 'ok') {
+                return $this->unclear('the answer was not "ok"');
+            }
+            Log::info('[Huntress] Create call for the Tactical org key field was accepted', ['name' => $name]);
+            $this->info("Tactical accepted the create call for the client text field {$name}.");
+
+            try {
+                $matches = $this->matches($client);
+            } catch (TacticalClientException) {
+                $matches = null;
+            }
+            if ($matches === null || $matches === []) {
+                $this->error('The new field could not be read back, so no ID was saved. Check the field list in Tactical before running this again.');
+
+                return self::FAILURE;
+            }
+        }
+
+        if (count($matches) > 1) {
+            return $this->refuse('Tactical has '.count($matches)." client fields named {$name}.", saveOnly: true);
+        }
+
+        $id = $matches[0]['id'] ?? null;
+        if (! is_int($id) || $id < 1) {
+            return $this->refuse('The field has no usable ID.', saveOnly: true);
+        }
+        if (($matches[0]['type'] ?? null) !== 'text') {
+            return $this->refuse("Field {$id} is not a text field.", saveOnly: true);
+        }
+        if ($id === self::RESERVED_FIELD_ID || $id === ControlDConfig::tacticalClientOrgFieldId()) {
+            return $this->refuse("Field {$id} is reserved for Control D.", saveOnly: true);
+        }
+        if ($saved === (string) $id) {
+            $this->info("Field {$id} is already saved. Nothing was changed.");
+
+            return self::SUCCESS;
+        }
+        if ($saved !== '') {
+            return $this->refuse("The field in Tactical is {$id}, but {$saved} is saved. Check it, then clear it with --clear --write.", saveOnly: true);
+        }
+        if (! $this->option('write')) {
+            $this->info("Dry run: would save field ID {$id}. Nothing was changed.");
+
+            return self::SUCCESS;
+        }
+
+        Setting::setValue(HuntressConfig::TACTICAL_CLIENT_ORG_KEY_FIELD_SETTING, (string) $id);
+        Log::info('[Huntress] Tactical org key field ID saved', ['old' => null, 'new' => $id]);
+        $this->info("Saved field ID {$id}. Old value: not set.");
+        $this->line("To undo the saved ID: php artisan {$this->getName()} --clear --write (the field stays in Tactical)");
+
+        return self::SUCCESS;
+    }
+
+    private function clear(string $saved): int
+    {
+        if ($saved === '') {
+            $this->info('No field ID is saved. Nothing was changed.');
+
+            return self::SUCCESS;
+        }
+        if (! $this->option('write')) {
+            $this->info("Dry run: would clear the saved field ID {$saved}. Nothing was changed.");
+
+            return self::SUCCESS;
+        }
+
+        Setting::setValue(HuntressConfig::TACTICAL_CLIENT_ORG_KEY_FIELD_SETTING, '');
+        Log::info('[Huntress] Tactical org key field ID cleared', ['old' => $saved, 'new' => null]);
+        $this->info("Cleared the saved field ID. Old value: {$saved}. The field in Tactical was not touched.");
+
+        return self::SUCCESS;
+    }
+
+    /**
+     * Client fields with the exact name, or null when the answer was not a field list.
+     *
+     * @return list<array<array-key, mixed>>|null
+     */
+    private function matches(TacticalClient $client): ?array
+    {
+        $fields = $client->getCustomFields();
+
+        return $fields === null ? null : array_values(array_filter(
+            $fields,
+            fn (array $field): bool => ($field['model'] ?? null) === 'client'
+                && ($field['name'] ?? null) === HuntressConfig::TACTICAL_CLIENT_ORG_KEY_FIELD_NAME,
+        ));
+    }
+
+    private function unclear(string $reason): int
+    {
+        $this->error("The create call gave no clear answer: {$reason}. The field may or may not exist. No ID was saved and the call was not repeated. Check the field list in Tactical before running this again.");
+
+        return self::FAILURE;
+    }
+
+    /** $saveOnly: the create call may already have run, so only the saved ID is known to be unchanged. */
+    private function refuse(string $reason, bool $saveOnly = false): int
+    {
+        $this->error($reason.($saveOnly ? ' The saved field ID was not changed.' : ' Nothing was changed.'));
+
+        return self::FAILURE;
+    }
+}
