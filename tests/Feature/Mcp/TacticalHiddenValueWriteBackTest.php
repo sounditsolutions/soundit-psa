@@ -141,6 +141,18 @@ class TacticalHiddenValueWriteBackTest extends TestCase
             'create script, environment' => ['tactical_create_script', $create + ['env_vars' => ['TOKEN='.self::MARK]], 'env_vars', false],
             'create script, arguments' => ['tactical_create_script', $create + ['args' => ['--token='.self::MARK]], 'args', false],
             'create script, description' => ['tactical_create_script', $create + ['description' => self::MARK], 'description', false],
+            'create script, name' => ['tactical_create_script', ['name' => self::MARK] + $create, 'name', false],
+            'create script, category' => ['tactical_create_script', $create + ['category' => self::MARK], 'category', false],
+            'create script, syntax' => ['tactical_create_script', $create + ['syntax' => self::MARK], 'syntax', false],
+            'create script, file name' => ['tactical_create_script', $create + ['filename' => self::MARK], 'filename', false],
+            'create script, body shown as withheld' => ['tactical_create_script', ['script_body' => '[script body withheld]'] + $create, 'script_body', false],
+            'create script, platforms' => ['tactical_create_script', $create + ['supported_platforms' => [self::MARK]], 'supported_platforms', false],
+            'create script, description cut inside its mark' => ['tactical_create_script', $create + ['description' => 'Uses [REDAC'], 'description', false],
+            'create script, description cut early in its mark' => ['tactical_create_script', $create + ['description' => 'Uses [RE'], 'description', false],
+            'update script, start of a mark after the first 1000 characters' => ['tactical_update_script', $update + ['description' => str_repeat('x', 1200).' [REDAC, more'], 'description', true],
+            'create policy task, name' => ['tactical_create_policy_task', ['name' => self::MARK, 'policy_id' => 7] + $task, 'name', false],
+            'create policy task, run time' => ['tactical_create_policy_task', $task + ['policy_id' => 7, 'run_time_date' => self::MARK], 'run_time_date', false],
+            'create policy task, end time' => ['tactical_create_policy_task', $task + ['policy_id' => 7, 'expire_date' => self::MARK], 'expire_date', false],
             'create policy check, arguments' => ['tactical_create_check', $check + ['script_args' => ['--token='.self::MARK]], 'script_args', false],
             'create policy check, environment' => ['tactical_create_check', $check + ['env_vars' => [self::MARK]], 'env_vars', false],
             'create policy task, script arguments' => ['tactical_create_policy_task', $task + ['policy_id' => 7, 'actions' => $script(['--token='.self::MARK])], 'actions', false],
@@ -182,6 +194,14 @@ class TacticalHiddenValueWriteBackTest extends TestCase
             'task_type' => 'manual',
             'actions' => [['type' => 'cmd', 'shell' => 'powershell', 'command' => 'run --token='.self::MARK, 'timeout' => 30]],
         ], 'actions', false);
+
+        foreach (['name', 'run_time_date', 'expire_date'] as $field) {
+            TechnicianActionLog::query()->delete();
+            $this->assertRefusedWithoutAWrite('tactical_create_agent_task', [
+                ...['client_id' => $client->id, 'hostname' => 'PC-01', 'name' => 'Cleanup', 'task_type' => 'manual'],
+                $field => self::MARK,
+            ], $field, false);
+        }
     }
 
     /** Each field is copied from the read tool's own answer, so a change of the mark there fails here. */
