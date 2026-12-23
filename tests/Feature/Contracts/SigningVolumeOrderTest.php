@@ -47,6 +47,31 @@ class SigningVolumeOrderTest extends TestCase
         $this->assertSame($bands, AcceptanceDiff::displayValue('sku_volume_tiers', $tiers));
     }
 
+    /** #7700: with one open-ended tier there is no band for "above that" to refer to. */
+    public function test_a_single_open_ended_tier_reads_any_amount(): void
+    {
+        $tiers = [['up_to_gb' => null, 'unit_price' => '0.10']];
+        $this->assertSame('Volume pricing, every GB at one rate: any amount: 0.10', $this->rateCell($tiers));
+        $this->assertSame('any amount: 0.10', TemplateMerge::volumeBands($tiers));
+        $this->assertSame('any amount: 0.10', AcceptanceDiff::displayValue('sku_volume_tiers', $tiers));
+    }
+
+    /** #7700: that one case only. A second tier of either kind, or one bounded tier, keeps "above that". */
+    public function test_a_second_open_ended_tier_or_one_bounded_tier_keeps_above_that(): void
+    {
+        $this->assertSame('up to 500 GB: 0.18; above that: 0.10', TemplateMerge::volumeBands([['up_to_gb' => 500, 'unit_price' => '0.18'], ['up_to_gb' => null, 'unit_price' => '0.10']]));
+        $this->assertSame('up to 500 GB: 0.18; above that: 0.18', TemplateMerge::volumeBands([['up_to_gb' => 500, 'unit_price' => '0.18']]));
+        $this->assertSame('above that: 0.10; above that: 0.05', TemplateMerge::volumeBands([['up_to_gb' => null, 'unit_price' => '0.10'], ['up_to_gb' => null, 'unit_price' => '0.05']]));
+    }
+
+    /** #7700: only a missing limit is open-ended. A limit of 0 is a limit, so == null or empty() here is wrong. */
+    public function test_a_single_tier_with_a_limit_of_zero_is_not_open_ended(): void
+    {
+        $tiers = [['up_to_gb' => 0, 'unit_price' => '0.18']];
+        $this->assertSame('Volume pricing, every GB at one rate: up to 0 GB: 0.18; above that: 0.18', $this->rateCell($tiers));
+        $this->assertSame('up to 0 GB: 0.18; above that: 0.18', TemplateMerge::volumeBands($tiers));
+    }
+
     public static function cards(): array
     {
         return ['unbounded' => [true], 'bounded only' => [false]];
