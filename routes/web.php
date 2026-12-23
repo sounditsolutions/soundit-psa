@@ -46,7 +46,10 @@ use App\Http\Controllers\Web\TagController;
 use App\Http\Controllers\Web\TicketCategoryController;
 use App\Http\Controllers\Web\TicketController;
 use App\Http\Controllers\Web\TicketNoteController;
+use App\Http\Controllers\Web\TicketVendorController;
 use App\Http\Controllers\Web\TimeReportController;
+use App\Http\Controllers\Web\VendorContactController;
+use App\Http\Controllers\Web\VendorController;
 use App\Http\Controllers\Web\WikiController;
 use App\Http\Controllers\Web\WikiFactController;
 use Illuminate\Support\Facades\Route;
@@ -241,6 +244,28 @@ Route::middleware('auth')->group(function () {
     Route::get('/people/{person}/activity', [PersonController::class, 'activity'])->name('people.activity');
     Route::delete('/people/{person}', [PersonController::class, 'destroy'])->name('people.destroy');
 
+    // Vendors (the companies we buy from). All staff read; only admins change them.
+    // Registered before /vendors/{vendor}, so "create" is not taken for an id.
+    Route::middleware('admin')->group(function () {
+        Route::get('/vendors/create', [VendorController::class, 'create'])->name('vendors.create');
+        Route::post('/vendors', [VendorController::class, 'store'])->name('vendors.store');
+        Route::get('/vendors/{vendor}/edit', [VendorController::class, 'edit'])->name('vendors.edit');
+        Route::patch('/vendors/{vendor}', [VendorController::class, 'update'])->name('vendors.update');
+        Route::post('/vendors/{vendor}/deactivate', [VendorController::class, 'deactivate'])->name('vendors.deactivate');
+        Route::post('/vendors/{vendor}/reactivate', [VendorController::class, 'reactivate'])->name('vendors.reactivate');
+        // Scoped: a contact of another vendor is a 404.
+        Route::scopeBindings()->group(function () {
+            Route::get('/vendors/{vendor}/contacts/create', [VendorContactController::class, 'create'])->name('vendors.contacts.create');
+            Route::post('/vendors/{vendor}/contacts', [VendorContactController::class, 'store'])->name('vendors.contacts.store');
+            Route::get('/vendors/{vendor}/contacts/{contact}/edit', [VendorContactController::class, 'edit'])->name('vendors.contacts.edit');
+            Route::patch('/vendors/{vendor}/contacts/{contact}', [VendorContactController::class, 'update'])->name('vendors.contacts.update');
+            Route::post('/vendors/{vendor}/contacts/{contact}/deactivate', [VendorContactController::class, 'deactivate'])->name('vendors.contacts.deactivate');
+            Route::post('/vendors/{vendor}/contacts/{contact}/reactivate', [VendorContactController::class, 'reactivate'])->name('vendors.contacts.reactivate');
+        });
+    });
+    Route::get('/vendors', [VendorController::class, 'index'])->name('vendors.index');
+    Route::get('/vendors/{vendor}', [VendorController::class, 'show'])->name('vendors.show');
+
     // Tags vocabulary. Deliberately outside the admin group: Tech reads and
     // creates here too. TagPolicy decides each action (Admin-only for rename,
     // recolour, retire, reactivate and delete).
@@ -264,6 +289,9 @@ Route::middleware('auth')->group(function () {
     Route::patch('/tickets/{ticket}/status', [TicketController::class, 'updateStatus'])->name('tickets.update-status');
     Route::post('/tickets/{ticket}/assets', [TicketController::class, 'linkAsset'])->name('tickets.linkAsset');
     Route::delete('/tickets/{ticket}/assets/{asset}', [TicketController::class, 'unlinkAsset'])->name('tickets.unlinkAsset');
+    Route::get('/tickets/{ticket}/vendors/options', [TicketVendorController::class, 'options'])->name('tickets.vendors.options');
+    Route::post('/tickets/{ticket}/vendors', [TicketVendorController::class, 'store'])->name('tickets.vendors.store');
+    Route::delete('/tickets/{ticket}/vendors/{vendor}', [TicketVendorController::class, 'destroy'])->name('tickets.vendors.destroy');
     Route::patch('/tickets/{ticket}/move', [TicketController::class, 'move'])->name('tickets.move');
     Route::post('/tickets/{ticket}/merge', [TicketController::class, 'merge'])->name('tickets.merge');
     Route::post('/tickets/{ticket}/triage', [TicketController::class, 'triggerTriage'])->name('tickets.triage');
