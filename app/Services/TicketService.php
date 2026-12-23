@@ -16,6 +16,7 @@ use App\Models\PhoneCall;
 use App\Models\Ticket;
 use App\Models\TicketNote;
 use App\Models\User;
+use App\Services\Vendors\VendorService;
 use App\Support\AppTimezone;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Carbon;
@@ -606,6 +607,9 @@ class TicketService
             }
             $secondary->assets()->detach();
 
+            // Move vendor links (skip dupes)
+            $movedVendorCount = app(VendorService::class)->moveTicketLinks($secondary, $primary);
+
             // Copy contact if primary has none
             if (! $primary->contact_id && $secondary->contact_id) {
                 $primary->contact_id = $secondary->contact_id;
@@ -669,6 +673,9 @@ class TicketService
             $allParts = $movedParts;
             if ($movedAssetCount) {
                 $allParts[] = "{$movedAssetCount} ".($movedAssetCount === 1 ? 'asset' : 'assets');
+            }
+            if ($movedVendorCount) {
+                $allParts[] = "{$movedVendorCount} ".($movedVendorCount === 1 ? 'vendor link' : 'vendor links');
             }
             $allMovedSummary = $allParts ? ' '.implode(', ', $allParts).' moved.' : '';
 
