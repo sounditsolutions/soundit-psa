@@ -17,7 +17,7 @@ use Throwable;
 
 class SigningService
 {
-    public function __construct(private PdfRenderer $renderer, private TemplateMerge $merge) {}
+    public function __construct(private PdfRenderer $renderer, private TemplateMerge $merge, private ChangeOrderDiff $changes) {}
 
     public function send(SignableDocument $document): void
     {
@@ -25,6 +25,10 @@ class SigningService
             $document = SignableDocument::query()->lockForUpdate()->findOrFail($document->id);
             if (! config('signing.enabled') || $document->status !== 'draft') {
                 throw new RuntimeException('signing_send_unavailable');
+            }
+            // The page where a client would sign a change order is not built. A sent link would open the agreement page, and signing there would fail.
+            if ($document->kind === 'change_order') {
+                throw new RuntimeException('change_order_send_not_built');
             }
             $token = Str::random(48);
             $document->update(['token_hash' => hash('sha256', $token), 'token_expires_at' => now()->addDays(config('signing.token_ttl_days', 14))]);
@@ -285,14 +289,7 @@ class SigningService
                 if (! $merged['lines_table']) {
                     throw new RuntimeException('signing_lines_table_missing');
                 }
-                $bytes = $this->renderer->render($merged['html']);
-                $document->pdf_sha256 = hash('sha256', $bytes);
-                $path = 'signing/'.Str::uuid().'-v'.$version.'.pdf';
-                $document->pdf_path = $path;
-                if (! Storage::disk('local')->put($path, $bytes)) {
-                    throw new RuntimeException('signing_pdf_write_failed');
-                }
-                $document->save();
+                $this->storeWithPdf($document, $merged['html'], $path);
                 SignableDocument::where('contract_id', $contract->id)->where('kind', $template->kind)
                     ->where('id', '!=', $document->id)->lockForUpdate()->get()
                     ->filter(fn (SignableDocument $previous) => $previous->isVoidable())
@@ -306,5 +303,137 @@ class SigningService
             }
             throw $error;
         }
+    }
+
+    /** Writes the PDF, then the row. $path is set before the write, so the caller can delete the file on any failure. */
+    private function storeWithPdf(SignableDocument $document, string $html, ?string &$path): void
+    {
+        $bytes = $this->renderer->render($html);
+        $document->pdf_sha256 = hash('sha256', $bytes);
+        $path = 'signing/'.Str::uuid().'-v'.$document->version.'.pdf';
+        $document->pdf_path = $path;
+        if (! Storage::disk('local')->put($path, $bytes)) {
+            throw new RuntimeException('signing_pdf_write_failed');
+        }
+        $document->save();
+    }
+
+    /**
+     * A draft change order: what the newest contract lines change on the last
+     * final document of the contract's chain (the agreement, or the last final
+     * change order on it). It refuses while another change order is open. It
+     * stores the full resulting lines; the PDF shows only the changes. Nothing is
+     * stored on any refusal.
+     *
+     * Like generate(), this checks signing.enabled and leaves the admin check to
+     * the caller. Nothing calls it yet; a route to it must sit behind the admin
+     * middleware, as signing.generate does.
+     *
+     * @throws ChangeOrderRefused
+     */
+    public function generateChangeOrder(Contract $contract, array $recipient): SignableDocument
+    {
+        if (! config('signing.enabled')) {
+            throw new RuntimeException('signing_disabled');
+        }
+        $path = null;
+        try {
+            return DB::transaction(function () use ($contract, $recipient, &$path) {
+                $contract = Contract::query()->lockForUpdate()->findOrFail($contract->id);
+                [$agreement, $parent] = $this->changeOrderChain($contract);
+                $raw = $parent->getRawOriginal('rendered_lines');
+                if (! is_string($raw) || ! is_string($parent->rendered_lines_sha256) || ! hash_equals($parent->rendered_lines_sha256, hash('sha256', $raw))) {
+                    throw new ChangeOrderRefused('change_order_parent_hash_mismatch', 'The stored lines of the signed document do not match their recorded hash, so they cannot be used as the starting point.');
+                }
+                $signedAt = $agreement->snapshots()->where('role', 'client')->first()?->signed_at;
+                if ($signedAt === null) {
+                    throw new ChangeOrderRefused('change_order_signature_missing', 'The agreement has no record of the client signing it, so its date cannot be shown. A change order cannot be made for this contract until that record is repaired.');
+                }
+                $linesVersion = $contract->lines()->max('version');
+                $lines = $contract->lines()->where('version', $linesVersion)->orderBy('sort_order')->orderBy('id')->get();
+                if ($lines->isEmpty()) {
+                    throw new ChangeOrderRefused('signing_lines_missing', 'The contract has no lines to show.');
+                }
+                // Compare and hash the lines as they will be read back, not as the models hold them now.
+                $renderedLines = json_decode(json_encode($lines->map(fn ($line) => $this->renderedLine($line))->all(), JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
+                $diff = $this->changes->compare($parent->rendered_lines, $renderedLines);
+                $this->changes->assertRebuilds($parent->rendered_lines, $diff, $renderedLines);
+                if ($diff['lines'] === []) {
+                    throw new ChangeOrderRefused('change_order_no_changes', 'The contract lines are the same as the signed lines, so there is nothing to change.');
+                }
+                $document = new SignableDocument([
+                    'contract_id' => $contract->id, 'agreement_template_id' => $agreement->agreement_template_id,
+                    'kind' => 'change_order', 'parent_document_id' => $parent->id, 'lines_version' => $linesVersion,
+                    'version' => 1 + (int) SignableDocument::where('contract_id', $contract->id)->where('kind', 'change_order')->max('version'),
+                    'status' => 'draft', 'rendered_lines' => $renderedLines,
+                    'rendered_lines_sha256' => hash('sha256', json_encode($renderedLines, JSON_THROW_ON_ERROR)),
+                    'requires_countersign' => AgreementTemplate::query()->findOrFail($agreement->agreement_template_id)->requires_countersign,
+                    'recipient_name' => $recipient['name'], 'recipient_email' => $recipient['email'],
+                    'created_by' => auth()->id(),
+                ]);
+                $this->storeWithPdf($document, view('signing.change-order-pdf', [
+                    'number' => $document->version, 'agreementVersion' => $agreement->version,
+                    'agreementDate' => $signedAt->toAppTz()->format('M j, Y'), 'rows' => $this->changes->table($diff),
+                ])->render(), $path);
+
+                return $document;
+            });
+        } catch (Throwable $error) {
+            if ($path !== null) {
+                Storage::disk('local')->delete($path);
+            }
+            throw $error;
+        }
+    }
+
+    /**
+     * The contract's one final agreement and the last final document of its
+     * chain: the agreement, or the change order at the end of a single line.
+     *
+     * @return array{0: SignableDocument, 1: SignableDocument}
+     */
+    private function changeOrderChain(Contract $contract): array
+    {
+        $documents = SignableDocument::query()->where('contract_id', $contract->id)->whereIn('kind', ['agreement', 'change_order'])
+            ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        $agreements = $documents->filter(fn (SignableDocument $document) => $document->kind === 'agreement' && $document->isFinal());
+        if ($agreements->isEmpty()) {
+            throw new ChangeOrderRefused('chain_no_final_agreement', 'This contract has no final agreement to change. An agreement is final once the client has signed it and, if that agreement needs a countersignature, it has been countersigned.');
+        }
+        if ($agreements->count() > 1) {
+            throw new ChangeOrderRefused('chain_second_final_agreement', 'This contract has more than one signed agreement, so it is not clear which one to change.');
+        }
+        $changeOrders = $documents->where('kind', 'change_order');
+        $finals = $changeOrders->filter(fn (SignableDocument $document) => $document->isFinal());
+        foreach ($finals as $final) {
+            // Only this contract's agreements and change orders are in $documents.
+            $parent = $documents->get($final->parent_document_id);
+            if ($parent === null || $parent->status === 'void') {
+                throw new ChangeOrderRefused('chain_broken_link', 'Change order '.$final->version.' does not point to a usable agreement or change order on this contract.');
+            }
+            if (! $parent->isFinal()) {
+                throw new ChangeOrderRefused('chain_parent_not_final', 'Change order '.$final->version.' is final, but the document it changes is not.');
+            }
+        }
+        // Final or open: a void change order takes no place in the chain.
+        $live = $changeOrders->reject(fn (SignableDocument $document) => $document->status === 'void');
+        if ($live->countBy('parent_document_id')->max() > 1) {
+            throw new ChangeOrderRefused('chain_fork', 'Two change orders change the same document, so it is not clear which one comes next.');
+        }
+        $agreement = $agreements->first();
+        $last = $agreement;
+        $reached = 0;
+        while (($next = $finals->firstWhere('parent_document_id', $last->id)) !== null) {
+            $last = $next;
+            $reached++;
+        }
+        if ($reached !== $finals->count()) {
+            throw new ChangeOrderRefused('chain_orphan_final', 'A final change order does not lead back to the signed agreement.');
+        }
+        if ($live->count() > $finals->count()) {
+            throw new ChangeOrderRefused('change_order_open', 'Another change order is still open. Void it first.');
+        }
+
+        return [$agreement, $last];
     }
 }
