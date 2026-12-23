@@ -225,6 +225,43 @@ class ChangeOrderGenerateTest extends TestCase
         $this->assertStringNotContainsString('Example template body', $pdf);
     }
 
+    public function test_the_was_and_becomes_cells_are_escaped(): void
+    {
+        $this->contract->lines()->where('sort_order', 0)->update(['description' => '<b>Example old</b>']);
+        $this->agreement();
+        $this->nextLines([0 => ['description' => '<i>Example new</i>']]);
+        $pdf = Storage::disk('local')->get($this->changeOrder()->pdf_path);
+        $this->assertStringContainsString('<td>Description</td><td>&lt;b&gt;Example old&lt;/b&gt;</td><td>&lt;i&gt;Example new&lt;/i&gt;</td></tr>', $pdf);
+    }
+
+    public function test_the_recipient_is_stored_as_given(): void
+    {
+        $this->agreement();
+        $this->nextLines([0 => ['unit_price' => '48.00']]);
+        $document = $this->service()->generateChangeOrder($this->contract, ['name' => 'Sam Sample', 'email' => 'sam@example.test'])->fresh();
+        $this->assertSame(['Sam Sample', 'sam@example.test'], [$document->recipient_name, $document->recipient_email]);
+    }
+
+    public function test_a_fixed_quantity_of_zero_is_saved_and_printed(): void
+    {
+        $this->agreement();
+        $this->nextLines([0 => ['fixed_quantity' => 0]]);
+        $document = $this->changeOrder();
+        $this->assertSame('0.00', $document->rendered_lines[0]['fixed_quantity']);
+        $this->assertStringEndsWith('Example care Quantity 2.00 0.00', $this->pdfText($document));
+    }
+
+    public function test_a_fixed_quantity_billing_would_not_use_stores_nothing(): void
+    {
+        $this->agreement();
+        $this->nextLines();
+        foreach ([[2.5, 'billing would not use the quantity "2.50" as it is written'], [-1, 'billing would not use the quantity "-1.00" as it is written'], [null, 'the line has no quantity']] as [$quantity, $why]) {
+            $this->contract->lines()->where('version', 2)->where('sort_order', 0)->update(['fixed_quantity' => $quantity]);
+            $refusal = $this->assertRefuses('change_order_field_unsupported');
+            $this->assertSame(['fixed_quantity', 'A change order cannot change the quantity on the line "Example care": '.$why.'.'], [$refusal->field, $refusal->reason]);
+        }
+    }
+
     public function test_the_real_renderer_accepts_the_layout(): void
     {
         $this->app->instance(PdfRenderer::class, new PdfRenderer);
@@ -359,13 +396,14 @@ class ChangeOrderGenerateTest extends TestCase
     }
 
     /**
-     * The client's record is neither the first nor the last stored, and "acceptance" is first in the index
+     * The client's record is stored between the other two, then before both. "acceptance" is first in the index
      * on the role. An agreement never has that one; it is here so that the client's date needs the role.
      */
-    public function test_the_pdf_shows_the_date_the_client_signed_and_not_ours(): void
+    #[DataProvider('signatureOrders')]
+    public function test_the_pdf_shows_the_date_the_client_signed_and_not_ours(array $dates): void
     {
         $agreement = $this->service()->generate($this->contract, $this->template, ['name' => 'Alex Example', 'email' => 'alex@example.test']);
-        foreach (['acceptance' => '2026-12-18 20:00:00', 'client' => '2026-12-22 20:00:00', 'msp' => '2026-12-24 20:00:00'] as $role => $signedAt) {
+        foreach ($dates as $role => $signedAt) {
             $agreement->snapshots()->create([
                 'role' => $role, 'lines' => $agreement->rendered_lines, 'lines_sha256' => $agreement->rendered_lines_sha256, 'pdf_sha256' => $agreement->pdf_sha256,
                 'signer_name' => 'Example', 'signer_email' => 'example@example.test', 'typed_name' => 'Example', 'ip' => '127.0.0.1', 'user_agent' => 'Example', 'signed_at' => $signedAt,
@@ -374,6 +412,14 @@ class ChangeOrderGenerateTest extends TestCase
         $agreement->update(['status' => 'countersigned']);
         $this->nextLines([0 => ['unit_price' => '48.00']]);
         $this->assertStringContainsString('your signed agreement of Dec 22, 2026 (agreement v1)', $this->pdfText($this->changeOrder()));
+    }
+
+    public static function signatureOrders(): array
+    {
+        return [
+            'the client second' => [['acceptance' => '2026-12-18 20:00:00', 'client' => '2026-12-22 20:00:00', 'msp' => '2026-12-24 20:00:00']],
+            'the client first' => [['client' => '2026-12-22 20:00:00', 'acceptance' => '2026-12-23 20:00:00', 'msp' => '2026-12-24 20:00:00']],
+        ];
     }
 
     public function test_an_agreement_without_a_client_signature_record_refuses(): void
@@ -503,6 +549,35 @@ class ChangeOrderGenerateTest extends TestCase
         });
         $this->assertRefuses('synthetic_insert_failure');
         $this->assertTrue($written, 'The file existed before the insert failed');
+    }
+
+    public function test_a_failure_after_the_insert_takes_the_row_back(): void
+    {
+        $this->agreement();
+        $this->nextLines([0 => ['unit_price' => '48.00']]);
+        $inserted = false;
+        SignableDocument::created(function () use (&$inserted) {
+            $inserted = DB::table('signable_documents')->where('kind', 'change_order')->exists();
+            throw new RuntimeException('synthetic_failure_after_insert');
+        });
+        $this->assertRefuses('synthetic_failure_after_insert');
+        $this->assertTrue($inserted, 'The row existed before the failure');
+    }
+
+    /** The disk writes part of the file and reports a failure. */
+    public function test_a_pdf_that_could_not_be_written_refuses_and_leaves_no_file(): void
+    {
+        $this->agreement();
+        $this->nextLines([0 => ['unit_price' => '48.00']]);
+        $disk = Storage::disk('local');
+        $failing = \Mockery::mock($disk);
+        $failing->shouldReceive('put')->once()->andReturnUsing(function (string $path) use ($disk): bool {
+            $this->assertTrue($disk->put($path, '%PDF'));
+
+            return false;
+        });
+        Storage::set('local', $failing);
+        $this->assertRefuses('signing_pdf_write_failed');
     }
 
     public function test_send_sign_accept_and_countersign_refuse_a_change_order(): void
