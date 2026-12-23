@@ -171,6 +171,13 @@ class Ticket extends Model
             ->withTimestamps();
     }
 
+    public function vendors(): BelongsToMany
+    {
+        return $this->belongsToMany(Vendor::class, 'ticket_vendor')
+            ->withPivot('linked_by_user_id', 'linked_by_label')
+            ->withTimestamps();
+    }
+
     public function primaryAsset(): ?Asset
     {
         return $this->assets->firstWhere('pivot.is_primary', true)

@@ -20,6 +20,8 @@ use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Repository;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Events\TransactionBeginning;
+use Illuminate\Database\Events\TransactionCommitted;
+use Illuminate\Database\Events\TransactionRolledBack;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\Query\Grammars\MariaDbGrammar;
 use Illuminate\Database\Query\Grammars\SQLiteGrammar;
@@ -268,9 +270,10 @@ class EmailRetryLockProofTest extends TestCase
 
     public function test_merge_tickets_locks_its_ticket_rows_before_it_writes_notes_or_emails(): void
     {
-        // The other side of the ordering claim: mergeTickets' only FOR UPDATE reads are its two
-        // ticket rows, taken before it writes any note or email row, so its order is ticket
-        // first, as the retry's is.
+        // The other side of the ordering claim: mergeTickets locks its two ticket rows before it
+        // writes any note or email row, so its order is ticket first, as the retry's is. Its only
+        // other FOR UPDATE read is the surviving ticket's vendor links, taken after it has moved the
+        // notes and emails and before it writes the merge notes.
         $client = Client::create(['name' => 'Example Client']);
         $user = \App\Models\User::factory()->create();
         $a = Ticket::create(['subject' => 'A', 'client_id' => $client->id, 'type' => 'incident', 'status' => 'new', 'priority' => 'p3']);
@@ -283,12 +286,151 @@ class EmailRetryLockProofTest extends TestCase
 
         $this->assertSame($a->id, $b->fresh()->parent_ticket_id, 'positive control: the merge ran');
         $locks = $this->events('lock');
-        $this->assertSame(['tickets', 'tickets'], array_column($locks, 'table'), 'mergeTickets locks only its two ticket rows');
+        $this->assertSame(['tickets', 'tickets', 'ticket_vendor'], array_column($locks, 'table'), 'mergeTickets locks its two ticket rows, then the vendor links');
         $order = array_map(fn ($e) => $e['event'].':'.$e['table'], array_values(array_filter(
             $this->timeline, fn ($e) => $e['event'] === 'lock' || in_array($e['table'] ?? null, ['ticket_notes', 'emails'], true),
         )));
-        $this->assertSame(['lock:tickets', 'lock:tickets', 'write:ticket_notes', 'write:emails'], array_slice($order, 0, 4), 'ticket locks, then notes, then emails');
+        $this->assertSame(['lock:tickets', 'lock:tickets', 'write:ticket_notes', 'write:emails', 'lock:ticket_vendor'], array_slice($order, 0, 5), 'ticket locks, then notes, then emails, then the vendor links');
         $this->assertMariaDbForUpdate($locks);
+    }
+
+    public function test_linking_a_vendor_locks_the_ticket_then_the_vendor(): void
+    {
+        // Ticket first, as in mergeTickets, so a link and a merge of the same ticket wait for each other.
+        $ticket = Ticket::factory()->create();
+        $vendor = \App\Models\Vendor::create(['name' => 'Example Backup Co.']);
+        $this->timeline = [];
+
+        app(\App\Services\Vendors\VendorService::class)->linkTicket($ticket, $vendor);
+
+        $this->assertDatabaseCount('ticket_vendor', 1);
+        $this->assertSame(['tickets', 'vendors'], array_column($this->events('lock'), 'table'));
+        $this->assertMariaDbForUpdate($this->events('lock'));
+    }
+
+    public function test_unlinking_a_vendor_locks_the_ticket_before_the_link_is_deleted(): void
+    {
+        $ticket = Ticket::factory()->create();
+        $vendor = \App\Models\Vendor::create(['name' => 'Example Backup Co.']);
+        $ticket->vendors()->attach($vendor->id);
+        $locksAtDelete = null;
+        DB::listen(function (QueryExecuted $q) use (&$locksAtDelete) {
+            if (str_starts_with($q->sql, 'delete from "ticket_vendor"')) {
+                $locksAtDelete = $this->held;
+            }
+        });
+
+        app(\App\Services\Vendors\VendorService::class)->unlinkTicket($ticket, $vendor);
+
+        $this->assertDatabaseCount('ticket_vendor', 0);
+        $this->assertSame(['tickets'], $locksAtDelete);
+        $this->assertMariaDbForUpdate($this->events('lock'));
+    }
+
+    public function test_the_vendor_link_tools_read_the_ticket_under_its_lock(): void
+    {
+        // Every read of the ticket is locked, so the client the tool checks and audits cannot change under it.
+        Setting::setValue('triage_system_user_id', (string) \App\Models\User::factory()->create()->id);
+        $ticket = Ticket::factory()->create();
+        $vendor = \App\Models\Vendor::create(['name' => 'Example Backup Co.']);
+        $reads = 0;
+        DB::listen(function (QueryExecuted $q) use (&$reads) {
+            $reads += str_starts_with($q->sql, 'select * from "tickets"') ? 1 : 0;
+        });
+
+        foreach (['link_ticket_vendor' => ['tickets', 'tickets', 'vendors'], 'unlink_ticket_vendor' => ['tickets', 'tickets']] as $tool => $expected) {
+            $this->timeline = [];
+            $reads = 0;
+            $result = app(\App\Services\Mcp\StaffPsaVendorToolExecutor::class)->execute($tool, ['ticket_id' => $ticket->id, 'vendor_id' => $vendor->id], 'example-agent');
+
+            $this->assertTrue($result['success'] ?? false, json_encode($result));
+            $this->assertSame($expected, array_column($this->events('lock'), 'table'), $tool);
+            $this->assertSame(2, $reads, "{$tool} reads the ticket only under a lock");
+            $this->assertMariaDbForUpdate($this->events('lock'));
+        }
+    }
+
+    /**
+     * Runs $call and returns each write to ticket_vendor with the tables whose locks are still
+     * held when it runs. InnoDB frees a row lock when the outermost transaction ends, and one
+     * taken outside any transaction as soon as its statement ends. RefreshDatabase's own
+     * transaction does not count: a request has none.
+     *
+     * @return list<array{0: string, 1: list<string>}>
+     */
+    private function locksHeldAtLinkWrites(\Closure $call): array
+    {
+        $this->timeline = [];
+        Event::listen([TransactionCommitted::class, TransactionRolledBack::class], function (): void {
+            if (DB::transactionLevel() === $this->outside) {
+                $this->timeline[] = ['event' => 'end'];
+            }
+        });
+        DB::listen(function (QueryExecuted $q): void {
+            if (preg_match('/^(update|insert into|delete from) "ticket_vendor"/', $q->sql, $m)) {
+                $this->timeline[] = ['event' => 'link_write', 'verb' => $m[1], 'level' => DB::transactionLevel() - $this->outside];
+            }
+        });
+
+        $call();
+
+        [$held, $writes] = [[], []];
+        foreach ($this->timeline as $e) {
+            if ($e['event'] === 'end') {
+                $held = [];
+            } elseif ($e['event'] === 'lock' && $e['level'] > 0) {
+                $held[] = $e['table'];
+            } elseif ($e['event'] === 'link_write') {
+                $writes[] = [$e['verb'], $e['level'] > 0 ? $held : []];
+            }
+        }
+
+        return $writes;
+    }
+
+    public function test_a_vendor_link_is_saved_while_the_ticket_and_vendor_locks_are_still_held(): void
+    {
+        $ticket = Ticket::factory()->create();
+        $vendor = \App\Models\Vendor::create(['name' => 'Example Backup Co.']);
+
+        $writes = $this->locksHeldAtLinkWrites(fn () => app(\App\Services\Vendors\VendorService::class)->linkTicket($ticket, $vendor));
+
+        $this->assertDatabaseCount('ticket_vendor', 1);
+        $this->assertSame([['insert into', ['tickets', 'vendors']]], $writes, 'the link must be saved before the ticket and vendor locks are released');
+    }
+
+    public function test_a_vendor_link_is_deleted_while_the_ticket_lock_is_still_held(): void
+    {
+        $ticket = Ticket::factory()->create();
+        $vendor = \App\Models\Vendor::create(['name' => 'Example Backup Co.']);
+        $ticket->vendors()->attach($vendor->id);
+
+        $writes = $this->locksHeldAtLinkWrites(fn () => app(\App\Services\Vendors\VendorService::class)->unlinkTicket($ticket, $vendor));
+
+        $this->assertDatabaseCount('ticket_vendor', 0);
+        $this->assertSame([['delete from', ['tickets']]], $writes, 'the link must be deleted before the ticket lock is released');
+    }
+
+    public function test_vendor_links_are_moved_while_the_surviving_tickets_links_are_still_locked(): void
+    {
+        // Called on its own, with no transaction around it.
+        [$from, $to] = Ticket::factory()->count(2)->create()->all();
+        $to->vendors()->attach(\App\Models\Vendor::create(['name' => 'Example Backup Co.'])->id);
+
+        $writes = $this->locksHeldAtLinkWrites(fn () => app(\App\Services\Vendors\VendorService::class)->moveTicketLinks($from, $to));
+
+        $this->assertSame([['update', ['ticket_vendor']], ['delete from', ['ticket_vendor']]], $writes, 'both writes must run before the link locks are released');
+    }
+
+    public function test_a_ticket_merge_moves_vendor_links_while_the_ticket_and_link_locks_are_still_held(): void
+    {
+        [$primary, $secondary] = Ticket::factory()->count(2)->create(['client_id' => Client::create(['name' => 'Example Client'])->id])->all();
+        $user = \App\Models\User::factory()->create();
+
+        $writes = $this->locksHeldAtLinkWrites(fn () => app(TicketService::class)->mergeTickets($primary, $secondary, $user->id));
+
+        $held = ['tickets', 'tickets', 'ticket_vendor'];
+        $this->assertSame([['update', $held], ['delete from', $held]], $writes, 'both writes must run before the ticket and link locks are released');
     }
 
     // ── #5451: the other entry points, and a caller-held transaction ──

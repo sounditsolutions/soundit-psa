@@ -17,6 +17,7 @@ use App\Services\Mcp\StaffMeshAdminToolExecutor;
 use App\Services\Mcp\StaffPrepayInvoiceToolExecutor;
 use App\Services\Mcp\StaffPsaBillingToolExecutor;
 use App\Services\Mcp\StaffPsaTaxonomyToolExecutor;
+use App\Services\Mcp\StaffPsaVendorToolExecutor;
 use App\Services\Mcp\StaffTacticalActionToolExecutor;
 use App\Services\Mcp\StaffTacticalAdminToolExecutor;
 use App\Services\Triage\TriageToolDefinitions;
@@ -147,6 +148,7 @@ class McpToolRegistry
             $psaRead = self::shape(self::psaReadTools());
             $intakeManage = self::shape(self::withoutStagedAliases(self::intakeManageTools()));
             $taxonomy = self::shape(self::taxonomyTools());
+            $vendors = self::shape(self::vendorTools());
             // Recurring line pricing write (card peem3qD2 PR2): its own sensitive tier, so a
             // money write is never granted by another tier's bulk "Grant shown" click.
             $billingWrite = self::shape(self::billingWriteTools());
@@ -180,6 +182,7 @@ class McpToolRegistry
                 'psa_raw_file' => ['label' => 'PSA attachment content (sensitive)', 'sensitive' => true, 'tools' => $rawFileContent],
                 'intake_manage' => ['label' => 'Intake email/call manage (sensitive)', 'sensitive' => true, 'tools' => $intakeManage],
                 'taxonomy' => ['label' => 'Ticket taxonomy & SOPs (sensitive)', 'sensitive' => true, 'tools' => $taxonomy],
+                'vendors' => ['label' => 'Vendors: read, manage and link to tickets (sensitive)', 'sensitive' => true, 'tools' => $vendors],
                 'billing_write' => ['label' => 'Recurring billing pricing writes (sensitive)', 'sensitive' => true, 'tools' => $billingWrite],
                 'calendar' => ['label' => 'Calendar & scheduling reads (sensitive)', 'sensitive' => true, 'tools' => $calendar],
                 'calendar_write' => ['label' => 'Calendar & scheduling writes (sensitive)', 'sensitive' => true, 'tools' => $calendarWrite],
@@ -234,6 +237,7 @@ class McpToolRegistry
                 'psa_raw_file' => ['psa', 'raw_file', 'Attachment content', 5],
                 'intake_manage' => ['psa', 'write', 'Write & act', 2],
                 'taxonomy' => ['psa', 'taxonomy', 'Taxonomy & SOPs', 4],
+                'vendors' => ['psa', 'vendors', 'Vendors: read, manage & link to tickets', 8],
                 // Its own tier key: a write that changes what a client is billed is never
                 // merged into the Write & act tier's bulk grant.
                 'billing_write' => ['psa', 'billing_write', 'Billing pricing writes', 7],
@@ -588,6 +592,17 @@ class McpToolRegistry
     public static function taxonomyTools(): array
     {
         return StaffPsaTaxonomyToolExecutor::definitions();
+    }
+
+    /**
+     * Vendors, vendor contacts and ticket links. Explicit grant only
+     * (McpStaffController::toolAllowed()).
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public static function vendorTools(): array
+    {
+        return StaffPsaVendorToolExecutor::definitions();
     }
 
     /**
