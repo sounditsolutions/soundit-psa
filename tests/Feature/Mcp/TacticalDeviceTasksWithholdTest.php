@@ -1,0 +1,193 @@
+<?php
+
+namespace Tests\Feature\Mcp;
+
+use App\Models\Asset;
+use App\Models\Client;
+use App\Models\Setting;
+use App\Models\TacticalAsset;
+use App\Services\Tactical\TacticalClient;
+use App\Support\McpConfig;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\TestCase;
+
+/**
+ * tactical_get_device_tasks shows what a task is and how it went, never what it
+ * runs or prints. All values here are made up.
+ */
+class TacticalDeviceTasksWithholdTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const SECRET = 'MarkerValue-7f3a';
+
+    private function task(): array
+    {
+        return [
+            'id' => 21,
+            'name' => 'Nightly cleanup',
+            'agent' => 4,
+            'policy' => null,
+            'enabled' => true,
+            'task_type' => 'daily',
+            'schedule' => 'Daily at 02:00',
+            'check_name' => null,
+            'alert_severity' => 'warning',
+            'actions' => [
+                ['type' => 'cmd', 'shell' => 'powershell', 'command' => 'whoami', 'timeout' => 30],
+                ['type' => 'script', 'script' => 9, 'name' => 'Deploy App', 'script_args' => ['-Fast', '-Quiet'], 'env_vars' => ['MODE=fast'], 'timeout' => 90],
+            ],
+            'task_result' => [
+                'id' => 77,
+                'retcode' => 0,
+                'stdout' => 'done',
+                'stderr' => '',
+                'execution_time' => '1.2000',
+                'last_run' => '2026-01-05T02:00:03Z',
+                'status' => 'passing',
+                'sync_status' => 'synced',
+                'run_status' => 'completed',
+            ],
+        ];
+    }
+
+    private function clientWithDevice(): Client
+    {
+        $client = Client::factory()->create(['tactical_site_id' => 'Acme|Main']);
+        $asset = Asset::factory()->create(['client_id' => $client->id, 'hostname' => 'PC-01', 'name' => 'PC-01']);
+        TacticalAsset::create([
+            'asset_id' => $asset->id, 'agent_id' => 'agent-1', 'hostname' => 'PC-01', 'status' => 'online',
+            'client_name' => 'Acme', 'site_name' => 'Main', 'synced_at' => now(),
+        ]);
+
+        return $client;
+    }
+
+    /** @return array<string, mixed> */
+    private function read(array $task, string $tool = 'tactical_get_device_tasks', array $arguments = []): array
+    {
+        Setting::setValue('tactical_api_url', 'https://tactical.example.test');
+        Setting::setEncrypted('tactical_api_key', 'secret');
+
+        $client = Client::firstWhere('tactical_site_id', 'Acme|Main') ?? $this->clientWithDevice();
+
+        $tactical = Mockery::mock(TacticalClient::class);
+        $tactical->shouldReceive('getAgentTasks')->with('agent-1')->andReturn([$task]);
+        $tactical->shouldReceive('getTasks')->andReturn([$task]);
+        $tactical->shouldReceive('getTask')->with(21)->andReturn($task);
+        $tactical->shouldReceive('getAgentPatches', 'getAgentChecks')->andReturn([]);
+        $tactical->shouldReceive('getAgent')->andReturn(['hostname' => 'PC-01', 'status' => 'online']);
+        $this->app->instance(TacticalClient::class, $tactical);
+
+        $response = $this->withHeaders(['Authorization' => 'Bearer '.McpConfig::rotateStaffToken(allowedTools: [$tool], label: 'opsbot')])
+            ->postJson('/api/mcp/staff', [
+                'jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call',
+                'params' => ['name' => $tool, 'arguments' => $arguments ?: ['client_id' => $client->id, 'hostname' => 'PC-01']],
+            ])->assertOk();
+        $this->assertNotTrue($response->json('result.isError'), (string) $response->json('result.content.0.text'));
+
+        return json_decode((string) $response->json('result.content.0.text'), true, flags: JSON_THROW_ON_ERROR);
+    }
+
+    /** @return array<string, array{0: string, 1: mixed}> */
+    public static function hiddenPlaces(): array
+    {
+        return [
+            'command' => ['actions.0.command', 'net use /user:x '.self::SECRET],
+            'command that is not a text' => ['actions.0.command', [self::SECRET]],
+            'script argument' => ['actions.1.script_args', ['-Password', self::SECRET]],
+            'script arguments that are not a list' => ['actions.1.script_args', self::SECRET],
+            'environment value' => ['actions.1.env_vars', ['API_VALUE='.self::SECRET]],
+            'task output' => ['task_result.stdout', 'signed in with '.self::SECRET],
+            'task error output' => ['task_result.stderr', 'failed for '.self::SECRET],
+            'field this read does not know' => ['new_field', self::SECRET],
+            'action field this read does not know' => ['actions.0.new_field', self::SECRET],
+            'script action field this read does not know' => ['actions.1.new_field', self::SECRET],
+            'result field this read does not know' => ['task_result.new_field', self::SECRET],
+            'action of another type' => ['actions.2', ['type' => self::SECRET, 'command' => self::SECRET]],
+            'action that is not an object' => ['actions.2', self::SECRET],
+            'known field holding a list' => ['schedule', [self::SECRET]],
+        ];
+    }
+
+    #[DataProvider('hiddenPlaces')]
+    public function test_a_value_in_this_place_never_reaches_the_caller(string $place, mixed $value): void
+    {
+        $task = $this->task();
+        data_set($task, $place, $value);
+
+        $answer = $this->read($task);
+
+        $this->assertSame('Nightly cleanup', $answer['tasks'][0]['name']);
+        $this->assertStringNotContainsString(self::SECRET, json_encode($answer, JSON_THROW_ON_ERROR));
+    }
+
+    public function test_the_diagnosis_withholds_the_same_values(): void
+    {
+        $task = $this->task();
+        $task['actions'][0]['command'] = self::SECRET;
+        $task['actions'][1]['script_args'] = [self::SECRET];
+        $task['task_result']['stdout'] = self::SECRET;
+
+        $answer = $this->read($task, 'tactical_diagnose_device');
+
+        $this->assertSame('Nightly cleanup', $answer['tasks']['tasks'][0]['name']);
+        $this->assertStringNotContainsString(self::SECRET, json_encode($answer, JSON_THROW_ON_ERROR));
+    }
+
+    public function test_the_name_schedule_and_state_are_shown_as_tactical_sent_them(): void
+    {
+        $sent = $this->task();
+        $shown = $this->read($sent)['tasks'][0];
+
+        foreach (['id', 'name', 'schedule', 'enabled', 'task_type', 'alert_severity'] as $field) {
+            $this->assertSame($sent[$field], $shown[$field], $field);
+        }
+        foreach (['status', 'run_status', 'sync_status', 'retcode', 'last_run'] as $field) {
+            $this->assertSame($sent['task_result'][$field], $shown['task_result'][$field], $field);
+        }
+    }
+
+    public function test_the_whole_row_holds_these_fields_and_no_other(): void
+    {
+        $this->assertSame([
+            'id' => 21,
+            'name' => 'Nightly cleanup',
+            'agent' => 4,
+            'policy' => null,
+            'enabled' => true,
+            'task_type' => 'daily',
+            'schedule' => 'Daily at 02:00',
+            'check_name' => null,
+            'alert_severity' => 'warning',
+            'actions_count' => 2,
+            'actions' => [
+                ['type' => 'cmd', 'shell' => 'powershell', 'timeout' => 30, 'command' => '[task command withheld]'],
+                ['type' => 'script', 'script' => 9, 'name' => 'Deploy App', 'timeout' => 90, 'script_args' => '[task script args withheld]', 'script_args_count' => 2, 'env_vars_count' => 1],
+            ],
+            'task_result' => [
+                'id' => 77,
+                'retcode' => 0,
+                'execution_time' => '1.2000',
+                'last_run' => '2026-01-05T02:00:03Z',
+                'status' => 'passing',
+                'sync_status' => 'synced',
+                'run_status' => 'completed',
+                'stdout_withheld' => true,
+                'stderr_withheld' => false,
+            ],
+        ], $this->read($this->task())['tasks'][0]);
+    }
+
+    /** The task write tools have to recognise one mark for each value, whichever read it came from. */
+    public function test_the_marks_are_the_ones_the_single_task_read_shows(): void
+    {
+        $here = $this->read($this->task())['tasks'][0]['actions'];
+        $there = $this->read($this->task(), 'tactical_get_task', ['task_id' => 21, 'reason' => 'compare the marks'])['task']['actions'];
+
+        $this->assertSame($there[0]['command'], $here[0]['command']);
+        $this->assertSame($there[1]['script_args'], $here[1]['script_args']);
+    }
+}
