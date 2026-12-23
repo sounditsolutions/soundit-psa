@@ -240,7 +240,8 @@ class Client extends Model
 
     /**
      * Per-client PowerDMARC API key (ops 440/442) — at most one. Absent means
-     * this client's PowerDMARC reads use the account-level key from Settings.
+     * this client's PowerDMARC reads use the account-level key from Settings,
+     * except the aggregate report on a partner account, which is refused.
      */
     public function powerdmarcKey(): HasOne
     {

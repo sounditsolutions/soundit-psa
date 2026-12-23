@@ -11,13 +11,24 @@ use App\Models\Setting;
  * tenant config lives in the settings table, only the API key is encrypted.
  *
  * WHICH API: the PowerDMARC platform API (https://app.powerdmarc.com) — one
- * Bearer API key for the whole PowerDMARC account, covering every domain that
- * account manages. Read-only usage: domain status, aggregate (RUA) reports and
- * the DNS timeline; hosted-record writes are deliberately out of scope.
+ * Bearer API key for the PowerDMARC account, plus an optional key per client. A
+ * partner (MSSP) account key cannot read a customer's aggregate reports by
+ * sending source, so those need the client's own key. Read-only usage: domain
+ * status, aggregate (RUA) reports and the DNS timeline; hosted-record writes are
+ * deliberately out of scope.
  */
 class PowerDmarcConfig
 {
     public const DEFAULT_BASE_URL = 'https://app.powerdmarc.com';
+
+    /**
+     * How to make a per-client token, as PowerDMARC support described it. DMARC
+     * Aggregate Report is the only permission they named; what the domain status
+     * and DNS timeline reads need was not stated, so no text here may guess it.
+     */
+    public const CLIENT_TOKEN_STEPS = "To make a token: check that API access is active on the client's own PowerDMARC customer account, "
+        .'open API Settings in that account, create a new token, and select DMARC Aggregate Report while creating it. '
+        .'A permission added later does not take effect, so make a new token instead.';
 
     /**
      * Default wall-clock budget for ONE MSSP page walk (#801), in seconds.
@@ -114,10 +125,11 @@ class PowerDmarcConfig
 
     /**
      * Per-client API key override (ops 440/442), or null when the client has
-     * none stored. Callers fall back to the account-level key: an MSSP account
-     * key is refused (403) on the end-user platform routes, but a DIRECT
-     * PowerDMARC account's key works account-wide — so absence of a per-client
-     * key must keep meaning "use the account key", never "unconfigured".
+     * none stored. Null does not mean "unconfigured": a DIRECT PowerDMARC
+     * account's key works account-wide, so callers fall back to it. The one
+     * exception is the aggregate report on a partner account (msspBaseUrl()
+     * set): PowerDMARC confirmed that a partner key cannot read it, so
+     * PowerDmarcReadOnlyToolset refuses there instead of falling back.
      */
     public static function apiKeyForClient(int $clientId): ?string
     {
