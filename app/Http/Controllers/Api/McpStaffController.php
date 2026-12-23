@@ -2758,9 +2758,10 @@ class McpStaffController extends Controller
 
     /**
      * The vendor tools: record ids and the limit pass through when they are positive
-     * integers, flags when they are booleans; any other value is dropped. `fields` names which of the fields
-     * listed below were sent, never their values, so these arguments put no address,
-     * phone number, account number, note or search text in the audit log.
+     * integers that PHP can hold, flags when they are booleans; any other value is dropped.
+     * `fields` names which of the fields listed below were sent, whether or not the value
+     * was kept, and never holds a value. So these arguments put no address, phone number,
+     * account number, note or search text in the audit log.
      *
      * @return array<string, mixed>
      */
@@ -2770,7 +2771,8 @@ class McpStaffController extends Controller
 
         foreach (['vendor_id', 'vendor_contact_id', 'ticket_id', 'relationship_owner_id', 'limit'] as $key) {
             $id = $this->positiveIntegerArgument($arguments[$key] ?? null);
-            if ($id !== null) {
+            // A string of digits too long for an integer is cast to another number, so it is dropped.
+            if ($id !== null && (string) $id === (string) $arguments[$key]) {
                 $safe[$key] = $id;
             }
         }
@@ -2780,7 +2782,7 @@ class McpStaffController extends Controller
             }
         }
         $safe['fields'] = array_values(array_intersect(
-            ['name', 'what_we_buy', 'support_email', 'support_portal_url', 'account_number', 'relationship_owner_id', 'notes', 'email', 'phone', 'role', 'is_active', 'search'],
+            ['name', 'what_we_buy', 'support_email', 'support_portal_url', 'account_number', 'relationship_owner_id', 'notes', 'email', 'phone', 'role', 'is_active', 'search', 'include_inactive', 'limit'],
             array_keys($arguments),
         ));
 

@@ -110,6 +110,7 @@ class PsaVendorToolsTest extends TestCase
 
         $tier = collect(McpToolRegistry::integrationGroups()['psa']['tiers'])->firstWhere('key', 'vendors');
         $this->assertTrue($tier['sensitive']);
+        $this->assertSame('Vendors: read, manage & link to tickets', $tier['label']);
         $this->assertCount(count(StaffPsaVendorToolExecutor::TOOLS), $tier['tools']);
     }
 
@@ -253,6 +254,33 @@ class PsaVendorToolsTest extends TestCase
         $this->assertStringNotContainsString('jordan', $call->toJson());
     }
 
+    /** @return array<string, array{0: array<string, mixed>, 1: array<string, mixed>, 2: bool}> arguments, audited arguments, refused */
+    public static function listArguments(): array
+    {
+        return [
+            'neither sent' => [[], ['fields' => []], false],
+            'both well formed' => [['include_inactive' => true, 'limit' => 5], ['limit' => 5, 'include_inactive' => true, 'fields' => ['include_inactive', 'limit']], false],
+            'include_inactive as 1' => [['include_inactive' => 1], ['fields' => ['include_inactive']], false],
+            'limit 0' => [['limit' => 0], ['fields' => ['limit']], false],
+            'limit that is not a number' => [['limit' => 'abc'], ['fields' => ['limit']], true],
+            'limit too long for an integer' => [['limit' => '99999999999999999999'], ['fields' => ['limit']], true],
+            'include_inactive that is not a flag' => [['include_inactive' => 'abc'], ['fields' => ['include_inactive']], true],
+        ];
+    }
+
+    #[DataProvider('listArguments')]
+    public function test_list_vendors_audits_which_filters_were_sent_and_only_well_formed_values(array $arguments, array $audited, bool $refused): void
+    {
+        $this->vendor(['is_active' => false]);
+        $result = $this->rpc($this->token, 'tools/call', ['name' => 'list_vendors', 'arguments' => $arguments]);
+
+        $this->assertSame($refused, $result['isError']);
+        if (! $refused) {
+            $this->assertSame(($arguments['include_inactive'] ?? false) ? 1 : 0, json_decode($result['content'][0]['text'], true)['count']);
+        }
+        $this->assertSame($audited, McpAuditLog::where('tool_name', 'list_vendors')->firstOrFail()->arguments);
+    }
+
     public function test_get_vendor_returns_contacts_and_linked_tickets_but_not_held_or_deleted_tickets(): void
     {
         $service = app(VendorService::class);
@@ -362,14 +390,17 @@ class PsaVendorToolsTest extends TestCase
         $this->assertNoValuesInAudit();
     }
 
-    public function test_the_tools_refuse_an_address_not_in_plain_letters(): void
+    public function test_the_tools_refuse_a_non_ascii_or_coded_address(): void
     {
         $vendor = $this->vendor(['support_email' => 'support@vendor.example']);
         $contact = app(VendorService::class)->createContact($vendor, ['name' => 'Jordan Example', 'email' => 'jordan@vendor.example']);
-        $refusal = "A vendor address must use plain English letters only: no accents, and no domain part starting with xn--. If the vendor's real address is different, do not change it to fit. Say so on the ticket, and an administrator will email the vendor directly.";
+        $refusal = "A vendor address can use only unaccented English letters, digits and ordinary keyboard symbols, and no domain part can start with xn--. Check for an accent, a curly quote or a hidden character picked up when copying, and correct it if it is a copying mistake. If the vendor's real address is written that way, do not change it to fit. Say so on the ticket, and an administrator will email the vendor directly.";
         $before = [Vendor::all()->toArray(), VendorContact::all()->toArray()];
 
-        foreach (['josé@vendor.example', 'jordan@xn--bcher-kva.example'] as $address) {
+        foreach ([
+            'josé@vendor.example', "o\u{2019}example@vendor.example", "jordan\u{FF20}vendor.example", "jordan@ven\u{200B}dor.example",
+            'jordan@xn--bcher-kva.example', 'jordan@a.help.xn--bcher-kva.example',
+        ] as $address) {
             foreach ([
                 'create_vendor' => ['name' => 'Other', 'support_email' => $address],
                 'update_vendor' => ['vendor_id' => $vendor->id, 'name' => 'Other', 'support_email' => $address],
@@ -384,6 +415,21 @@ class PsaVendorToolsTest extends TestCase
 
         $this->assertSame($before, [Vendor::all()->toArray(), VendorContact::all()->toArray()]);
         $this->assertSame(0, TechnicianActionLog::count());
+    }
+
+    public function test_the_tools_keep_the_email_rules_message_for_a_keyboard_symbol_it_refuses_and_save_a_digit(): void
+    {
+        $vendor = $this->vendor();
+        foreach (['create_vendor' => ['support_email', 'support email', []], 'create_vendor_contact' => ['email', 'email', ['vendor_id' => $vendor->id]]] as $name => [$field, $label, $arguments]) {
+            $arguments += ['name' => 'Other'];
+            $result = $this->rpc($this->token, 'tools/call', ['name' => $name, 'arguments' => $arguments + [$field => 'jordan,riley@vendor.example']]);
+            $this->assertTrue($result['isError'], "{$name} was not refused");
+            $this->assertSame(['error' => "The {$label} field must be a valid email address."], json_decode($result['content'][0]['text'], true));
+
+            $this->ok($name, $arguments + [$field => 'support2@vendor1.example']);
+            // Removed again, because the next tool saves the same address on another vendor.
+            $this->assertSame(1, ($field === 'email' ? VendorContact::query() : Vendor::query())->where($field, 'support2@vendor1.example')->delete());
+        }
     }
 
     public function test_a_database_error_does_not_leak_bound_values(): void

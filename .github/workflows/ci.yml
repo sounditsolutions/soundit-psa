@@ -61,8 +61,8 @@ jobs:
       # tactical_action_logs (#8646), which SQLite cannot exercise. The fourth
       # holds a recurring line FOR UPDATE on a second connection and proves the
       # pricing tool's row lock makes it wait and refuse (peem3qD2 PR2, A1).
-      # The fifth merges a ticket on a second connection that holds it FOR UPDATE
-      # and proves that linking a vendor to it waits and is then refused.
+      # The fifth marks a ticket merged on a second connection that holds it FOR
+      # UPDATE, and proves that linking a vendor to it waits and is then refused.
       - name: Run lock-order tests in both move directions, the asset-merge trigger leg, the line-pricing row lock, and the vendor-link ticket lock
         run: >-
           php -d memory_limit=1024M vendor/bin/phpunit --fail-on-warning --fail-on-skipped

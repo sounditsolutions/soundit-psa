@@ -26,7 +26,7 @@ class VendorServiceTest extends TestCase
 
     private const PERSON_REFUSAL = "This address belongs to a person in People. A vendor address must be the vendor's own. If it really is the vendor's, remove it from that person first.";
 
-    private const PLAIN_LETTERS_REFUSAL = "A vendor address must use plain English letters only: no accents, and no domain part starting with xn--. If the vendor's real address is different, do not change it to fit. Say so on the ticket, and an administrator will email the vendor directly.";
+    private const ADDRESS_CHARACTERS_REFUSAL = "A vendor address can use only unaccented English letters, digits and ordinary keyboard symbols, and no domain part can start with xn--. Check for an accent, a curly quote or a hidden character picked up when copying, and correct it if it is a copying mistake. If the vendor's real address is written that way, do not change it to fit. Say so on the ticket, and an administrator will email the vendor directly.";
 
     private function service(): VendorService
     {
@@ -57,7 +57,7 @@ class VendorServiceTest extends TestCase
             $save();
         } catch (ValidationException $e) {
             $this->assertArrayHasKey($field, $e->errors());
-            in_array($needle, [self::PERSON_REFUSAL, self::PLAIN_LETTERS_REFUSAL], true)
+            in_array($needle, [self::PERSON_REFUSAL, self::ADDRESS_CHARACTERS_REFUSAL], true)
                 ? $this->assertSame($needle, $e->errors()[$field][0])
                 : $this->assertStringContainsString($needle, $e->errors()[$field][0]);
 
@@ -99,11 +99,11 @@ class VendorServiceTest extends TestCase
             'comment after' => ['jordan(x)@vendor.example', $plain, null],
             'comment before' => ['(x)jordan@vendor.example', $plain, null],
             'space' => ['jordan @vendor.example', $plain, null],
-            'accented domain, coded one held' => ['jordan@bücher.example', 'jordan@xn--bcher-kva.example', self::PLAIN_LETTERS_REFUSAL],
-            'coded domain, accented one held' => ['jordan@xn--bcher-kva.example', 'jordan@bücher.example', self::PLAIN_LETTERS_REFUSAL],
-            'one accented character, letter plus mark held' => ["jos\u{E9}@vendor.example", "jose\u{301}@vendor.example", self::PLAIN_LETTERS_REFUSAL],
-            'letter plus mark, one accented character held' => ["jose\u{301}@vendor.example", "jos\u{E9}@vendor.example", self::PLAIN_LETTERS_REFUSAL],
-            'full-width letters' => ["jordan@\u{FF56}\u{FF45}\u{FF4E}\u{FF44}\u{FF4F}\u{FF52}.example", $plain, self::PLAIN_LETTERS_REFUSAL],
+            'accented domain, coded one held' => ['jordan@bücher.example', 'jordan@xn--bcher-kva.example', self::ADDRESS_CHARACTERS_REFUSAL],
+            'coded domain, accented one held' => ['jordan@xn--bcher-kva.example', 'jordan@bücher.example', self::ADDRESS_CHARACTERS_REFUSAL],
+            'one accented character, letter plus mark held' => ["jos\u{E9}@vendor.example", "jose\u{301}@vendor.example", self::ADDRESS_CHARACTERS_REFUSAL],
+            'letter plus mark, one accented character held' => ["jose\u{301}@vendor.example", "jos\u{E9}@vendor.example", self::ADDRESS_CHARACTERS_REFUSAL],
+            'full-width letters' => ["jordan@\u{FF56}\u{FF45}\u{FF4E}\u{FF44}\u{FF4F}\u{FF52}.example", $plain, self::ADDRESS_CHARACTERS_REFUSAL],
         ];
         $cases = [];
         foreach ($spellings as $name => [$address, $held, $refusal]) {
@@ -145,14 +145,18 @@ class VendorServiceTest extends TestCase
     }
 
     /** @return array<string, array{0: string, 1: string}> */
-    public static function addressesNotInPlainLetters(): array
+    public static function nonAsciiOrCodedAddresses(): array
     {
         $cases = [];
         foreach ([
             'coded domain in capitals' => 'jordan@XN--BCHER-KVA.example',
-            'coded label in the middle' => 'jordan@help.xn--bcher-kva.example',
+            'coded label after one other' => 'jordan@help.xn--bcher-kva.example',
+            'coded label after two others' => 'jordan@a.help.xn--bcher-kva.example',
             'accented local part' => 'josé@vendor.example',
             'accented domain' => 'jordan@bücher.example',
+            'curly apostrophe' => "o\u{2019}example@vendor.example",
+            'full-width @' => "jordan\u{FF20}vendor.example",
+            'zero-width space in the domain' => "jordan@ven\u{200B}dor.example",
             // mb_strtolower() turns the Kelvin sign into a plain k.
             'Kelvin sign in the local part' => "\u{212A}im@vendor.example",
             'Kelvin sign in the domain' => "jordan@boo\u{212A}s.example",
@@ -165,13 +169,13 @@ class VendorServiceTest extends TestCase
         return $cases;
     }
 
-    #[DataProvider('addressesNotInPlainLetters')]
-    public function test_an_address_not_in_plain_letters_is_refused_on_create_and_update(string $field, string $address): void
+    #[DataProvider('nonAsciiOrCodedAddresses')]
+    public function test_a_non_ascii_or_coded_address_is_refused_on_create_and_update(string $field, string $address): void
     {
-        $this->assertRefused($field, self::PLAIN_LETTERS_REFUSAL, fn () => $this->saveAddress($field, " {$address} "));
+        $this->assertRefused($field, self::ADDRESS_CHARACTERS_REFUSAL, fn () => $this->saveAddress($field, " {$address} "));
 
         $record = $this->saveAddress($field, 'jordan@vendor.example');
-        $this->assertRefused($field, self::PLAIN_LETTERS_REFUSAL, fn () => $record instanceof Vendor
+        $this->assertRefused($field, self::ADDRESS_CHARACTERS_REFUSAL, fn () => $record instanceof Vendor
             ? $this->service()->updateVendor($record, [$field => $address])
             : $this->service()->updateContact($record, [$field => $address]));
         $this->assertSame('jordan@vendor.example', $record->fresh()->{$field});
@@ -210,12 +214,26 @@ class VendorServiceTest extends TestCase
     }
 
     #[DataProvider('addressFields')]
+    public function test_a_keyboard_symbol_the_email_rule_refuses_keeps_that_rules_message(string $field): void
+    {
+        $label = $field === 'support_email' ? 'support email' : 'email';
+        foreach (['jordan,riley@vendor.example', 'jordan@ven_dor.example'] as $address) {
+            try {
+                $this->saveAddress($field, $address);
+                $this->fail("{$address} was not refused.");
+            } catch (ValidationException $e) {
+                $this->assertSame([$field => ["The {$label} field must be a valid email address."]], $e->errors());
+            }
+        }
+    }
+
+    #[DataProvider('addressFields')]
     public function test_ordinary_addresses_are_accepted_and_an_accented_one_is_not(string $field): void
     {
-        foreach (['support+example@vendor.example', "o'example@vendor.example", 'first.last@help.vendor.example'] as $address) {
+        foreach (['support2@vendor1.example', 'support+example@vendor.example', "o'example@vendor.example", 'first.last@help.vendor.example'] as $address) {
             $this->assertSame($address, $this->saveAddress($field, $address)->fresh()->{$field});
         }
-        $this->assertRefused($field, self::PLAIN_LETTERS_REFUSAL, fn () => $this->saveAddress($field, 'josé@vendor.example'));
+        $this->assertRefused($field, self::ADDRESS_CHARACTERS_REFUSAL, fn () => $this->saveAddress($field, 'josé@vendor.example'));
     }
 
     #[DataProvider('addressFields')]

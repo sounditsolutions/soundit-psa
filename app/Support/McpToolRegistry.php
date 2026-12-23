@@ -237,7 +237,7 @@ class McpToolRegistry
                 'psa_raw_file' => ['psa', 'raw_file', 'Attachment content', 5],
                 'intake_manage' => ['psa', 'write', 'Write & act', 2],
                 'taxonomy' => ['psa', 'taxonomy', 'Taxonomy & SOPs', 4],
-                'vendors' => ['psa', 'vendors', 'Vendors: read & manage', 8],
+                'vendors' => ['psa', 'vendors', 'Vendors: read, manage & link to tickets', 8],
                 // Its own tier key: a write that changes what a client is billed is never
                 // merged into the Write & act tier's bulk grant.
                 'billing_write' => ['psa', 'billing_write', 'Billing pricing writes', 7],

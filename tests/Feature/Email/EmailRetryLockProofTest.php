@@ -20,6 +20,8 @@ use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Repository;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Events\TransactionBeginning;
+use Illuminate\Database\Events\TransactionCommitted;
+use Illuminate\Database\Events\TransactionRolledBack;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\Query\Grammars\MariaDbGrammar;
 use Illuminate\Database\Query\Grammars\SQLiteGrammar;
@@ -345,6 +347,89 @@ class EmailRetryLockProofTest extends TestCase
             $this->assertSame(2, $reads, "{$tool} reads the ticket only under a lock");
             $this->assertMariaDbForUpdate($this->events('lock'));
         }
+    }
+
+    /**
+     * Runs $call and returns each write to ticket_vendor with the tables whose locks are still
+     * held when it runs. InnoDB frees a row lock when the outermost transaction ends, and one
+     * taken outside any transaction as soon as its statement ends. RefreshDatabase's own
+     * transaction does not count: a request has none.
+     *
+     * @return list<array{0: string, 1: list<string>}>
+     */
+    private function locksHeldAtLinkWrites(\Closure $call): array
+    {
+        $this->timeline = [];
+        Event::listen([TransactionCommitted::class, TransactionRolledBack::class], function (): void {
+            if (DB::transactionLevel() === $this->outside) {
+                $this->timeline[] = ['event' => 'end'];
+            }
+        });
+        DB::listen(function (QueryExecuted $q): void {
+            if (preg_match('/^(update|insert into|delete from) "ticket_vendor"/', $q->sql, $m)) {
+                $this->timeline[] = ['event' => 'link_write', 'verb' => $m[1], 'level' => DB::transactionLevel() - $this->outside];
+            }
+        });
+
+        $call();
+
+        [$held, $writes] = [[], []];
+        foreach ($this->timeline as $e) {
+            if ($e['event'] === 'end') {
+                $held = [];
+            } elseif ($e['event'] === 'lock' && $e['level'] > 0) {
+                $held[] = $e['table'];
+            } elseif ($e['event'] === 'link_write') {
+                $writes[] = [$e['verb'], $e['level'] > 0 ? $held : []];
+            }
+        }
+
+        return $writes;
+    }
+
+    public function test_a_vendor_link_is_saved_while_the_ticket_and_vendor_locks_are_still_held(): void
+    {
+        $ticket = Ticket::factory()->create();
+        $vendor = \App\Models\Vendor::create(['name' => 'Example Backup Co.']);
+
+        $writes = $this->locksHeldAtLinkWrites(fn () => app(\App\Services\Vendors\VendorService::class)->linkTicket($ticket, $vendor));
+
+        $this->assertDatabaseCount('ticket_vendor', 1);
+        $this->assertSame([['insert into', ['tickets', 'vendors']]], $writes, 'the link must be saved before the ticket and vendor locks are released');
+    }
+
+    public function test_a_vendor_link_is_deleted_while_the_ticket_lock_is_still_held(): void
+    {
+        $ticket = Ticket::factory()->create();
+        $vendor = \App\Models\Vendor::create(['name' => 'Example Backup Co.']);
+        $ticket->vendors()->attach($vendor->id);
+
+        $writes = $this->locksHeldAtLinkWrites(fn () => app(\App\Services\Vendors\VendorService::class)->unlinkTicket($ticket, $vendor));
+
+        $this->assertDatabaseCount('ticket_vendor', 0);
+        $this->assertSame([['delete from', ['tickets']]], $writes, 'the link must be deleted before the ticket lock is released');
+    }
+
+    public function test_vendor_links_are_moved_while_the_surviving_tickets_links_are_still_locked(): void
+    {
+        // Called on its own, with no transaction around it.
+        [$from, $to] = Ticket::factory()->count(2)->create()->all();
+        $to->vendors()->attach(\App\Models\Vendor::create(['name' => 'Example Backup Co.'])->id);
+
+        $writes = $this->locksHeldAtLinkWrites(fn () => app(\App\Services\Vendors\VendorService::class)->moveTicketLinks($from, $to));
+
+        $this->assertSame([['update', ['ticket_vendor']], ['delete from', ['ticket_vendor']]], $writes, 'both writes must run before the link locks are released');
+    }
+
+    public function test_a_ticket_merge_moves_vendor_links_while_the_ticket_and_link_locks_are_still_held(): void
+    {
+        [$primary, $secondary] = Ticket::factory()->count(2)->create(['client_id' => Client::create(['name' => 'Example Client'])->id])->all();
+        $user = \App\Models\User::factory()->create();
+
+        $writes = $this->locksHeldAtLinkWrites(fn () => app(TicketService::class)->mergeTickets($primary, $secondary, $user->id));
+
+        $held = ['tickets', 'tickets', 'ticket_vendor'];
+        $this->assertSame([['update', $held], ['delete from', $held]], $writes, 'both writes must run before the ticket and link locks are released');
     }
 
     // ── #5451: the other entry points, and a caller-held transaction ──

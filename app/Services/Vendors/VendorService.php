@@ -47,7 +47,7 @@ class VendorService
         'is_active' => ['required', 'boolean'],
     ];
 
-    private const PLAIN_LETTERS_REFUSAL = "A vendor address must use plain English letters only: no accents, and no domain part starting with xn--. If the vendor's real address is different, do not change it to fit. Say so on the ticket, and an administrator will email the vendor directly.";
+    private const ADDRESS_CHARACTERS_REFUSAL = "A vendor address can use only unaccented English letters, digits and ordinary keyboard symbols, and no domain part can start with xn--. Check for an accent, a curly quote or a hidden character picked up when copying, and correct it if it is a copying mistake. If the vendor's real address is written that way, do not change it to fit. Say so on the ticket, and an administrator will email the vendor directly.";
 
     /** @param array<string, mixed> $data */
     public function createVendor(array $data): Vendor
@@ -215,8 +215,8 @@ class VendorService
         }
 
         $valid = Validator::make($data, $rules, [
-            'ascii' => self::PLAIN_LETTERS_REFUSAL,
-            'not_regex' => self::PLAIN_LETTERS_REFUSAL,
+            'ascii' => self::ADDRESS_CHARACTERS_REFUSAL,
+            'not_regex' => self::ADDRESS_CHARACTERS_REFUSAL,
         ])->validate();
 
         // After the rules, so they see the address as it was sent: lower-casing can turn a
