@@ -1,6 +1,6 @@
 <?php
 
-// Client signing copy, approved before the first client send (#7762).
+// Client signing copy, approved before the first client send (#7762; volume_single_band in #7700).
 return [
     'agreement' => [
         'title' => 'Review and sign',
