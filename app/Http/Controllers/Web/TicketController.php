@@ -193,8 +193,11 @@ class TicketController extends Controller
         \App\Support\RecentItems::track(auth()->id(), 'ticket', $ticket->id, $ticket->display_id.' '.\Illuminate\Support\Str::limit($ticket->subject, 30), route('tickets.show', $ticket));
 
         $defaultBillable = app(TicketService::class)->defaultBillable($ticket);
+        $linkedVendors = $ticket->vendors()->orderBy('ticket_vendor.id')->get();
 
         return view('tickets.show', [
+            'linkedVendors' => $linkedVendors,
+            'vendorLinkers' => User::whereKey($linkedVendors->pluck('pivot.linked_by_user_id')->filter())->pluck('name', 'id'),
             'ticket' => $ticket,
             'timeline' => $timeline,
             'timelineRows' => \App\Support\TimelineToolRun::fold($timeline),

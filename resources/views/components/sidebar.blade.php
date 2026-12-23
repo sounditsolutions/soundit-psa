@@ -46,6 +46,13 @@
                 <i class="bi bi-pc-display sidebar-icon"></i>
                 <span class="sidebar-label">Assets</span>
             </a>
+            <a href="{{ route('vendors.index') }}"
+               class="sidebar-link {{ request()->routeIs('vendors.*') ? 'active' : '' }}"
+               @if(request()->routeIs('vendors.*')) aria-current="page" @endif
+               data-bs-toggle="tooltip" data-bs-placement="right" data-bs-title="Vendors">
+                <i class="bi bi-truck sidebar-icon"></i>
+                <span class="sidebar-label">Vendors</span>
+            </a>
             @can('viewAny', \App\Models\Tag::class)
             <a href="{{ route('tags.index') }}"
                class="sidebar-link {{ request()->routeIs('tags.*') ? 'active' : '' }}"
