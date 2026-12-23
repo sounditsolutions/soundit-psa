@@ -75,6 +75,13 @@ class PowerDmarcPerClientKeyTest extends TestCase
         ]));
     }
 
+    private function aggregateResponse(): Response
+    {
+        return new Response(200, ['Content-Type' => 'application/json'], (string) file_get_contents(
+            base_path('tests/Fixtures/powerdmarc/aggregate_per_sending_source.json')
+        ));
+    }
+
     private function forbiddenResponse(): Response
     {
         return new Response(403, ['Content-Type' => 'application/json'], json_encode(['message' => 'Forbidden']));
@@ -243,15 +250,19 @@ class PowerDmarcPerClientKeyTest extends TestCase
         $this->bindClientReturning([$this->forbiddenResponse(), $this->forbiddenResponse()]);
         $result = app(PowerDmarcReadOnlyToolset::class)
             ->execute('powerdmarc_get_domain_status', ['client_id' => $client->id]);
-        $this->assertStringContainsString('ACCOUNT-LEVEL', $result['records']['error']);
-        $this->assertStringContainsString('per-client API key', $result['records']['error']);
+        $steps = 'To make a token: check that API access is active on the client\'s own PowerDMARC customer account, open API Settings in that account, create a new token, and select DMARC Aggregate Report while creating it. A permission added later does not take effect, so make a new token instead. DMARC Aggregate Report is the only permission PowerDMARC has named; what domain status and the DNS timeline need was not stated.';
+        $accountHint = ' This call used the ACCOUNT-LEVEL PowerDMARC key. If that is a partner (MSSP) key, an operator can store a per-client API key in Settings → Integrations → PowerDMARC → Domain Mapping. '.$steps;
+        $this->assertStringEndsWith($accountHint, $result['records']['error']);
+        $this->assertStringEndsWith($accountHint, $result['health']['error']);
 
         // Stored per-client key refused → the remedy is rotating THAT key.
         ClientPowerdmarcKey::create(['client_id' => $client->id, 'api_key' => 'client-jwt-7']);
         $this->bindClientReturning([$this->forbiddenResponse(), $this->forbiddenResponse()]);
         $result = app(PowerDmarcReadOnlyToolset::class)
             ->execute('powerdmarc_get_domain_status', ['client_id' => $client->id]);
-        $this->assertStringContainsString('PER-CLIENT', $result['records']['error']);
+        $clientHint = ' This call used the stored PER-CLIENT PowerDMARC key. It may be expired, belong to another account or lack a permission. An operator can test or replace it in Settings → Integrations → PowerDMARC → Domain Mapping. '.$steps;
+        $this->assertStringEndsWith($clientHint, $result['records']['error']);
+        $this->assertStringEndsWith($clientHint, $result['health']['error']);
     }
 
     // ── per-client Test Connection ─────────────────────────────────────────────
@@ -262,14 +273,14 @@ class PowerDmarcPerClientKeyTest extends TestCase
         ClientPowerdmarcDomain::create(['client_id' => $client->id, 'powerdmarc_domain_id' => 7, 'domain_name' => 'acme.com']);
         ClientPowerdmarcKey::create(['client_id' => $client->id, 'api_key' => 'client-jwt-7']);
 
-        $this->bindClientReturning([$this->domainHealthResponse()]);
+        $this->bindClientReturning([$this->domainHealthResponse(), $this->aggregateResponse()]);
 
         $this->actingAs(User::factory()->create())
             ->post(route('settings.powerdmarc-domains.keys.test', $client))
             ->assertOk()
             ->assertJson(['success' => true]);
 
-        $this->assertSame(['Bearer client-jwt-7'], $this->authorizationHeaders());
+        $this->assertSame(['Bearer client-jwt-7', 'Bearer client-jwt-7'], $this->authorizationHeaders());
         $this->assertNotNull(ClientPowerdmarcKey::where('client_id', $client->id)->firstOrFail()->verified_at);
     }
 
@@ -279,7 +290,7 @@ class PowerDmarcPerClientKeyTest extends TestCase
         ClientPowerdmarcDomain::create(['client_id' => $client->id, 'powerdmarc_domain_id' => 7, 'domain_name' => 'acme.com']);
         ClientPowerdmarcKey::create(['client_id' => $client->id, 'api_key' => 'client-jwt-7']);
 
-        $this->bindClientReturning([$this->forbiddenResponse()]);
+        $this->bindClientReturning([$this->forbiddenResponse(), $this->forbiddenResponse()]);
 
         $this->actingAs(User::factory()->create())
             ->post(route('settings.powerdmarc-domains.keys.test', $client))
@@ -318,7 +329,7 @@ class PowerDmarcPerClientKeyTest extends TestCase
         ClientPowerdmarcDomain::create(['client_id' => $client->id, 'powerdmarc_domain_id' => 7, 'domain_name' => 'acme.com']);
         ClientPowerdmarcKey::create(['client_id' => $client->id, 'api_key' => 'client-jwt-7']);
 
-        $this->bindClientReturning([$this->domainHealthResponse()]);
+        $this->bindClientReturning([$this->domainHealthResponse(), $this->aggregateResponse()]);
 
         $this->actingAs(User::factory()->tech()->create())
             ->post(route('settings.powerdmarc-domains.keys.test', $client))
@@ -384,14 +395,14 @@ class PowerDmarcPerClientKeyTest extends TestCase
         ClientPowerdmarcKey::create(['client_id' => $client->id, 'api_key' => 'client-jwt-7']);
         $client->delete();
 
-        $this->bindClientReturning([$this->domainHealthResponse()]);
+        $this->bindClientReturning([$this->domainHealthResponse(), $this->aggregateResponse()]);
 
         $this->actingAs(User::factory()->create())
             ->post(route('settings.powerdmarc-domains.keys.test', $client))
             ->assertOk()
             ->assertJson(['success' => true]);
 
-        $this->assertSame(['Bearer client-jwt-7'], $this->authorizationHeaders());
+        $this->assertSame(['Bearer client-jwt-7', 'Bearer client-jwt-7'], $this->authorizationHeaders());
         $this->assertNotNull(ClientPowerdmarcKey::where('client_id', $client->id)->firstOrFail()->verified_at);
     }
 }
