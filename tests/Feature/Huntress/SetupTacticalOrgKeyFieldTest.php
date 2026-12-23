@@ -175,8 +175,7 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
 
         Setting::setValue(HuntressConfig::TACTICAL_CLIENT_ORG_KEY_FIELD_SETTING, null);
         $this->tactical([$this->list([]), new Response(200, [], '"ok"'), $this->list([$row])]);
-        $output = $this->assertRun(1, ['accepted the create call'], ['--write' => true]);
-        $this->assertStringEndsWith("\n".$message, trim($output));
+        $this->assertRefusedAfterCreate($message);
         $this->assertSame([self::LIST, self::CREATE, self::LIST], $this->requests());
         $this->assertSaved(null);
     }
@@ -277,13 +276,36 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
         }
     }
 
-    public function test_the_rules_also_apply_to_a_field_it_just_created(): void
+    /** The default messages after a create are in test_a_field_with_a_default_or_no_answer_about_one_is_refused. */
+    #[DataProvider('refusedAfterCreate')]
+    public function test_a_field_it_just_created_and_refuses_is_reported_as_still_in_tactical(array $rows, string $reason): void
     {
-        $this->tactical([$this->list([]), new Response(200, [], '"ok"'), $this->list([$this->field(18)])]);
+        Setting::setValue(ControlDConfig::TACTICAL_CLIENT_ORG_FIELD_SETTING, '61');
+        $rows = array_map(fn (array $r): array => $this->field(...$r), $rows);
+        $message = $reason.' The saved field ID was not changed.';
 
-        $output = $this->assertRun(1, ['Field 18 is reserved', 'The saved field ID was not changed'], ['--write' => true]);
-        $this->assertStringNotContainsString('Nothing was changed', $output);
+        $this->tactical([$this->list([]), new Response(200, [], '"ok"'), $this->list($rows)]);
+        $this->assertRefusedAfterCreate($message);
+        $this->assertSame([self::LIST, self::CREATE, self::LIST], $this->requests());
         $this->assertSaved(null);
+
+        // The next run creates nothing, so the same refusal says nothing about a created field.
+        $this->tactical([$this->list($rows)]);
+        $output = $this->assertRun(1, [], ['--write' => true]);
+        $this->assertSame(['Saved field ID now: not set', $message], explode("\n", trim($output)));
+        $this->assertSame([self::LIST], $this->requests());
+        $this->assertSaved(null);
+    }
+
+    public static function refusedAfterCreate(): array
+    {
+        return [
+            'two matches' => [[[57], [58]], 'Tactical has 2 client fields named huntress_org_key.'],
+            'no usable id' => [[[57, ['id' => '57']]], 'The field has no usable ID.'],
+            'not a text field' => [[[57, ['type' => 'number']]], 'Field 57 is not a text field.'],
+            'id 18' => [[[18]], 'Field 18 is reserved for Control D.'],
+            'the configured Control D id' => [[[61]], 'Field 61 is reserved for Control D.'],
+        ];
     }
 
     public function test_clear_empties_the_saved_id_only_with_write_and_never_calls_tactical(): void
@@ -329,6 +351,17 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
         }
 
         return $output;
+    }
+
+    /** The whole output of a run whose create call was accepted and whose field was then refused. */
+    private function assertRefusedAfterCreate(string $message): void
+    {
+        $output = $this->assertRun(1, [], ['--write' => true]);
+        $this->assertSame([
+            'Saved field ID now: not set',
+            'Tactical accepted the create call for the client text field huntress_org_key.',
+            $message.' The field this run created is still in Tactical. This command does not delete it.',
+        ], explode("\n", trim($output)));
     }
 
     private function assertSaved(?string $value): void

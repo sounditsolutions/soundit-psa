@@ -53,6 +53,7 @@ class HuntressSetupTacticalOrgKeyField extends Command
             return $this->refuse('Tactical\'s answer was not a field list.');
         }
 
+        $created = false;
         if ($matches === []) {
             if ($saved !== '') {
                 return $this->refuse("Tactical has no client field named {$name}, but a field ID is saved. Check it, then clear it with --clear --write.");
@@ -78,6 +79,7 @@ class HuntressSetupTacticalOrgKeyField extends Command
                 return $this->unclear('the answer was not "ok"');
             }
             Log::info('[Huntress] Create call for the Tactical org key field was accepted', ['name' => $name]);
+            $created = true;
             $this->info("Tactical accepted the create call for the client text field {$name}.");
 
             try {
@@ -93,21 +95,21 @@ class HuntressSetupTacticalOrgKeyField extends Command
         }
 
         if (count($matches) > 1) {
-            return $this->refuse('Tactical has '.count($matches)." client fields named {$name}.", saveOnly: true);
+            return $this->refuse('Tactical has '.count($matches)." client fields named {$name}.", saveOnly: true, created: $created);
         }
 
         $id = $matches[0]['id'] ?? null;
         if (! is_int($id) || $id < 1) {
-            return $this->refuse('The field has no usable ID.', saveOnly: true);
+            return $this->refuse('The field has no usable ID.', saveOnly: true, created: $created);
         }
         if (($matches[0]['type'] ?? null) !== 'text') {
-            return $this->refuse("Field {$id} is not a text field.", saveOnly: true);
+            return $this->refuse("Field {$id} is not a text field.", saveOnly: true, created: $created);
         }
         if ($id === self::RESERVED_FIELD_ID || $id === ControlDConfig::tacticalClientOrgFieldId()) {
-            return $this->refuse("Field {$id} is reserved for Control D.", saveOnly: true);
+            return $this->refuse("Field {$id} is reserved for Control D.", saveOnly: true, created: $created);
         }
         if (! $this->hasNoDefault($matches[0])) {
-            return $this->refuse($this->defaultRefusal($matches[0], $id), saveOnly: true);
+            return $this->refuse($this->defaultRefusal($matches[0], $id), saveOnly: true, created: $created);
         }
         if ($saved === (string) $id) {
             $this->info("Field {$id} is already saved. Nothing was changed.");
@@ -228,10 +230,15 @@ class HuntressSetupTacticalOrgKeyField extends Command
         return self::FAILURE;
     }
 
-    /** $saveOnly: the create call may already have run, so only the saved ID is known to be unchanged. */
-    private function refuse(string $reason, bool $saveOnly = false): int
+    /**
+     * $saveOnly: the create call may already have run, so only the saved ID is known to be unchanged.
+     * $created: this run's create call was accepted, so the field is now in Tactical.
+     */
+    private function refuse(string $reason, bool $saveOnly = false, bool $created = false): int
     {
-        $this->error($reason.($saveOnly ? ' The saved field ID was not changed.' : ' Nothing was changed.'));
+        $this->error($reason
+            .($saveOnly ? ' The saved field ID was not changed.' : ' Nothing was changed.')
+            .($created ? ' The field this run created is still in Tactical. This command does not delete it.' : ''));
 
         return self::FAILURE;
     }
