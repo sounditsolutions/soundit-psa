@@ -115,6 +115,16 @@ class ChangeOrderDiffTest extends TestCase
         $this->assertSame([false, false], array_column((new ChangeOrderDiff)->table($diff), 'applies_at_signing'));
     }
 
+    public function test_a_quantity_that_changes_with_the_basis_is_shown_and_not_applied_either(): void
+    {
+        $diff = $this->diff([$this->line(0, ['quantity_type' => 'per_user', 'fixed_quantity' => null])], [$this->line(0, ['fixed_quantity' => '3.00'])]);
+        $this->assertSame([
+            ['Example line 0', 'Quantity basis', 'Per User', 'Fixed'], ['Example line 0', 'Quantity', 'variable', '3.00'],
+        ], $this->rows($diff));
+        $this->assertSame(['quantity_type', 'fixed_quantity'], array_column($diff['not_applied'], 'field'));
+        $this->assertSame([false, false], array_column((new ChangeOrderDiff)->table($diff), 'applies_at_signing'));
+    }
+
     public function test_volume_rate_card_is_shown_but_billing_will_not_apply_it(): void
     {
         $with = fn (string $price) => ['quantity_type' => 'per_backup_storage_gb', 'sku_volume_tiers' => [['up_to_gb' => null, 'unit_price' => $price]]];
