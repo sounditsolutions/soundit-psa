@@ -237,6 +237,42 @@ class StaffTacticalAdminToolExecutor
 
     private const TASK_SCRIPT_ARGS_AUDIT_PLACEHOLDER = '[task script args withheld]';
 
+    private const POLICY_DESC_PLACEHOLDER = '[policy description withheld]';
+
+    /**
+     * The write tools hiddenValueError() checks, and whether each changes a
+     * record that exists (true) or creates one (false).
+     *
+     * @var array<string, bool>
+     */
+    private const HIDDEN_VALUE_GUARDED_TOOLS = [
+        'tactical_create_script' => false,
+        'tactical_update_script' => true,
+        'tactical_create_check' => false,
+        'tactical_create_agent_task' => false,
+        'tactical_create_policy_task' => false,
+        'tactical_update_task' => true,
+        'tactical_create_automation_policy' => false,
+        'tactical_update_automation_policy' => true,
+    ];
+
+    /**
+     * Arguments of those tools that are not written to Tactical as given.
+     *
+     * @var array<int, string>
+     */
+    private const HIDDEN_VALUE_UNWRITTEN_ARGUMENTS = [
+        'reason',
+        'asset_id',
+        'hostname',
+        'policy_id',
+        'task_id',
+        'script_id',
+        'script_name',
+        'confirm_policy_name',
+        'confirm_hostname',
+    ];
+
     private const TASK_RUN_ALL_CONFIRMATION = 'run policy task for all affected agents';
 
     /** @var array<int, string> */
@@ -4282,7 +4318,7 @@ class StaffTacticalAdminToolExecutor
         return [
             'policy_id' => $this->positiveInteger($policy['id'] ?? $policy['pk'] ?? null),
             'name' => (string) ($policy['name'] ?? ''),
-            'desc' => $desc !== '' ? '[policy description withheld]' : null,
+            'desc' => $desc !== '' ? self::POLICY_DESC_PLACEHOLDER : null,
             'desc_length' => $desc !== '' ? mb_strlen($desc) : 0,
             'active' => (bool) ($policy['active'] ?? false),
             'enforced' => (bool) ($policy['enforced'] ?? false),
@@ -5635,7 +5671,67 @@ class StaffTacticalAdminToolExecutor
             return ['error' => 'Technician kill-switch engaged; Tactical MCP admin action refused'];
         }
 
+        if ($message = $this->hiddenValueError($tool, $arguments)) {
+            $this->auditAttempt($tool, 'rejected', $clientId, $this->contentHash($tool, $clientId, 'guard', $arguments), $message, $actorLabel);
+
+            return ['error' => $message];
+        }
+
         return ['reason' => $reason];
+    }
+
+    /**
+     * The read tools show a mark where a value is hidden. Writing that mark back
+     * would put it in Tactical in place of the real value, so a write that holds
+     * one anywhere in a field is refused whole.
+     */
+    private function hiddenValueError(string $tool, array $arguments): ?string
+    {
+        if (! array_key_exists($tool, self::HIDDEN_VALUE_GUARDED_TOOLS)) {
+            return null;
+        }
+
+        $fields = [];
+        foreach (array_diff_key($arguments, array_flip(self::HIDDEN_VALUE_UNWRITTEN_ARGUMENTS)) as $field => $value) {
+            if ($this->holdsHiddenValueMark($value)) {
+                $fields[] = (string) $field;
+            }
+        }
+        if ($fields === []) {
+            return null;
+        }
+
+        $list = implode(', ', $fields);
+        $where = "A mark that stands for a hidden value, such as [REDACTED:credential], is in: {$list}. The read tools show it instead of the real value.";
+
+        return self::HIDDEN_VALUE_GUARDED_TOOLS[$tool]
+            ? "Refused, and nothing was changed. {$where} Sending it back would overwrite the real value in Tactical. Leave out {$list} and Tactical keeps what it has, or send the real value."
+            : "Refused, and nothing was created. {$where} Tactical would store the mark. Send the real value.";
+    }
+
+    private function holdsHiddenValueMark(mixed $value): bool
+    {
+        if (is_array($value)) {
+            foreach ($value as $item) {
+                if ($this->holdsHiddenValueMark($item)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        if (! is_string($value)) {
+            return false;
+        }
+
+        foreach (['[REDACTED:', self::SCRIPT_BODY_AUDIT_PLACEHOLDER, self::TASK_COMMAND_AUDIT_PLACEHOLDER, self::TASK_SCRIPT_ARGS_AUDIT_PLACEHOLDER, self::POLICY_DESC_PLACEHOLDER] as $mark) {
+            if (stripos($value, $mark) !== false) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function policyIdsError(?int $workstationPolicyId, ?int $serverPolicyId): ?string
