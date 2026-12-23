@@ -51,6 +51,7 @@ return [
         'volume_heading' => 'Volume pricing, every GB at one rate:',
         'volume_band' => 'up to :limit GB: :price',
         'volume_unlimited_band' => 'above that: :price',
+        'volume_single_band' => 'any amount: :price',
         'diff_sku_volume_tiers' => 'Product volume rate card',
         'description' => 'Description',
         'basis' => 'Quantity basis',
