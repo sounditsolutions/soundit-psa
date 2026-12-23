@@ -38,7 +38,7 @@ class ReplyDraftService
         }
 
         // Build context: ticket/client/contract/asset info (without notes to avoid duplication)
-        $context = ContextBuilder::buildForTicket($ticket, skipNotes: true);
+        $context = ContextBuilder::buildForTicket($ticket, skipNotes: true, withholdCheckOutput: true);
 
         // Build conversation context: all notes (including private) so the AI has full technical context
         $conversation = ContextBuilder::buildConversationContext($ticket, publicOnly: false);
@@ -46,7 +46,7 @@ class ReplyDraftService
         // Build user message
         $userMessage = $this->buildUserMessage($ticket, $context, $conversation, $instructions, $techName);
 
-        $aiClient = new AiClient;
+        $aiClient = $this->aiClient();
         $result = $aiClient->completeJson(ReplyDraftPrompts::SYSTEM_PROMPT, $userMessage, self::MAX_TOKENS);
 
         $draft = $this->cleanDraft($result['draft'] ?? '');
@@ -72,6 +72,11 @@ class ReplyDraftService
             'input_tokens' => $aiClient->cumulativeInputTokens(),
             'output_tokens' => $aiClient->cumulativeOutputTokens(),
         ];
+    }
+
+    protected function aiClient(): AiClient
+    {
+        return new AiClient;
     }
 
     private function buildUserMessage(

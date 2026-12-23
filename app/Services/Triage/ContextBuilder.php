@@ -52,8 +52,9 @@ class ContextBuilder
      *                                        AFTER $skipNotes so the positional LessonCapture caller never shifts;
      *                                        the situationContextEnabled() gate is re-checked below, so the section
      *                                        stays byte-absent unless BOTH the caller opts in AND the flag is on.
+     * @param  bool  $withholdCheckOutput  Leave out what a failing Tactical check printed (for client-facing drafts)
      */
-    public static function buildForTicket(Ticket $ticket, bool $skipNotes = false, bool $includeClientSituation = false): string
+    public static function buildForTicket(Ticket $ticket, bool $skipNotes = false, bool $includeClientSituation = false, bool $withholdCheckOutput = false): string
     {
         // Degrade, never throw (r1 diff:14): staff-facing callers such as AssistantService do
         // not catch, and a form ticket must not crash them. Nothing of the ticket is returned.
@@ -109,7 +110,7 @@ class ContextBuilder
 
         // Asset info
         if ($ticket->assets->isNotEmpty()) {
-            $sections[] = self::buildAssetSection($ticket);
+            $sections[] = self::buildAssetSection($ticket, $withholdCheckOutput);
         }
 
         // Recent notes (unless caller provides separate conversation context)
@@ -625,7 +626,7 @@ class ContextBuilder
         return implode("\n", $lines);
     }
 
-    private static function buildAssetSection(Ticket $ticket): string
+    private static function buildAssetSection(Ticket $ticket, bool $withholdCheckOutput): string
     {
         $lines = ['## Linked Assets'];
 
@@ -722,7 +723,7 @@ class ContextBuilder
 
                     // P5: token-budgeted, redacted, injection-fenced Tactical telemetry (replaces the
                     // un-timed inline live-check). Provider owns the bounded read + freshness contract.
-                    $block = app(\App\Services\Tactical\TacticalContextProvider::class)->forAsset($asset);
+                    $block = app(\App\Services\Tactical\TacticalContextProvider::class)->forAsset($asset, withholdCheckOutput: $withholdCheckOutput);
                     if ($block !== null) {
                         $info .= "\n".$block->text;
                     }

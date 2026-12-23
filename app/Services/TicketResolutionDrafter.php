@@ -77,7 +77,8 @@ PROMPT;
         // are visible in application logs. Actual token spend (including the block) is
         // captured faithfully by cumulativeInputTokens() below, since the block text is
         // part of the context string sent to the API — it appears in WikiRun.ai_tokens_used.
-        $tacticalBlock = $this->resolveTacticalBlock($ticket);
+        // A 'technician' draft becomes a proposal that approval sends to the client.
+        $tacticalBlock = $this->resolveTacticalBlock($ticket, withholdCheckOutput: $triggeredBy === 'technician');
         if ($tacticalBlock !== null) {
             Log::info('[TicketResolutionDrafter] Appending Tactical telemetry block', [
                 'ticket_id' => $ticket->id,
@@ -108,7 +109,7 @@ PROMPT;
      * resolution logic: iterate ticket assets, pick the first whose
      * tactical_asset_id is set AND whose tacticalAsset relation is populated.
      */
-    private function resolveTacticalBlock(Ticket $ticket): ?\App\Services\Tactical\PromptBlock
+    private function resolveTacticalBlock(Ticket $ticket, bool $withholdCheckOutput): ?\App\Services\Tactical\PromptBlock
     {
         $ticket->loadMissing('assets');
 
@@ -120,7 +121,7 @@ PROMPT;
                 continue;
             }
 
-            return app(TacticalContextProvider::class)->forAsset($asset, maxTokens: self::TACTICAL_CONTEXT_MAX_TOKENS);
+            return app(TacticalContextProvider::class)->forAsset($asset, maxTokens: self::TACTICAL_CONTEXT_MAX_TOKENS, withholdCheckOutput: $withholdCheckOutput);
         }
 
         return null;
