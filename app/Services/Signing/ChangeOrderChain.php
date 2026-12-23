@@ -54,7 +54,7 @@ class ChangeOrderChain
     {
         $agreements = $this->documents->filter(fn (SignableDocument $document) => $document->kind === 'agreement' && $document->isFinal());
         if ($agreements->isEmpty()) {
-            throw new ChangeOrderRefused('chain_no_final_agreement', 'This contract has no final agreement to change. An agreement is final once the client has signed it and, if its template needs a countersignature, it has been countersigned.');
+            throw new ChangeOrderRefused('chain_no_final_agreement', 'This contract has no final agreement to change. An agreement is final once the client has signed it and, if that agreement needs a countersignature, it has been countersigned.');
         }
         if ($agreements->count() > 1) {
             throw new ChangeOrderRefused('chain_second_final_agreement', 'This contract has more than one signed agreement, so it is not clear which one to change.');

@@ -27,7 +27,7 @@ class SigningService
             if (! config('signing.enabled') || $document->status !== 'draft') {
                 throw new RuntimeException('signing_send_unavailable');
             }
-            // The page where a client would sign a change order is not built, so a sent link would lead nowhere.
+            // The page where a client would sign a change order is not built. A sent link would open the agreement page, and signing there would fail.
             if ($document->kind === 'change_order') {
                 throw new RuntimeException('change_order_send_not_built');
             }

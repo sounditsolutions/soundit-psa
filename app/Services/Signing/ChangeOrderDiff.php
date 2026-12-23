@@ -207,15 +207,19 @@ class ChangeOrderDiff
         $this->refuseRepeatedPosition($becomes);
 
         $link = fn (array $line) => $this->link($line);
-        $this->refuseRepeatedIdentity($was, $link, 'are tied to the same recurring profile line');
-        $this->refuseRepeatedIdentity($becomes, $link, 'are tied to the same recurring profile line');
+        $sameLink = fn (array $line) => 'are tied to the same recurring profile line';
+        $this->refuseRepeatedIdentity($was, $link, $sameLink);
+        $this->refuseRepeatedIdentity($becomes, $link, $sameLink);
         $pairs = $this->take($was, $becomes, $link);
 
         $content = fn (array $line) => json_encode([
             $this->number($line['sku_id'] ?? null), (string) ($line['description'] ?? ''), $this->basis($line)->value,
         ], JSON_THROW_ON_ERROR);
-        $this->refuseRepeatedIdentity($was, $content, 'have the same product, description and quantity basis');
-        $this->refuseRepeatedIdentity($becomes, $content, 'have the same product, description and quantity basis');
+        $sameContent = fn (array $line) => ($line['sku_id'] ?? null) === null
+            ? 'have no product, and the same description and quantity basis'
+            : 'have the same product, description and quantity basis';
+        $this->refuseRepeatedIdentity($was, $content, $sameContent);
+        $this->refuseRepeatedIdentity($becomes, $content, $sameContent);
         foreach ($this->take($was, $becomes, $content) as $pair) {
             $this->refuseDifferentLinks(...$pair);
             $pairs[] = $pair;
@@ -267,7 +271,7 @@ class ChangeOrderDiff
         }
     }
 
-    private function refuseRepeatedIdentity(array $lines, callable $key, string $why): void
+    private function refuseRepeatedIdentity(array $lines, callable $key, callable $why): void
     {
         $seen = [];
         foreach ($lines as $line) {
@@ -276,7 +280,7 @@ class ChangeOrderDiff
                 continue;
             }
             if (isset($seen[$identity])) {
-                throw new ChangeOrderRefused('change_order_identity_ambiguous', $this->name($seen[$identity]).' and '.$this->name($line).' '.$why.', so a change order could not tell them apart.');
+                throw new ChangeOrderRefused('change_order_identity_ambiguous', $this->name($seen[$identity]).' and '.$this->name($line).' '.$why($line).', so a change order could not tell them apart.');
             }
             $seen[$identity] = $line;
         }
@@ -299,12 +303,24 @@ class ChangeOrderDiff
         }
     }
 
-    /** A new line's own unknown keys: the client could not be shown them. */
+    /** A new line's own unknown keys, and those inside its bands: the client could not be shown them. */
     private function refuseUnshownKeys(array $line): void
     {
         foreach ($line as $field => $value) {
             if ($value !== null && ! isset(self::SHOWN[$field]) && ! in_array($field, [...self::BOOKKEEPING, ...self::UNSHOWN_ON_NEW_LINE], true)) {
                 $this->refuseField($line, $field, 'there is no client wording for it');
+            }
+            $this->refuseUnshownBandKeys($line, $field, $value);
+        }
+    }
+
+    /** The Rate cell shows a band's limit and price only, so any other key in a changed or new list of bands refuses. */
+    private function refuseUnshownBandKeys(array $line, string $field, mixed $tiers): void
+    {
+        $bound = ['pricing_tiers' => 'up_to', 'sku_volume_tiers' => 'up_to_gb'][$field] ?? null;
+        foreach ($bound !== null && is_array($tiers) ? $tiers : [] as $tier) {
+            foreach (is_array($tier) ? array_diff(array_keys($tier), [$bound, 'unit_price']) : [] as $key) {
+                $this->refuseField($line, $field, 'the "'.$key.'" value inside a band has no client wording');
             }
         }
     }
@@ -326,9 +342,12 @@ class ChangeOrderDiff
             if ($field === 'pricing_mode' && ! ($this->hasBands($old) && $this->hasBands($new))) {
                 $this->refuseField($new, $field, 'the line does not have rate bands both before and after');
             }
-            // The stored mode has no Pricing row of its own here, and without one new bands read as graduated.
+            $this->refuseUnshownBandKeys($new, $field, $was);
+            $this->refuseUnshownBandKeys($new, $field, $becomes);
+            // An unchanged mode has no Pricing row here, and without one new bands read as graduated. A changed mode refuses as itself, above.
             if ($field === 'pricing_tiers' && ! $this->hasBands($old) && $this->hasBands($new)
-                && PricingMode::fromStored($old['pricing_mode'] ?? null) === PricingMode::Volume) {
+                && PricingMode::fromStored($new['pricing_mode'] ?? null) === PricingMode::Volume
+                && $this->same('pricing_mode', $old['pricing_mode'] ?? null, $new['pricing_mode'] ?? null)) {
                 $this->refuseField($new, $field, 'the client would not see how the new bands are charged');
             }
             if (! $this->isVisible($field, $old, $new)) {
