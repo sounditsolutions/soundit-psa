@@ -243,7 +243,7 @@
                             </button>
                         </form>
                     </div>
-                    <div class="collapse mt-2" id="addContactForm">
+                    <div class="collapse mt-2 @error('email') show @enderror" id="addContactForm">
                         <form method="POST" action="{{ route('emails.create-contact', $email) }}">
                             @csrf
                             <div class="mb-2">
@@ -255,8 +255,11 @@
                                        placeholder="Last name" value="{{ old('last_name', $defaultLast) }}">
                             </div>
                             <div class="mb-2">
-                                <input type="email" name="email" class="form-control form-control-sm"
+                                <input type="text" inputmode="email" name="email" class="form-control form-control-sm @error('email') is-invalid @enderror"
                                        placeholder="Email" value="{{ old('email', $email->from_address) }}" required>
+                                @error('email')
+                                    <div class="invalid-feedback">{{ $message }}</div>
+                                @enderror
                             </div>
                             <button type="submit" class="btn btn-primary btn-sm w-100">
                                 <i class="bi bi-check-lg me-1"></i>Create Contact
@@ -299,8 +302,11 @@
                                    placeholder="Last name" value="{{ old('last_name', $defaultLast) }}">
                         </div>
                         <div class="mb-2">
-                            <input type="email" name="email" class="form-control form-control-sm"
+                            <input type="text" inputmode="email" name="email" class="form-control form-control-sm @error('email') is-invalid @enderror"
                                    placeholder="Email" value="{{ old('email', $email->from_address) }}" required>
+                            @error('email')
+                                <div class="invalid-feedback">{{ $message }}</div>
+                            @enderror
                         </div>
                         <button type="submit" class="btn btn-primary btn-sm w-100">
                             <i class="bi bi-person-plus me-1"></i>Create Contact & Link
