@@ -355,6 +355,12 @@ class ChangeOrderDiff
             if (($why = $this->unshownInBands($field, $was) ?? $this->unshownInBands($field, $becomes)) !== null) {
                 $this->refuseField($new, $field, $why);
             }
+            // A changed key in the Rate cell prints the line's rate, so bands the cell cannot show refuse even when they did not change.
+            foreach (self::SHOWN[$field] === 'rate_card.rate' ? ['pricing_tiers', 'sku_volume_tiers'] : [] as $bands) {
+                if (($why = $this->unshownInBands($bands, $old[$bands] ?? null) ?? $this->unshownInBands($bands, $new[$bands] ?? null)) !== null) {
+                    $this->refuseField($new, $field, 'its '.self::STAFF_NAMES[$bands].' cannot be shown, because '.$why);
+                }
+            }
             // An unchanged mode has no Pricing row here, and without one new bands read as graduated. A changed mode refuses as itself, above.
             if ($field === 'pricing_tiers' && ! $this->hasBands($old) && $this->hasBands($new)
                 && PricingMode::fromStored($new['pricing_mode'] ?? null) === PricingMode::Volume
