@@ -441,7 +441,70 @@ class ChangeOrderRerunTest extends TestCase
         $this->assertSame($before, $this->profileLines());
     }
 
-    /** Why the test above refuses: billing prices such a line from the product's card, not from its own rate. */
+    /** Line 0 becomes a storage line on this product; the agreement is signed with the card the product has now. */
+    private function agreementOnStorage(Sku $sku): void
+    {
+        $storage = ['sku_id' => $sku->id, 'quantity_type' => 'per_backup_storage_gb'];
+        $this->contract->lines()->where('sort_order', 0)->update($storage);
+        $this->editProfile(0, $storage);
+        $this->agreement();
+    }
+
+    /** Refused at signing and in the re-run, with no billing line written. */
+    private function assertStaleCardRefusesBothWays(SignableDocument $change): void
+    {
+        $before = $this->profileLines();
+        $this->assertSame('refused:change_unappliable_volume_tiers', $this->billing()->afterFinal($change, null));
+        $this->assertRerunRefuses('change_unappliable_volume_tiers', $change);
+        $this->assertSame($before, $this->profileLines());
+    }
+
+    public function test_a_changed_rate_signed_with_no_card_refuses_once_the_product_has_one(): void
+    {
+        $sku = $this->storage(null);
+        $this->agreementOnStorage($sku);
+        $change = $this->finalChangeOrder([0 => ['unit_price' => '2.00']]);
+        $this->assertArrayNotHasKey('sku_volume_tiers', $change->rendered_lines[0]);
+        $code = $this->printed($change);
+        $sku->backupStorageTiers()->create(['up_to_gb' => null, 'unit_price' => '0.60']);
+        $this->assertStaleCardRefusesBothWays($change);
+        $this->assertRerunRefuses('change_unappliable_volume_tiers', $change, $code);
+    }
+
+    #[DataProvider('bothWays')]
+    public function test_a_changed_rate_signed_with_no_card_applies_while_the_product_has_none(bool $atSigning): void
+    {
+        $this->agreementOnStorage($this->storage(null));
+        $change = $this->finalChangeOrder([0 => ['unit_price' => '2.00']]);
+        if ($atSigning) {
+            $this->assertSame('applied', $this->billing()->afterFinal($change, null));
+        } else {
+            $this->assertRerunApplies($change);
+        }
+        $this->assertEquals(2, $this->profileLine(0)['unit_price']);
+    }
+
+    #[DataProvider('bothWays')]
+    public function test_a_changed_line_whose_rate_did_not_change_is_not_checked(bool $atSigning): void
+    {
+        $sku = $this->storage(null);
+        $this->agreementOnStorage($sku);
+        $change = $this->finalChangeOrder([0 => ['is_taxable' => true]]);
+        $sku->backupStorageTiers()->create(['up_to_gb' => null, 'unit_price' => '0.60']);
+        if ($atSigning) {
+            $this->assertSame('applied', $this->billing()->afterFinal($change, null));
+        } else {
+            $this->assertRerunApplies($change);
+        }
+        $this->assertEquals(1, $this->profileLine(0)['is_taxable']);
+    }
+
+    public static function bothWays(): array
+    {
+        return ['at signing' => [true], 're-run' => [false]];
+    }
+
+    /** Why such lines are refused: billing prices such a line from the product's card, not from its own rate. */
     public function test_billing_prices_a_line_signed_with_no_card_from_the_card_the_product_has_now(): void
     {
         $sku = $this->storage(null);
@@ -484,7 +547,7 @@ class ChangeOrderRerunTest extends TestCase
         $this->assertStringEndsWith(
             ' If it refuses with billing_run_due, a billing run is due for the profile; a profile more than one billing cycle behind keeps refusing until billing has caught up.'
             .' If it refuses with change_unappliable_volume_tiers, the product\'s volume rate card is no longer the one the client signed. This command will not apply it, and billing stays as it was. Do not change the product\'s card to make it pass: the card is shared, and every client billed from it would be billed from the old card. A new change order cannot be applied while this one is unapplied, and a final document cannot be voided, so this needs a developer.'
-            ." It refuses with the same code when the change order added a line that was signed with no volume rate card and the product has one now: billing would use a card the client never signed. Do not remove the product's card to make it pass: every other client billed from it would lose it. This needs a developer too. |\n",
+            ." It refuses with the same code when the change order added a line, or changed the rate of a line, that was signed with no volume rate card and the product has one now: billing would use a card the client never signed. Do not remove the product's card to make it pass: every other client billed from it would lose it. This needs a developer too. |\n",
             $rows[0],
         );
     }

@@ -183,6 +183,7 @@ class BillingApplyOnSign
             $parentLines = $this->parentLines($parent);
             $diff = $this->compare($parentLines, $frozen);
             $this->refuseWhatSigningCannotApply($diff);
+            $this->refuseStaleVolumeCards($diff);
         }
         $profile = $this->lockProfile($contract, $document);
         if ($this->invoicedSinceSent($profile, $document)) {
@@ -431,17 +432,18 @@ class BillingApplyOnSign
     }
 
     /**
-     * Billing reads the product's volume card as it is now, so where the change
-     * order added a line or changed that card, the signed card must be the
-     * product's card today. An added line signed with no card is refused once the
-     * product has a card that billing would use for it. Unchanged and removed lines
-     * are not checked, nor is a changed line whose signed card did not change.
+     * Billing reads the product's volume card as it is now. So where the change
+     * order added a line, or changed a line's rate or its card, the signed card
+     * must be the card billing would use for that line today; a line signed with
+     * no card passes only while billing would use none. Not checked: unchanged and
+     * removed lines, and a changed line whose rate and signed card are both
+     * unchanged.
      */
     private function refuseStaleVolumeCards(array $diff): void
     {
         foreach ($diff['lines'] as $change) {
             $line = $change['becomes'];
-            if ($change['change'] !== 'added' && ! isset($change['fields']['sku_volume_tiers'])) {
+            if ($change['change'] !== 'added' && ! isset($change['fields']['sku_volume_tiers']) && ! isset($change['fields']['unit_price'])) {
                 continue;
             }
             // Read under lock: a plain read here could be older than the locks this transaction waited for.
