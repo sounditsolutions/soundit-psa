@@ -465,6 +465,10 @@ class McpStaffController extends Controller
         // mapping, so a malformed client_id collapsing to null would widen exactly as
         // above. The device reads already require client_id. Only ADDS a refusal.
         'tactical_list_clients_sites',
+        // The two reads of Tactical's own logs: omitted, client_id means the whole log,
+        // so a malformed one must not collapse to null. Only ADDS a refusal.
+        'tactical_list_audit_log',
+        'tactical_list_debug_log',
 
         // Card 3vhEBCDG: list_prepay_transactions honours client_id as an ownership
         // fence on the contract. A malformed one collapsing to null would silently
