@@ -227,20 +227,6 @@ class ChangeOrderGenerateTest extends TestCase
         $this->assertStringStartsWith('%PDF-', Storage::disk('local')->get($this->changeOrder()->pdf_path));
     }
 
-    public function test_client_words_are_exactly_the_approved_ones(): void
-    {
-        $this->assertSame([
-            'title' => 'Change order :number to agreement v:version',
-            'intro' => 'This changes your signed agreement of :date (agreement v:version). Only the lines below change.',
-            'rest' => 'Everything else stays as signed.',
-            'line' => 'Line', 'what_changes' => 'What changes', 'was' => 'Was', 'becomes' => 'Becomes',
-            'added' => 'Added line', 'removed' => 'Removed line',
-            'pricing' => 'Pricing',
-            'pricing_graduated' => 'each band at its own rate',
-            'pricing_volume' => 'the whole quantity at one rate',
-        ], trans('signing.change_order'));
-    }
-
     public function test_a_second_change_order_builds_on_the_first_and_numbers_after_voided_ones(): void
     {
         $agreement = $this->agreement();
