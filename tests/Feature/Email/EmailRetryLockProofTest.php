@@ -305,6 +305,48 @@ class EmailRetryLockProofTest extends TestCase
         $this->assertMariaDbForUpdate($this->events('lock'));
     }
 
+    public function test_unlinking_a_vendor_locks_the_ticket_before_the_link_is_deleted(): void
+    {
+        $ticket = Ticket::factory()->create();
+        $vendor = \App\Models\Vendor::create(['name' => 'Example Backup Co.']);
+        $ticket->vendors()->attach($vendor->id);
+        $locksAtDelete = null;
+        DB::listen(function (QueryExecuted $q) use (&$locksAtDelete) {
+            if (str_starts_with($q->sql, 'delete from "ticket_vendor"')) {
+                $locksAtDelete = $this->held;
+            }
+        });
+
+        app(\App\Services\Vendors\VendorService::class)->unlinkTicket($ticket, $vendor);
+
+        $this->assertDatabaseCount('ticket_vendor', 0);
+        $this->assertSame(['tickets'], $locksAtDelete);
+        $this->assertMariaDbForUpdate($this->events('lock'));
+    }
+
+    public function test_the_vendor_link_tools_read_the_ticket_under_its_lock(): void
+    {
+        // Every read of the ticket is locked, so the client the tool checks and audits cannot change under it.
+        Setting::setValue('triage_system_user_id', (string) \App\Models\User::factory()->create()->id);
+        $ticket = Ticket::factory()->create();
+        $vendor = \App\Models\Vendor::create(['name' => 'Example Backup Co.']);
+        $reads = 0;
+        DB::listen(function (QueryExecuted $q) use (&$reads) {
+            $reads += str_starts_with($q->sql, 'select * from "tickets"') ? 1 : 0;
+        });
+
+        foreach (['link_ticket_vendor' => ['tickets', 'tickets', 'vendors'], 'unlink_ticket_vendor' => ['tickets', 'tickets']] as $tool => $expected) {
+            $this->timeline = [];
+            $reads = 0;
+            $result = app(\App\Services\Mcp\StaffPsaVendorToolExecutor::class)->execute($tool, ['ticket_id' => $ticket->id, 'vendor_id' => $vendor->id], 'example-agent');
+
+            $this->assertTrue($result['success'] ?? false, json_encode($result));
+            $this->assertSame($expected, array_column($this->events('lock'), 'table'), $tool);
+            $this->assertSame(2, $reads, "{$tool} reads the ticket only under a lock");
+            $this->assertMariaDbForUpdate($this->events('lock'));
+        }
+    }
+
     // ── #5451: the other entry points, and a caller-held transaction ──
 
     /** A Graph webhook import of MSG-1 for a known contact, so processInbound auto-creates. */

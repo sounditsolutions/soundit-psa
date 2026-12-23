@@ -10,6 +10,7 @@ use App\Models\VendorContact;
 use App\Services\Vendors\VendorService;
 use App\Support\TechnicianConfig;
 use Closure;
+use Illuminate\Database\DeadlockException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
@@ -29,7 +30,7 @@ use PDOException;
  */
 class StaffPsaVendorToolExecutor
 {
-    /** The single source for definitions(), handles() and dispatch. */
+    /** The names handles() accepts. definitions() and execute() repeat them. */
     public const TOOLS = [
         'list_vendors',
         'get_vendor',
@@ -46,6 +47,8 @@ class StaffPsaVendorToolExecutor
     private const LIST_MAX_LIMIT = 500;
 
     private const LINKED_TICKETS_LIMIT = 200;
+
+    private const UNCHANGED = 'Nothing was changed; the record already had these values.';
 
     public function __construct(private readonly VendorService $vendors) {}
 
@@ -88,7 +91,7 @@ class StaffPsaVendorToolExecutor
                 'vendor_id' => $vendorId,
             ], ['vendor_id']),
             self::tool('create_vendor', "Create a vendor immediately. {$addressRule} Writes an action audit row. Requires an explicit token grant.", $vendorFields, ['name']),
-            self::tool('update_vendor', "Update a vendor immediately. Only the fields sent are changed; null clears an optional field. Vendors are never deleted: set is_active to false to deactivate one and true to reactivate it. {$changedAddressRule}, which checks the support address and the active contacts. Writes an action audit row. Requires an explicit token grant.", [
+            self::tool('update_vendor', "Update a vendor immediately. Only the fields sent are changed; null clears an optional field. Vendors are never deleted: set is_active to false to deactivate one and true to reactivate it. {$changedAddressRule}, which checks the support address and the active contacts. Writes an action audit row when a value changes. Requires an explicit token grant.", [
                 'vendor_id' => $vendorId,
                 ...$vendorFields,
                 'is_active' => ['type' => 'boolean', 'description' => 'false deactivates the vendor, true reactivates it.'],
@@ -97,12 +100,12 @@ class StaffPsaVendorToolExecutor
                 'vendor_id' => $vendorId,
                 ...$contactFields,
             ], ['vendor_id', 'name', 'email']),
-            self::tool('update_vendor_contact', "Update a vendor contact immediately. Only the fields sent are changed; null clears an optional field. Contacts are never deleted: set is_active to false to deactivate one and true to reactivate it. {$changedAddressRule}. Writes an action audit row. Requires an explicit token grant.", [
+            self::tool('update_vendor_contact', "Update a vendor contact immediately. Only the fields sent are changed; null clears an optional field. Contacts are never deleted: set is_active to false to deactivate one and true to reactivate it. {$changedAddressRule}. Writes an action audit row when a value changes. Requires an explicit token grant.", [
                 'vendor_contact_id' => ['type' => 'integer', 'description' => 'The vendor contact ID, from get_vendor.'],
                 ...$contactFields,
                 'is_active' => ['type' => 'boolean', 'description' => 'false deactivates the contact, true reactivates it.'],
             ], ['vendor_contact_id']),
-            self::tool('link_ticket_vendor', 'Link a vendor to a ticket immediately, recording who linked it. An inactive vendor is refused, and so is a ticket that was merged into another; the refusal gives the surviving ticket ID. Linking a vendor that is already linked changes nothing. Writes an action audit row when it adds a link. Requires an explicit token grant.', [
+            self::tool('link_ticket_vendor', 'Link a vendor to a ticket immediately, recording who linked it. An inactive vendor is refused, and so is a ticket that was merged into another; the refusal gives the ID of the ticket it was merged into, which may itself have been merged since. Linking a vendor that is already linked changes nothing. Writes an action audit row when it adds a link. Requires an explicit token grant.', [
                 'ticket_id' => $ticketId,
                 'vendor_id' => $vendorId,
             ], ['ticket_id', 'vendor_id']),
@@ -135,7 +138,9 @@ class StaffPsaVendorToolExecutor
         } catch (PDOException $e) {
             // Covers QueryException and the DeadlockException a nested transaction throws. Both
             // messages hold the bound values, and the controller audits a thrown message.
-            Log::warning('[Vendors] Vendor tool database error', ['tool' => $name, 'sqlstate' => $e->getCode()]);
+            // Each nested transaction wraps a deadlock in an exception with code 0; the SQLSTATE is on the original.
+            for ($cause = $e; $cause instanceof DeadlockException; $cause = $cause->getPrevious());
+            Log::warning('[Vendors] Vendor tool database error', ['tool' => $name, 'sqlstate' => $cause?->getCode()]);
 
             return ['error' => 'A database error stopped this call. Nothing was changed.'];
         }
@@ -223,9 +228,12 @@ class StaffPsaVendorToolExecutor
         $this->requireFields($arguments);
 
         $vendor = $this->vendors->updateVendor($vendor, $arguments);
-        $this->audit('update_vendor', $vendor->id, $actorLabel, 'Vendor updated. '.$this->changes($vendor));
+        $changes = $this->changes($vendor);
+        if ($changes !== null) {
+            $this->audit('update_vendor', $vendor->id, $actorLabel, "Vendor updated. {$changes}");
+        }
 
-        return ['success' => true, 'vendor_id' => $vendor->id, 'name' => $vendor->name, 'is_active' => $vendor->is_active, 'message' => 'Vendor updated.'];
+        return ['success' => true, 'vendor_id' => $vendor->id, 'name' => $vendor->name, 'is_active' => $vendor->is_active, 'message' => $changes === null ? self::UNCHANGED : 'Vendor updated.'];
     }
 
     /** @return array<string, mixed> */
@@ -249,9 +257,12 @@ class StaffPsaVendorToolExecutor
         $this->requireFields($arguments);
 
         $contact = $this->vendors->updateContact($contact, $arguments);
-        $this->audit('update_vendor_contact', (int) $contact->vendor_id, $actorLabel, "Contact {$contact->id} updated. ".$this->changes($contact));
+        $changes = $this->changes($contact);
+        if ($changes !== null) {
+            $this->audit('update_vendor_contact', (int) $contact->vendor_id, $actorLabel, "Contact {$contact->id} updated. {$changes}");
+        }
 
-        return ['success' => true, 'vendor_id' => (int) $contact->vendor_id, 'vendor_contact_id' => $contact->id, 'is_active' => $contact->is_active, 'message' => 'Vendor contact updated.'];
+        return ['success' => true, 'vendor_id' => (int) $contact->vendor_id, 'vendor_contact_id' => $contact->id, 'is_active' => $contact->is_active, 'message' => $changes === null ? self::UNCHANGED : 'Vendor contact updated.'];
     }
 
     /** @return array<string, mixed> */
@@ -291,10 +302,13 @@ class StaffPsaVendorToolExecutor
         return Vendor::find($this->requiredId($arguments, 'vendor_id')) ?? $this->refuse('Vendor not found');
     }
 
-    /** The checks and wording of the other ticket write tools: exists, has a client, not held for verification. */
+    /**
+     * The checks and wording of the other ticket write tools: exists, has a client, not held for
+     * verification. The row is locked, so the client checked here is the one the audit row names.
+     */
     private function ticketFor(array $arguments): Ticket
     {
-        $ticket = Ticket::find($this->requiredId($arguments, 'ticket_id'));
+        $ticket = Ticket::lockForUpdate()->find($this->requiredId($arguments, 'ticket_id'));
         if ($ticket === null) {
             $this->refuse('ticket_id is required and must resolve to an existing ticket.');
         }
@@ -313,10 +327,11 @@ class StaffPsaVendorToolExecutor
     private function requiredId(array $arguments, string $key): int
     {
         $value = $arguments[$key] ?? null;
-        $id = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        // filter_var alone also accepts true, '+5' and ' 5 ', which the MCP audit row leaves out.
+        $plain = is_int($value) || (is_string($value) && preg_match('/^[1-9][0-9]*$/D', $value) === 1);
+        $id = $plain ? filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) : false;
 
-        // filter_var reads true as 1.
-        return is_int($id) && ! is_bool($value) ? $id : $this->refuse("{$key} is required");
+        return is_int($id) ? $id : $this->refuse("{$key} is required");
     }
 
     private function requireFields(array $fields): void
@@ -336,12 +351,12 @@ class StaffPsaVendorToolExecutor
         return implode(', ', array_keys($fields));
     }
 
-    /** Names of the fields that really changed. The active flag is the one value worth stating. */
-    private function changes(Vendor|VendorContact $record): string
+    /** Names of the fields that really changed, or null when none did. The active flag is the one value worth stating. */
+    private function changes(Vendor|VendorContact $record): ?string
     {
         $changed = array_diff_key($record->getChanges(), ['updated_at' => true]);
         if ($changed === []) {
-            return 'No field changed.';
+            return null;
         }
 
         return 'Fields: '.$this->fieldNames($changed).'.'

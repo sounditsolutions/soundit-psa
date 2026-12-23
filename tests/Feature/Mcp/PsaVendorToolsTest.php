@@ -192,6 +192,11 @@ class PsaVendorToolsTest extends TestCase
         $this->assertSame(3, $this->ok('list_vendors', ['include_inactive' => true])['total']);
         $this->assertSame(['Example Voice Ltd.'], array_column($this->ok('list_vendors', ['search' => 'phone'])['vendors'], 'name'));
         $this->assertSame(0, $this->ok('list_vendors', ['search' => '%'])['total']);
+        $this->assertSame(0, $this->ok('list_vendors', ['search' => '_'])['total']);
+        $this->assertSame(0, $this->ok('list_vendors', ['search' => 'old'])['total']);
+        Vendor::where('name', 'Old Vendor')->update(['what_we_buy' => 'Fax']);
+        $this->assertSame(0, $this->ok('list_vendors', ['search' => 'fax'])['total']);
+        $this->assertRefused('include inactive', 'list_vendors', ['include_inactive' => 'yes']);
 
         $page = $this->ok('list_vendors', ['limit' => 1]);
         $this->assertSame([1, 2, true], [$page['count'], $page['total'], $page['truncated']]);
@@ -259,11 +264,47 @@ class PsaVendorToolsTest extends TestCase
         $this->assertSame("[vendor#{$vendorId}] Contact {$contactId} updated. Fields: phone, is_active. Deactivated.", $this->lastAction()->summary);
         $this->ok('update_vendor_contact', ['vendor_contact_id' => $contactId, 'is_active' => true]);
         $this->assertTrue(VendorContact::find($contactId)->is_active);
+        $this->assertSame("[vendor#{$vendorId}] Contact {$contactId} updated. Fields: is_active. Reactivated.", $this->lastAction()->summary);
 
         $this->assertSame(5, TechnicianActionLog::count());
         $this->assertNoValuesInAudit();
         $arguments = McpAuditLog::where('tool_name', 'update_vendor')->firstOrFail()->arguments;
         $this->assertEquals(['vendor_id' => $vendorId, 'is_active' => false, 'fields' => ['account_number', 'is_active']], $arguments);
+    }
+
+    public function test_an_update_that_changes_nothing_says_so_and_leaves_no_action_row(): void
+    {
+        $vendor = $this->vendor(self::SECRETS);
+        $contact = app(VendorService::class)->createContact($vendor, ['name' => 'Jordan Example', 'email' => 'jordan@vendor.example']);
+
+        $results = [
+            $this->ok('update_vendor', ['vendor_id' => $vendor->id, 'name' => 'Example Backup Co.', 'is_active' => true]),
+            $this->ok('update_vendor_contact', ['vendor_contact_id' => $contact->id, 'email' => 'Jordan@Vendor.Example']),
+        ];
+
+        foreach ($results as $result) {
+            $this->assertSame('Nothing was changed; the record already had these values.', $result['message']);
+        }
+        $this->assertSame(0, TechnicianActionLog::count());
+        $this->assertSame('Vendor updated.', $this->ok('update_vendor', ['vendor_id' => $vendor->id, 'name' => 'Renamed'])['message']);
+        $this->assertSame('Vendor contact updated.', $this->ok('update_vendor_contact', ['vendor_contact_id' => $contact->id, 'name' => 'Renamed'])['message']);
+        $this->assertSame(2, TechnicianActionLog::count());
+    }
+
+    public function test_an_id_that_is_not_plain_digits_is_refused_and_a_digit_string_is_audited(): void
+    {
+        $vendor = $this->vendor();
+        foreach (['+'.$vendor->id, '0'.$vendor->id, $vendor->id.'.0', '99999999999999999999'] as $id) {
+            $this->assertRefused('vendor_id is required', 'update_vendor', ['vendor_id' => $id, 'name' => 'Other']);
+        }
+        // Called directly: over HTTP the framework trims the string before any tool sees it.
+        $this->assertSame(['error' => 'vendor_id is required'], app(StaffPsaVendorToolExecutor::class)->execute('get_vendor', ['vendor_id' => " {$vendor->id} "], 'example'));
+        $this->assertSame('Example Backup Co.', $vendor->fresh()->name);
+
+        foreach ([(string) $vendor->id, " {$vendor->id} "] as $id) {
+            $this->ok('get_vendor', ['vendor_id' => $id]);
+            $this->assertSame($vendor->id, McpAuditLog::where('tool_name', 'get_vendor')->latest('id')->firstOrFail()->arguments['vendor_id']);
+        }
     }
 
     public function test_refused_calls_do_not_leak_values_into_the_audit_log(): void
@@ -296,10 +337,19 @@ class PsaVendorToolsTest extends TestCase
     public function test_a_deadlock_inside_a_nested_save_does_not_leak_bound_values(): void
     {
         $vendor = $this->ok('create_vendor', ['name' => 'Example Backup Co.'])['vendor_id'];
-        VendorContact::creating(fn () => throw new QueryException('testing', 'insert into vendor_contacts values (?, ?)', ['jordan@vendor.example', '555-0142'], new \Exception('Deadlock found when trying to get lock')));
+        $deadlock = new class('Deadlock found when trying to get lock') extends \PDOException
+        {
+            protected $code = '40001';
+        };
+        VendorContact::creating(fn () => throw new QueryException('testing', 'insert into vendor_contacts values (?, ?)', ['jordan@vendor.example', '555-0142'], $deadlock));
+        $logged = [];
+        Event::listen(MessageLogged::class, function (MessageLogged $entry) use (&$logged): void {
+            $logged[$entry->message] = $entry->context;
+        });
 
         $this->assertRefused('A database error stopped this call', 'create_vendor_contact', ['vendor_id' => $vendor, 'name' => 'Jordan Example', 'email' => 'jordan@vendor.example', 'phone' => '555-0142']);
         $this->assertNoValuesInAudit();
+        $this->assertSame(['tool' => 'create_vendor_contact', 'sqlstate' => '40001'], $logged['[Vendors] Vendor tool database error']);
     }
 
     public function test_malformed_ids_and_flags_and_values_read_back_do_not_reach_the_audit_log(): void
@@ -368,7 +418,8 @@ class PsaVendorToolsTest extends TestCase
 
         $this->ok('unlink_ticket_vendor', $arguments);
         $this->assertDatabaseCount('ticket_vendor', 0);
-        $this->assertSame('unlink_ticket_vendor', $this->lastAction()->action_type);
+        $log = $this->lastAction();
+        $this->assertSame(['unlink_ticket_vendor', $ticket->id, $ticket->client_id], [$log->action_type, (int) $log->ticket_id, (int) $log->client_id]);
         $this->assertRefused('not linked to this ticket', 'unlink_ticket_vendor', $arguments);
     }
 

@@ -249,6 +249,18 @@ class VendorServiceTest extends TestCase
         $this->assertRefused('name', 'required', fn () => $this->service()->updateVendor($vendor, ['name' => ' ']));
     }
 
+    public function test_changing_an_address_to_one_already_held_is_refused(): void
+    {
+        $this->person();
+        $vendor = $this->vendor(['support_email' => 'support@vendor.example']);
+        $contact = $this->contact($vendor);
+
+        $this->assertRefused('support_email', self::PERSON_REFUSAL, fn () => $this->service()->updateVendor($vendor, ['support_email' => 'alex@example.test']));
+        $this->assertRefused('email', self::PERSON_REFUSAL, fn () => $this->service()->updateContact($contact, ['email' => 'alex@example.test']));
+        $this->assertSame('support@vendor.example', $vendor->fresh()->support_email);
+        $this->assertSame('jordan@vendor.example', $contact->fresh()->email);
+    }
+
     public function test_a_later_overlap_does_not_block_an_unrelated_edit(): void
     {
         $vendor = $this->vendor(['support_email' => 'alex@example.test']);
@@ -293,6 +305,9 @@ class VendorServiceTest extends TestCase
             'long what we buy' => ['what_we_buy', str_repeat('a', 256)],
             'long account number' => ['account_number', str_repeat('a', 101)],
             'long notes' => ['notes', str_repeat('a', 10001)],
+            'long support email' => ['support_email', str_repeat('a', 250).'@vendor.example'],
+            'long portal url' => ['support_portal_url', 'https://vendor.example/'.str_repeat('a', 500)],
+            'signed owner' => ['relationship_owner_id', '+1'],
         ];
     }
 
@@ -309,6 +324,7 @@ class VendorServiceTest extends TestCase
         foreach (['name' => 256, 'phone' => 51, 'role' => 101] as $field => $length) {
             $this->assertRefused($field, '', fn () => $this->contact($vendor, [$field => str_repeat('a', $length)]));
         }
+        $this->assertRefused('email', '', fn () => $this->contact($vendor, ['email' => str_repeat('a', 250).'@vendor.example']));
     }
 
     public function test_reactivation_checks_the_addresses_again(): void
@@ -387,6 +403,16 @@ class VendorServiceTest extends TestCase
 
         $this->assertRefused('vendor_id', 'inactive', fn () => $this->service()->linkTicket($new, $vendor));
         $this->assertSame([$linked->id], $vendor->tickets()->pluck('tickets.id')->all());
+    }
+
+    public function test_a_vendor_deactivated_after_the_caller_read_it_is_refused(): void
+    {
+        $vendor = $this->vendor();
+        $readBefore = $vendor->fresh();
+        $this->service()->updateVendor($vendor, ['is_active' => false]);
+
+        $this->assertRefused('vendor_id', 'inactive', fn () => $this->service()->linkTicket(Ticket::factory()->create(), $readBefore));
+        $this->assertDatabaseCount('ticket_vendor', 0);
     }
 
     public function test_a_merged_ticket_is_refused_even_when_the_caller_read_it_before_the_merge(): void

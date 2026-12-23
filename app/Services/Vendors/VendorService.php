@@ -30,7 +30,7 @@ class VendorService
         'support_email' => ['nullable', 'string', 'email', 'max:255'],
         'support_portal_url' => ['nullable', 'string', 'url:http,https', 'max:500'],
         'account_number' => ['nullable', 'string', 'max:100'],
-        'relationship_owner_id' => ['nullable', 'integer', 'numeric', 'exists:users,id'],
+        'relationship_owner_id' => ['nullable', 'integer', 'regex:/^[1-9][0-9]*$/D', 'exists:users,id'],
         'notes' => ['nullable', 'string', 'max:10000'],
         'is_active' => ['required', 'boolean'],
     ];
@@ -73,10 +73,11 @@ class VendorService
         try {
             return DB::transaction(function () use ($ticket, $vendor, $user, $label): bool {
                 // Locked and read again, as a ticket merge does, so a link made during a merge is either
-                // there for the merge to move or refused here.
-                $survivorId = Ticket::lockForUpdate()->findOrFail($ticket->id)->parent_ticket_id;
-                if ($survivorId !== null) {
-                    $this->refuse('ticket_id', "This ticket was merged into ticket {$survivorId}. A vendor cannot be linked to a merged ticket.");
+                // there for the merge to move or refused here. unlinkTicket() takes the same lock, so an
+                // unlink cannot fall between the check for an existing link and the answer.
+                $mergedIntoId = Ticket::lockForUpdate()->findOrFail($ticket->id)->parent_ticket_id;
+                if ($mergedIntoId !== null) {
+                    $this->refuse('ticket_id', "This ticket was merged into ticket {$mergedIntoId}. A vendor cannot be linked to a merged ticket.");
                 }
 
                 if (! Vendor::lockForUpdate()->findOrFail($vendor->id)->is_active) {
@@ -101,9 +102,14 @@ class VendorService
 
     public function unlinkTicket(Ticket $ticket, Vendor $vendor): void
     {
-        if ($ticket->vendors()->detach($vendor->id) === 0) {
-            $this->refuse('vendor_id', 'This vendor is not linked to this ticket.');
-        }
+        DB::transaction(function () use ($ticket, $vendor): void {
+            // Ticket first, as in linkTicket() and a ticket merge.
+            Ticket::lockForUpdate()->find($ticket->id);
+
+            if ($ticket->vendors()->detach($vendor->id) === 0) {
+                $this->refuse('vendor_id', 'This vendor is not linked to this ticket.');
+            }
+        });
     }
 
     /**
