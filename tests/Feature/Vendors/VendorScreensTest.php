@@ -12,6 +12,7 @@ use App\Services\Vendors\VendorService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Validation\ValidationException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
@@ -290,6 +291,10 @@ class VendorScreensTest extends TestCase
         DB::table('vendors')->where('id', $vendor->id)->update(['support_portal_url' => 'javascript:alert(1)']);
 
         $this->actingAs($this->tech)->get(route('vendors.show', $vendor))->assertSee('javascript:alert(1)')->assertDontSee('href="javascript', false);
+        foreach (['ftp://portal.vendor.example', 'file://host/share'] as $address) {
+            DB::table('vendors')->where('id', $vendor->id)->update(['support_portal_url' => $address]);
+            $this->get(route('vendors.show', $vendor))->assertSee($address)->assertDontSee('href="'.$address, false);
+        }
     }
 
     public function test_linked_tickets_are_newest_link_first_with_who_linked_them(): void
@@ -359,6 +364,116 @@ class VendorScreensTest extends TestCase
         $this->actingAs($this->admin)->get(route('vendors.edit', $vendor))
             ->assertSee('<option value="'.$owner->id.'" selected>', false)->assertDontSee('Former Other');
         $this->get(route('vendors.create'))->assertDontSee('Former Owner');
+
+        $form = route('vendors.edit', $vendor);
+        $this->patch(route('vendors.update', $vendor), ['name' => 'Renamed'] + $this->formValues($form))->assertSessionHasNoErrors();
+        $this->assertSame(['Renamed', $owner->id], [$vendor->fresh()->name, (int) $vendor->fresh()->relationship_owner_id]);
+    }
+
+    /** What a browser sends when the form on this page is saved as drawn, with each line break as two characters. */
+    private function formValues(string $url): array
+    {
+        $dom = new \DOMDocument;
+        @$dom->loadHTML('<?xml encoding="utf-8"?>'.$this->get($url)->assertOk()->getContent());
+        $xpath = new \DOMXPath($dom);
+        $form = $xpath->query("//form[.//*[@id='name']]")->item(0);
+        $values = [];
+        foreach ($xpath->query('.//input[@name] | .//select[@name] | .//textarea[@name]', $form) as $field) {
+            if ($field->getAttribute('type') === 'checkbox' && ! $field->hasAttribute('checked')) {
+                continue;
+            }
+            $values[$field->getAttribute('name')] = match ($field->nodeName) {
+                'textarea' => preg_replace('/\r\n|\r|\n/', "\r\n", $field->textContent),
+                'select' => $xpath->query('.//option[@selected]', $field)->item(0)?->getAttribute('value') ?? '',
+                default => $field->getAttribute('value'),
+            };
+        }
+
+        return array_diff_key($values, ['_token' => 1, '_method' => 1]);
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function editForms(): array
+    {
+        return ['vendor' => ['vendor'], 'contact' => ['contact']];
+    }
+
+    /** @return array{0: Vendor|VendorContact, 1: string, 2: string} the record, its form, its save address */
+    private function editForm(string $which, bool $active = true): array
+    {
+        $vendor = $this->vendor($which === 'vendor' ? ['is_active' => $active] : []);
+        if ($which === 'vendor') {
+            return [$vendor, route('vendors.edit', $vendor), route('vendors.update', $vendor)];
+        }
+        $contact = $this->contact($vendor, ['is_active' => $active]);
+
+        return [$contact, route('vendors.contacts.edit', [$vendor, $contact]), route('vendors.contacts.update', [$vendor, $contact])];
+    }
+
+    #[DataProvider('editForms')]
+    public function test_a_form_opened_before_a_deactivate_or_reactivate_does_not_undo_it(string $which): void
+    {
+        $this->actingAs($this->admin);
+        foreach ([true, false] as $drawn) {
+            [$record, $form, $save] = $this->editForm($which, $drawn);
+            $sent = $this->formValues($form);
+            $record->update(['is_active' => ! $drawn]);
+
+            // Refused once first: the form drawn again still knows what it was opened with.
+            $this->patch($save, ['name' => ''] + $sent)->assertSessionHasErrors('name');
+            $again = $this->formValues($form);
+            $this->patch($save, ['name' => 'Renamed'] + $again)->assertSessionHasNoErrors();
+            $this->assertSame(['Renamed', ! $drawn], [$record->fresh()->name, $record->fresh()->is_active]);
+
+            $this->patch($save, ['name' => 'Renamed again'] + $sent)->assertSessionHasNoErrors();
+            $this->assertSame(['Renamed again', ! $drawn], [$record->fresh()->name, $record->fresh()->is_active]);
+            $record->delete();
+        }
+    }
+
+    #[DataProvider('editForms')]
+    public function test_a_deliberate_change_of_active_on_the_form_takes_effect(string $which): void
+    {
+        $this->actingAs($this->admin);
+        [$record, $form, $save] = $this->editForm($which);
+
+        $this->patch($save, ['is_active' => '0'] + $this->formValues($form))->assertSessionHasNoErrors();
+        $this->assertFalse($record->fresh()->is_active);
+        // Kept across a refusal of another field.
+        $this->patch($save, ['is_active' => '1', 'name' => ''] + $this->formValues($form))->assertSessionHasErrors('name');
+        $this->patch($save, ['name' => 'Renamed'] + $this->formValues($form))->assertSessionHasNoErrors();
+        $this->assertTrue($record->fresh()->is_active);
+    }
+
+    public function test_notes_with_line_breaks_are_saved_as_stored_and_counted_once_per_break(): void
+    {
+        $notes = str_repeat(str_repeat('n', 49)."\n", 199).str_repeat('n', 50);
+        $this->assertSame(10000, strlen($notes));
+        $vendor = $this->vendor(['notes' => $notes]);
+        $this->actingAs($this->admin);
+
+        $sent = $this->formValues(route('vendors.edit', $vendor));
+        $this->assertSame(10199, strlen($sent['notes']));
+        $this->patch(route('vendors.update', $vendor), ['name' => 'Renamed'] + $sent)->assertSessionHasNoErrors();
+        $this->assertSame(['Renamed', $notes], [$vendor->fresh()->name, $vendor->fresh()->notes]);
+
+        $this->post(route('vendors.store'), ['name' => 'Second', 'notes' => $sent['notes']])->assertSessionHasNoErrors();
+        $this->assertSame($notes, Vendor::where('name', 'Second')->sole()->notes);
+    }
+
+    /** Laravel trims form input before the service sees it. Another caller's input is not trimmed of this character. */
+    public function test_a_hidden_space_after_an_address_is_dropped_by_the_form_and_refused_by_the_service(): void
+    {
+        $this->actingAs($this->admin)->post(route('vendors.store'), ['name' => 'By form', 'support_email' => "support@vendor.example\u{200B}"])->assertSessionHasNoErrors();
+        $this->assertSame('support@vendor.example', Vendor::sole()->support_email);
+
+        try {
+            $this->vendor(['support_email' => "other@vendor.example\u{200B}"]);
+            $this->fail('The service saved an address that ends in a zero-width space.');
+        } catch (ValidationException $e) {
+            $this->assertSame(['support_email'], array_keys($e->errors()));
+        }
+        $this->assertSame(1, Vendor::count());
     }
 
     /** @return array<string, array{0: array<string, mixed>, 1: string, 2: string}> submitted values, refused field, text */
@@ -573,6 +688,22 @@ class VendorScreensTest extends TestCase
         foreach ([route('vendors.index'), route('vendors.show', $vendor), route('vendors.edit', $vendor), route('vendors.contacts.create', $vendor),
             route('vendors.contacts.edit', [$vendor, $contact]), route('vendors.index', ['search' => self::HOSTILE])] as $url) {
             $this->get($url)->assertOk()->assertDontSee(self::HOSTILE, false)->assertSee(self::HOSTILE);
+        }
+    }
+
+    public function test_a_hostile_stored_address_is_escaped_on_the_list_and_the_vendor_page(): void
+    {
+        $vendor = $this->vendor();
+        $contact = $this->contact($vendor);
+        $stored = fn (string $field) => $field.self::HOSTILE;
+        // Past the service on purpose: it refuses these, and the pages must not trust the columns.
+        DB::table('vendors')->where('id', $vendor->id)->update(['support_email' => $stored('email'), 'support_portal_url' => $stored('portal')]);
+        DB::table('vendor_contacts')->where('id', $contact->id)->update(['email' => $stored('contact')]);
+
+        $this->actingAs($this->tech)->get(route('vendors.index'))->assertOk()->assertDontSee(self::HOSTILE, false)->assertSee($stored('email'));
+        $page = $this->get(route('vendors.show', $vendor))->assertOk()->assertDontSee(self::HOSTILE, false);
+        foreach (['email', 'portal', 'contact'] as $field) {
+            $page->assertSee($stored($field));
         }
     }
 

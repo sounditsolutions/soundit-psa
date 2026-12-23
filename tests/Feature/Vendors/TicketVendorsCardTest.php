@@ -234,6 +234,20 @@ class TicketVendorsCardTest extends TestCase
         $this->assertStringContainsString("Object.keys(notes).forEach((name) => notes[name].classList.toggle('d-none', name !== note));", $script);
     }
 
+    /** Text only, as above: typing drops the old matches and the choice, and a late answer to older text is ignored. */
+    public function test_the_picker_script_cannot_link_a_vendor_the_text_no_longer_names(): void
+    {
+        $script = preg_replace('/\s+/', ' ', file_get_contents(public_path('js/ticket-vendor-picker.js')));
+        foreach (["const request = ++latest; const text = search.value.trim(); clearTimeout(timer); show([], null); if (text === '') { return; }",
+            '.then(function (data) { if (request === latest) { show(data.vendors,',
+            'select(list.firstElementChild);',
+            "vendorId.value = option ? option.dataset.vendorId : ''; linkBtn.disabled = !option;",
+            "search.addEventListener('input', lookUp);",
+            "if (vendorId.value === '') { e.preventDefault(); }"] as $text) {
+            $this->assertStringContainsString($text, $script);
+        }
+    }
+
     public function test_a_hostile_vendor_name_is_escaped_in_the_card_and_the_picker_answer(): void
     {
         $this->link($this->vendor(['name' => self::HOSTILE]), label: self::HOSTILE);
@@ -243,6 +257,16 @@ class TicketVendorsCardTest extends TestCase
         $this->vendor(['name' => self::HOSTILE.' two']);
         $response = $this->getJson(route('tickets.vendors.options', [$this->ticket, 'q' => 'two']))->assertOk()->assertHeader('Content-Type', 'application/json');
         $this->assertSame(self::HOSTILE.' two', $response->json('vendors.0.name'));
+    }
+
+    public function test_a_hostile_stored_support_email_is_escaped_in_the_card(): void
+    {
+        $vendor = $this->vendor();
+        $this->link($vendor);
+        // Past the service on purpose: it refuses this, and the card must not trust the column.
+        DB::table('vendors')->where('id', $vendor->id)->update(['support_email' => self::HOSTILE]);
+
+        $this->actingAs($this->tech)->page()->assertDontSee(self::HOSTILE, false)->assertSee(self::HOSTILE);
     }
 
     public function test_the_card_does_not_query_per_vendor(): void

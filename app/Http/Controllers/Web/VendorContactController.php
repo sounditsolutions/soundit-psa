@@ -44,8 +44,13 @@ class VendorContactController extends Controller
 
     public function update(Request $request, Vendor $vendor, VendorContact $contact): RedirectResponse
     {
+        $input = $request->only([...self::FIELDS, 'is_active']);
+        // The box was not changed on the form: leave Active alone, someone may have changed it since the form was opened.
+        if ($request->input('is_active') === $request->input('is_active_was')) {
+            unset($input['is_active']);
+        }
         try {
-            $this->vendors->updateContact($contact, $request->only([...self::FIELDS, 'is_active']));
+            $this->vendors->updateContact($contact, $input);
         } catch (ValidationException $e) {
             throw $e->redirectTo(route('vendors.contacts.edit', [$vendor, $contact]));
         }

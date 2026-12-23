@@ -14,8 +14,9 @@ use Illuminate\Validation\ValidationException;
 
 /**
  * Vendor list, page and form. All staff read; the routes that change a vendor are in the
- * admin group. The save rules live in VendorService: input goes to it as sent, and its
- * refusals are shown on the page the user came from.
+ * admin group. The save rules live in VendorService. Laravel has already trimmed the input
+ * and turned empty fields into null; notes() and update() are the only other changes to it.
+ * A refusal is shown on the page the form or button is on.
  */
 class VendorController extends Controller
 {
@@ -66,7 +67,7 @@ class VendorController extends Controller
 
     public function store(Request $request): RedirectResponse
     {
-        $vendor = $this->orBackTo(route('vendors.create'), fn () => $this->vendors->createVendor($request->only(self::FIELDS)));
+        $vendor = $this->orBackTo(route('vendors.create'), fn () => $this->vendors->createVendor($this->notes($request->only(self::FIELDS))));
 
         return redirect()->route('vendors.show', $vendor)->with('success', 'Vendor created.');
     }
@@ -78,7 +79,12 @@ class VendorController extends Controller
 
     public function update(Request $request, Vendor $vendor): RedirectResponse
     {
-        $this->orBackTo(route('vendors.edit', $vendor), fn () => $this->vendors->updateVendor($vendor, $request->only([...self::FIELDS, 'is_active'])));
+        $input = $this->notes($request->only([...self::FIELDS, 'is_active']));
+        // The box was not changed on the form: leave Active alone, someone may have changed it since the form was opened.
+        if ($request->input('is_active') === $request->input('is_active_was')) {
+            unset($input['is_active']);
+        }
+        $this->orBackTo(route('vendors.edit', $vendor), fn () => $this->vendors->updateVendor($vendor, $input));
 
         return redirect()->route('vendors.show', $vendor)->with('success', 'Changes saved.');
     }
@@ -99,6 +105,16 @@ class VendorController extends Controller
         $this->orBackTo($page, fn () => $this->vendors->updateVendor($vendor, ['is_active' => $active]));
 
         return redirect($page)->with('success', $done);
+    }
+
+    /** A browser sends each line break in a text area as two characters. Save and count it as one. */
+    private function notes(array $input): array
+    {
+        if (is_string($input['notes'] ?? null)) {
+            $input['notes'] = str_replace("\r\n", "\n", $input['notes']);
+        }
+
+        return $input;
     }
 
     /** Send a refusal to the page the form or button is on, whatever the Referer says. */

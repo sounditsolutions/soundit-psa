@@ -1,7 +1,7 @@
 {{-- One text field of a vendor or contact form. Expects: $name, $label, $record. Optional: $help, $inputmode.
      A refusal takes the place of the help text. The typed value is kept, also when it was cleared.
      Every input is type="text": type="email" can rewrite an accented domain before it is sent, and
-     VendorService must see the address as typed. --}}
+     VendorService would then judge an address that was not typed. Laravel still trims the value. --}}
 @php $value = old($name, $record->$name); @endphp
 <label for="{{ $name }}" class="form-label">{{ $label }}</label>
 <input type="text" name="{{ $name }}" id="{{ $name }}" class="form-control @error($name) is-invalid @enderror"

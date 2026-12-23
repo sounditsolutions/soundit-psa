@@ -12,7 +12,10 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 
-/** The Vendors card on a ticket: any signed-in staff user links and unlinks. VendorService decides what is refused. */
+/**
+ * The Vendors card on a ticket: any signed-in staff user links and unlinks. A missing or
+ * unknown vendor is refused here; every other refusal is VendorService's.
+ */
 class TicketVendorController extends Controller
 {
     private const PICKER_LIMIT = 20;
