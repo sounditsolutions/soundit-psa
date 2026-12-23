@@ -226,8 +226,11 @@ class WikiRedactor
     public function redact(string $text): string
     {
         $current = $this->hide($text, self::SECRET_PATTERNS);
+        if ($current === null) {
+            return self::MARK;
+        }
         $earlier = $this->hide($text, array_replace(array_diff_key(self::SECRET_PATTERNS, ['prefixed key' => '']), self::EARLIER_PATTERNS));
-        if ($current === null || $earlier === null) {
+        if ($earlier === null) {
             return self::MARK;
         }
         // Zero bytes are where both kept the text.
