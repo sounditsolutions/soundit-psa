@@ -170,6 +170,39 @@ class ChangeOrderDiffTest extends TestCase
         $this->assertSame($start.': the "note" value inside a band has no client wording.', $refusal->reason);
     }
 
+    #[DataProvider('unreadableBands')]
+    public function test_bands_that_are_not_a_list_of_bands_refuse(string $field, array $readable, mixed $unreadable): void
+    {
+        $name = ['pricing_tiers' => 'rate bands', 'sku_volume_tiers' => 'product volume rate card'][$field];
+        $good = $this->line(0, [$field => $readable]);
+        $bad = $this->line(0, [$field => $unreadable]);
+        $why = ': the value is not stored as a list of bands.';
+
+        $added = $this->assertRefuses('change_order_field_unsupported', [$this->line(1)], [$bad, $this->line(1)], $field);
+        $this->assertSame('A change order cannot add the line "Example line 0"'.$why, $added->reason);
+        foreach ([[$good, $bad], [$bad, $good], [$this->line(0), $bad]] as [$was, $becomes]) {
+            $changed = $this->assertRefuses('change_order_field_unsupported', [$was], [$becomes], $field);
+            $this->assertSame('A change order cannot change the '.$name.' on the line "Example line 0"'.$why, $changed->reason);
+        }
+    }
+
+    public static function unreadableBands(): array
+    {
+        $band = ['up_to' => null, 'unit_price' => 9];
+        $card = ['up_to_gb' => null, 'unit_price' => '0.20'];
+
+        return [
+            'one band without its list, extra value' => ['pricing_tiers', [$band], ['up_to' => null, 'unit_price' => 8, 'note' => 'x']],
+            'one band without its list' => ['pricing_tiers', [$band], ['up_to' => null, 'unit_price' => 8]],
+            'text beside a band' => ['pricing_tiers', [$band], [$band, 'x']],
+            'null beside a band' => ['pricing_tiers', [$band], [$band, null]],
+            'text instead of bands' => ['pricing_tiers', [$band], 'x'],
+            'one volume band without its list' => ['sku_volume_tiers', [$card], ['up_to_gb' => null, 'unit_price' => '0.18']],
+            'text beside a volume band' => ['sku_volume_tiers', [$card], [$card, 'x']],
+            'text instead of a volume card' => ['sku_volume_tiers', [$card], 'x'],
+        ];
+    }
+
     public function test_an_unknown_value_on_an_added_line_says_the_line_cannot_be_added(): void
     {
         $refusal = $this->assertRefuses('change_order_field_unsupported', [$this->line(0)], [$this->line(0), $this->line(1, ['note' => 'x'])], 'note');
@@ -187,6 +220,7 @@ class ChangeOrderDiffTest extends TestCase
             'bands, key added' => ['pricing_tiers', [$line(0, $bands(12))], [$line(0, $bands(11, $note))]],
             'bands, key removed' => ['pricing_tiers', [$line(0, $bands(12, $note))], [$line(0, $bands(11))]],
             'volume card, key added' => ['sku_volume_tiers', [$line(0, $card('0.20'))], [$line(0, $card('0.18', $note))]],
+            'bands, key in the last band' => ['pricing_tiers', [$line(0, $bands(12))], [$line(0, ['pricing_tiers' => [['up_to' => 10, 'unit_price' => 11], ['up_to' => null, 'unit_price' => 9] + $note]])]],
             'bands on an added line' => ['pricing_tiers', [$line(0)], [$line(0), $line(1, $bands(12, $note))]],
             'volume card on an added line' => ['sku_volume_tiers', [$line(0)], [$line(0), $line(1, $card('0.18', $note))]],
         ];
