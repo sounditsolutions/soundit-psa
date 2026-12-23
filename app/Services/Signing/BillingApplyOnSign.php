@@ -24,10 +24,13 @@ use Throwable;
  * (sku_id, description, quantity_type) with any second candidate refusing.
  * Paired lines are UPDATEd in place; nothing is deleted or added.
  *
- * A final change order writes only what it changed on the document it was made
- * from (its parent), and only where the profile still holds the parent's value.
+ * At signing, a final change order writes only what it changed on the document it
+ * was made from (its parent), and only where the profile still holds the parent's
+ * value. An admin's re-run writes every signed value: see rerun().
  *
- * Lock order everywhere here: contract, its documents, the profile, its lines.
+ * Lock order: the contract first, its documents before the profile, the profile
+ * before its lines. The contract's activity records and, for a change order, the
+ * product and its volume card are also locked before the profile.
  */
 class BillingApplyOnSign
 {
@@ -507,9 +510,11 @@ class BillingApplyOnSign
     }
 
     /**
-     * What a change order writes: the changed fields of the changed lines, on
-     * the profile row its parent's line pairs with. Every other field that
-     * differs from the parent is left alone and listed.
+     * What a change order writes at signing: the changed fields of the changed
+     * lines, on the profile row its parent's line pairs with. A profile value that
+     * differs from the parent's refuses the whole apply when the change order
+     * changed a field of the same DRIFT_GROUPS group on that line; any other is
+     * left alone and listed.
      *
      * @param  array<int, array{0: array, 1: array}>  $pairs  the parent's lines with their profile rows
      * @return array{0: array<int, array>, 1: list<array{line: string, field: string, signed: mixed, profile: mixed}>}
@@ -678,7 +683,7 @@ class BillingApplyOnSign
                 if ($document->contract_id === null) {
                     throw new BillingApplyRefused('restore_record_missing');
                 }
-                // The order apply() takes: contract, documents, profile, lines.
+                // The contract first, as apply() does, so the two wait for each other.
                 Contract::withTrashed()->whereKey($document->contract_id)->lockForUpdate()->firstOrFail();
                 $records = self::rowsFor($document->contract_id, self::APPLIED, $document->id)
                     ->concat(self::rowsFor($document->contract_id, self::RESTORED, $document->id))->sortBy('id')->values();

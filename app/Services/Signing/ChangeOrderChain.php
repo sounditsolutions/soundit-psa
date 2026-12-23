@@ -9,7 +9,8 @@ use Illuminate\Support\Collection;
  * One contract's agreements and change orders, read under lock, and the single
  * line they must form: one final agreement, then change orders that each point
  * to the document before them. Generating a change order and applying one to
- * billing both read the chain here, so they refuse for the same reasons.
+ * billing both read the chain here, so a chain that finals() refuses stops
+ * both. Each also has refusals of its own.
  *
  * The caller locks the contract first.
  */

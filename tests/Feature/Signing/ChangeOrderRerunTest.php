@@ -524,6 +524,19 @@ class ChangeOrderRerunTest extends TestCase
         $this->assertEquals(45, $this->profileLine(0)['unit_price']);
     }
 
+    public function test_an_added_line_signed_with_a_card_refuses_once_the_product_has_none(): void
+    {
+        $sku = $this->storage('0.50');
+        $change = $this->addedStorageLine($sku);
+        $this->assertEquals([['up_to_gb' => null, 'unit_price' => 0.5]], $change->rendered_lines[3]['sku_volume_tiers']);
+        $code = $this->printed($change);
+        $sku->backupStorageTiers()->delete();
+        $before = $this->profileLines();
+        $this->assertRerunRefuses('change_unappliable_volume_tiers', $change);
+        $this->assertRerunRefuses('change_unappliable_volume_tiers', $change, $code);
+        $this->assertSame($before, $this->profileLines());
+    }
+
     public function test_an_added_line_with_no_card_applies(): void
     {
         $change = $this->addedStorageLine($this->storage(null));
@@ -936,6 +949,18 @@ class ChangeOrderRerunTest extends TestCase
             $this->artisan('signing:apply-billing', ['document' => $change->id, '--user' => $user])->expectsOutputToContain('reason=rerun_forbidden')->assertFailed();
         }
         $this->artisan('signing:apply-billing', ['document' => 999999, '--user' => $this->admin->id])->expectsOutputToContain('reason=document_missing')->assertFailed();
+        $this->artisan('signing:apply-billing', ['document' => 999999, '--user' => $tech->id])->expectsOutputToContain('reason=rerun_forbidden')->assertFailed();
+    }
+
+    /** Beside one final agreement, an accepted proposal passes every other check, so only its kind stops it. */
+    public function test_an_accepted_proposal_is_not_rerun(): void
+    {
+        $document = $this->driftedChangeOrder();
+        $code = $this->printed($document);
+        DB::table('signable_documents')->where('id', $document->id)->update(['kind' => 'proposal', 'status' => 'accepted', 'parent_document_id' => null]);
+        $this->assertTrue($document->fresh()->isFinal());
+        $this->assertRerunRefuses('document_not_final', $document);
+        $this->assertRerunRefuses('document_not_final', $document, $code);
     }
 
     public function test_the_help_says_what_the_code_is_and_that_hand_edits_are_overwritten(): void
