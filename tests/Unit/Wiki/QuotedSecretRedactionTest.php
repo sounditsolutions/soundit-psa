@@ -108,6 +108,24 @@ class QuotedSecretRedactionTest extends TestCase
             'quoted key, then credentials are' => ['"pw":credentials are zq1 now', self::MARK.' now'],
             'web address, then a quoted key and a plain key' => ['https://u:"token":password is zq1 now', 'https://u:'.self::MARK.' now'],
             'connection string, then a quoted key and empty quotes' => ['mysql://bob:zq1@h"token":""zq2 now', self::MARK.' now'],
+            // The rule before this one refused these; here only the earlier rules match.
+            'connection string, then a quoted key and a bracket' => ['mysql://bob:zq1@"token":) now', self::MARK.' now'],
+            'connection string, then a quoted key and a comma' => ['redis://bob:zq1@"pw":, next', self::MARK.' next'],
+            'connection string, then a quoted key and a brace' => ['x://bob:zq1@"pw": } now', self::MARK.' } now'],
+            'connection string, then an escaped quoted key' => ['mysql://bob:zq1@\\"token\\":; now', self::MARK.' now'],
+            'quoted key, empty quotes, then text' => ['{"client_secret":""zq1}', '{'.self::MARK.'}'],
+            'quoted key, text joined to the quote' => ["{'password':'zq1'zq2, 'host':'pc'}", '{'.self::MARK.", 'host':'pc'}"],
+            'quoted key, a prefixed key joined to the quote' => ['"password":"zq1"client_secret= "zq2 zq3" now', self::MARK.' now'],
+            'quoted key, a cut-off quoted key joined to the quote' => ['"pw":"zq1"token":zq2 now', self::MARK.' now'],
+            'quoted key, a sentence joined to the quote' => ['"pw":"zq1"password to zq2 now', self::MARK.' now'],
+            'quoted key, a pin joined to the quote' => ['"pw":"zq1"pin is now zq2 now', self::MARK.' now'],
+            'quoted key, credentials joined to the quote' => ['"pw":"zq1"credentials are zq2 now', self::MARK.' now'],
+            'quoted key, a sentence later in the joined text' => ['"pw":""a=pin is now zq2 now', self::MARK.'a='.self::MARK.' now'],
+            'quoted key, a short key word joined to the quote' => ['"pw":"zq1"pass => zq2 now', self::MARK.' now'],
+            'connection string, then a quoted key and joined credentials' => ['x://u:zq1@"token":""a=credentials are zq2 now', self::MARK.' now'],
+            'quoted key, markup after the quote' => ['"password":"zq1"<br>next', self::MARK.'<br>next'],
+            'quoted key, the next key without quotes' => ['{"password":"zq1",host:"pc"}', '{'.self::MARK.',host:"pc"}'],
+            'prefixed key, then a sentence' => ['client_secret: pin is now zq1 now', self::MARK.' now'],
             // Both rules left these two before.
             'two keys, colon first' => ['token: password is zq1 now', self::MARK.' now'],
             'two keys, is first' => ['password is token => zq1 now', self::MARK.' now'],
@@ -251,6 +269,8 @@ class QuotedSecretRedactionTest extends TestCase
             'backslashes after the key word' => ['"password'.str_repeat('\\', $n)],
             'backslashes before the value' => ['"password":'.str_repeat('\\', $n).'"a'],
             'backslashes in an escaped value' => ['"password":'.str_repeat('\\', 31).'"'.str_repeat('\\', $n)],
+            'long text joined to the quote' => ['"password":""'.str_repeat('a', $n)],
+            'many quoted keys with joined text' => [str_repeat('"pw":""a', $n / 8)],
             'spaces after the key' => ['"password"'.str_repeat(' ', $n)],
             'spaces after a prefixed key' => ['client_secret'.str_repeat(' ', $n)],
             'one long word' => [str_repeat('a', $n)],
@@ -268,15 +288,19 @@ class QuotedSecretRedactionTest extends TestCase
     }
 
     #[DataProvider('hostileTexts')]
-    public function test_hostile_text_is_linear_and_has_no_engine_error(string $text): void
+    public function test_hostile_text_is_fast_and_has_no_engine_error(string $text): void
     {
         $redactor = new WikiRedactor;
         $start = microtime(true);
         $redactor->redact($text);
         $this->assertSame(PREG_NO_ERROR, preg_last_error());
-        $redactor->scan($text);
+        $violations = $redactor->scan($text);
         $this->assertSame(PREG_NO_ERROR, preg_last_error());
         $this->assertLessThan(0.3, microtime(true) - $start);
+        // scan() goes on after an engine error and reports it, so each hit must be a real match.
+        foreach (array_column($violations, 'pattern') as $pattern) {
+            $this->assertSame(1, preg_match($pattern, $text), $pattern);
+        }
     }
 
     public function test_an_engine_error_on_a_quoted_secret_withholds_the_whole_text(): void
@@ -286,7 +310,8 @@ class QuotedSecretRedactionTest extends TestCase
         try {
             $redactor = new WikiRedactor;
             $this->assertSame(self::MARK, $redactor->redact('ordinary words {"password":"zq1 zq2"}'));
-            $this->assertContains('credential', array_column($redactor->scan('ordinary words {"password":"zq1 zq2"}'), 'class'));
+            // Nothing to hide here: only an engine error can flag it.
+            $this->assertContains('credential', array_column($redactor->scan('ordinary words only'), 'class'));
         } finally {
             ini_set('pcre.jit', (string) $jit);
             ini_set('pcre.backtrack_limit', (string) $limit);

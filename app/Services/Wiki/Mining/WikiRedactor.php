@@ -43,7 +43,13 @@ class WikiRedactor
     /** A bare value after a quoted key. A , ; } ] ) or quote ends it where the structure goes on. */
     private const BARE_JSON_VALUE = '(?![\[{])(?:[^\s,;}\])"\']|(?!'.self::QUOTED_PAIR.')[,;}\])"\'](?![\s,;}\])"\'\\\\]|\z))++';
 
-    /** A quoted key whose value the quoted-key rule hides. */
+    /**
+     * Text joined to the closing quote, as in 'x'y. It ends where the structure goes on. Where it holds
+     * a key word it is left to the other rules, which need that word to find the value behind it.
+     */
+    private const JOINED_TEXT = '(?:(?![^\s,;}\])"\'\\\\]*?(?:'.self::LONG_WORDS.'|'.self::SHORT_WORDS.'|pin|credential))\w[^\s,;}\])"\'\\\\]*+)?+';
+
+    /** A quoted key with something behind it that is not empty, a list or an object. */
     private const QUOTED_PAIR = self::QUOTED_KEY.'\s*+'.self::NOT_EMPTY.'(?![\[{\s]|\z)';
 
     /** One character on the way to the next space, but never into a quoted pair, whose value may hold spaces. */
@@ -81,7 +87,7 @@ class WikiRedactor
         // commonly write. Do not narrow it.
         'key word' => '~'
         // "password":"x", 'client_secret' => 'x', \"api_key\":\"x\", "token": 90210
-        .self::QUOTED_KEY.'\s*+(?:'.self::MORE_KEYS_AND_VALUE.'|'.self::NOT_EMPTY.'(?:'.self::QUOTED_VALUE.'|'.self::BARE_JSON_VALUE.'))'
+        .self::QUOTED_KEY.'\s*+(?:'.self::MORE_KEYS_AND_VALUE.'|'.self::NOT_EMPTY.'(?:'.self::QUOTED_VALUE.self::JOINED_TEXT.'|'.self::BARE_JSON_VALUE.'))'
         // password is x, token: x, password="two words", password => token: x
         .'|'.self::PLAIN_KEY.'(?:'.self::MORE_KEYS_AND_VALUE.'|'.self::PLAIN_VALUE.')'
         .'~i',
@@ -95,7 +101,7 @@ class WikiRedactor
         .'|[?&](?i:sig|signature|x-amz-signature|x-goog-signature)=[^\s&#<>"\x27]+'
         .'~',
         // client_secret=x, DB_PASSWORD=x, clientSecret: x, secret_key=x. Kept after the key word and
-        // conversational rules, so that "client_secret: token is x" still loses the x.
+        // conversational rules, so that "client_secret: pin is now x" still loses the x.
         // In a web address an empty value (?client_secret=&b=2) is passed over.
         'prefixed key' => '~(?<=[?&])\w*?'.self::AFFIXED_KEY.'=(?:(?=&)(*SKIP)(*FAIL)|'.self::NOT_EMPTY.self::QUERY_VALUE.')'
         .'|(?<![A-Za-z0-9_])\w*?'.self::AFFIXED_KEY.'[ \t]*+'.self::SEPARATOR.'[ \t]*+(?:'.self::MORE_KEYS_AND_VALUE.'|'.self::NOT_EMPTY.self::PLAIN_VALUE.')~i',
@@ -107,10 +113,9 @@ class WikiRedactor
 
     /**
      * The connection-string and key-word rules from before quoted values and longer key names were
-     * read. In mixed text such as '"token":password is x' the newer rule can take the second key
-     * word as the value and stop in front of the x. redact() therefore hides what either set hides.
-     * scan() needs only the current set: it asks whether there is a match, and in every text where
-     * one of these two matches, a current rule matches too.
+     * read. In mixed text the newer rules can stop too early: in '"pw"=5;secret is x' in front of
+     * " is x", and in 'mysql://a:b@"token":)' they match nothing. redact() therefore hides what
+     * either set hides, and scan() flags what either set matches.
      */
     private const EARLIER_PATTERNS = [
         'connection string' => '/\b[a-z][a-z0-9+.-]*:\/\/[^\s:@\/]+:[^\s@\/]+@[^\s]+/i',
@@ -265,7 +270,8 @@ class WikiRedactor
     public function scan(string $text): array
     {
         $violations = [];
-        foreach (['credential' => self::SECRET_PATTERNS, 'injection' => self::INJECTION_PATTERNS, 'marker' => [self::MARKER_PATTERN]] as $class => $patterns) {
+        $secrets = array_merge(array_values(self::SECRET_PATTERNS), array_values(self::EARLIER_PATTERNS));
+        foreach (['credential' => $secrets, 'injection' => self::INJECTION_PATTERNS, 'marker' => [self::MARKER_PATTERN]] as $class => $patterns) {
             foreach ($patterns as $pattern) {
                 $result = preg_match($pattern, $text);
                 if ($result === false) {
