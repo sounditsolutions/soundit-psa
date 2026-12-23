@@ -962,6 +962,11 @@ class McpStaffController extends Controller
                 ."{$name} refuses a malformed scope rather than widening the sweep fleet-wide. "
                 .'Pass a positive integer client_id to sweep one client, or OMIT client_id entirely '
                 .'to sweep the fleet on purpose.';
+            if (in_array($name, ['tactical_list_audit_log', 'tactical_list_debug_log'], true)) {
+                // These two read one device or the whole log; they refuse a client alone.
+                $message = "client_id {$this->renderRejectedArgument($rawClientIdArgument)} is not a positive integer, so {$name} did not read the log. "
+                    .'Pass a positive integer client_id together with asset_id to read one device, or omit both to read every client\'s rows.';
+            }
             $this->audit('tools/call', (string) $name, $auditArguments, 'error', $message, $start, $request);
 
             return response()->json([
