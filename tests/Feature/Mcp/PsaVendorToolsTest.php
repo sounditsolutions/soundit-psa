@@ -478,6 +478,33 @@ class PsaVendorToolsTest extends TestCase
         $this->assertNoValuesInAudit();
     }
 
+    public function test_a_contacts_active_flag_must_be_true_or_false(): void
+    {
+        $contact = app(VendorService::class)->createContact($this->vendor(), ['name' => 'Jordan Example', 'email' => 'jordan@vendor.example']);
+
+        $this->assertRefused('The is active field must be true or false.', 'update_vendor_contact', ['vendor_contact_id' => $contact->id, 'is_active' => 'abc']);
+        $this->assertTrue($contact->fresh()->is_active);
+    }
+
+    /** All-digit values, because the audit row keeps a listed key only when its value is a positive integer. */
+    public function test_audit_rows_keep_every_record_id_but_not_an_all_digit_account_number_or_phone(): void
+    {
+        $vendorId = $this->ok('create_vendor', ['name' => 'Example Backup Co.', 'account_number' => '40012345', 'relationship_owner_id' => $this->actor->id])['vendor_id'];
+        $contactId = $this->ok('create_vendor_contact', ['vendor_id' => $vendorId, 'name' => 'Jordan Example', 'email' => 'jordan@vendor.example', 'phone' => '5550142'])['vendor_contact_id'];
+        $this->ok('update_vendor_contact', ['vendor_contact_id' => $contactId, 'phone' => '5550143']);
+        $ticketId = Ticket::factory()->create()->id;
+        $this->ok('link_ticket_vendor', ['ticket_id' => $ticketId, 'vendor_id' => $vendorId]);
+
+        foreach ([
+            'create_vendor' => ['relationship_owner_id' => $this->actor->id, 'fields' => ['name', 'account_number', 'relationship_owner_id']],
+            'create_vendor_contact' => ['vendor_id' => $vendorId, 'fields' => ['name', 'email', 'phone']],
+            'update_vendor_contact' => ['vendor_contact_id' => $contactId, 'fields' => ['phone']],
+            'link_ticket_vendor' => ['ticket_id' => $ticketId, 'vendor_id' => $vendorId, 'fields' => []],
+        ] as $tool => $expected) {
+            $this->assertEquals($expected, McpAuditLog::where('tool_name', $tool)->sole()->arguments, $tool);
+        }
+    }
+
     public function test_get_vendor_lists_at_most_200_linked_tickets(): void
     {
         $vendor = $this->vendor();

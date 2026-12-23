@@ -272,7 +272,8 @@ class EmailRetryLockProofTest extends TestCase
     {
         // The other side of the ordering claim: mergeTickets locks its two ticket rows before it
         // writes any note or email row, so its order is ticket first, as the retry's is. Its only
-        // other FOR UPDATE read is the surviving ticket's vendor links, taken after those writes.
+        // other FOR UPDATE read is the surviving ticket's vendor links, taken after it has moved the
+        // notes and emails and before it writes the merge notes.
         $client = Client::create(['name' => 'Example Client']);
         $user = \App\Models\User::factory()->create();
         $a = Ticket::create(['subject' => 'A', 'client_id' => $client->id, 'type' => 'incident', 'status' => 'new', 'priority' => 'p3']);

@@ -14,7 +14,9 @@ use Illuminate\Validation\ValidationException;
 
 /**
  * The one write path for vendors, vendor contacts and ticket links. Every surface
- * that saves them goes through here, so the rules cannot differ between surfaces.
+ * that saves them goes through here, so the save rules, and the merged-ticket and
+ * inactive-vendor refusals, are the same on every surface. The agent tools also refuse
+ * held tickets and tickets with no client; that check is theirs.
  *
  * A refusal is a ValidationException keyed by field. Its messages never repeat the
  * submitted address or name a person or staff user, because callers log them. When
@@ -219,8 +221,9 @@ class VendorService
             'not_regex' => self::ADDRESS_CHARACTERS_REFUSAL,
         ])->validate();
 
-        // After the rules, so they see the address as it was sent: lower-casing can turn a
-        // character that is not a plain letter into one, as mb_strtolower() does to the Kelvin sign.
+        // After the rules, so they see the trimmed address before its case is changed: lower-casing
+        // can turn a character that is not a plain letter into one, as mb_strtolower() does to the
+        // Kelvin sign.
         if (isset($valid[$emailField])) {
             $valid[$emailField] = strtolower($valid[$emailField]);
         }
