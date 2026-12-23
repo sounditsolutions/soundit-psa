@@ -26,7 +26,7 @@ class SigningService
             if (! config('signing.enabled') || $document->status !== 'draft') {
                 throw new RuntimeException('signing_send_unavailable');
             }
-            // The page where a client would sign a change order is not built, so a sent link would lead nowhere.
+            // The page where a client would sign a change order is not built. A sent link would open the agreement page, and signing there would fail.
             if ($document->kind === 'change_order') {
                 throw new RuntimeException('change_order_send_not_built');
             }
@@ -398,7 +398,7 @@ class SigningService
             ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
         $agreements = $documents->filter(fn (SignableDocument $document) => $document->kind === 'agreement' && $document->isFinal());
         if ($agreements->isEmpty()) {
-            throw new ChangeOrderRefused('chain_no_final_agreement', 'This contract has no final agreement to change. An agreement is final once the client has signed it and, if its template needs a countersignature, it has been countersigned.');
+            throw new ChangeOrderRefused('chain_no_final_agreement', 'This contract has no final agreement to change. An agreement is final once the client has signed it and, if that agreement needs a countersignature, it has been countersigned.');
         }
         if ($agreements->count() > 1) {
             throw new ChangeOrderRefused('chain_second_final_agreement', 'This contract has more than one signed agreement, so it is not clear which one to change.');

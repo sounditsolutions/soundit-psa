@@ -115,6 +115,12 @@ class ChangeOrderDiffTest extends TestCase
         $this->assertSame([false, false], array_column((new ChangeOrderDiff)->table($diff), 'applies_at_signing'));
     }
 
+    public function test_a_change_between_two_counted_types_gets_no_quantity_row(): void
+    {
+        $diff = $this->diff([$this->line(0, ['quantity_type' => 'per_user'])], [$this->line(0, ['quantity_type' => 'per_server'])]);
+        $this->assertSame([['Example line 0', 'Quantity basis', 'Per User', 'Per Server']], $this->rows($diff));
+    }
+
     public function test_a_quantity_that_changes_with_the_basis_is_shown_and_not_applied_either(): void
     {
         $diff = $this->diff([$this->line(0, ['quantity_type' => 'per_user', 'fixed_quantity' => null])], [$this->line(0, ['fixed_quantity' => '3.00'])]);
@@ -142,6 +148,41 @@ class ChangeOrderDiffTest extends TestCase
         // Bands with no price in them are not bands, so the sentence about new bands is not used.
         $refusal = $this->assertRefuses('change_order_field_unsupported', [$this->line(0, $volume)], [$this->line(0, $volume + ['pricing_tiers' => [['up_to' => 10, 'unit_price' => '']]])], 'pricing_tiers');
         $this->assertSame('A change order cannot change the rate bands on the line "Example line 0": the client would not see it in the table of changes.', $refusal->reason);
+    }
+
+    /** Keys in the order the columns have, with the bands before the mode: the mode is still what the refusal names. */
+    public function test_gaining_bands_while_the_stored_mode_changes_names_the_mode(): void
+    {
+        foreach ([['volume', 'graduated'], ['graduated', 'volume']] as [$old, $new]) {
+            $was = array_replace($this->line(0), ['pricing_mode' => $old]);
+            $becomes = array_replace($this->line(0), ['pricing_mode' => $new, 'pricing_tiers' => self::BANDS]);
+            $refusal = $this->assertRefuses('change_order_field_unsupported', [$was], [$becomes], 'pricing_mode');
+            $this->assertSame('A change order cannot change the pricing mode on the line "Example line 0": the line does not have rate bands both before and after.', $refusal->reason);
+        }
+    }
+
+    #[DataProvider('unshownBandKeys')]
+    public function test_a_key_inside_a_band_refuses_even_beside_a_price_change_the_client_would_see(string $field, array $was, array $becomes): void
+    {
+        $name = ['pricing_tiers' => 'rate bands', 'sku_volume_tiers' => 'product volume rate card'][$field];
+        $refusal = $this->assertRefuses('change_order_field_unsupported', $was, $becomes, $field);
+        $this->assertSame('A change order cannot change the '.$name.' on the line "Example line '.(count($becomes) - 1).'": the "note" value inside a band has no client wording.', $refusal->reason);
+    }
+
+    public static function unshownBandKeys(): array
+    {
+        $line = fn (int $position, array $with = []) => (new self('x'))->line($position, $with);
+        $bands = fn (int $price, array $extra = []) => ['pricing_tiers' => [['up_to' => 10, 'unit_price' => $price] + $extra, ['up_to' => null, 'unit_price' => 9]]];
+        $card = fn (string $price, array $extra = []) => ['sku_volume_tiers' => [['up_to_gb' => null, 'unit_price' => $price] + $extra]];
+        $note = ['note' => 'x'];
+
+        return [
+            'bands, key added' => ['pricing_tiers', [$line(0, $bands(12))], [$line(0, $bands(11, $note))]],
+            'bands, key removed' => ['pricing_tiers', [$line(0, $bands(12, $note))], [$line(0, $bands(11))]],
+            'volume card, key added' => ['sku_volume_tiers', [$line(0, $card('0.20'))], [$line(0, $card('0.18', $note))]],
+            'bands on an added line' => ['pricing_tiers', [$line(0)], [$line(0), $line(1, $bands(12, $note))]],
+            'volume card on an added line' => ['sku_volume_tiers', [$line(0)], [$line(0), $line(1, $card('0.18', $note))]],
+        ];
     }
 
     #[DataProvider('bandsThatMayChange')]
@@ -264,6 +305,7 @@ class ChangeOrderDiffTest extends TestCase
             'quantity hidden behind a new basis' => ['fixed_quantity', [], ['quantity_type' => 'per_user', 'fixed_quantity' => '3.00']],
             'mode, no bands' => ['pricing_mode', [], ['pricing_mode' => 'volume']],
             'mode, bands on one side' => ['pricing_mode', [], ['pricing_mode' => 'volume', 'pricing_tiers' => self::BANDS]],
+            'mode, bands lost with it' => ['pricing_mode', ['pricing_tiers' => self::BANDS], ['pricing_mode' => 'volume']],
             'flat price behind bands' => ['unit_price', ['pricing_tiers' => self::BANDS], ['pricing_tiers' => self::BANDS, 'unit_price' => '48.00']],
             'flat price hidden by new bands' => ['unit_price', [], ['pricing_tiers' => self::BANDS, 'unit_price' => '48.00']],
             // In the next four another change in the same cell changes its text, so only the rule for the field can refuse.
@@ -354,6 +396,16 @@ class ChangeOrderDiffTest extends TestCase
         foreach ([$linked, $alike] as $lines) {
             $this->assertRefuses('change_order_identity_ambiguous', $lines, [$this->line(3)]);
             $this->assertRefuses('change_order_identity_ambiguous', [$this->line(3)], $lines);
+        }
+    }
+
+    public function test_lines_that_are_alike_are_described_as_they_are(): void
+    {
+        $alike = fn (?int $product) => [$this->line(0, ['sku_id' => $product, 'description' => 'Example']), $this->line(1, ['sku_id' => $product, 'description' => 'Example'])];
+        foreach ([[5, 'have the same product, description and quantity basis'], [null, 'have no product, and the same description and quantity basis']] as [$product, $words]) {
+            foreach ([[$alike($product), [$this->line(3)]], [[$this->line(3)], $alike($product)]] as [$was, $becomes]) {
+                $this->assertSame('The line "Example" and the line "Example" '.$words.', so a change order could not tell them apart.', $this->assertRefuses('change_order_identity_ambiguous', $was, $becomes)->reason);
+            }
         }
     }
 

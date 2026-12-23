@@ -335,7 +335,7 @@ class ChangeOrderGenerateTest extends TestCase
     public function test_no_final_agreement_refuses(): void
     {
         $this->nextLines([0 => ['unit_price' => '48.00']]);
-        $reason = 'This contract has no final agreement to change. An agreement is final once the client has signed it and, if its template needs a countersignature, it has been countersigned.';
+        $reason = 'This contract has no final agreement to change. An agreement is final once the client has signed it and, if that agreement needs a countersignature, it has been countersigned.';
         $this->assertSame($reason, $this->assertRefuses('chain_no_final_agreement')->reason);
         $draft = $this->service()->generate($this->contract, $this->template, ['name' => 'Alex Example', 'email' => 'alex@example.test']);
         $this->assertSame($reason, $this->assertRefuses('chain_no_final_agreement')->reason);
@@ -343,6 +343,37 @@ class ChangeOrderGenerateTest extends TestCase
         $draft->update(['status' => 'signed']);
         $this->assertTrue($draft->fresh()->requires_countersign);
         $this->assertSame($reason, $this->assertRefuses('chain_no_final_agreement')->reason);
+        // This agreement still needs it when its template stops asking for one.
+        $this->template->update(['requires_countersign' => false]);
+        $this->assertSame($reason, $this->assertRefuses('chain_no_final_agreement')->reason);
+    }
+
+    public function test_an_agreement_signed_without_a_countersignature_stays_final_when_its_template_later_needs_one(): void
+    {
+        $this->template->update(['requires_countersign' => false]);
+        $agreement = $this->service()->generate($this->contract, $this->template->fresh(), ['name' => 'Alex Example', 'email' => 'alex@example.test']);
+        $this->service()->sign($this->token($agreement), 'Alex Example', $agreement->pdf_sha256, '127.0.0.1', 'Example');
+        $this->template->update(['requires_countersign' => true]);
+        $this->nextLines([0 => ['unit_price' => '48.00']]);
+        $this->assertSame($agreement->id, $this->changeOrder()->parent_document_id);
+    }
+
+    /**
+     * Ours is stored first, and "acceptance" is first in the index on the role. An agreement never has
+     * that one; it is here so that neither order gives the client's date and only the role can.
+     */
+    public function test_the_pdf_shows_the_date_the_client_signed_and_not_ours(): void
+    {
+        $agreement = $this->service()->generate($this->contract, $this->template, ['name' => 'Alex Example', 'email' => 'alex@example.test']);
+        foreach (['msp' => '2026-12-24 20:00:00', 'acceptance' => '2026-12-18 20:00:00', 'client' => '2026-12-22 20:00:00'] as $role => $signedAt) {
+            $agreement->snapshots()->create([
+                'role' => $role, 'lines' => $agreement->rendered_lines, 'lines_sha256' => $agreement->rendered_lines_sha256, 'pdf_sha256' => $agreement->pdf_sha256,
+                'signer_name' => 'Example', 'signer_email' => 'example@example.test', 'typed_name' => 'Example', 'ip' => '127.0.0.1', 'user_agent' => 'Example', 'signed_at' => $signedAt,
+            ]);
+        }
+        $agreement->update(['status' => 'countersigned']);
+        $this->nextLines([0 => ['unit_price' => '48.00']]);
+        $this->assertStringContainsString('your signed agreement of Dec 22, 2026 (agreement v1)', $this->pdfText($this->changeOrder()));
     }
 
     public function test_an_agreement_without_a_client_signature_record_refuses(): void
