@@ -189,9 +189,11 @@ class HuntressSetupTacticalOrgKeyField extends Command
     }
 
     /**
-     * The reason a field that failed hasNoDefault() is refused. Tactical gives a text field's
-     * scripts only default_value_string (core/models.py CustomField.default_value), and its form
-     * shows only that one for a text field, so the other two defaults get their own message.
+     * The reason a field that failed hasNoDefault() is refused. Call it only after the text-type
+     * check: two of the messages speak of a text field. Tactical gives a text field's scripts only
+     * default_value_string (core/models.py CustomField.default_value), and its form shows only
+     * that one for a text field, so a checkbox or list default is named separately, also when
+     * there is a text default too. The messages name keys, never a value.
      *
      * @param  array<array-key, mixed>  $field
      */
@@ -214,9 +216,13 @@ class HuntressSetupTacticalOrgKeyField extends Command
             }
         }
         if ($unclear !== []) {
-            return "Tactical's answer did not show whether field {$id} has a default value (".implode(', ', $unclear).'). This command cannot check the field, so it does not accept it.';
+            return "Tactical's answer did not show all three defaults of field {$id} in the expected form (".implode(', ', $unclear).'). This command cannot check the field, so it does not accept it.';
         }
         if (! in_array($field['default_value_string'], [null, ''], true)) {
+            if ($field['default_value_bool'] || ! in_array($field['default_values_multiple'], [null, []], true)) {
+                return "Field {$id} has a default value. A script would get that default for every client without its own key. The field also holds a checkbox or list default, which Tactical's form does not show for a text field. Clear the text default in Tactical's form. Clear the other default with Tactical's API: PUT core/customfields/{$id}/ with default_value_bool false and default_values_multiple []. Then run this again.";
+            }
+
             return "Field {$id} has a default value. A script would get that default for every client without its own key. Clear the field's default in Tactical, then run this again.";
         }
 

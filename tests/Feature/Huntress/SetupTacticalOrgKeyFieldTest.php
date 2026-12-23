@@ -34,11 +34,16 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
 
     private const CREATE = 'POST core/customfields/';
 
+    private const BOTH_DEFAULTS = 'Field 57 has a default value. A script would get that default for every client without its own key. The field also holds a checkbox or list default, which Tactical\'s form does not show for a text field. Clear the text default in Tactical\'s form. Clear the other default with Tactical\'s API: PUT core/customfields/57/ with default_value_bool false and default_values_multiple []. Then run this again.';
+
     /** @var array<int, mixed> */
     private array $history = [];
 
     /** @var list<array{string, string, array<string, mixed>}> level, message and context of the command's own log lines */
     private array $logged = [];
+
+    /** @var list<array{string, string, array<string, mixed>}> the same for every log line, whoever wrote it */
+    private array $everyLog = [];
 
     protected function setUp(): void
     {
@@ -47,6 +52,7 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
         Http::fake();
         Http::preventStrayRequests();
         Log::listen(function (MessageLogged $event): void {
+            $this->everyLog[] = [$event->level, $event->message, $event->context];
             if (str_starts_with($event->message, '[Huntress]')) {
                 $this->logged[] = [$event->level, $event->message, $event->context];
             }
@@ -131,6 +137,7 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
             $this->assertSame([self::LIST], $this->requests());
             $this->assertSaved($saved);
         }
+        $this->assertSame([], $this->everyLog);
     }
 
     public static function refusedFields(): array
@@ -156,14 +163,15 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
         ];
     }
 
-    /** Each message belongs to one cause, so the whole line is compared. */
+    /** Each message belongs to one cause, so the whole output is compared. */
     #[DataProvider('defaults')]
     public function test_a_field_with_a_default_or_no_answer_about_one_is_refused(string $message, array $overrides, array $without = []): void
     {
+        Setting::setValue(ControlDConfig::TACTICAL_CLIENT_ORG_FIELD_SETTING, '61');
         $message .= ' The saved field ID was not changed.';
         $row = array_diff_key($this->field(57, $overrides), array_flip($without));
 
-        foreach ([[null, []], [null, ['--write' => true]], ['57', ['--write' => true]]] as [$saved, $options]) {
+        foreach ([[null, []], [null, ['--write' => true]], [(string) $row['id'], ['--write' => true]]] as [$saved, $options]) {
             Setting::setValue(HuntressConfig::TACTICAL_CLIENT_ORG_KEY_FIELD_SETTING, $saved);
             $this->tactical([$this->list([$row])]);
 
@@ -183,23 +191,119 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
     public static function defaults(): array
     {
         $text = 'Field 57 has a default value. A script would get that default for every client without its own key. Clear the field\'s default in Tactical, then run this again.';
+        $both = self::BOTH_DEFAULTS;
         $hidden = 'Field 57 is a text field but also holds a checkbox or list default. Tactical\'s form does not show that default for a text field. This command does not accept the field. Tactical\'s API can clear it: PUT core/customfields/57/ with default_value_bool false and default_values_multiple [].';
-        $unclear = fn (string $why): string => "Tactical's answer did not show whether field 57 has a default value ({$why}). This command cannot check the field, so it does not accept it.";
+        $unclear = fn (string $why): string => "Tactical's answer did not show all three defaults of field 57 in the expected form ({$why}). This command cannot check the field, so it does not accept it.";
+        $string = $unclear('unexpected value: default_value_string');
+        $bool = $unclear('unexpected value: default_value_bool');
+        $list = $unclear('unexpected value: default_values_multiple');
 
         return [
             'a text default' => [$text, ['default_value_string' => 'SENTINEL']],
             'a text default of 0' => [$text, ['default_value_string' => '0']],
-            'a text default and a checkbox default' => [$text, ['default_value_string' => 'SENTINEL', 'default_value_bool' => true]],
+            'a text default and a null list default' => [$text, ['default_value_string' => 'SENTINEL', 'default_values_multiple' => null]],
+            'a text default and a checkbox default' => [$both, ['default_value_string' => 'SENTINEL', 'default_value_bool' => true]],
+            'a text default, a checkbox default and a null list default' => [$both, ['default_value_string' => 'SENTINEL', 'default_value_bool' => true, 'default_values_multiple' => null]],
+            'a text default and a list default' => [$both, ['default_value_string' => 'SENTINEL', 'default_values_multiple' => ['SENTINEL']]],
+            'all three defaults' => [$both, ['default_value_string' => 'SENTINEL', 'default_value_bool' => true, 'default_values_multiple' => ['SENTINEL']]],
             'a checkbox default' => [$hidden, ['default_value_bool' => true]],
+            'a checkbox default, the others null' => [$hidden, ['default_value_string' => null, 'default_value_bool' => true, 'default_values_multiple' => null]],
             'a list default' => [$hidden, ['default_values_multiple' => ['SENTINEL']]],
+            'a list default and a null text default' => [$hidden, ['default_value_string' => null, 'default_values_multiple' => ['SENTINEL']]],
             'text default not shown' => [$unclear('missing: default_value_string'), [], ['default_value_string']],
             'checkbox default not shown' => [$unclear('missing: default_value_bool'), [], ['default_value_bool']],
             'list default not shown' => [$unclear('missing: default_values_multiple'), [], ['default_values_multiple']],
             'a text default, but no checkbox default shown' => [$unclear('missing: default_value_bool'), ['default_value_string' => 'SENTINEL'], ['default_value_bool']],
             'no default shown' => [$unclear('missing: default_value_string, missing: default_value_bool, missing: default_values_multiple'), [], ['default_value_string', 'default_value_bool', 'default_values_multiple']],
-            'text default is false' => [$unclear('unexpected value: default_value_string'), ['default_value_string' => false]],
-            'checkbox default is null' => [$unclear('unexpected value: default_value_bool'), ['default_value_bool' => null]],
-            'list default is false' => [$unclear('unexpected value: default_values_multiple'), ['default_values_multiple' => false]],
+            'one missing and one unexpected' => [$unclear('missing: default_value_bool, unexpected value: default_values_multiple'), ['default_values_multiple' => 'SENTINEL'], ['default_value_bool']],
+            'one unexpected and one missing' => [$unclear('unexpected value: default_value_string, missing: default_values_multiple'), ['default_value_string' => ['SENTINEL']], ['default_values_multiple']],
+            'text default is false' => [$string, ['default_value_string' => false]],
+            'text default is a number' => [$string, ['default_value_string' => 5]],
+            'text default is a list' => [$string, ['default_value_string' => ['SENTINEL']]],
+            'checkbox default is null' => [$bool, ['default_value_bool' => null]],
+            'checkbox default is a string' => [$bool, ['default_value_bool' => 'SENTINEL']],
+            'list default is false' => [$list, ['default_values_multiple' => false]],
+            'list default is a string' => [$list, ['default_values_multiple' => 'SENTINEL']],
+            // The type is checked first, then the reserved ids, then the defaults.
+            'a number field with a default' => ['Field 57 is not a text field.', ['type' => 'number', 'default_value_string' => '5']],
+            'a checkbox field with a default' => ['Field 57 is not a text field.', ['type' => 'checkbox', 'default_value_bool' => true]],
+            'id 18, not text, with a default' => ['Field 18 is not a text field.', ['id' => 18, 'type' => 'number', 'default_value_string' => '5']],
+            'id 18 with a default' => ['Field 18 is reserved for Control D.', ['id' => 18, 'default_value_string' => 'SENTINEL']],
+            'the configured Control D id, not text, with a default' => ['Field 61 is not a text field.', ['id' => 61, 'type' => 'multiple', 'default_values_multiple' => ['SENTINEL']]],
+            'the configured Control D id with a default' => ['Field 61 is reserved for Control D.', ['id' => 61, 'default_value_string' => 'SENTINEL']],
+        ];
+    }
+
+    /** Both things the message names have to be cleared; clearing only one is refused again. */
+    public function test_a_field_with_two_defaults_is_accepted_once_both_are_cleared_as_the_message_says(): void
+    {
+        $row = ['default_value_string' => 'SENTINEL', 'default_value_bool' => true, 'default_values_multiple' => ['SENTINEL']];
+        $form = ['default_value_string' => ''];
+        $put = ['default_value_bool' => false, 'default_values_multiple' => []];
+
+        $this->tactical([$this->list([$this->field(57, $row)])]);
+        $output = $this->assertRun(1, [], ['--write' => true]);
+        $this->assertSame(['Saved field ID now: not set', self::BOTH_DEFAULTS.' The saved field ID was not changed.'], explode("\n", trim($output)));
+
+        foreach ([$form, $put] as $onlyOne) {
+            $this->tactical([$this->list([$this->field(57, [...$row, ...$onlyOne])])]);
+            $this->assertRun(1, ['The saved field ID was not changed.'], ['--write' => true]);
+            $this->assertSaved(null);
+        }
+
+        $this->tactical([$this->list([$this->field(57, [...$row, ...$form, ...$put])])]);
+        $output = $this->assertRun(0, [], ['--write' => true]);
+        $this->assertSame([
+            'Saved field ID now: not set',
+            'Saved field ID 57. Old value: not set.',
+            'To undo the saved ID: php artisan huntress:setup-tactical-org-key-field --clear --write (the field stays in Tactical)',
+        ], explode("\n", trim($output)));
+        $this->assertSame([self::LIST], $this->requests());
+        $this->assertSaved('57');
+    }
+
+    /** A default could be a real key. Every log line is captured, at any level and from any class. */
+    #[DataProvider('refusedWithADefault')]
+    public function test_no_log_line_carries_a_default_of_a_refused_field(array $rows, array $without = []): void
+    {
+        Setting::setValue(ControlDConfig::TACTICAL_CLIENT_ORG_FIELD_SETTING, '61');
+        $rows = array_map(fn (array $r): array => array_diff_key(
+            $this->field($r[0], ['default_value_string' => 'SENTINEL-TEXT', 'default_values_multiple' => ['SENTINEL-LIST'], ...($r[1] ?? [])]),
+            array_flip($without),
+        ), $rows);
+        $accepted = ['info', '[Huntress] Create call for the Tactical org key field was accepted', ['name' => 'huntress_org_key']];
+
+        foreach ([[null, []], [null, ['--write' => true]], ['57', []], ['57', ['--write' => true]]] as [$saved, $options]) {
+            Setting::setValue(HuntressConfig::TACTICAL_CLIENT_ORG_KEY_FIELD_SETTING, $saved);
+            $this->tactical([$this->list($rows)]);
+            $this->assertStringNotContainsString('SENTINEL', $this->assertRun(1, [], $options));
+        }
+        $this->assertSame([], $this->everyLog);
+
+        Setting::setValue(HuntressConfig::TACTICAL_CLIENT_ORG_KEY_FIELD_SETTING, null);
+        $this->tactical([$this->list([]), new Response(200, [], '"ok"'), $this->list($rows)]);
+        $this->assertStringNotContainsString('SENTINEL', $this->assertRun(1, ['The field this run created is still in Tactical.'], ['--write' => true]));
+        $this->assertSame([$accepted], $this->everyLog);
+
+        // The capture does see such a line: lowest level, no prefix, value only in the context.
+        Log::debug('control', ['field' => $rows[0]]);
+        $this->assertCount(2, $this->everyLog);
+        $this->assertStringContainsString('SENTINEL', json_encode($this->everyLog[1]));
+    }
+
+    public static function refusedWithADefault(): array
+    {
+        return [
+            'two matches' => [[[57], [58]]],
+            'no usable id' => [[[57, ['id' => '57']]]],
+            'not a text field' => [[[57, ['type' => 'number']]]],
+            'id 18' => [[[18]]],
+            'the configured Control D id' => [[[61]]],
+            'a text default' => [[[57, ['default_values_multiple' => []]]]],
+            'a list default' => [[[57, ['default_value_string' => '']]]],
+            'text and list defaults' => [[[57]]],
+            'a key is missing' => [[[57]], ['default_value_bool']],
+            'a value is unexpected' => [[[57, ['default_value_string' => ['SENTINEL-TEXT'], 'default_values_multiple' => 'SENTINEL-LIST']]]],
         ];
     }
 
@@ -247,7 +351,7 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
         $this->assertSame([], $this->logged);
     }
 
-    public function test_tacticals_reply_never_reaches_the_output(): void
+    public function test_tacticals_reply_never_reaches_the_output_or_the_log(): void
     {
         $body = '{"name":["SENTINEL"]}';
         $empty = $this->list([]);
@@ -262,7 +366,7 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
             $this->assertCount(count($queue), $this->requests());
             $this->assertStringNotContainsString('SENTINEL', $output);
         }
-        $this->assertStringNotContainsString('SENTINEL', json_encode($this->logged));
+        $this->assertStringNotContainsString('SENTINEL', json_encode($this->everyLog));
     }
 
     public function test_a_created_field_that_cannot_be_read_back_saves_nothing(): void
