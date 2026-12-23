@@ -263,7 +263,7 @@ class ChangeOrderGenerateTest extends TestCase
         $this->nextLines();
         $this->assertSame([null, null], $this->contract->lines()->where('version', 2)->pluck('source_profile_line_id')->all());
         $this->assertNotNull($agreement->rendered_lines[0]['source_profile_line_id']);
-        $this->assertRefuses('change_order_no_changes');
+        $this->assertSame('The contract lines are the same as the signed lines, so there is nothing to change.', $this->assertRefuses('change_order_no_changes')->reason);
         $this->contract->lines()->where('version', 2)->where('sort_order', 0)->update(['description' => 'Example reworded']);
         $this->assertSame(['changed' => 1, 'added' => 0, 'removed' => 0], $this->diffOf($this->changeOrder())['counts']);
     }
@@ -285,6 +285,7 @@ class ChangeOrderGenerateTest extends TestCase
         $this->assertSame('source', $this->assertRefuses('change_order_field_unsupported')->field);
     }
 
+    /** Cannot run on MariaDB: adding a column commits the test's transaction there, so the savepoint generate() rolls back to is gone. */
     public function test_an_invented_future_key_refuses(): void
     {
         $this->agreement();
@@ -327,18 +328,21 @@ class ChangeOrderGenerateTest extends TestCase
     public function test_no_final_agreement_refuses(): void
     {
         $this->nextLines([0 => ['unit_price' => '48.00']]);
-        $this->assertRefuses('chain_no_final_agreement');
+        $reason = 'This contract has no final agreement to change. An agreement is final once both sides have signed.';
+        $this->assertSame($reason, $this->assertRefuses('chain_no_final_agreement')->reason);
         $draft = $this->service()->generate($this->contract, $this->template, ['name' => 'Alex Example', 'email' => 'alex@example.test']);
-        $this->assertRefuses('chain_no_final_agreement');
+        $this->assertSame($reason, $this->assertRefuses('chain_no_final_agreement')->reason);
+        // The client has signed and our countersignature is still missing.
         $draft->update(['status' => 'signed']);
-        $this->assertRefuses('chain_no_final_agreement');
+        $this->assertTrue($draft->fresh()->requires_countersign);
+        $this->assertSame($reason, $this->assertRefuses('chain_no_final_agreement')->reason);
     }
 
     public function test_an_agreement_without_a_client_signature_record_refuses(): void
     {
         $this->service()->generate($this->contract, $this->template, ['name' => 'Alex Example', 'email' => 'alex@example.test'])->update(['status' => 'countersigned']);
         $this->nextLines([0 => ['unit_price' => '48.00']]);
-        $this->assertRefuses('change_order_signature_missing');
+        $this->assertSame('The agreement has no record of the client signing it, so its date cannot be shown. A change order cannot be made for this contract until that record is repaired.', $this->assertRefuses('change_order_signature_missing')->reason);
     }
 
     public function test_a_second_final_agreement_refuses(): void

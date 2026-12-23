@@ -345,7 +345,7 @@ class SigningService
                 }
                 $signedAt = $agreement->snapshots()->where('role', 'client')->first()?->signed_at;
                 if ($signedAt === null) {
-                    throw new ChangeOrderRefused('change_order_signature_missing', 'The agreement has no record of the client signing it, so its date cannot be shown.');
+                    throw new ChangeOrderRefused('change_order_signature_missing', 'The agreement has no record of the client signing it, so its date cannot be shown. A change order cannot be made for this contract until that record is repaired.');
                 }
                 $linesVersion = $contract->lines()->max('version');
                 $lines = $contract->lines()->where('version', $linesVersion)->orderBy('sort_order')->orderBy('id')->get();
@@ -396,7 +396,7 @@ class SigningService
             ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
         $agreements = $documents->filter(fn (SignableDocument $document) => $document->kind === 'agreement' && $document->isFinal());
         if ($agreements->isEmpty()) {
-            throw new ChangeOrderRefused('chain_no_final_agreement', 'This contract has no signed agreement to change.');
+            throw new ChangeOrderRefused('chain_no_final_agreement', 'This contract has no final agreement to change. An agreement is final once both sides have signed.');
         }
         if ($agreements->count() > 1) {
             throw new ChangeOrderRefused('chain_second_final_agreement', 'This contract has more than one signed agreement, so it is not clear which one to change.');

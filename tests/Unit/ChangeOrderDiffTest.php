@@ -172,10 +172,23 @@ class ChangeOrderDiffTest extends TestCase
                 ['quantity_type' => 'per_backup_storage_gb', 'fixed_quantity' => null, 'pricing_mode' => 'volume', 'sku_volume_tiers' => [['up_to_gb' => null, 'unit_price' => '0.18']]],
                 'Backup Storage (GB) · Rate: Volume pricing, every GB at one rate: above that: 0.18 · Taxable: No',
             ],
-            'bands, no mode stored' => [['pricing_tiers' => self::BANDS], $bands.'each band at its own rate · Taxable: No'],
+            'bands, no mode stored' => [['pricing_tiers' => self::BANDS, 'pricing_mode' => null], $bands.'each band at its own rate · Taxable: No'],
             'bands, graduated' => [['pricing_tiers' => self::BANDS, 'pricing_mode' => 'graduated'], $bands.'each band at its own rate · Taxable: No'],
             'bands, volume' => [['pricing_tiers' => self::BANDS, 'pricing_mode' => 'volume'], $bands.'the whole quantity at one rate · Taxable: No'],
         ];
+    }
+
+    public function test_a_removed_line_shows_its_option_and_term(): void
+    {
+        $diff = $this->diff([$this->line(0), $this->line(1, ['option_group' => 'Example option', 'term' => 'Example term'])], [$this->line(0)]);
+        $this->assertSame([['Example line 1', 'Removed line', 'Fixed · Quantity: 2.00 · Rate: 45.00 · Taxable: No · Option group: Example option · Term: Example term', '']], $this->rows($diff));
+    }
+
+    public function test_the_table_marks_an_added_and_a_removed_line_as_not_applied_at_signing(): void
+    {
+        foreach ([[[$this->line(0)], [$this->line(0), $this->line(1)]], [[$this->line(0), $this->line(1)], [$this->line(0)]]] as [$was, $becomes]) {
+            $this->assertSame([false], array_column((new ChangeOrderDiff)->table($this->diff($was, $becomes)), 'applies_at_signing'));
+        }
     }
 
     #[DataProvider('unsupported')]
