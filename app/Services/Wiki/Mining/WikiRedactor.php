@@ -51,6 +51,9 @@ class WikiRedactor
 
     private const PLAIN_VALUE = '(?:(?='.self::QUOTED_PAIR.')|'.self::QUOTED_VALUE.self::TO_SPACE.'*+|'.self::TO_SPACE.'++)';
 
+    /** The same value inside a web address: right after ? or &, the next & ends it and starts another field. */
+    private const QUERY_VALUE = '(?:'.self::QUOTED_VALUE.'(?:(?!&)'.self::TO_SPACE.')*+|(?:(?!&)'.self::TO_SPACE.')++)(?=&)';
+
     /** A key word standing alone, and what may stand between it and its value. */
     private const PLAIN_KEY = '\b(?:'.self::LONG_WORDS.'|'.self::SHORT_WORDS.')\s*(?:is|was|=>|:=|[:=])\s*';
 
@@ -93,7 +96,9 @@ class WikiRedactor
         .'~',
         // client_secret=x, DB_PASSWORD=x, clientSecret: x, secret_key=x. Kept after the key word and
         // conversational rules, so that "client_secret: token is x" still loses the x.
-        'prefixed key' => '~(?<![A-Za-z0-9_])\w*?'.self::AFFIXED_KEY.'[ \t]*+'.self::SEPARATOR.'[ \t]*+(?:'.self::MORE_KEYS_AND_VALUE.'|'.self::NOT_EMPTY.self::PLAIN_VALUE.')~i',
+        // In a web address an empty value (?client_secret=&b=2) is passed over.
+        'prefixed key' => '~(?<=[?&])\w*?'.self::AFFIXED_KEY.'=(?:(?=&)(*SKIP)(*FAIL)|'.self::NOT_EMPTY.self::QUERY_VALUE.')'
+        .'|(?<![A-Za-z0-9_])\w*?'.self::AFFIXED_KEY.'[ \t]*+'.self::SEPARATOR.'[ \t]*+(?:'.self::MORE_KEYS_AND_VALUE.'|'.self::NOT_EMPTY.self::PLAIN_VALUE.')~i',
         // Padding boundary: a trailing \b after '=' (a non-word char) only matches when a WORD
         // char follows the padding, so padded tokens at end-of-string or before whitespace (the
         // common case) escaped. Use a non-word lookahead so EOL/whitespace match too.
