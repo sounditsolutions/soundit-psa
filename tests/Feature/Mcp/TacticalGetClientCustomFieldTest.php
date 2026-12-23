@@ -47,12 +47,18 @@ class TacticalGetClientCustomFieldTest extends TestCase
     /** @var array<int, mixed> */
     private array $history = [];
 
+    private string $logged = '';
+
     protected function setUp(): void
     {
         parent::setUp();
 
         Http::fake();
         Http::preventStrayRequests();
+
+        Log::listen(function (MessageLogged $entry): void {
+            $this->logged .= $entry->message.json_encode($entry->context);
+        });
 
         Setting::setValue('tactical_api_url', 'https://tactical.invalid');
         Setting::setEncrypted('tactical_api_key', 'test-key');
@@ -75,7 +81,7 @@ class TacticalGetClientCustomFieldTest extends TestCase
     /** @return list<string> */
     private function requests(): array
     {
-        return array_map(fn (array $sent): string => $sent['request']->getMethod().' '.ltrim($sent['request']->getUri()->getPath(), '/'), $this->history);
+        return array_map(fn (array $sent): string => $sent['request']->getMethod().' '.ltrim($sent['request']->getUri()->getPath().rtrim('?'.$sent['request']->getUri()->getQuery(), '?'), '/'), $this->history);
     }
 
     /**
@@ -140,6 +146,9 @@ class TacticalGetClientCustomFieldTest extends TestCase
         $this->assertStringNotContainsString(self::KEY, (string) $response->getContent());
         // The client list may have been read by now, and it holds values.
         $this->assertStringNotContainsString('value was read', (string) $response->getContent());
+        $kept = TechnicianActionLog::all()->toJson().McpAuditLog::all()->toJson().$this->logged;
+        $this->assertStringNotContainsString(self::KEY, $kept);
+        $this->assertStringNotContainsString(self::CODE, $kept);
     }
 
     /** @return array<string, mixed> */
@@ -153,10 +162,6 @@ class TacticalGetClientCustomFieldTest extends TestCase
     public function test_it_returns_the_stored_value_with_reads_only_and_keeps_it_out_of_the_logs(): void
     {
         $client = $this->mappedClient();
-        $logged = '';
-        Log::listen(function (MessageLogged $entry) use (&$logged): void {
-            $logged .= $entry->message.json_encode($entry->context);
-        });
         $this->tactical([$this->clients('Example', 'Other'), $this->definitions(), $this->record($this->row(self::FIELD, self::KEY))]);
 
         $answer = $this->answer($this->read($client));
@@ -170,7 +175,7 @@ class TacticalGetClientCustomFieldTest extends TestCase
         $log = TechnicianActionLog::sole();
         $this->assertSame([self::TOOL, 'executed', $client->id, 'mcp-staff:opsbot'], [$log->action_type, $log->result_status, $log->client_id, $log->actor_label]);
         $this->assertStringContainsString('a value is stored', $log->summary);
-        $this->assertStringNotContainsString(self::KEY, TechnicianActionLog::all()->toJson().McpAuditLog::all()->toJson().$logged);
+        $this->assertStringNotContainsString(self::KEY, TechnicianActionLog::all()->toJson().McpAuditLog::all()->toJson().$this->logged);
     }
 
     /** @return array<string, array{list<array{int, mixed}>}> */
@@ -293,6 +298,23 @@ class TacticalGetClientCustomFieldTest extends TestCase
         $this->assertRefused($this->read($this->mappedClient()), "'huntress_org_key'; no custom-field value is returned.");
         $this->assertSame(['GET clients/', 'GET core/customfields/'], $this->requests());
         $this->assertSame('rejected', TechnicianActionLog::sole()->result_status);
+    }
+
+    public function test_a_field_id_that_tactical_lists_twice_is_refused(): void
+    {
+        $twice = [...$this->definitions(), ['id' => self::FIELD, 'name' => 'another_field', 'model' => 'client', 'type' => 'text']];
+        $this->tactical([$this->clients('Example'), $twice, $this->record($this->row(self::FIELD, self::KEY))]);
+
+        $this->assertRefused($this->read($this->mappedClient()), 'could not be confirmed');
+        $this->assertSame(['GET clients/', 'GET core/customfields/'], $this->requests());
+    }
+
+    public function test_a_name_with_the_same_capitals_wins_over_one_without(): void
+    {
+        $this->tactical([$this->clients('Example', 'EXAMPLE'), $this->definitions(), $this->record($this->row(self::FIELD, self::KEY))]);
+
+        $this->assertSame('Example', $this->answer($this->read($this->mappedClient()))['tactical_client_name']);
+        $this->assertSame(self::READS, $this->requests());
     }
 
     public function test_a_field_list_of_another_shape_is_an_error_and_blames_no_setting(): void

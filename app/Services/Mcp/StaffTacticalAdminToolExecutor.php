@@ -3723,7 +3723,8 @@ class StaffTacticalAdminToolExecutor
                 return ['field_key' => $key, 'status' => 'error', 'error' => "Tactical's list of custom fields could not be understood; no custom-field value is returned."];
             }
 
-            $definition = array_values(array_filter($definitions, static fn (array $row): bool => ($row['id'] ?? null) === $fieldId))[0] ?? [];
+            $matching = array_values(array_filter($definitions, static fn (array $row): bool => ($row['id'] ?? null) === $fieldId));
+            $definition = count($matching) === 1 ? $matching[0] : [];
             if (($definition['name'] ?? null) !== $fieldName || ($definition['model'] ?? null) !== 'client' || ($definition['type'] ?? null) !== 'text') {
                 return ['field_key' => $key, 'error' => "The id in setting '{$setting}' could not be confirmed as Tactical's client text field '{$fieldName}'; no custom-field value is returned."];
             }
@@ -6563,7 +6564,7 @@ class StaffTacticalAdminToolExecutor
     {
         return self::tool(
             'tactical_get_client_custom_field',
-            'Read back the value of one Tactical client custom field for a PSA client, to check a write. field_key: huntress_org_key. The value of controld_org_id cannot be read. result is "set" with the stored text in value, or "empty" when this client has no value of its own; a default set on the field in Tactical is not shown. The Tactical client is found by name from the stored PSA mapping and must match exactly one. The value is not kept in the action log. Changes nothing in Tactical. Requires reason.',
+            'Read back the value of one Tactical client custom field for a PSA client, to check a write. field_key: huntress_org_key. The value of controld_org_id cannot be read. result is "set" with the stored text in value, or "empty" when this client has no value of its own; a default set on the field in Tactical is not shown. The Tactical client is found by name from the stored PSA mapping: the same capitals win, and a name that still fits more than one client is refused. The value is not kept in the action log. Changes nothing in Tactical. Requires reason.',
             array_merge(self::reasonProperties(), [
                 'field_key' => ['type' => 'string', 'description' => 'The field to read: huntress_org_key.'],
             ]),
