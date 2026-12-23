@@ -19,7 +19,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
- * The Huntress ticket link reads Huntress tickets only, and never with check output in the
+ * The Huntress ticket link reads and updates Huntress tickets only, and never with check output in the
  * description. Every call goes through the real route and its key check. Synthetic data only.
  */
 class HuntressTicketReadScopeTest extends TestCase
@@ -250,15 +250,36 @@ class HuntressTicketReadScopeTest extends TestCase
         $this->assertSame(TicketStatus::Resolved, $ticket->fresh()->status);
     }
 
-    public function test_an_update_of_another_ticket_is_still_forbidden_and_of_a_missing_one_not_found(): void
+    #[DataProvider('otherSources')]
+    public function test_an_update_of_a_ticket_from_another_source_answers_like_a_missing_one(TicketSource $source): void
     {
-        $ticket = $this->ticket(['source' => TicketSource::Manual->value]);
+        $ticket = $this->ticket(['source' => $source->value, 'description' => self::withOutput()]);
+        $row = (array) DB::table('tickets')->where('id', $ticket->id)->sole();
+        $this->travel(5)->minutes();
 
-        $this->huntress('PATCH', '/'.$ticket->id, ['status' => ['id' => 5]])->assertStatus(403)
-            ->assertExactJson(['code' => 'Forbidden', 'message' => 'Cannot modify this ticket']);
-        $this->huntress('PATCH', '/'.$this->missingId(), ['status' => ['id' => 5]])->assertStatus(404)
-            ->assertExactJson(['code' => 'NotFound', 'message' => 'Ticket not found']);
-        $this->assertSame(TicketStatus::New, $ticket->fresh()->status);
+        foreach (self::updates() as [$body]) {
+            $other = $this->huntress('PATCH', '/'.$ticket->id, $body);
+            $missing = $this->huntress('PATCH', '/'.$this->missingId(), $body);
+
+            $missing->assertStatus(404)->assertExactJson(['code' => 'NotFound', 'message' => 'Ticket not found']);
+            $this->assertSame($missing->getStatusCode(), $other->getStatusCode());
+            $this->assertSame($missing->getContent(), $other->getContent());
+        }
+
+        $this->assertSame($row, (array) DB::table('tickets')->where('id', $ticket->id)->sole());
+        $this->assertSame(0, $ticket->notes()->count());
+    }
+
+    public function test_an_update_of_a_ticket_from_another_source_is_read_and_logged_like_a_missing_one(): void
+    {
+        $ticket = $this->ticket(['id' => 700123, 'source' => TicketSource::Manual->value]);
+
+        $other = $this->trace($ticket->id, 'PATCH', ['status' => ['id' => 5]]);
+        $missing = $this->trace($this->missingId(), 'PATCH', ['status' => ['id' => 5]]);
+
+        $this->assertNotEmpty($missing['queries']);
+        $this->assertNotEmpty($missing['logs']);
+        $this->assertSame($missing, $other);
     }
 
     // ── The Helpdesk Button link ──
@@ -352,8 +373,8 @@ class HuntressTicketReadScopeTest extends TestCase
         ]);
     }
 
-    /** The queries and log lines of one read, with the asked id taken out. */
-    private function trace(int $id): array
+    /** The queries and log lines of one call, with the asked id taken out. */
+    private function trace(int $id, string $method = 'GET', array $body = []): array
     {
         $trace = ['queries' => [], 'logs' => []];
         $on = true;
@@ -368,7 +389,7 @@ class HuntressTicketReadScopeTest extends TestCase
                 $trace['logs'][] = $strip([$log->level, $log->message, $log->context]);
             }
         });
-        $this->huntress('GET', '/'.$id);
+        $this->huntress($method, '/'.$id, $body);
         $on = false;
 
         return $trace;
