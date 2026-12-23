@@ -251,6 +251,31 @@ class QuotedSecretRedactionTest extends TestCase
         $this->assertSame([], $redactor->scan($text));
     }
 
+    /** @return array<string, array{string, string}> text without a secret, what it becomes */
+    public static function knownOverHiding(): array
+    {
+        return [
+            '#9402 quoted label before a colon' => ['Clicked "Forgot password": nothing happens.', 'Clicked '.self::MARK.' happens.'],
+            '#9403 mask as the value' => ['{"password":"***"}', '{'.self::MARK.'}'],
+            '#9403 flag as the value' => ['{"has_password":1}', '{'.self::MARK.'}'],
+            '#9404 script variable filled from a call' => ['$adminPassword = Read-Host -AsSecureString', '$'.self::MARK.' -AsSecureString'],
+            '#9405 quoted label with the colon inside' => ['Typed it in the "Password:" box and got "Access denied".', 'Typed it in the "'.self::MARK.' denied".'],
+        ];
+    }
+
+    /**
+     * Known over-hiding: no secret here, yet the rule hides and flags it. This pins what it does today,
+     * so that narrowing it is a deliberate change. Each case names its issue.
+     */
+    #[DataProvider('knownOverHiding')]
+    public function test_known_over_hiding_is_unchanged(string $text, string $expected): void
+    {
+        $redactor = new WikiRedactor;
+
+        $this->assertSame($expected, $redactor->redact($text));
+        $this->assertContains('credential', array_column($redactor->scan($text), 'class'));
+    }
+
     /** @return array<string, array{string}> */
     public static function hostileTexts(): array
     {
