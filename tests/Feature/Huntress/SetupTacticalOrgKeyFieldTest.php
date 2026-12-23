@@ -34,7 +34,7 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
 
     private const CREATE = 'POST core/customfields/';
 
-    private const BOTH_DEFAULTS = 'Field 57 has a default value. A script would get that default for every client without its own key. The field also holds a checkbox or list default, which Tactical\'s form does not show for a text field. Clear the text default in Tactical\'s form. Clear the other default with Tactical\'s API: PUT core/customfields/57/ with default_value_bool false and default_values_multiple []. Then run this again.';
+    private const BOTH_DEFAULTS = 'Field 57 has a default value. A script would get that default for every client without its own key. The field also holds a checkbox or list default, which Tactical\'s form does not show for a text field. Clear the text default in Tactical\'s form. If the field is marked Required, untick that too. Clear the other default with Tactical\'s API: PUT core/customfields/57/ with default_value_bool false and default_values_multiple []. Then run this again.';
 
     /** @var array<int, mixed> */
     private array $history = [];
@@ -190,7 +190,7 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
 
     public static function defaults(): array
     {
-        $text = 'Field 57 has a default value. A script would get that default for every client without its own key. Clear the field\'s default in Tactical, then run this again.';
+        $text = 'Field 57 has a default value. A script would get that default for every client without its own key. Clear the field\'s default in Tactical. If the field is marked Required, untick that too. Then run this again.';
         $both = self::BOTH_DEFAULTS;
         $hidden = 'Field 57 is a text field but also holds a checkbox or list default. Tactical\'s form does not show that default for a text field. This command does not accept the field. Tactical\'s API can clear it: PUT core/customfields/57/ with default_value_bool false and default_values_multiple [].';
         $unclear = fn (string $why): string => "Tactical's answer did not show all three defaults of field 57 in the expected form ({$why}). This command cannot check the field, so it does not accept it.";

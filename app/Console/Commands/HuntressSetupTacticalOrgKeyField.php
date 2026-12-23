@@ -220,10 +220,10 @@ class HuntressSetupTacticalOrgKeyField extends Command
         }
         if (! in_array($field['default_value_string'], [null, ''], true)) {
             if ($field['default_value_bool'] || ! in_array($field['default_values_multiple'], [null, []], true)) {
-                return "Field {$id} has a default value. A script would get that default for every client without its own key. The field also holds a checkbox or list default, which Tactical's form does not show for a text field. Clear the text default in Tactical's form. Clear the other default with Tactical's API: PUT core/customfields/{$id}/ with default_value_bool false and default_values_multiple []. Then run this again.";
+                return "Field {$id} has a default value. A script would get that default for every client without its own key. The field also holds a checkbox or list default, which Tactical's form does not show for a text field. Clear the text default in Tactical's form. If the field is marked Required, untick that too. Clear the other default with Tactical's API: PUT core/customfields/{$id}/ with default_value_bool false and default_values_multiple []. Then run this again.";
             }
 
-            return "Field {$id} has a default value. A script would get that default for every client without its own key. Clear the field's default in Tactical, then run this again.";
+            return "Field {$id} has a default value. A script would get that default for every client without its own key. Clear the field's default in Tactical. If the field is marked Required, untick that too. Then run this again.";
         }
 
         return "Field {$id} is a text field but also holds a checkbox or list default. Tactical's form does not show that default for a text field. This command does not accept the field. Tactical's API can clear it: PUT core/customfields/{$id}/ with default_value_bool false and default_values_multiple [].";
