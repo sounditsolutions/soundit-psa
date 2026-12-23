@@ -21,7 +21,7 @@ class TacticalDeviceTasksWithholdTest extends TestCase
 {
     use RefreshDatabase;
 
-    private const SECRET = 'MarkerValue-7f3a';
+    private const WITHHELD_VALUE = 'MarkerValue-7f3a';
 
     private function task(): array
     {
@@ -95,20 +95,20 @@ class TacticalDeviceTasksWithholdTest extends TestCase
     public static function hiddenPlaces(): array
     {
         return [
-            'command' => ['actions.0.command', 'net use /user:x '.self::SECRET],
-            'command that is not a text' => ['actions.0.command', [self::SECRET]],
-            'script argument' => ['actions.1.script_args', ['-Password', self::SECRET]],
-            'script arguments that are not a list' => ['actions.1.script_args', self::SECRET],
-            'environment value' => ['actions.1.env_vars', ['API_VALUE='.self::SECRET]],
-            'task output' => ['task_result.stdout', 'signed in with '.self::SECRET],
-            'task error output' => ['task_result.stderr', 'failed for '.self::SECRET],
-            'field this read does not know' => ['new_field', self::SECRET],
-            'action field this read does not know' => ['actions.0.new_field', self::SECRET],
-            'script action field this read does not know' => ['actions.1.new_field', self::SECRET],
-            'result field this read does not know' => ['task_result.new_field', self::SECRET],
-            'action of another type' => ['actions.2', ['type' => self::SECRET, 'command' => self::SECRET]],
-            'action that is not an object' => ['actions.2', self::SECRET],
-            'known field holding a list' => ['schedule', [self::SECRET]],
+            'command' => ['actions.0.command', 'net use /user:x '.self::WITHHELD_VALUE],
+            'command that is not a text' => ['actions.0.command', [self::WITHHELD_VALUE]],
+            'script argument' => ['actions.1.script_args', ['-Password', self::WITHHELD_VALUE]],
+            'script arguments that are not a list' => ['actions.1.script_args', self::WITHHELD_VALUE],
+            'environment value' => ['actions.1.env_vars', ['API_VALUE='.self::WITHHELD_VALUE]],
+            'task output' => ['task_result.stdout', 'signed in with '.self::WITHHELD_VALUE],
+            'task error output' => ['task_result.stderr', 'failed for '.self::WITHHELD_VALUE],
+            'field this read does not know' => ['new_field', self::WITHHELD_VALUE],
+            'action field this read does not know' => ['actions.0.new_field', self::WITHHELD_VALUE],
+            'script action field this read does not know' => ['actions.1.new_field', self::WITHHELD_VALUE],
+            'result field this read does not know' => ['task_result.new_field', self::WITHHELD_VALUE],
+            'action of another type' => ['actions.2', ['type' => self::WITHHELD_VALUE, 'command' => self::WITHHELD_VALUE]],
+            'action that is not an object' => ['actions.2', self::WITHHELD_VALUE],
+            'known field holding a list' => ['schedule', [self::WITHHELD_VALUE]],
         ];
     }
 
@@ -121,20 +121,20 @@ class TacticalDeviceTasksWithholdTest extends TestCase
         $answer = $this->read($task);
 
         $this->assertSame('Nightly cleanup', $answer['tasks'][0]['name']);
-        $this->assertStringNotContainsString(self::SECRET, json_encode($answer, JSON_THROW_ON_ERROR));
+        $this->assertStringNotContainsString(self::WITHHELD_VALUE, json_encode($answer, JSON_THROW_ON_ERROR));
     }
 
     public function test_the_diagnosis_withholds_the_same_values(): void
     {
         $task = $this->task();
-        $task['actions'][0]['command'] = self::SECRET;
-        $task['actions'][1]['script_args'] = [self::SECRET];
-        $task['task_result']['stdout'] = self::SECRET;
+        $task['actions'][0]['command'] = self::WITHHELD_VALUE;
+        $task['actions'][1]['script_args'] = [self::WITHHELD_VALUE];
+        $task['task_result']['stdout'] = self::WITHHELD_VALUE;
 
         $answer = $this->read($task, 'tactical_diagnose_device');
 
         $this->assertSame('Nightly cleanup', $answer['tasks']['tasks'][0]['name']);
-        $this->assertStringNotContainsString(self::SECRET, json_encode($answer, JSON_THROW_ON_ERROR));
+        $this->assertStringNotContainsString(self::WITHHELD_VALUE, json_encode($answer, JSON_THROW_ON_ERROR));
     }
 
     public function test_the_name_schedule_and_state_are_shown_as_tactical_sent_them(): void
