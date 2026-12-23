@@ -16,7 +16,7 @@ use Illuminate\Support\Facades\Log;
  * stored in, creates it when it is missing, and saves its id in the PSA.
  *
  * Tactical's create call (tacticalrmm, core/views.py GetAddCustomFields.post) answers "ok"
- * without an id, so the id always comes from reading the field list again.
+ * without an id, so after a create the field list is read again to get it.
  */
 class HuntressSetupTacticalOrgKeyField extends Command
 {
@@ -58,7 +58,7 @@ class HuntressSetupTacticalOrgKeyField extends Command
                 return $this->refuse("Tactical has no client field named {$name}, but a field ID is saved. Check it, then clear it with --clear --write.");
             }
             if (! $this->option('write')) {
-                $this->info("Dry run: would create the client text field {$name} in Tactical and save its ID. Nothing was changed.");
+                $this->info("Dry run: would create the client text field {$name} in Tactical, and save its ID if it passes the same checks. Nothing was changed.");
 
                 return self::SUCCESS;
             }
@@ -105,6 +105,9 @@ class HuntressSetupTacticalOrgKeyField extends Command
         }
         if ($id === self::RESERVED_FIELD_ID || $id === ControlDConfig::tacticalClientOrgFieldId()) {
             return $this->refuse("Field {$id} is reserved for Control D.", saveOnly: true);
+        }
+        if (! $this->hasNoDefault($matches[0])) {
+            return $this->refuse("Field {$id} has a default value, or Tactical's answer did not show whether it has one. A script would get that default for every client without its own key. Clear the field's default in Tactical, then run this again.", saveOnly: true);
         }
         if ($saved === (string) $id) {
             $this->info("Field {$id} is already saved. Nothing was changed.");
@@ -164,9 +167,28 @@ class HuntressSetupTacticalOrgKeyField extends Command
         ));
     }
 
+    /**
+     * True only when the row shows all three defaults Tactical keeps for a field (core/models.py
+     * CustomField) and each is empty. A missing key is not an empty default.
+     *
+     * @param  array<array-key, mixed>  $field
+     */
+    private function hasNoDefault(array $field): bool
+    {
+        foreach (['default_value_string', 'default_value_bool', 'default_values_multiple'] as $key) {
+            if (! array_key_exists($key, $field)) {
+                return false;
+            }
+        }
+
+        return in_array($field['default_value_string'], [null, ''], true)
+            && $field['default_value_bool'] === false
+            && in_array($field['default_values_multiple'], [null, []], true);
+    }
+
     private function unclear(string $reason): int
     {
-        $this->error("The create call gave no clear answer: {$reason}. The field may or may not exist. No ID was saved and the call was not repeated. Check the field list in Tactical before running this again.");
+        $this->error("The create call gave no clear answer: {$reason}. The field may or may not exist. No ID was saved and the call was not repeated. The next run reads the field list first.");
 
         return self::FAILURE;
     }

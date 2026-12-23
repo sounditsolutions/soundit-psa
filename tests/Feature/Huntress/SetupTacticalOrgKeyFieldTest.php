@@ -14,8 +14,10 @@ use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
@@ -35,12 +37,20 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
     /** @var array<int, mixed> */
     private array $history = [];
 
+    /** @var list<array{string, array<string, mixed>}> the command's own log lines */
+    private array $logged = [];
+
     protected function setUp(): void
     {
         parent::setUp();
 
         Http::fake();
         Http::preventStrayRequests();
+        Log::listen(function (MessageLogged $event): void {
+            if (str_starts_with($event->message, '[Huntress]')) {
+                $this->logged[] = [$event->message, $event->context];
+            }
+        });
         Setting::setValue('tactical_api_url', 'https://tactical.invalid');
         Setting::setEncrypted('tactical_api_key', 'test-key');
     }
@@ -58,7 +68,7 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
     {
         $this->tactical([$this->list([])]);
 
-        $this->assertRun(0, ['would create the client text field huntress_org_key', 'Nothing was changed']);
+        $this->assertRun(0, ['would create the client text field huntress_org_key', 'save its ID if it passes the same checks', 'Nothing was changed']);
         $this->assertSame([self::LIST], $this->requests());
         $this->assertSaved(null);
     }
@@ -71,6 +81,7 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
         $this->assertSame([self::LIST], $this->requests());
         $this->assertSaved('57');
         $this->assertSame(57, HuntressConfig::tacticalClientOrgKeyFieldId());
+        $this->assertSame([['[Huntress] Tactical org key field ID saved', ['old' => null, 'new' => 57]]], $this->logged);
     }
 
     public function test_a_missing_field_is_created_once_and_its_id_is_read_back(): void
@@ -89,6 +100,10 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
             json_decode((string) $this->history[1]['request']->getBody(), true),
         );
         $this->assertSaved('58');
+        $this->assertSame([
+            ['[Huntress] Create call for the Tactical org key field was accepted', ['name' => 'huntress_org_key']],
+            ['[Huntress] Tactical org key field ID saved', ['old' => null, 'new' => 58]],
+        ], $this->logged);
     }
 
     public function test_a_second_run_changes_nothing(): void
@@ -122,15 +137,63 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
     {
         return [
             'two matches' => [[[57], [58]], 'Tactical has 2 client fields'],
-            'not a text field' => [[[57, ['type' => 'number']]], 'Field 57 is not a text field'],
+            'a number field' => [[[57, ['type' => 'number']]], 'Field 57 is not a text field'],
+            'a checkbox field' => [[[57, ['type' => 'checkbox']]], 'Field 57 is not a text field'],
+            'no type shown' => [[[57, ['type' => null]]], 'Field 57 is not a text field'],
             'id 18' => [[[18]], 'Field 18 is reserved for Control D'],
+            'id 18 with a default' => [[[18, ['default_value_string' => 'x']]], 'Field 18 is reserved for Control D'],
             'the configured Control D id' => [[[61]], 'Field 61 is reserved for Control D'],
             'id is not a number' => [[[57, ['id' => '57']]], 'no usable ID'],
             'id is zero' => [[[0]], 'no usable ID'],
+            'id is negative' => [[[-57]], 'no usable ID'],
             'another id is saved' => [[[57]], 'The field in Tactical is 57, but 44 is saved', '44'],
             'an unusable value is saved' => [[[57]], 'but 0x39 is saved', '0x39'],
             'missing while an id is saved' => [[], 'but a field ID is saved', '44'],
         ];
+    }
+
+    /** Tactical gives a script the field's default for every client without a value of its own. */
+    #[DataProvider('defaults')]
+    public function test_a_field_with_a_default_or_no_answer_about_one_is_refused(array $overrides, array $without = []): void
+    {
+        $row = array_diff_key($this->field(57, $overrides), array_flip($without));
+
+        foreach ([[null, []], [null, ['--write' => true]], ['57', ['--write' => true]]] as [$saved, $options]) {
+            Setting::setValue(HuntressConfig::TACTICAL_CLIENT_ORG_KEY_FIELD_SETTING, $saved);
+            $this->tactical([$this->list([$row])]);
+
+            $output = $this->assertRun(1, ['Field 57 has a default value', 'Clear the field\'s default in Tactical', 'The saved field ID was not changed'], $options);
+            $this->assertStringNotContainsString('SENTINEL', $output);
+            $this->assertSame([self::LIST], $this->requests());
+            $this->assertSaved($saved);
+        }
+
+        Setting::setValue(HuntressConfig::TACTICAL_CLIENT_ORG_KEY_FIELD_SETTING, null);
+        $this->tactical([$this->list([]), new Response(200, [], '"ok"'), $this->list([$row])]);
+        $this->assertRun(1, ['Field 57 has a default value'], ['--write' => true]);
+        $this->assertSame([self::LIST, self::CREATE, self::LIST], $this->requests());
+        $this->assertSaved(null);
+    }
+
+    public static function defaults(): array
+    {
+        return [
+            'a text default' => [['default_value_string' => 'SENTINEL']],
+            'a text default of 0' => [['default_value_string' => '0']],
+            'a checkbox default' => [['default_value_bool' => true]],
+            'a list default' => [['default_values_multiple' => ['SENTINEL']]],
+            'text default not shown' => [[], ['default_value_string']],
+            'checkbox default not shown' => [[], ['default_value_bool']],
+            'list default not shown' => [[], ['default_values_multiple']],
+        ];
+    }
+
+    public function test_a_null_default_is_an_empty_default(): void
+    {
+        $this->tactical([$this->list([$this->field(57, ['default_value_string' => null, 'default_values_multiple' => null])])]);
+
+        $this->assertRun(0, ['Saved field ID 57'], ['--write' => true]);
+        $this->assertSaved('57');
     }
 
     public function test_an_unreadable_field_list_creates_nothing(): void
@@ -146,10 +209,12 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
 
     public function test_an_unclear_create_answer_is_reported_and_never_repeated(): void
     {
-        foreach ([$this->timeout('POST'), new Response(502), new Response(408), new Response(302), new Response(200, [], '<html></html>'), new Response(200, [], '')] as $answer) {
+        foreach ([$this->timeout('POST'), new Response(500), new Response(502), new Response(408), new Response(302), new Response(200, [], '<html></html>'), new Response(200, [], ''), new Response(200, [], '"created"')] as $answer) {
             $this->tactical([$this->list([]), $answer, $this->list([$this->field(58)])]);
 
-            $this->assertRun(1, ['may or may not exist', 'the call was not repeated'], ['--write' => true]);
+            $output = $this->assertRun(1, ['may or may not exist', 'the call was not repeated', 'The next run reads the field list first'], ['--write' => true]);
+            $this->assertStringNotContainsStringIgnoringCase('nothing was changed', $output);
+            $this->assertSame([], $this->logged);
             $this->assertSame([self::LIST, self::CREATE], $this->requests());
             $this->assertSaved(null);
         }
@@ -157,12 +222,32 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
 
     public function test_a_refused_create_says_nothing_was_changed(): void
     {
-        $this->tactical([$this->list([]), new Response(400, [], '{"name":["SENTINEL"]}')]);
+        foreach ([400, 401, 403, 404, 429, 499] as $status) {
+            $this->tactical([$this->list([]), new Response($status)]);
 
-        $output = $this->assertRun(1, ['refused to create the field (HTTP 400)', 'Nothing was changed'], ['--write' => true]);
-        $this->assertStringNotContainsString('SENTINEL', $output);
-        $this->assertSame([self::LIST, self::CREATE], $this->requests());
-        $this->assertSaved(null);
+            $this->assertRun(1, ["refused to create the field (HTTP {$status})", 'Nothing was changed'], ['--write' => true]);
+            $this->assertSame([self::LIST, self::CREATE], $this->requests());
+            $this->assertSaved(null);
+        }
+        $this->assertSame([], $this->logged);
+    }
+
+    public function test_tacticals_reply_never_reaches_the_output(): void
+    {
+        $body = '{"name":["SENTINEL"]}';
+        $empty = $this->list([]);
+        $queues = [
+            [new Response(500, [], $body)], [new Response(200, [], $body)],
+            [$empty, new Response(400, [], $body)], [$empty, new Response(500, [], $body)], [$empty, new Response(200, [], $body)],
+            [$empty, new Response(200, [], '"ok"'), new Response(500, [], $body)],
+        ];
+        foreach ($queues as $queue) {
+            $this->tactical($queue);
+            $output = $this->assertRun(1, [], ['--write' => true]);
+            $this->assertCount(count($queue), $this->requests());
+            $this->assertStringNotContainsString('SENTINEL', $output);
+        }
+        $this->assertStringNotContainsString('SENTINEL', json_encode($this->logged));
     }
 
     public function test_a_created_field_that_cannot_be_read_back_saves_nothing(): void
@@ -199,12 +284,13 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
 
         $this->assertRun(0, ['No field ID is saved'], ['--clear' => true, '--write' => true]);
         $this->assertSame([], $this->requests());
+        $this->assertSame([['[Huntress] Tactical org key field ID cleared', ['old' => '57', 'new' => null]]], $this->logged);
     }
 
     #[DataProvider('switches')]
     public function test_it_refuses_while_an_integration_is_off(string $key): void
     {
-        Setting::setValue($key, $key === 'tactical_api_url' ? '' : '0');
+        Setting::setValue($key, str_starts_with($key, 'tactical_api_') ? null : '0');
         $this->tactical([$this->list([$this->field(57)])]);
 
         $this->assertRun(1, ['must be switched on'], ['--write' => true]);
@@ -214,7 +300,7 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
 
     public static function switches(): array
     {
-        return [['huntress_enabled'], ['tactical_enabled'], ['tactical_api_url']];
+        return [['huntress_enabled'], ['tactical_enabled'], ['tactical_api_url'], ['tactical_api_key']];
     }
 
     private function assertRun(int $exit, array $texts, array $options = []): string
@@ -253,7 +339,7 @@ class SetupTacticalOrgKeyFieldTest extends TestCase
 
     private function field(int $id, array $overrides = []): array
     {
-        return array_merge(['id' => $id, 'name' => 'huntress_org_key', 'model' => 'client', 'type' => 'text', 'options' => [], 'default_value_string' => ''], $overrides);
+        return array_merge(['id' => $id, 'name' => 'huntress_org_key', 'model' => 'client', 'type' => 'text', 'options' => [], 'default_value_string' => '', 'default_value_bool' => false, 'default_values_multiple' => []], $overrides);
     }
 
     private function list(array $rows): Response
