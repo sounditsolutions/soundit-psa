@@ -642,7 +642,7 @@ class BillingApplyOnSignTest extends TestCase
         $document = $this->assertRefused('billing_run_due', fn () => $this->profile->update(['next_run_date' => '2026-12-15']));
         $this->actingAs($this->admin)->get(route('contracts.show', $this->contract))->assertOk()
             ->assertSee('signed, billing not applied: billing_run_due')
-            ->assertSee('Billing was not changed because a billing run was due for this profile. Once that run has made its invoice, an administrator can apply the signed values with signing:apply-billing. It lists every change before it writes anything.');
+            ->assertSee('Billing was not changed because a billing run was due for this profile. Once no billing run is due for it, an administrator can apply the signed values with signing:apply-billing. It lists every change before it writes anything.');
         $this->assertSame('signed', $document->status);
     }
 

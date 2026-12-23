@@ -77,6 +77,9 @@ class SigningApplyBilling extends Command
     {
         $this->error('status=refused reason='.$reason);
         $this->line('Nothing was written.');
+        if ($reason === 'rerun_code_does_not_match') {
+            $this->line('That is not the code for this document\'s list of changes as it is now. Run this again without --apply-as-printed, read the list, and use the code printed with it.');
+        }
 
         return self::FAILURE;
     }

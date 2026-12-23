@@ -212,11 +212,17 @@ class BillingApplyOnSign
      * list of changes with the code for exactly that list; with a code it reads
      * everything again under lock and writes only if the code still fits.
      *
-     * It differs from apply() in five ways and no others: lines added, removed or
-     * counted differently are left to the pairing; an added or changed volume card
-     * passes when the product has that card now; a billing run since the document was
-     * sent is allowed with the code; a restored document may be applied again;
-     * and a later document in the chain stops it only while that one is applied.
+     * How it differs from signing (afterFinal() and apply()):
+     *  - it never refuses for drift: a change order too has every signed value
+     *    written, not only what it changed, and nothing is listed as left alone;
+     *  - lines added, removed or counted differently are left to the pairing;
+     *  - an added or changed volume card passes when the product has that card now;
+     *  - a billing run since the document was sent is allowed with the code;
+     *  - a restored document may be applied again;
+     *  - a later final change order does not by itself stop a change order, but a
+     *    later one whose billing is applied stops a change order and an agreement;
+     *  - a refusal is returned to the caller and not recorded, and an unexpected
+     *    error is thrown to the caller.
      *
      * The service checks isAdmin() on the user it is given; it does not
      * authenticate that user (the console command takes a typed id).
@@ -277,7 +283,7 @@ class BillingApplyOnSign
         $plan = [
             'last_run_date' => $lastRun, 'sent_date' => $sent,
             'run_since_sent' => $this->invoicedSinceSent($profile, $document), 'changes' => $changes,
-            // The last run date is readable in the code, so a refusal can say that it is what moved.
+            // The last run date is part of the code but not of the hash, so a moved date gives another code.
             'code' => ($lastRun === null ? 'never' : str_replace('-', '', $lastRun)).'-'.substr(hash('sha256', json_encode(
                 [$document->id, $document->rendered_lines_sha256, $sent, $changes], JSON_THROW_ON_ERROR,
             )), 0, 16),
@@ -286,8 +292,8 @@ class BillingApplyOnSign
             return ['status' => 'printed', 'plan' => $plan];
         }
         if (! hash_equals($plan['code'], $code)) {
-            $dateMoved = preg_match('/^(never|\d{8})-[0-9a-f]{16}$/D', $code, $given) && $given[1] !== strstr($plan['code'], '-', true);
-            throw new BillingApplyRefused($dateMoved ? 'last_run_date_changed' : 'rerun_rows_changed');
+            // One reason for every mismatch: an old code, a mistyped one and another document's look alike here.
+            throw new BillingApplyRefused('rerun_code_does_not_match');
         }
         $this->write($contract, $document, $profile, $user->id, $before, $writes, [
             'last_run_date' => $lastRun, 'run_since_sent' => $plan['run_since_sent'],
@@ -432,18 +438,20 @@ class BillingApplyOnSign
     }
 
     /**
-     * Billing reads the product's volume card as it is now. So where the change
-     * order added a line, or changed a line's rate or its card, the signed card
-     * must be the card billing would use for that line today; a line signed with
-     * no card passes only while billing would use none. Not checked: unchanged and
-     * removed lines, and a changed line whose rate and signed card are both
-     * unchanged.
+     * Billing reads the product's volume card as it is now, and must not use a card
+     * the client never signed. So where the change order added a line, or changed a
+     * line's rate, rate bands, quantity basis or card, the signed card must be the
+     * card billing would use for that line today; a line signed with no card passes
+     * only while billing would use none. volumeCard() reads the bands, the basis and
+     * the product; compare() has refused a line whose product changed. Not checked:
+     * unchanged and removed lines, and a changed line where none of those four
+     * changed.
      */
     private function refuseStaleVolumeCards(array $diff): void
     {
         foreach ($diff['lines'] as $change) {
             $line = $change['becomes'];
-            if ($change['change'] !== 'added' && ! isset($change['fields']['sku_volume_tiers']) && ! isset($change['fields']['unit_price'])) {
+            if ($change['change'] !== 'added' && array_intersect(['unit_price', 'pricing_tiers', 'quantity_type', 'sku_volume_tiers'], array_keys($change['fields'])) === []) {
                 continue;
             }
             // Read under lock: a plain read here could be older than the locks this transaction waited for.
@@ -652,8 +660,9 @@ class BillingApplyOnSign
      * Put a profile's lines back to the `before` rows of a document's newest
      * apply record, by UPDATE on each id. Refuses (writing nothing) when
      * any id is gone or any line no longer equals the recorded `after` (card
-     * change 3), and while a later document in the chain is applied. After a
-     * restore only an admin's re-run applies the document again.
+     * change 3) in a column other than updated_at, and while a later document in
+     * the chain is applied. After a restore only an admin's re-run applies the
+     * document again.
      * The service checks isAdmin() on the user it is given; it does not
      * authenticate that user (the console command takes a typed id).
      *
@@ -725,9 +734,13 @@ class BillingApplyOnSign
         }
     }
 
-    /** Compare stored rows by value: JSON round-trip, scalars as strings. */
+    /**
+     * Compare stored rows by value: JSON round-trip, scalars as strings. Without
+     * updated_at: restoring a later document moves it and puts every value back.
+     */
     private static function normal(array $row): array
     {
+        unset($row['updated_at']);
         $row = json_decode(json_encode($row, JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
         ksort($row);
 
@@ -752,7 +765,7 @@ class BillingApplyOnSign
     public static function refusalHelpFor(SignableDocument $document): ?string
     {
         return match (self::refusalFor($document)) {
-            'billing_run_due' => 'Billing was not changed because a billing run was due for this profile. Once that run has made its invoice, an administrator can apply the signed values with signing:apply-billing. It lists every change before it writes anything.',
+            'billing_run_due' => 'Billing was not changed because a billing run was due for this profile. Once no billing run is due for it, an administrator can apply the signed values with signing:apply-billing. It lists every change before it writes anything.',
             'change_order_profile_drifted' => self::driftHelp(self::latest($document, [self::REFUSED])->changes),
             default => null,
         };
@@ -760,7 +773,7 @@ class BillingApplyOnSign
 
     private static function driftHelp(array $refusal): string
     {
-        return 'The recurring profile no longer matches the last signed document on '.($refusal['line'] ?? '').', '.ChangeOrderDiff::staffName($refusal['field'] ?? '')
+        return 'The recurring profile no longer matches the signed document this change order was made from on '.($refusal['line'] ?? '').', '.ChangeOrderDiff::staffName($refusal['field'] ?? '')
             .'. An administrator can re-run billing for this change order (signing:apply-billing). If this line was reworded, first give it the signed wording on the profile.';
     }
 

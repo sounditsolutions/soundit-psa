@@ -4,6 +4,7 @@ namespace Tests\Feature\Signing;
 
 use App\Models\ContractActivity;
 use App\Models\SignableDocument;
+use App\Models\Sku;
 use App\Services\Signing\BillingApplyOnSign;
 use App\Services\Signing\SigningService;
 use Illuminate\Foundation\Testing\DatabaseTruncation;
@@ -226,5 +227,39 @@ class ChangeOrderLocksNativeTest extends TestCase
         $this->assertSame('48.00', $this->profileLine(0)['unit_price']);
         $made = SignableDocument::where('kind', 'change_order')->where('version', 2)->sole();
         $this->assertSame([$change->id, 'draft'], [$made->parent_document_id, $made->status]);
+    }
+
+    /**
+     * Staff save a product, giving it its first volume card, while an apply is
+     * starting. The save writes the product's row and then its card, the order
+     * the product form uses. The apply must wait for the whole save, see the card and
+     * refuse: the client signed the line with no card. Without the lock on the
+     * product the apply does not wait for a card that is about to be written;
+     * without the lock on the card it waits, but reads the cards as they were
+     * when it started. Either way it would apply.
+     */
+    public function test_an_apply_waits_for_a_product_save_and_then_sees_its_new_card_native_mariadb(): void
+    {
+        $sku = Sku::create(['name' => 'Example storage', 'sku_code' => 'EX-GB', 'unit_price' => 1, 'is_taxable' => false, 'is_active' => true]);
+        $storage = ['sku_id' => $sku->id, 'quantity_type' => 'per_backup_storage_gb'];
+        $this->contract->lines()->where('sort_order', 0)->update($storage);
+        $this->editProfile(0, $storage);
+        $this->agreement();
+        $change = $this->finalChangeOrder([0 => ['unit_price' => '2.00']]);
+        $pid = $this->startChild(function (callable $pause) use ($sku): string {
+            DB::transaction(function () use ($sku, $pause): void {
+                $sku->update(['name' => 'Example storage, renamed']);
+                $pause();
+                $sku->backupStorageTiers()->create(['up_to_gb' => null, 'unit_price' => '0.60']);
+            });
+
+            return 'committed';
+        });
+        [$apply, $waited] = $this->timed(fn () => $this->billing()->afterFinal($change, null));
+        $save = $this->childResult($pid);
+
+        $this->assertSame(['save' => 'committed', 'apply' => 'refused:change_unappliable_volume_tiers'], ['save' => $save, 'apply' => $apply]);
+        $this->assertGreaterThan(1.0, $waited, 'The apply must have waited for the save');
+        $this->assertSame('45.00', $this->profileLine(0)['unit_price']);
     }
 }
