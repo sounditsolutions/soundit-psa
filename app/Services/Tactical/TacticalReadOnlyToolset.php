@@ -450,7 +450,7 @@ class TacticalReadOnlyToolset
             ],
             [
                 'name' => 'tactical_list_audit_log',
-                'description' => 'Read Tactical\'s OWN audit log: who did what in Tactical, when, and to which device. This is not the PSA\'s log (tactical_list_recent_actions is the PSA\'s). Newest first. '.self::LOG_EMPTY_NOTE.' Tactical\'s source has no code that writes an audit entry for a scheduled task run, so a missing task run here says nothing about whether the task ran. Values are withheld: command text, script contents, request details, the IP address field and URL action URLs are never returned. From a row\'s before/after values only two things are returned: object_id, which is the id held in them and is Tactical\'s own id, not a PSA id; and changed_fields, which gives field names only (at most '.self::CHANGED_FIELDS_MAX.'). details_withheld says a row held before/after values. On a failed login the user name and Tactical\'s message are withheld, because Tactical stores whatever was typed as the user name and that can be a password. An IP address written inside a message or user name can still appear. '.self::LOG_COMPLETE_NOTE,
+                'description' => 'Read Tactical\'s OWN audit log: who did what in Tactical, when, and to which device. This is not the PSA\'s log (tactical_list_recent_actions is the PSA\'s). Newest first. '.self::LOG_EMPTY_NOTE.' Tactical\'s source has no code that writes an audit entry for a scheduled task run, so a missing task run here says nothing about whether the task ran. Values are withheld: command text, script contents, request details, the IP address field and URL action URLs are never returned. From a row\'s before/after values only three things are returned: object_id, which is the id held in them and is Tactical\'s own id, not a PSA id; changed_fields, which gives field names only (at most '.self::CHANGED_FIELDS_MAX.'); and details_withheld, which says whether the row held any before/after values. On a failed login the user name and Tactical\'s message are withheld, because Tactical stores whatever was typed as the user name and that can be a password. An IP address written inside a message or user name can still appear. '.self::LOG_COMPLETE_NOTE,
                 'input_schema' => [
                     'type' => 'object',
                     'properties' => [
@@ -1214,7 +1214,7 @@ class TacticalReadOnlyToolset
 
             $expected = max(0, min(self::AUDIT_PAGE_SIZE, $answer['total'] - ($page - 1) * self::AUDIT_PAGE_SIZE));
             if ($page > 1 && $expected === 0) {
-                break; // The oldest rows left the log or timeFilter while this read was paging; all that remain were read.
+                break; // The total fell while this read was paging, and by the new total no row is left past the pages read.
             }
             $rows = $this->readableLogRows($answer['audit_logs'], self::AUDIT_ROW_KEYS, $filters);
             if ($rows === null || count($rows) !== $expected) {

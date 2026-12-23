@@ -387,6 +387,9 @@ class TacticalLogReadToolsTest extends TestCase
         $this->debugServer([...array_slice($rows, 0, 999), $this->debugRow(1, '2026-01-09T23:00:00Z')]);
         $this->assertTrue($this->read(self::DEBUG)['complete'], '1000 rows that reach past from show the whole window');
 
+        $this->debugServer([...array_slice($rows, 0, 999), $this->debugRow(1, self::FROM)]);
+        $this->assertSame(['server_cap'], $this->read(self::DEBUG)['incomplete_reasons'], 'more rows at exactly from may have been cut');
+
         $this->debugServer(array_slice($rows, 0, 999));
         $this->assertTrue($this->read(self::DEBUG)['complete'], 'under 1000 rows is everything the server had');
     }
@@ -495,12 +498,23 @@ class TacticalLogReadToolsTest extends TestCase
         $this->auditServer([
             $this->auditRow(2, over: ['action' => 'delete', 'before_value' => ['id' => 81]]),
             $this->auditRow(1, over: ['after_value' => ['id' => 'MARKER-ID']]),
+            $this->auditRow(0, over: ['before_value' => ['id' => 81], 'after_value' => ['id' => 82]]),
         ]);
 
         $entries = $this->read(self::AUDIT)['entries'];
 
-        $this->assertSame([81, null], array_column($entries, 'object_id'));
-        $this->assertSame([true, true], array_column($entries, 'details_withheld'), 'a value on either side counts');
+        $this->assertSame([81, null, 82], array_column($entries, 'object_id'));
+        $this->assertSame([true, true, true], array_column($entries, 'details_withheld'), 'a value on either side counts');
+    }
+
+    public function test_empty_before_and_after_values_are_not_called_withheld(): void
+    {
+        $this->auditServer([
+            $this->auditRow(2, over: ['before_value' => '', 'after_value' => []]),
+            $this->auditRow(1, over: ['before_value' => [], 'after_value' => '']),
+        ]);
+
+        $this->assertSame([false, false], array_column($this->read(self::AUDIT)['entries'], 'details_withheld'));
     }
 
     public function test_at_most_30_changed_field_names_are_returned(): void
@@ -622,6 +636,8 @@ class TacticalLogReadToolsTest extends TestCase
             'audit rows not a list' => [self::AUDIT, '{"audit_logs":{},"total":0}'],
             'audit row not an object' => [self::AUDIT, '{"audit_logs":[1],"total":1}'],
             'audit without total' => [self::AUDIT, '{"audit_logs":[]}'],
+            'audit total as text' => [self::AUDIT, '{"audit_logs":[],"total":"0"}'],
+            'audit total as a fraction' => [self::AUDIT, '{"audit_logs":[],"total":0.0}'],
             'audit negative total' => [self::AUDIT, '{"audit_logs":[],"total":-1}'],
             'audit not UTF-8' => [self::AUDIT, "{\"audit_logs\":[],\"total\":0,\"x\":\"\xff\"}"],
             'debug not UTF-8' => [self::DEBUG, "[{\"message\":\"\xff\"}]"],
@@ -852,9 +868,10 @@ class TacticalLogReadToolsTest extends TestCase
         $this->auditServer([
             $this->auditRow(2, over: ['action' => 'failed_login', 'message' => null]),
             $this->auditRow(1, over: ['action' => 'failed_login', 'message' => '']),
+            $this->auditRow(0, over: ['action' => 'failed_login', 'message' => '  ']),
         ]);
 
-        $this->assertSame([null, null], array_column($this->read(self::AUDIT)['entries'], 'message'));
+        $this->assertSame([null, null, null], array_column($this->read(self::AUDIT)['entries'], 'message'));
     }
 
     /** @return array<string, array{0: string, 1: string, 2: string}> */
@@ -979,16 +996,26 @@ class TacticalLogReadToolsTest extends TestCase
         $this->assertTrue($result['complete']);
     }
 
-    public function test_the_walk_ends_when_the_total_shrinks_below_the_pages_already_read(): void
+    public function test_the_walk_ends_when_the_total_shrinks_to_or_below_the_pages_already_read(): void
     {
-        $rows = array_slice($this->auditRows(150), 0, 100);
-        $this->tactical(fn (array $body): Response => $this->auditPage($body, $body['pagination']['page'] === 1 ? $this->auditRows(150) : $rows));
+        foreach ([100, 50] as $left) {
+            $rows = array_slice($this->auditRows(150), 0, $left);
+            $this->tactical(fn (array $body): Response => $this->auditPage($body, $body['pagination']['page'] === 1 ? $this->auditRows(150) : $rows));
 
-        $result = $this->read(self::AUDIT, ['limit' => 200]);
+            $result = $this->read(self::AUDIT, ['limit' => 200]);
 
-        $this->assertCount(2, $this->requests);
-        $this->assertSame(range(150, 51), array_column($result['entries'] ?? [], 'id'));
-        $this->assertTrue($result['complete']);
+            $this->assertCount(2, $this->requests);
+            $this->assertSame(range(150, 51), array_column($result['entries'] ?? [], 'id'));
+            $this->assertTrue($result['complete']);
+        }
+    }
+
+    public function test_the_audit_read_stops_paging_once_the_limit_is_passed(): void
+    {
+        $this->auditServer($this->auditRows(300));
+
+        $this->assertSame(['limit'], $this->read(self::AUDIT)['incomplete_reasons']);
+        $this->assertCount(1, $this->requests);
     }
 
     public function test_a_secret_shape_in_a_username_is_redacted_and_the_username_is_capped(): void
@@ -1027,7 +1054,7 @@ class TacticalLogReadToolsTest extends TestCase
     public function test_no_part_of_a_secret_survives_in_a_long_message(): void
     {
         $token = str_repeat('Ab1', 14);
-        // 7,977 characters that redaction shrinks to 21, then a token that a cut at 8,000 would split.
+        // 7,977 characters that redaction shrinks to 21, then a token. A cut to 8,000 before redaction would split it.
         $shrinks = str_repeat('Zz9', 2659);
         $this->debugServer([
             $this->debugRow(3, over: ['message' => "{$shrinks} Bearer {$token} end"]),
@@ -1046,15 +1073,19 @@ class TacticalLogReadToolsTest extends TestCase
 
     public function test_an_invisible_character_does_not_hide_a_secret(): void
     {
-        // Zero-width space, soft hyphen, bidi mark, bidi isolate, NUL, variation selector, filler, tag, braille blank.
-        $marks = ["\u{200B}", "\u{00AD}", "\u{200E}", "\u{2066}", "\0", "\u{FE0F}", "\u{3164}", "\u{E0041}", "\u{2800}"];
+        // Format and control characters, then every other entry of LOG_INVISIBLE: each single one, and both ends of each range.
+        $marks = ["\u{200B}", "\u{00AD}", "\u{200E}", "\u{2066}", "\0", "\u{E0041}",
+            "\u{034F}", "\u{115F}", "\u{1160}", "\u{17B4}", "\u{17B5}", "\u{180B}", "\u{180F}", "\u{2065}", "\u{2800}", "\u{3164}",
+            "\u{FE00}", "\u{FE0F}", "\u{FFA0}", "\u{FFF0}", "\u{FFF8}", "\u{E0000}", "\u{E0100}", "\u{E01EF}", "\u{E0FFF}"];
         $rows = [];
         foreach ($marks as $i => $mark) {
             $rows[] = $this->debugRow(count($marks) - $i, over: ['message' => 'seen '.implode($mark, str_split(str_repeat('Ab1', 14), 7))]);
         }
         $this->debugServer($rows);
 
-        foreach ($this->read(self::DEBUG)['entries'] as $i => $entry) {
+        $entries = $this->read(self::DEBUG)['entries'];
+        $this->assertCount(count($marks), $entries);
+        foreach ($entries as $i => $entry) {
             $this->assertStringContainsString('seen [REDACTED:credential]', $entry['message'], 'mark '.$i);
             $this->assertStringNotContainsString('Ab1', $entry['message'], 'mark '.$i);
         }
@@ -1065,12 +1096,15 @@ class TacticalLogReadToolsTest extends TestCase
         $this->debugServer([
             $this->debugRow(2, over: ['message' => "step\u{200B}password=MARKER-JOINED"]),
             $this->debugRow(1, over: ['message' => "step\x1Fpassword=MARKER-JOINED"]),
+            // Folding turns these two fillers into a third; the split must know them as stored.
+            $this->debugRow(-1, over: ['message' => "step\u{3164}password=MARKER-JOINED"]),
+            $this->debugRow(-2, over: ['message' => "step\u{FFA0}password=MARKER-JOINED"]),
             // Another secret, one that shows only when joined, must not hide this one.
             $this->debugRow(0, over: ['message' => "step\u{200B}password=MARKER-JOINED ".implode("\u{200B}", str_split(str_repeat('Ab1', 14), 7))]),
         ]);
 
         $this->assertSame(
-            array_fill(0, 3, 'Withheld: this text holds what looks like a secret, or it could not be checked for secrets. Read it in Tactical.'),
+            array_fill(0, 5, 'Withheld: this text holds what looks like a secret, or it could not be checked for secrets. Read it in Tactical.'),
             array_column($this->read(self::DEBUG)['entries'], 'message'),
         );
     }
@@ -1216,7 +1250,9 @@ class TacticalLogReadToolsTest extends TestCase
         }
         $audit = $definitions[self::AUDIT]['description'];
         $this->assertStringContainsString('object_id, which is the id held in them and is Tactical\'s own id, not a PSA id', $audit);
+        $this->assertStringContainsString('only three things are returned: object_id', $audit);
         $this->assertStringContainsString('changed_fields, which gives field names only', $audit);
+        $this->assertStringContainsString('details_withheld, which says whether the row held any before/after values.', $audit);
         $this->assertStringNotContainsString('before/after values, request details', $audit);
         $this->assertStringContainsString('On a failed login the user name and Tactical\'s message are withheld, because Tactical stores whatever was typed as the user name and that can be a password', $audit);
         $this->assertStringContainsString('the IP address field', $audit);
