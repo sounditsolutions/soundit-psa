@@ -806,6 +806,16 @@ class ChangeOrderDiffTest extends TestCase
         $this->assertRefuses('change_order_position_reused', $was, [$this->line(1, ['sku_id' => 6, 'description' => 'Another']), $moved], 'sku_id');
     }
 
+    /** The same move without a product: the moved line counts as another one without a product until it has gained one. */
+    public function test_a_line_without_a_product_moved_and_reworded_whose_old_position_is_taken_refuses_until_it_gains_a_product(): void
+    {
+        $none = fn (int $position, string $description) => $this->line($position, ['sku_id' => null, 'description' => $description]);
+        $was = [$none(1, 'Example')];
+        $this->assertRefuses('change_order_null_product_ambiguous', $was, [$none(1, 'Another'), $none(2, 'Example reworded')]);
+        $diff = $this->diff($was, [$none(1, 'Another'), $this->line(2, ['sku_id' => 5, 'description' => 'Example reworded'])]);
+        $this->assertSame([['Example', 'Description'], ['Example reworded', 'Added line']], array_map(fn (array $row) => [$row[0], $row[1]], $this->rows($diff)));
+    }
+
     public function test_a_line_without_a_position_refuses_on_either_side(): void
     {
         $none = [$this->line(0, ['sort_order' => null])];

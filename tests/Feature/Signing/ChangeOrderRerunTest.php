@@ -6,6 +6,7 @@ use App\Models\Asset;
 use App\Models\Client;
 use App\Models\ContractActivity;
 use App\Models\Invoice;
+use App\Models\LicenseType;
 use App\Models\SignableDocument;
 use App\Models\Sku;
 use App\Models\User;
@@ -167,15 +168,17 @@ class ChangeOrderRerunTest extends TestCase
     {
         $agreement = $this->agreement();
         $sku = $this->storage(null);
+        $licence = LicenseType::create(['vendor' => 'example', 'vendor_sku_id' => 'example-1', 'name' => 'Example licence'])->id;
         $edits = [
+            'license_type_id' => $licence, 'usage_license_type_id' => $licence, 'base_license_type_id' => $licence,
             'halo_id' => 7, 'sku_id' => $sku->id, 'included_per_base_unit' => 3, 'overage_divisor' => 2, 'description' => 'Example hand edit',
             'unit_price' => '46.00', 'pricing_tiers' => '[{"up_to":null,"unit_price":1}]', 'pricing_mode' => 'volume', 'unit_cost_override' => '3.21',
             'prepaid_time_override' => 5, 'quantity_type' => 'per_user', 'fixed_quantity' => '5.00', 'is_taxable' => 1, 'sort_order' => 8,
             'created_at' => '2026-01-01 00:00:00',
         ];
         $row = $this->profileLine(0);
-        // The rest name the row or its owner, or point to licence types this contract has none of.
-        $this->assertSame([], array_values(array_diff(array_keys($row), array_keys($edits), ['id', 'profile_id', 'license_type_id', 'usage_license_type_id', 'base_license_type_id', 'updated_at'])));
+        // The rest name the row or its owner.
+        $this->assertSame([], array_values(array_diff(array_keys($row), array_keys($edits), ['id', 'profile_id', 'updated_at'])));
         foreach ($edits as $column => $value) {
             $this->anHourLater();
             $this->editProfile(0, [$column => $value, 'updated_at' => now()]);
@@ -331,6 +334,7 @@ class ChangeOrderRerunTest extends TestCase
         $this->editProfile(0, ['unit_price' => '48.00']);
         $lines = $this->profileLines();
         $code = $this->printed($change, $output);
+        $this->assertCodeRefused($change, '20261201-0123456789abcdef');
         $this->assertSame([
             'Last billing run: 2026-12-01. Document sent: 2026-12-15.',
             'This writes the signed values to every line of the recurring profile. It overwrites changes made by hand on any line.',
@@ -945,10 +949,15 @@ class ChangeOrderRerunTest extends TestCase
         $this->assertStringContainsString('reason=rerun_forbidden', $output);
         $this->assertStringNotContainsString('Line ', $output, 'Nothing is printed for anyone else');
         $this->assertSame(['status' => 'refused:rerun_forbidden'], $this->billing()->rerun($change, $tech));
-        foreach (['', '0', 'abc', '999999'] as $user) {
+        // The last four would be read as this admin if the text were only cast to a number.
+        $id = $this->admin->id;
+        foreach (['', '0', 'abc', '999999', $id.'x', ' '.$id, '0'.$id, $id."\n"] as $user) {
             $this->artisan('signing:apply-billing', ['document' => $change->id, '--user' => $user])->expectsOutputToContain('reason=rerun_forbidden')->assertFailed();
         }
         $this->artisan('signing:apply-billing', ['document' => 999999, '--user' => $this->admin->id])->expectsOutputToContain('reason=document_missing')->assertFailed();
+        foreach ([$change->id.'x', ' '.$change->id, '0'.$change->id, $change->id."\n"] as $document) {
+            $this->artisan('signing:apply-billing', ['document' => $document, '--user' => $id])->expectsOutputToContain('reason=document_missing')->assertFailed();
+        }
         $this->artisan('signing:apply-billing', ['document' => 999999, '--user' => $tech->id])->expectsOutputToContain('reason=rerun_forbidden')->assertFailed();
     }
 

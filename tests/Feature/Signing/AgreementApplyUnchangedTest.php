@@ -10,8 +10,8 @@ use Tests\TestCase;
 
 /**
  * An agreement's apply and restore give the results they gave before change
- * orders could be applied. This file names nothing that change orders added, so
- * it also runs on the code before them; the pinned rows were read there.
+ * orders could be applied. To run it on the code before that, copy it there with
+ * the BuildsChangeOrders trait it uses; the pinned rows were read on that code.
  */
 class AgreementApplyUnchangedTest extends TestCase
 {
