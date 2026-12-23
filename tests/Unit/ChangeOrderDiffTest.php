@@ -254,7 +254,16 @@ class ChangeOrderDiffTest extends TestCase
         }
     }
 
-    /** An empty limit and none are the same card, so only the bands changed. Gained bands leave the signed card in the cell the client compares with. */
+    /** Each side has its own fault. The sentence says "as signed", so it must name the signed one. */
+    public function test_when_both_sides_cannot_be_shown_the_signed_reason_is_given(): void
+    {
+        $refusal = $this->assertRefuses('change_order_field_unsupported',
+            [$this->line(0, ['pricing_tiers' => [['up_to' => null, 'unit_price' => 9.125]]])],
+            [$this->line(0, ['pricing_tiers' => [['up_to' => null, 'unit_price' => 9.135]]])], 'pricing_tiers');
+        $this->assertSame('A change order cannot change the rate bands on the line "Example line 0": as signed, billing would not use the price "9.125" in a band as it is written.', $refusal->reason);
+    }
+
+    /** An empty limit and none are the same card, so only the bands changed. Gained bands leave the signed card in the cell the client compares with. A line signed with bands of its own prints no card, and refuses too. */
     public function test_an_unchanged_volume_card_that_cannot_be_shown_as_signed_refuses_beside_new_bands(): void
     {
         $with = fn (?array $bands, ?string $limit) => $this->line(0, ['pricing_tiers' => $bands, 'sku_volume_tiers' => [['up_to_gb' => $limit, 'unit_price' => '0.20']]]);
@@ -276,7 +285,7 @@ class ChangeOrderDiffTest extends TestCase
 
         return [
             'price with three decimals' => ['pricing_tiers', [['up_to' => null, 'unit_price' => 9.125]], $not('price', ' "9.125"')],
-            // PHP writes a number with 14 digits unless set otherwise, so the first two would print as another amount than the one billing charges.
+            // PHP writes a number with 14 digits unless set otherwise, so the first would print as another amount than the one billing charges, and the second as that amount in another form.
             'price with more digits than are printed' => ['pricing_tiers', [['up_to' => null, 'unit_price' => 1234567890123.455]], $not('price', ' "1234567890123.5"')],
             'price printed with an exponent' => ['pricing_tiers', [['up_to' => null, 'unit_price' => 1.0E+15]], $not('price', ' "1.0E+15"')],
             'price as text with that many digits' => ['pricing_tiers', [['up_to' => null, 'unit_price' => '1234567890123.46']], $not('price', ' "1234567890123.46"')],
@@ -298,6 +307,7 @@ class ChangeOrderDiffTest extends TestCase
             'limit that is true' => ['pricing_tiers', [['up_to' => true, 'unit_price' => 5], $last], $not('limit')],
             'limit written with an exponent' => ['pricing_tiers', [['up_to' => '1e1', 'unit_price' => 5], $last], $not('limit', ' "1e1"')],
             'limits that fall' => ['pricing_tiers', [$second, $first, $last], $order],
+            'limits that fall between the lowest and the unlimited band' => ['pricing_tiers', [$first, ['up_to' => 30, 'unit_price' => 4], $second, $last], $order],
             'unlimited band first' => ['pricing_tiers', [$last, $first], $order],
             'unlimited band between two others' => ['pricing_tiers', [$first, $last, $second], $order],
             'two unlimited bands' => ['pricing_tiers', [$last, ['up_to' => null, 'unit_price' => 8]], $same],
@@ -340,6 +350,7 @@ class ChangeOrderDiffTest extends TestCase
         foreach ([
             ['pricing_tiers', [['up_to' => '10', 'unit_price' => '12.50'], ['up_to' => null, 'unit_price' => 9.1]], 'Up to 10: 12.50; Up to unlimited: 9.1'],
             ['pricing_tiers', [['unit_price' => 0]], 'Up to unlimited: 0'],
+            'price of a thousand or more' => ['pricing_tiers', [['up_to' => 10, 'unit_price' => '1500.00'], ['up_to' => null, 'unit_price' => 1200]], 'Up to 10: 1500.00; Up to unlimited: 1200'],
             'lowest limit' => ['pricing_tiers', [['up_to' => 1, 'unit_price' => 12], ['up_to' => null, 'unit_price' => 9]], 'Up to 1: 12; Up to unlimited: 9'],
             'lowest limit, volume card' => ['sku_volume_tiers', [['up_to_gb' => 1, 'unit_price' => '0.20'], ['up_to_gb' => null, 'unit_price' => '0.18']], null],
             ['pricing_tiers', [['up_to' => 10, 'unit_price' => '12.500'], ['up_to' => null, 'unit_price' => 9]], 'Up to 10: 12.500; Up to unlimited: 9'],
