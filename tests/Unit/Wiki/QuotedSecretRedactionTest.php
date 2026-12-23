@@ -69,6 +69,16 @@ class QuotedSecretRedactionTest extends TestCase
             'suffix text' => ['{"secretText":"zq1"}', '{'.self::MARK.'}'],
             'suffix confirmation' => ['{"password_confirmation":"zq1"}', '{'.self::MARK.'}'],
             'suffix number' => ['password2=zq1', self::MARK],
+
+            'plain key, colon and equals' => ['password := zq1', self::MARK],
+            'prefixed key, colon and equals' => ['client_secret := zq1', self::MARK],
+            'plain key, then a quoted key on the next line' => ["password:\n\"secret\":\"zq1 zq2\"", self::MARK.self::MARK],
+            'cut in the middle, quotes on a later line' => ["password=\"zq1 zq2\nsay \"hi\" now", self::MARK."\nsay \"hi\" now"],
+            'three quotes' => ['"password":"""zq1 zq2"""', self::MARK],
+            'bare value with a comma inside' => ['{"token":zq1,zq2 }', '{'.self::MARK.' }'],
+            'passwd' => ['db_passwd=zq1', self::MARK],
+            'pwd' => ['{"db_pwd":"zq1"}', '{'.self::MARK.'}'],
+            'license key' => ['{"license_key":"zq1"}', '{'.self::MARK.'}'],
         ];
     }
 
@@ -113,7 +123,7 @@ class QuotedSecretRedactionTest extends TestCase
     public function test_the_plain_key_rule_keeps_what_it_hid(): void
     {
         $redactor = new WikiRedactor;
-        foreach (['password=null', 'password: true', 'password=""', 'token is expired', "password:\nzq1", 'client-secret=zq1'] as $text) {
+        foreach (['password=null', 'password: true', 'password=""', 'token is expired', 'auth_token is zq1', "password:\nzq1", 'client-secret=zq1'] as $text) {
             $this->assertStringContainsString(self::MARK, $redactor->redact($text), $text);
             $this->assertNotSame([], $redactor->scan($text), $text);
         }
@@ -131,6 +141,8 @@ class QuotedSecretRedactionTest extends TestCase
             'true' => ['{"password": true}'],
             'false' => ['{"password":false}'],
             'null at the end' => ['"password": null'],
+            'null at the end of a sentence' => ['it sent "password": null.'],
+            'schema (a list or an object is not read)' => ['{"password":{"type":"string"},"token":["a"]}'],
             'prose' => ['the "password" field is empty'],
             'prose, escaped' => ['the \\"password\\" field is empty'],
             'form markup' => ['<input type="password" name="password" value="">'],
