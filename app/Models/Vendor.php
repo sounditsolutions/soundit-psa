@@ -50,4 +50,15 @@ class Vendor extends Model
     {
         return $query->where('is_active', true);
     }
+
+    /** A fragment of the name or of what we buy, taken literally: % and _ are not wildcards. */
+    public function scopeSearch(Builder $query, string $search): Builder
+    {
+        if ($search === '') {
+            return $query;
+        }
+        $like = '%'.addcslashes($search, '%_\\').'%';
+
+        return $query->where(fn (Builder $q) => $q->where('name', 'like', $like)->orWhere('what_we_buy', 'like', $like));
+    }
 }

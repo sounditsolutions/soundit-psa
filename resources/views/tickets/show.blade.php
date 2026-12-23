@@ -790,6 +790,8 @@
             </div>
         </div>
 
+        @include('tickets._vendors_card')
+
         {{-- Details --}}
         <div class="card card-static shadow-sm">
             <div class="card-header"><i class="bi bi-info-circle me-2"></i>Details</div>
