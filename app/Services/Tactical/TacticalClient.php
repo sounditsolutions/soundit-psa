@@ -423,6 +423,16 @@ class TacticalClient
      */
     public function patch(string $endpoint, array $body = [], ?float $timeout = null): array
     {
+        return json_decode($this->patchRawBody($endpoint, $body, $timeout), true) ?? [];
+    }
+
+    /**
+     * patch()'s transport, returning the raw body undecoded. patch() turns an
+     * empty body, `null`, `{}` or a non-JSON page into []; a read that must tell
+     * those apart from an empty list (the two log reads below) decodes for itself.
+     */
+    private function patchRawBody(string $endpoint, array $body, ?float $timeout): string
+    {
         if ($timeout !== null && (! is_finite($timeout) || $timeout <= 0)) {
             throw new \InvalidArgumentException(
                 "Tactical PATCH {$endpoint}: per-request timeout must be a finite number greater than zero seconds."
@@ -469,7 +479,7 @@ class TacticalClient
             throw TacticalClientException::fromGuzzle("Tactical API error (HTTP PATCH {$endpoint})", $e);
         }
 
-        return json_decode((string) $response->getBody(), true) ?? [];
+        return (string) $response->getBody();
     }
 
     /**
@@ -1379,6 +1389,64 @@ class TacticalClient
         }
 
         return json_decode($body, true);
+    }
+
+    /**
+     * One page of Tactical's own audit log. A READ, although the verb is PATCH:
+     * tacticalrmm@271759af logs/views.py GetAuditLogs.patch only filters and
+     * paginates, and answers {"audit_logs": [...], "total": n}. The rows are
+     * AuditLogSerializer (fields="__all__") and carry before_value, after_value
+     * and debug_info, which can hold commands, scripts and secrets: the caller
+     * must project them.
+     *
+     * @param  array<string, mixed>  $body
+     * @return array<string, mixed>|null audit_logs and total, or null when the body is not that object.
+     */
+    public function getAuditLogPage(array $body, ?float $timeout = null): ?array
+    {
+        $raw = $this->patchRawBody('logs/audit/', $body, $timeout);
+        $decoded = json_decode($raw);
+
+        if (! is_object($decoded)
+            || ! self::isListOfObjects($decoded->audit_logs ?? null)
+            || ! is_int($decoded->total ?? null)
+            || $decoded->total < 0) {
+            return null;
+        }
+
+        return json_decode($raw, true);
+    }
+
+    /**
+     * Tactical's own debug log, newest 1000 rows at most. A READ, although the
+     * verb is PATCH: tacticalrmm@271759af logs/views.py GetDebugLog.patch answers
+     * a bare list of DebugLogSerializer rows cut at [0:1000], with no time filter
+     * and no paging.
+     *
+     * @param  array<string, mixed>  $body
+     * @return list<array<array-key, mixed>>|null Null when the body is not a JSON
+     *                                            array of JSON objects.
+     */
+    public function getDebugLog(array $body, ?float $timeout = null): ?array
+    {
+        $raw = $this->patchRawBody('logs/debug/', $body, $timeout);
+
+        return self::isListOfObjects(json_decode($raw)) ? json_decode($raw, true) : null;
+    }
+
+    /** Decided on a non-assoc decode, where a JSON `{}` is not the same as `[]`. */
+    private static function isListOfObjects(mixed $decoded): bool
+    {
+        if (! is_array($decoded)) {
+            return false;
+        }
+        foreach ($decoded as $row) {
+            if (! is_object($row)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
