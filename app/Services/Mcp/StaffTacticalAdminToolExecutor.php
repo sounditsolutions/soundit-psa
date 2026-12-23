@@ -74,6 +74,7 @@ class StaffTacticalAdminToolExecutor
         'tactical_stage_remove_agent',
         'tactical_set_client_custom_field',
         'tactical_stage_set_client_custom_field',
+        'tactical_get_client_custom_field',
     ];
 
     /** @var array<int, string> */
@@ -199,6 +200,17 @@ class StaffTacticalAdminToolExecutor
         'huntress_org_key' => HuntressConfig::TACTICAL_CLIENT_ORG_KEY_FIELD_SETTING,
     ];
 
+    /**
+     * The keys of CLIENT_CUSTOM_FIELD_ALLOWLIST whose value may be read back, with
+     * the name the field has in Tactical. controld_org_id is left out: its value is
+     * a code that enrols devices.
+     *
+     * @var array<string, string>
+     */
+    private const CLIENT_CUSTOM_FIELD_READABLE = [
+        'huntress_org_key' => HuntressConfig::TACTICAL_CLIENT_ORG_KEY_FIELD_NAME,
+    ];
+
     /** @var array<string, string> */
     private const STAGED_TO_DIRECT = [
         'tactical_stage_reset_patch_policies' => 'tactical_reset_patch_policies',
@@ -306,6 +318,7 @@ class StaffTacticalAdminToolExecutor
             self::stageRemoveAgentTool(),
             self::setClientCustomFieldTool(),
             self::stageSetClientCustomFieldTool(),
+            self::getClientCustomFieldTool(),
         ];
     }
 
@@ -399,6 +412,7 @@ class StaffTacticalAdminToolExecutor
             'tactical_reset_patch_policies' => $this->resetPatchPolicies($arguments, (int) $clientId, $actorLabel),
             'tactical_remove_agent' => $this->immediateAgentRemovalRefused($arguments, $clientId, $actorLabel),
             'tactical_set_client_custom_field' => $this->immediateClientCustomField($arguments, $clientId, $actorLabel),
+            'tactical_get_client_custom_field' => $this->getClientCustomField($arguments, (int) $clientId, $actorLabel),
             default => ['error' => "Unknown Tactical admin tool: {$name}"],
         };
         TicketToolActivityContext::current()?->finish($result);
@@ -3627,6 +3641,128 @@ class StaffTacticalAdminToolExecutor
     }
 
     /**
+     * Read one client field's stored value back. The value goes to the caller only,
+     * never to the action log.
+     *
+     * @return array<string, mixed>
+     */
+    private function getClientCustomField(array $arguments, int $clientId, string $actorLabel): array
+    {
+        $tool = 'tactical_get_client_custom_field';
+        $guard = $this->baseGuard($tool, $arguments, $clientId, $actorLabel);
+        if (isset($guard['error'])) {
+            return ['error' => $guard['error']];
+        }
+
+        $read = $this->readClientCustomField($arguments, $clientId);
+        $contentHash = $this->contentHash($tool, $clientId, 'client-field', ['field_key' => $read['field_key'] ?? null]);
+        if (isset($read['error'])) {
+            $this->auditAttempt($tool, $read['status'] ?? 'rejected', $clientId, $contentHash, $read['error'], $actorLabel);
+
+            return ['error' => $read['error']];
+        }
+
+        $empty = $read['value'] === null;
+        $this->auditAttempt($tool, 'executed', $clientId, $contentHash, "Read the Tactical client field '{$read['field_key']}': ".($empty ? 'empty' : 'a value is stored').'. The value is not kept here.', $actorLabel);
+
+        return [
+            'success' => true,
+            'field_key' => $read['field_key'],
+            'tactical_client_name' => $read['client_name'],
+            'result' => $empty ? 'empty' : 'set',
+            'value' => $read['value'],
+        ];
+    }
+
+    /**
+     * The configured id must belong to the client text field of the expected name:
+     * the setting is typed by hand, and any other id would read another field.
+     *
+     * @return array{field_key?: string, client_name?: string, value?: string|null, error?: string, status?: string}
+     */
+    private function readClientCustomField(array $arguments, int $clientId): array
+    {
+        $raw = $arguments['field_key'] ?? null;
+        $key = is_string($raw) ? mb_strtolower(trim($raw)) : '';
+        $setting = self::CLIENT_CUSTOM_FIELD_ALLOWLIST[$key] ?? null;
+        if ($setting === null) {
+            return ['error' => 'field_key is not an allowlisted PSA-owned Tactical CLIENT custom field'];
+        }
+        $fieldName = self::CLIENT_CUSTOM_FIELD_READABLE[$key] ?? null;
+        if ($fieldName === null) {
+            return ['field_key' => $key, 'error' => "The value of '{$key}' cannot be read with this tool; no upstream call was made."];
+        }
+        $disabled = $this->clientCustomFieldIntegrationDisabledReason($key);
+        if ($disabled !== null) {
+            return ['field_key' => $key, 'error' => $disabled];
+        }
+        $fieldId = $this->clientCustomFieldId($key);
+        if ($fieldId === null) {
+            return ['field_key' => $key, 'error' => "The Tactical CLIENT custom field id for '{$key}' is not configured (setting '{$setting}'); no upstream call was made."];
+        }
+        if ($fieldId === ControlDConfig::tacticalClientOrgFieldId()) {
+            return ['field_key' => $key, 'error' => "The setting '{$setting}' holds the id of the Control D field, whose value cannot be read with this tool; no upstream call was made."];
+        }
+
+        $client = Client::find($clientId);
+        if (! $client) {
+            return ['field_key' => $key, 'error' => 'Client not found'];
+        }
+
+        $upstream = $this->resolveUpstreamTacticalClient($client, 'no custom-field value was read');
+        if (isset($upstream['error'])) {
+            return ['field_key' => $key, 'error' => $upstream['error']];
+        }
+
+        try {
+            $definitions = $this->client->getCustomFields();
+            $record = $definitions === null ? [] : $this->client->get("clients/{$upstream['id']}/");
+        } catch (TacticalClientException $e) {
+            return ['field_key' => $key, 'status' => 'error', 'error' => 'Tactical could not be read (HTTP '.($e->statusCode() ?? 'unknown').'); no custom-field value was read.'];
+        }
+
+        $definition = array_values(array_filter($definitions ?? [], static fn (array $row): bool => ($row['id'] ?? null) === $fieldId))[0] ?? [];
+        if (($definition['name'] ?? null) !== $fieldName || ($definition['model'] ?? null) !== 'client' || ($definition['type'] ?? null) !== 'text') {
+            return ['field_key' => $key, 'error' => "The id in setting '{$setting}' could not be confirmed as Tactical's client text field '{$fieldName}'; no custom-field value was read."];
+        }
+
+        $value = $this->storedClientFieldValue($record, $upstream['id'], $fieldId);
+        if ($value === false) {
+            return ['field_key' => $key, 'status' => 'error', 'error' => "Tactical's answer for this client could not be understood, so whether '{$key}' holds a value is not known."];
+        }
+
+        return ['field_key' => $key, 'client_name' => $upstream['name'], 'value' => $value];
+    }
+
+    /**
+     * The field's text in a GET clients/{id}/ record: null when it has no row, or its
+     * row is null or ''; false when the record does not have the expected shape.
+     */
+    private function storedClientFieldValue(array $record, int $upstreamClientId, int $fieldId): string|false|null
+    {
+        $rows = $record['custom_fields'] ?? null;
+        if (($record['id'] ?? null) !== $upstreamClientId || ! is_array($rows)) {
+            return false;
+        }
+
+        $values = [];
+        foreach ($rows as $row) {
+            if (! is_int($row['field'] ?? null) || ! array_key_exists('value', $row)) {
+                return false;
+            }
+            if ($row['field'] === $fieldId) {
+                $values[] = $row['value'];
+            }
+        }
+        $value = $values[0] ?? null;
+        if (count($values) > 1 || ($value !== null && ! is_string($value))) {
+            return false;
+        }
+
+        return $value === '' ? null : $value;
+    }
+
+    /**
      * The refusal reason when the integration OWNING an allowlisted client field
      * is switched off in PSA, or null when it is on (#1290).
      *
@@ -3702,9 +3838,10 @@ class StaffTacticalAdminToolExecutor
      * (The same first-match resolution still exists in patchResetScope() and is
      * filed separately; widening this build to it is a different change.)
      *
+     * @param  string  $notDone  what a refusal after the read attempt says did not happen
      * @return array{id?: int, name?: string, error?: string}
      */
-    private function resolveUpstreamTacticalClient(Client $client): array
+    private function resolveUpstreamTacticalClient(Client $client, string $notDone = 'no custom-field write was sent'): array
     {
         $siteKey = is_string($client->tactical_site_id) ? trim($client->tactical_site_id) : '';
         $clientName = $siteKey === '' ? '' : trim(explode('|', $siteKey, 2)[0]);
@@ -3720,7 +3857,7 @@ class StaffTacticalAdminToolExecutor
         try {
             $candidates = $this->client->getClients();
         } catch (TacticalClientException) {
-            return ['error' => 'Could not read Tactical clients to resolve the custom-field target; no custom-field write was sent.'];
+            return ['error' => "Could not read Tactical clients to resolve the custom-field target; {$notDone}."];
         }
 
         $matches = [];
@@ -3731,14 +3868,14 @@ class StaffTacticalAdminToolExecutor
 
             $id = $this->positiveInteger($candidate['id'] ?? null);
             if ($id === null) {
-                return ['error' => "A Tactical client named '{$clientName}' has no numeric id; no custom-field write was sent."];
+                return ['error' => "A Tactical client named '{$clientName}' has no numeric id; {$notDone}."];
             }
 
             $matches[] = ['id' => $id, 'name' => (string) ($candidate['name'] ?? $clientName)];
         }
 
         if ($matches === []) {
-            return ['error' => "Tactical client '{$clientName}' was not found; no custom-field write was sent."];
+            return ['error' => "Tactical client '{$clientName}' was not found; {$notDone}."];
         }
 
         // Exact-case first (#1291). Upstream names are unique case-sensitively, so
@@ -3760,7 +3897,7 @@ class StaffTacticalAdminToolExecutor
             ));
 
             return ['error' => "Tactical client name '{$clientName}' is ambiguous: it matches ".count($matches)
-                ." upstream clients — {$described}. Upstream client names are unique only case-sensitively, so this cannot be resolved from the stored name pair; no custom-field write was sent."];
+                ." upstream clients — {$described}. Upstream client names are unique only case-sensitively, so this cannot be resolved from the stored name pair; {$notDone}."];
         }
 
         return $matches[0];
@@ -6411,6 +6548,19 @@ class StaffTacticalAdminToolExecutor
             'Stage the Tactical CLIENT custom-field write for cockpit approval. Approval re-resolves the field id and the upstream client against LIVE state before PUT clients/{id}/, because the configured field id can change and a second Tactical client with a case-differing name can appear between staging and approval. The write is fleet-wide for the client and, for deployment fields, is itself the deploy trigger. Requires a ticket, reason, an allowlisted field_key with a configured field id, an unambiguous upstream client name match, explicit grant, kill-switch, dedup.',
             self::clientCustomFieldProperties(),
             ['reason', 'ticket_id', 'field_key', 'value'],
+        );
+    }
+
+    /** @return array<string, mixed> */
+    private static function getClientCustomFieldTool(): array
+    {
+        return self::tool(
+            'tactical_get_client_custom_field',
+            'Read back the value of one Tactical client custom field for a PSA client, to check a write. field_key: huntress_org_key. The value of controld_org_id cannot be read. result is "set" with the stored text in value, or "empty" when this client has no value of its own; a default set on the field in Tactical is not shown. The Tactical client is found by name from the stored PSA mapping and must match exactly one. The value is not kept in the action log. Changes nothing in Tactical. Requires reason.',
+            array_merge(self::reasonProperties(), [
+                'field_key' => ['type' => 'string', 'description' => 'The field to read: huntress_org_key.'],
+            ]),
+            ['reason', 'field_key'],
         );
     }
 
