@@ -3709,26 +3709,28 @@ class StaffTacticalAdminToolExecutor
             return ['field_key' => $key, 'error' => 'Client not found'];
         }
 
-        $upstream = $this->resolveUpstreamTacticalClient($client, 'no custom-field value was read');
+        $upstream = $this->resolveUpstreamTacticalClient($client, 'no custom-field value is returned');
         if (isset($upstream['error'])) {
             return ['field_key' => $key, 'status' => $upstream['status'] ?? 'rejected', 'error' => $upstream['error']];
         }
 
-        // The record holds every field of the client, so it is fetched only once the id is confirmed.
+        // GET clients/ above already carries every client's field values, so a refusal
+        // says that no value is returned, never that none was read. The client's own
+        // record is fetched only once the id is confirmed.
         try {
             $definitions = $this->client->getCustomFields();
             if ($definitions === null) {
-                return ['field_key' => $key, 'status' => 'error', 'error' => "Tactical's list of custom fields could not be understood; no custom-field value was read."];
+                return ['field_key' => $key, 'status' => 'error', 'error' => "Tactical's list of custom fields could not be understood; no custom-field value is returned."];
             }
 
             $definition = array_values(array_filter($definitions, static fn (array $row): bool => ($row['id'] ?? null) === $fieldId))[0] ?? [];
             if (($definition['name'] ?? null) !== $fieldName || ($definition['model'] ?? null) !== 'client' || ($definition['type'] ?? null) !== 'text') {
-                return ['field_key' => $key, 'error' => "The id in setting '{$setting}' could not be confirmed as Tactical's client text field '{$fieldName}'; no custom-field value was read."];
+                return ['field_key' => $key, 'error' => "The id in setting '{$setting}' could not be confirmed as Tactical's client text field '{$fieldName}'; no custom-field value is returned."];
             }
 
             $record = $this->client->get("clients/{$upstream['id']}/");
         } catch (TacticalClientException $e) {
-            return ['field_key' => $key, 'status' => 'error', 'error' => 'Tactical could not be read (HTTP '.($e->statusCode() ?? 'unknown').'); no custom-field value was read.'];
+            return ['field_key' => $key, 'status' => 'error', 'error' => 'Tactical could not be read (HTTP '.($e->statusCode() ?? 'unknown').'); no custom-field value is returned.'];
         }
 
         $value = $this->storedClientFieldValue($record, $upstream['id'], $fieldId);

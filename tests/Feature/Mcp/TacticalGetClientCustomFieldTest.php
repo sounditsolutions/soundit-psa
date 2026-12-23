@@ -78,10 +78,18 @@ class TacticalGetClientCustomFieldTest extends TestCase
         return array_map(fn (array $sent): string => $sent['request']->getMethod().' '.ltrim($sent['request']->getUri()->getPath(), '/'), $this->history);
     }
 
-    /** @return list<array<string, mixed>> */
+    /**
+     * Tactical's client list has the same serializer as one record, so each row
+     * carries that client's field values, the Control D code included.
+     *
+     * @return list<array<string, mixed>>
+     */
     private function clients(string ...$names): array
     {
-        return array_map(fn (string $name, int $i): array => ['id' => 7 + $i, 'name' => $name, 'sites' => []], $names, array_keys($names));
+        return array_map(fn (string $name, int $i): array => ['id' => 7 + $i, 'name' => $name, 'sites' => [], 'custom_fields' => [
+            ['client' => 7 + $i] + $this->row(self::CONTROL_D_FIELD, self::CODE),
+            ['client' => 7 + $i] + $this->row(self::FIELD, self::KEY),
+        ]], $names, array_keys($names));
     }
 
     /** @return list<array<string, mixed>> */
@@ -130,6 +138,8 @@ class TacticalGetClientCustomFieldTest extends TestCase
         $this->assertTrue((bool) $response->json('result.isError'), (string) $response->getContent());
         $this->assertStringContainsString($says, (string) $response->json('result.content.0.text'));
         $this->assertStringNotContainsString(self::KEY, (string) $response->getContent());
+        // The client list may have been read by now, and it holds values.
+        $this->assertStringNotContainsString('value was read', (string) $response->getContent());
     }
 
     /** @return array<string, mixed> */
@@ -249,7 +259,7 @@ class TacticalGetClientCustomFieldTest extends TestCase
     /** @return array<string, array{list<string>, string}> */
     public static function unusableNames(): array
     {
-        return ['missing' => [['Other'], 'was not found; no custom-field value was read.'], 'two' => [['EXAMPLE', 'example'], 'no custom-field value was read.']];
+        return ['missing' => [['Other'], 'was not found; no custom-field value is returned.'], 'two' => [['EXAMPLE', 'example'], 'from the stored name pair; no custom-field value is returned.']];
     }
 
     #[DataProvider('unusableNames')]
@@ -258,6 +268,14 @@ class TacticalGetClientCustomFieldTest extends TestCase
         $this->tactical([$this->clients(...$names), $this->definitions(), $this->record($this->row(self::FIELD, self::KEY))]);
 
         $this->assertRefused($this->read($this->mappedClient()), $says);
+        $this->assertSame(['GET clients/'], $this->requests());
+    }
+
+    public function test_a_client_without_a_numeric_id_is_refused(): void
+    {
+        $this->tactical([[['id' => null] + $this->clients('Example')[0]], $this->definitions(), $this->record($this->row(self::FIELD, self::KEY))]);
+
+        $this->assertRefused($this->read($this->mappedClient()), 'has no numeric id; no custom-field value is returned.');
         $this->assertSame(['GET clients/'], $this->requests());
     }
 
@@ -272,15 +290,16 @@ class TacticalGetClientCustomFieldTest extends TestCase
     {
         $this->tactical([$this->clients('Example'), $this->definitions($change), $this->record($this->row(self::FIELD, self::KEY))]);
 
-        $this->assertRefused($this->read($this->mappedClient()), 'could not be confirmed');
+        $this->assertRefused($this->read($this->mappedClient()), "'huntress_org_key'; no custom-field value is returned.");
         $this->assertSame(['GET clients/', 'GET core/customfields/'], $this->requests());
+        $this->assertSame('rejected', TechnicianActionLog::sole()->result_status);
     }
 
     public function test_a_field_list_of_another_shape_is_an_error_and_blames_no_setting(): void
     {
         $this->tactical([$this->clients('Example'), ['count' => 2, 'results' => $this->definitions()], $this->record($this->row(self::FIELD, self::KEY))]);
 
-        $this->assertRefused($this->read($this->mappedClient()), "Tactical's list of custom fields could not be understood; no custom-field value was read.");
+        $this->assertRefused($this->read($this->mappedClient()), "Tactical's list of custom fields could not be understood; no custom-field value is returned.");
         $this->assertSame(['GET clients/', 'GET core/customfields/'], $this->requests());
         $this->assertSame('error', TechnicianActionLog::sole()->result_status);
     }
@@ -310,12 +329,13 @@ class TacticalGetClientCustomFieldTest extends TestCase
         $this->tactical([$this->clients('Example'), $this->definitions(), $record]);
 
         $this->assertRefused($this->read($this->mappedClient()), 'could not be understood');
+        $this->assertSame(self::READS, $this->requests());
         $this->assertSame('error', TechnicianActionLog::sole()->result_status);
     }
 
     public function test_a_failed_read_names_the_status_and_not_the_body(): void
     {
-        foreach ([0 => 'no custom-field value was read', 1 => '(HTTP 503)', 2 => '(HTTP 503)'] as $at => $says) {
+        foreach ([0 => 'no custom-field value is returned', 1 => '(HTTP 503); no custom-field value is returned.', 2 => '(HTTP 503); no custom-field value is returned.'] as $at => $says) {
             $answers = [$this->clients('Example'), $this->definitions(), $this->record()];
             $answers[$at] = new Response(503, [], 'upstream text');
             $this->tactical($answers);
