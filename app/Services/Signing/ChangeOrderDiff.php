@@ -1,0 +1,472 @@
+<?php
+
+namespace App\Services\Signing;
+
+use App\Enums\PricingMode;
+use App\Enums\QuantityType;
+use App\Support\TieredPricing;
+
+/**
+ * What a change order changes: the one classifier of the difference between two
+ * sets of rendered lines (the signed parent's and the change order's own). It
+ * works on the two arrays it is given and never reads the database, so it can
+ * also be run on lines that are not saved yet.
+ *
+ * Every key is a shown key unless it is in BOOKKEEPING, including keys added to
+ * contract lines later. A changed key that has no client wording refuses.
+ *
+ * Treated as EQUAL, and nothing else is:
+ *  - a missing key and null, on any key;
+ *  - unit_price, fixed_quantity, sku_id and sort_order: the same number written
+ *    differently ("45.00", "45", 45, 45.0). No rounding: 45.001 is not 45;
+ *  - is_taxable: false, 0, "0", "" and null are "no"; every other value is "yes";
+ *  - pricing_mode: missing, null or an unknown value reads as graduated;
+ *  - option_group and term: null and "";
+ *  - pricing_tiers and sku_volume_tiers: null and an empty list; inside a band,
+ *    a bound that is null, "" or missing, and a bound or price that is the same
+ *    number written differently. The number and order of bands both count.
+ * Every other value, including any key not named here, is compared by type and
+ * value, so a difference in form alone refuses rather than being hidden.
+ */
+class ChangeOrderDiff
+{
+    /** Closed list. Never shown; a link going from null to an id or back is not a change. */
+    public const BOOKKEEPING = ['id', 'contract_id', 'version', 'created_at', 'updated_at', 'source_profile_line_id'];
+
+    /** Shown keys, each with the lang label of the row it is shown in. */
+    private const SHOWN = [
+        'description' => 'rate_card.description',
+        'quantity_type' => 'rate_card.basis',
+        'fixed_quantity' => 'rate_card.quantity',
+        'unit_price' => 'rate_card.rate',
+        'pricing_tiers' => 'rate_card.rate',
+        'sku_volume_tiers' => 'rate_card.rate',
+        'pricing_mode' => 'change_order.pricing',
+        'is_taxable' => 'rate_card.taxable',
+    ];
+
+    /** What staff call a key in a refusal. A key without an entry is named as it is stored. */
+    private const STAFF_NAMES = [
+        'description' => 'description', 'quantity_type' => 'quantity basis', 'fixed_quantity' => 'quantity', 'unit_price' => 'rate',
+        'pricing_tiers' => 'rate bands', 'sku_volume_tiers' => 'product volume rate card', 'pricing_mode' => 'pricing mode',
+        'sku_id' => 'product', 'sort_order' => 'position', 'source' => 'source',
+    ];
+
+    /** Shown to the client, but billing will not apply it at signing. So is any added or removed line. */
+    private const NOT_APPLIED_AT_SIGNING = ['quantity_type', 'sku_volume_tiers'];
+
+    /** Keys a new line carries without a cell of their own; the agreement's rate card does not show them either. */
+    private const UNSHOWN_ON_NEW_LINE = ['sku_id', 'sort_order', 'source', 'option_group', 'term'];
+
+    /**
+     * @param  array<int, array<string, mixed>>  $was  the parent's rendered lines
+     * @param  array<int, array<string, mixed>>  $becomes  the resulting rendered lines, complete
+     * @return array{
+     *     lines: list<array{change: string, position: int, was: ?array, becomes: ?array, fields: array<string, array{was: mixed, becomes: mixed, applies_at_signing: bool}>, applies_at_signing: bool}>,
+     *     counts: array{changed: int, added: int, removed: int},
+     *     not_applied: list<array{position: int, change: string, field: ?string}>,
+     *     applies_at_signing: bool
+     * }
+     *
+     * @throws ChangeOrderRefused
+     */
+    public function compare(array $was, array $becomes): array
+    {
+        [$pairs, $removed, $added] = $this->match(array_values($was), array_values($becomes));
+        foreach ($becomes as $line) {
+            $this->refuseOptionOrTerm($line, null);
+        }
+        $lines = [];
+        foreach ($pairs as [$old, $new]) {
+            $fields = $this->changedFields($old, $new);
+            if ($fields !== []) {
+                $lines[] = [
+                    'change' => 'changed', 'position' => $this->position($old), 'was' => $old, 'becomes' => $new, 'fields' => $fields,
+                    'applies_at_signing' => ! in_array(false, array_column($fields, 'applies_at_signing'), true),
+                ];
+            }
+        }
+        foreach ($removed as $line) {
+            $lines[] = ['change' => 'removed', 'position' => $this->position($line), 'was' => $line, 'becomes' => null, 'fields' => [], 'applies_at_signing' => false];
+        }
+        foreach ($added as $line) {
+            $this->refuseUnshownKeys($line);
+            $lines[] = ['change' => 'added', 'position' => $this->position($line), 'was' => null, 'becomes' => $line, 'fields' => [], 'applies_at_signing' => false];
+        }
+        usort($lines, fn (array $a, array $b) => $a['position'] <=> $b['position']);
+
+        $counts = ['changed' => 0, 'added' => 0, 'removed' => 0];
+        $notApplied = [];
+        foreach ($lines as $line) {
+            $counts[$line['change']]++;
+            if ($line['change'] !== 'changed') {
+                $notApplied[] = ['position' => $line['position'], 'change' => $line['change'], 'field' => null];
+            }
+            foreach ($line['fields'] as $field => $change) {
+                if (! $change['applies_at_signing']) {
+                    $notApplied[] = ['position' => $line['position'], 'change' => 'changed', 'field' => $field];
+                }
+            }
+        }
+
+        return ['lines' => $lines, 'counts' => $counts, 'not_applied' => $notApplied, 'applies_at_signing' => $notApplied === []];
+    }
+
+    /**
+     * Prove the diff is complete: the parent's lines plus the diff must give the
+     * resulting lines over every key that is not bookkeeping, in order.
+     *
+     * @throws ChangeOrderRefused
+     */
+    public function assertRebuilds(array $was, array $diff, array $becomes): void
+    {
+        $rebuilt = [];
+        foreach ($was as $line) {
+            $rebuilt[$this->position($line)] = $line;
+        }
+        foreach ($diff['lines'] as $line) {
+            if ($line['change'] === 'removed') {
+                unset($rebuilt[$line['position']]);
+            } elseif ($line['change'] === 'added') {
+                $rebuilt[$line['position']] = $line['becomes'];
+            } else {
+                foreach ($line['fields'] as $field => $change) {
+                    $rebuilt[$line['position']][$field] = $change['becomes'];
+                }
+            }
+        }
+        ksort($rebuilt);
+        $rebuilt = array_values($rebuilt);
+        $becomes = array_values($becomes);
+        $complete = count($rebuilt) === count($becomes);
+        foreach ($complete ? $becomes : [] as $index => $line) {
+            foreach (array_diff(array_keys($line + $rebuilt[$index]), self::BOOKKEEPING) as $key) {
+                $complete = $complete && $this->same($key, $rebuilt[$index][$key] ?? null, $line[$key] ?? null);
+            }
+        }
+        if (! $complete) {
+            throw new ChangeOrderRefused('change_order_diff_incomplete', 'The list of changes does not account for every difference from the signed lines, so nothing was saved.');
+        }
+    }
+
+    /**
+     * The changes table as text: one row for each label that changes on a line,
+     * and one for each added or removed line. Every surface that shows a change
+     * order shows these rows.
+     *
+     * @return list<array{line: string, what: string, was: string, becomes: string, applies_at_signing: bool}>
+     */
+    public function table(array $diff): array
+    {
+        $rows = [];
+        foreach ($diff['lines'] as $line) {
+            if ($line['change'] !== 'changed') {
+                $rows[] = [
+                    'line' => (string) ($line['was'] ?? $line['becomes'])['description'],
+                    'what' => __('signing.change_order.'.$line['change']),
+                    'was' => $line['was'] === null ? '' : $this->summary($line['was']),
+                    'becomes' => $line['becomes'] === null ? '' : $this->summary($line['becomes']),
+                    'applies_at_signing' => false,
+                ];
+
+                continue;
+            }
+            foreach (array_unique(self::SHOWN) as $label) {
+                $fields = array_intersect_key($line['fields'], array_flip(array_keys(self::SHOWN, $label, true)));
+                $was = $this->text($label, $line['was']);
+                $becomes = $this->text($label, $line['becomes']);
+                // A new basis changes the Quantity cell ("variable" or a number) even when the stored quantity stays.
+                if ($fields === [] && ! ($label === self::SHOWN['fixed_quantity'] && $was !== $becomes)) {
+                    continue;
+                }
+                $rows[] = [
+                    'line' => (string) $line['was']['description'], 'what' => __('signing.'.$label), 'was' => $was, 'becomes' => $becomes,
+                    'applies_at_signing' => $fields !== [] && ! in_array(false, array_column($fields, 'applies_at_signing'), true),
+                ];
+            }
+        }
+
+        return $rows;
+    }
+
+    /**
+     * Which line became which. Three steps, each on what the earlier ones left:
+     * the same profile link; the same product, description and basis; the same
+     * position and product. A half-match refuses. It is never read as one line
+     * removed and another added.
+     *
+     * @return array{0: list<array{0: array, 1: array}>, 1: list<array>, 2: list<array>} pairs, removed, added
+     */
+    private function match(array $was, array $becomes): array
+    {
+        $this->refuseRepeatedPosition($was);
+        $this->refuseRepeatedPosition($becomes);
+
+        $link = fn (array $line) => $this->link($line);
+        $this->refuseRepeatedIdentity($was, $link, 'are tied to the same recurring profile line');
+        $this->refuseRepeatedIdentity($becomes, $link, 'are tied to the same recurring profile line');
+        $pairs = $this->take($was, $becomes, $link);
+
+        $content = fn (array $line) => json_encode([
+            $this->number($line['sku_id'] ?? null), (string) ($line['description'] ?? ''), $this->basis($line)->value,
+        ], JSON_THROW_ON_ERROR);
+        $this->refuseRepeatedIdentity($was, $content, 'have the same product, description and quantity basis');
+        $this->refuseRepeatedIdentity($becomes, $content, 'have the same product, description and quantity basis');
+        foreach ($this->take($was, $becomes, $content) as $pair) {
+            $this->refuseDifferentLinks(...$pair);
+            $pairs[] = $pair;
+        }
+
+        $productless = fn (array $lines) => count(array_filter($lines, fn (array $line) => ($line['sku_id'] ?? null) === null));
+        $severalProductless = $productless($was) > 1 || $productless($becomes) > 1;
+        foreach ($this->take($was, $becomes, fn (array $line) => (string) $this->position($line)) as [$old, $new]) {
+            if (! $this->same('sku_id', $old['sku_id'] ?? null, $new['sku_id'] ?? null)) {
+                throw new ChangeOrderRefused('change_order_position_reused', $this->name($new).' sits where '.$this->name($old).' was signed, but its product is different. To change a product, remove the line and add a new one at the end.', 'sku_id');
+            }
+            if (($old['sku_id'] ?? null) === null && $severalProductless) {
+                throw new ChangeOrderRefused('change_order_null_product_ambiguous', $this->name($old).' has no product, and neither does another line that could not be matched, so it is not certain which line became which.');
+            }
+            $this->refuseDifferentLinks($old, $new);
+            $pairs[] = [$old, $new];
+        }
+
+        return [$pairs, $was, $becomes];
+    }
+
+    /** Pair the lines of both sides that share a key, and take them out of both lists. A null key pairs nothing. */
+    private function take(array &$was, array &$becomes, callable $key): array
+    {
+        $pairs = [];
+        foreach ($was as $i => $old) {
+            foreach ($becomes as $j => $new) {
+                if ($key($old) !== null && $key($old) === $key($new)) {
+                    $pairs[] = [$old, $new];
+                    unset($was[$i], $becomes[$j]);
+
+                    break;
+                }
+            }
+        }
+
+        return $pairs;
+    }
+
+    private function refuseRepeatedPosition(array $lines): void
+    {
+        $seen = [];
+        foreach ($lines as $line) {
+            $position = $this->position($line);
+            if (isset($seen[$position])) {
+                throw new ChangeOrderRefused('change_order_position_repeated', $this->name($seen[$position]).' and '.$this->name($line).' have the same position in one set of lines, so lines cannot be matched safely.', 'sort_order');
+            }
+            $seen[$position] = $line;
+        }
+    }
+
+    private function refuseRepeatedIdentity(array $lines, callable $key, string $why): void
+    {
+        $seen = [];
+        foreach ($lines as $line) {
+            $identity = $key($line);
+            if ($identity === null) {
+                continue;
+            }
+            if (isset($seen[$identity])) {
+                throw new ChangeOrderRefused('change_order_identity_ambiguous', $this->name($seen[$identity]).' and '.$this->name($line).' '.$why.', so a change order could not tell them apart.');
+            }
+            $seen[$identity] = $line;
+        }
+    }
+
+    /** Billing pairs by the link first, so two set links that differ would write to another row. */
+    private function refuseDifferentLinks(array $old, array $new): void
+    {
+        if ($this->link($old) !== null && $this->link($new) !== null && $this->link($old) !== $this->link($new)) {
+            throw new ChangeOrderRefused('change_order_source_link_changed', $this->name($new).' is now tied to a different recurring profile line than when it was signed, so billing could change the wrong line.', 'source_profile_line_id');
+        }
+    }
+
+    private function refuseOptionOrTerm(array $line, ?string $changed): void
+    {
+        foreach (['option_group' => 'an option group', 'term' => 'a term'] as $field => $words) {
+            if ($changed === $field || ! $this->same($field, $line[$field] ?? null, null)) {
+                throw new ChangeOrderRefused('change_order_option_or_term', $this->name($line).' '.($changed === $field ? 'has a changed ' : 'has ').($changed === $field ? substr(strstr($words, ' '), 1) : $words).'. A change order cannot carry options or terms.', $field);
+            }
+        }
+    }
+
+    /** A new line's own unknown keys: the client could not be shown them. */
+    private function refuseUnshownKeys(array $line): void
+    {
+        foreach ($line as $field => $value) {
+            if ($value !== null && ! isset(self::SHOWN[$field]) && ! in_array($field, [...self::BOOKKEEPING, ...self::UNSHOWN_ON_NEW_LINE], true)) {
+                $this->refuseField($line, $field, 'there is no client wording for it');
+            }
+        }
+    }
+
+    /** @return array<string, array{was: mixed, becomes: mixed, applies_at_signing: bool}> */
+    private function changedFields(array $old, array $new): array
+    {
+        $fields = [];
+        foreach (array_diff(array_keys($old + $new), self::BOOKKEEPING) as $field) {
+            $was = $old[$field] ?? null;
+            $becomes = $new[$field] ?? null;
+            if ($this->same($field, $was, $becomes)) {
+                continue;
+            }
+            $this->refuseOptionOrTerm($new, $field);
+            if (! isset(self::SHOWN[$field])) {
+                $this->refuseField($new, $field, 'there is no client wording for it');
+            }
+            if ($field === 'pricing_mode' && ! ($this->hasBands($old) && $this->hasBands($new))) {
+                $this->refuseField($new, $field, 'the line does not have rate bands both before and after');
+            }
+            if (! $this->isVisible($field, $old, $new)) {
+                $this->refuseField($new, $field, 'the client would not see it in the table of changes');
+            }
+            $fields[$field] = ['was' => $was, 'becomes' => $becomes, 'applies_at_signing' => ! in_array($field, self::NOT_APPLIED_AT_SIGNING, true)];
+        }
+        if (isset($fields['quantity_type'], $fields['fixed_quantity'])) {
+            $fields['fixed_quantity']['applies_at_signing'] = false;
+        }
+
+        return $fields;
+    }
+
+    /**
+     * Would the client see this change in the table? One Rate cell stands for
+     * three keys and a counted line shows no number, so a changed value can be
+     * absent from the cell, or hidden behind another change in the same cell.
+     */
+    private function isVisible(string $field, array $old, array $new): bool
+    {
+        $inCell = match ($field) {
+            'unit_price' => ! $this->hasBands($new) && empty($new['sku_volume_tiers']),
+            'pricing_tiers' => $this->hasBands($old) || $this->hasBands($new),
+            'sku_volume_tiers' => (empty($old[$field]) || ! $this->hasBands($old)) && (empty($new[$field]) || ! $this->hasBands($new)),
+            'fixed_quantity' => ! $this->basis($new)->isDynamic() || ($new[$field] ?? null) === null,
+            default => true,
+        };
+
+        return $inCell && $this->text(self::SHOWN[$field], $old) !== $this->text(self::SHOWN[$field], $new);
+    }
+
+    private function refuseField(array $line, string $field, string $why): never
+    {
+        throw new ChangeOrderRefused('change_order_field_unsupported', 'A change order cannot change the '.(self::STAFF_NAMES[$field] ?? '"'.$field.'" value').' on '.$this->name($line).': '.$why.'.', $field);
+    }
+
+    private function same(string $field, mixed $a, mixed $b): bool
+    {
+        return $this->meaning($field, $a) === $this->meaning($field, $b);
+    }
+
+    private function meaning(string $field, mixed $value): mixed
+    {
+        return match ($field) {
+            'unit_price', 'fixed_quantity', 'sku_id', 'sort_order' => $this->number($value),
+            'is_taxable' => (bool) $value,
+            'pricing_mode' => PricingMode::fromStored($value)->value,
+            'option_group', 'term' => $value === '' ? null : $value,
+            'pricing_tiers' => $this->bands($value, 'up_to'),
+            'sku_volume_tiers' => $this->bands($value, 'up_to_gb'),
+            default => $value,
+        };
+    }
+
+    /** A plain decimal without leading or trailing zeros; anything that is not one is returned as it is. */
+    private function number(mixed $value): mixed
+    {
+        if (! (is_int($value) || is_float($value) || is_string($value)) || ! preg_match('/^(-?)0*(\d+)(?:\.(\d*?)0*)?$/D', (string) $value, $parts)) {
+            return $value;
+        }
+        $number = $parts[2].(($parts[3] ?? '') === '' ? '' : '.'.$parts[3]);
+
+        return ($number === '0' ? '' : $parts[1]).$number;
+    }
+
+    private function bands(mixed $tiers, string $bound): mixed
+    {
+        if ($tiers === null || $tiers === []) {
+            return null;
+        }
+        if (! is_array($tiers)) {
+            return $tiers;
+        }
+
+        return array_map(function (mixed $tier) use ($bound): mixed {
+            if (! is_array($tier)) {
+                return $tier;
+            }
+            $tier[$bound] = ($tier[$bound] ?? '') === '' ? null : $this->number($tier[$bound]);
+            $tier['unit_price'] = $this->number($tier['unit_price'] ?? null);
+            ksort($tier);
+
+            return $tier;
+        }, $tiers);
+    }
+
+    private function link(array $line): ?string
+    {
+        return isset($line['source_profile_line_id']) ? (string) $line['source_profile_line_id'] : null;
+    }
+
+    private function position(array $line): int
+    {
+        if (! is_numeric($line['sort_order'] ?? null)) {
+            $this->refuseField($line, 'sort_order', 'the line has no position');
+        }
+
+        return (int) $line['sort_order'];
+    }
+
+    private function basis(array $line): QuantityType
+    {
+        return QuantityType::from($line['quantity_type']);
+    }
+
+    private function hasBands(array $line): bool
+    {
+        return TieredPricing::normalize($line['pricing_tiers'] ?? []) !== [];
+    }
+
+    private function name(array $line): string
+    {
+        return 'the line "'.($line['description'] ?? '').'"';
+    }
+
+    /** One cell, in the words the agreement's own rate card uses. */
+    private function text(string $label, array $line): string
+    {
+        return match ($label) {
+            'rate_card.description' => (string) $line['description'],
+            'rate_card.basis' => __('signing.rate_card.'.$this->basis($line)->value),
+            'rate_card.quantity' => $this->basis($line)->isDynamic() ? __('signing.rate_card.variable') : (string) ($line['fixed_quantity'] ?? ''),
+            'rate_card.rate' => TemplateMerge::rate($line),
+            'change_order.pricing' => __('signing.change_order.pricing_'.PricingMode::fromStored($line['pricing_mode'] ?? null)->value),
+            'rate_card.taxable' => __('signing.rate_card.'.(empty($line['is_taxable']) ? 'no' : 'yes')),
+        };
+    }
+
+    /** An added or removed line in one cell. Its description is in the Line column. */
+    private function summary(array $line): string
+    {
+        $parts = [$this->text('rate_card.basis', $line)];
+        if (! $this->basis($line)->isDynamic()) {
+            $parts[] = $this->text('rate_card.quantity', $line);
+        }
+        $parts[] = $this->text('rate_card.rate', $line);
+        if ($this->hasBands($line)) {
+            $parts[] = __('signing.change_order.pricing').': '.$this->text('change_order.pricing', $line);
+        }
+        $parts[] = __('signing.rate_card.taxable').': '.$this->text('rate_card.taxable', $line);
+        foreach (['option_group', 'term'] as $field) {
+            if (($line[$field] ?? '') !== '') {
+                $parts[] = __('signing.rate_card.'.$field).': '.$line[$field];
+            }
+        }
+
+        return implode(' · ', $parts);
+    }
+}

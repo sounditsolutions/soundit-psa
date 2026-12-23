@@ -1,0 +1,304 @@
+<?php
+
+namespace Tests\Unit;
+
+use App\Services\Signing\ChangeOrderDiff;
+use App\Services\Signing\ChangeOrderRefused;
+use Illuminate\Support\Facades\Http;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\TestCase;
+
+/** The change-order classifier on plain arrays. Synthetic data; no database. */
+class ChangeOrderDiffTest extends TestCase
+{
+    private const BANDS = [['up_to' => 10, 'unit_price' => 12], ['up_to' => null, 'unit_price' => 9]];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Http::fake();
+        Http::preventStrayRequests();
+    }
+
+    private function line(int $position, array $with = []): array
+    {
+        return $with + [
+            'id' => 100 + $position, 'contract_id' => 1, 'version' => 1, 'created_at' => 'a', 'updated_at' => 'a',
+            'source' => 'backfill', 'source_profile_line_id' => null, 'sku_id' => 50 + $position,
+            'description' => 'Example line '.$position, 'quantity_type' => 'fixed', 'fixed_quantity' => '2.00',
+            'unit_price' => '45.00', 'pricing_tiers' => null, 'pricing_mode' => 'graduated', 'is_taxable' => false,
+            'sort_order' => $position, 'option_group' => null, 'term' => null,
+        ];
+    }
+
+    private function diff(array $was, array $becomes): array
+    {
+        $service = new ChangeOrderDiff;
+        $diff = $service->compare($was, $becomes);
+        $service->assertRebuilds($was, $diff, $becomes);
+
+        return $diff;
+    }
+
+    private function assertRefuses(string $code, array $was, array $becomes, ?string $field = null): ChangeOrderRefused
+    {
+        try {
+            $this->diff($was, $becomes);
+        } catch (ChangeOrderRefused $refusal) {
+            $this->assertSame($code, $refusal->getMessage(), $refusal->reason);
+            $this->assertSame($field, $refusal->field);
+            $this->assertMatchesRegularExpression('/^[A-Z].* .*\.$/', $refusal->reason);
+            $this->assertStringNotContainsString('change_order_', $refusal->reason);
+
+            return $refusal;
+        }
+        $this->fail('Not refused: '.$code);
+    }
+
+    /** @return array<int, array{string, string, string, string}> */
+    private function rows(array $diff): array
+    {
+        return array_map(fn (array $row) => [$row['line'], $row['what'], $row['was'], $row['becomes']], (new ChangeOrderDiff)->table($diff));
+    }
+
+    private function assertCounts(int $changed, int $added, int $removed, array $diff): void
+    {
+        $this->assertSame(['changed' => $changed, 'added' => $added, 'removed' => $removed], $diff['counts']);
+    }
+
+    public function test_bookkeeping_is_the_closed_list_of_six_and_is_never_a_change(): void
+    {
+        $this->assertSame(['id', 'contract_id', 'version', 'created_at', 'updated_at', 'source_profile_line_id'], ChangeOrderDiff::BOOKKEEPING);
+        $diff = $this->diff([$this->line(0, ['source_profile_line_id' => 7])], [$this->line(0, [
+            'id' => 999, 'contract_id' => 2, 'version' => 2, 'created_at' => 'b', 'updated_at' => 'b',
+        ])]);
+        $this->assertSame([], $diff['lines']);
+        $this->assertTrue($diff['applies_at_signing']);
+    }
+
+    #[DataProvider('appliable')]
+    public function test_shown_and_appliable_fields(array $was, array $becomes, array $row): void
+    {
+        $diff = $this->diff([$this->line(0, $was)], [$this->line(0, $becomes)]);
+        $this->assertCounts(1, 0, 0, $diff);
+        $this->assertSame([$row], $this->rows($diff));
+        $this->assertTrue($diff['applies_at_signing']);
+        $this->assertSame([], $diff['not_applied']);
+        $this->assertSame([true], array_column((new ChangeOrderDiff)->table($diff), 'applies_at_signing'));
+    }
+
+    public static function appliable(): array
+    {
+        $bands = ['pricing_tiers' => self::BANDS];
+
+        return [
+            'description' => [[], ['description' => 'Example reworded'], ['Example line 0', 'Description', 'Example line 0', 'Example reworded']],
+            'rate' => [[], ['unit_price' => '48.00'], ['Example line 0', 'Rate', '45.00', '48.00']],
+            'quantity' => [[], ['fixed_quantity' => '3.00'], ['Example line 0', 'Quantity', '2.00', '3.00']],
+            'taxable' => [[], ['is_taxable' => true], ['Example line 0', 'Taxable', 'No', 'Yes']],
+            'bands' => [$bands, ['pricing_tiers' => [['up_to' => 10, 'unit_price' => 11], ['up_to' => null, 'unit_price' => 9]]],
+                ['Example line 0', 'Rate', 'Up to 10: 12; Up to unlimited: 9', 'Up to 10: 11; Up to unlimited: 9']],
+            'mode to volume' => [$bands, $bands + ['pricing_mode' => 'volume'], ['Example line 0', 'Pricing', 'each band at its own rate', 'the whole quantity at one rate']],
+            'mode to graduated' => [$bands + ['pricing_mode' => 'volume'], $bands, ['Example line 0', 'Pricing', 'the whole quantity at one rate', 'each band at its own rate']],
+        ];
+    }
+
+    public function test_changed_basis_alone_is_one_changed_line_that_billing_will_not_apply(): void
+    {
+        $diff = $this->diff([$this->line(0)], [$this->line(0, ['quantity_type' => 'per_user'])]);
+        $this->assertCounts(1, 0, 0, $diff);
+        $this->assertSame([
+            ['Example line 0', 'Quantity basis', 'Fixed', 'Per User'], ['Example line 0', 'Quantity', '2.00', 'variable'],
+        ], $this->rows($diff));
+        $this->assertFalse($diff['applies_at_signing']);
+        $this->assertSame([['position' => 0, 'change' => 'changed', 'field' => 'quantity_type']], $diff['not_applied']);
+        $this->assertSame([false, false], array_column((new ChangeOrderDiff)->table($diff), 'applies_at_signing'));
+    }
+
+    public function test_volume_rate_card_is_shown_but_billing_will_not_apply_it(): void
+    {
+        $with = fn (string $price) => ['quantity_type' => 'per_backup_storage_gb', 'sku_volume_tiers' => [['up_to_gb' => null, 'unit_price' => $price]]];
+        $diff = $this->diff([$this->line(0, $with('0.18'))], [$this->line(0, $with('0.20'))]);
+        $this->assertSame([['Example line 0', 'Rate', 'Volume pricing, every GB at one rate: above that: 0.18', 'Volume pricing, every GB at one rate: above that: 0.20']], $this->rows($diff));
+        $this->assertSame([['position' => 0, 'change' => 'changed', 'field' => 'sku_volume_tiers']], $diff['not_applied']);
+        $this->assertFalse($diff['applies_at_signing']);
+    }
+
+    public function test_added_and_removed_lines_are_counted_marked_and_leave_the_empty_cell_blank(): void
+    {
+        $diff = $this->diff(
+            [$this->line(0), $this->line(1)],
+            [$this->line(0), $this->line(2, ['quantity_type' => 'per_user', 'pricing_tiers' => self::BANDS, 'pricing_mode' => 'volume', 'is_taxable' => true])],
+        );
+        $this->assertCounts(0, 1, 1, $diff);
+        $this->assertSame([
+            ['Example line 1', 'Removed line', 'Fixed · 2.00 · 45.00 · Taxable: No', ''],
+            ['Example line 2', 'Added line', '', 'Per User · Up to 10: 12; Up to unlimited: 9 · Pricing: the whole quantity at one rate · Taxable: Yes'],
+        ], $this->rows($diff));
+        $this->assertSame(['removed', 'added'], array_column($diff['not_applied'], 'change'));
+        $this->assertFalse($diff['applies_at_signing']);
+    }
+
+    #[DataProvider('unsupported')]
+    public function test_a_change_with_no_client_wording_refuses_and_names_the_field(string $field, array $was, array $becomes): void
+    {
+        $this->assertRefuses('change_order_field_unsupported', [$this->line(0, $was)], [$this->line(0, $becomes)], $field);
+    }
+
+    public static function unsupported(): array
+    {
+        $link = ['source_profile_line_id' => 7];
+
+        return [
+            'product, same link' => ['sku_id', $link, $link + ['sku_id' => 99]],
+            'position, same link' => ['sort_order', $link, $link + ['sort_order' => 5]],
+            'position, same content' => ['sort_order', [], ['sort_order' => 5]],
+            'source' => ['source', [], ['source' => 'staff']],
+            'a future key' => ['future_key', [], ['future_key' => 'x']],
+            'a future key removed' => ['future_key', ['future_key' => 'x'], []],
+            'quantity on a counted line' => ['fixed_quantity', ['quantity_type' => 'per_user'], ['quantity_type' => 'per_user', 'fixed_quantity' => '3.00']],
+            'quantity hidden behind a new basis' => ['fixed_quantity', [], ['quantity_type' => 'per_user', 'fixed_quantity' => '3.00']],
+            'mode, no bands' => ['pricing_mode', [], ['pricing_mode' => 'volume']],
+            'mode, bands on one side' => ['pricing_mode', [], ['pricing_mode' => 'volume', 'pricing_tiers' => self::BANDS]],
+            'flat price behind bands' => ['unit_price', ['pricing_tiers' => self::BANDS], ['pricing_tiers' => self::BANDS, 'unit_price' => '48.00']],
+            'flat price hidden by new bands' => ['unit_price', [], ['pricing_tiers' => self::BANDS, 'unit_price' => '48.00']],
+        ];
+    }
+
+    public function test_a_future_key_on_an_added_line_refuses(): void
+    {
+        $this->assertRefuses('change_order_field_unsupported', [$this->line(0)], [$this->line(0), $this->line(1, ['future_key' => 'x'])], 'future_key');
+    }
+
+    public function test_option_or_term_refuses_when_changed_or_present_on_any_resulting_line(): void
+    {
+        foreach (['option_group', 'term'] as $field) {
+            $set = [$field => 'Example'];
+            $this->assertRefuses('change_order_option_or_term', [$this->line(0)], [$this->line(0, $set)], $field);
+            $this->assertRefuses('change_order_option_or_term', [$this->line(0, $set)], [$this->line(0)], $field);
+            $this->assertRefuses('change_order_option_or_term', [$this->line(0, $set)], [$this->line(0, $set)], $field);
+            $this->assertRefuses('change_order_option_or_term', [$this->line(0)], [$this->line(0), $this->line(1, $set)], $field);
+            $this->assertSame([], $this->diff([$this->line(0)], [$this->line(0, [$field => ''])])['lines']);
+        }
+    }
+
+    public function test_the_same_value_in_another_form_is_equal_and_a_real_change_is_not(): void
+    {
+        $was = $this->line(0, ['pricing_tiers' => self::BANDS]);
+        $same = ['unit_price' => 45, 'fixed_quantity' => 2, 'sku_id' => '50', 'is_taxable' => 0, 'sort_order' => '0',
+            'pricing_tiers' => [['up_to' => '10', 'unit_price' => '12.00'], ['up_to' => '', 'unit_price' => '9.0']]];
+        $this->assertSame([], $this->diff([$was], [array_replace($was, $same)])['lines']);
+        $before = $was;
+        unset($before['pricing_mode']);
+        $this->assertSame([], $this->diff([$before], [$was])['lines'], 'Frozen before pricing_mode existed: graduated');
+        foreach (['45.01', '45.001', '450.00', '-45.00'] as $price) {
+            $this->assertCounts(1, 0, 0, $this->diff([$this->line(0)], [$this->line(0, ['unit_price' => $price])]));
+        }
+        $reversed = array_reverse(self::BANDS);
+        $this->assertCounts(1, 0, 0, $this->diff([$was], [array_replace($was, ['pricing_tiers' => $reversed])]));
+    }
+
+    #[DataProvider('linkGoesNull')]
+    public function test_a_link_going_to_or_from_null_is_not_a_change_in_any_step(array $change): void
+    {
+        foreach ([[7, null], [null, 7], [null, null]] as [$old, $new]) {
+            $diff = $this->diff([$this->line(0, ['source_profile_line_id' => $old])], [$this->line(0, ['source_profile_line_id' => $new] + $change)]);
+            $this->assertCounts($change === [] ? 0 : 1, 0, 0, $diff);
+            foreach ($diff['lines'] as $line) {
+                $this->assertSame(array_keys($change), array_keys($line['fields']));
+            }
+        }
+    }
+
+    public static function linkGoesNull(): array
+    {
+        return ['step two' => [[]], 'step three, description' => [['description' => 'Example reworded']], 'step three, basis' => [['quantity_type' => 'per_user']]];
+    }
+
+    public function test_the_same_link_pairs_lines_whose_content_was_swapped(): void
+    {
+        $diff = $this->diff(
+            [$this->line(0, ['source_profile_line_id' => 7, 'sku_id' => 5]), $this->line(1, ['source_profile_line_id' => 8, 'sku_id' => 5])],
+            [$this->line(0, ['source_profile_line_id' => 7, 'sku_id' => 5, 'description' => 'Example line 1']), $this->line(1, ['source_profile_line_id' => 8, 'sku_id' => 5, 'description' => 'Example line 0'])],
+        );
+        $this->assertCounts(2, 0, 0, $diff);
+        $this->assertSame(['description'], array_keys($diff['lines'][0]['fields']));
+    }
+
+    public function test_two_set_links_that_differ_refuse_in_step_two(): void
+    {
+        $this->assertRefuses('change_order_source_link_changed', [$this->line(0, ['source_profile_line_id' => 7])], [$this->line(0, ['source_profile_line_id' => 8])], 'source_profile_line_id');
+    }
+
+    public function test_two_set_links_that_differ_refuse_in_step_three(): void
+    {
+        $this->assertRefuses('change_order_source_link_changed', [$this->line(0, ['source_profile_line_id' => 7])], [$this->line(0, ['source_profile_line_id' => 8, 'description' => 'Example reworded'])], 'source_profile_line_id');
+    }
+
+    public function test_a_repeated_link_or_repeated_content_refuses_on_either_side(): void
+    {
+        $linked = [$this->line(0, ['source_profile_line_id' => 7]), $this->line(1, ['source_profile_line_id' => 7])];
+        $alike = [$this->line(0, ['sku_id' => 5, 'description' => 'Example']), $this->line(1, ['sku_id' => 5, 'description' => 'Example'])];
+        foreach ([$linked, $alike] as $lines) {
+            $this->assertRefuses('change_order_identity_ambiguous', $lines, [$this->line(3)]);
+            $this->assertRefuses('change_order_identity_ambiguous', [$this->line(3)], $lines);
+        }
+    }
+
+    public function test_a_repeated_position_refuses_on_either_side_even_on_lines_that_match(): void
+    {
+        $lines = [$this->line(0, ['source_profile_line_id' => 7]), $this->line(1, ['source_profile_line_id' => 8, 'sort_order' => 0])];
+        $this->assertRefuses('change_order_position_repeated', $lines, [$this->line(0, ['source_profile_line_id' => 7])], 'sort_order');
+        $this->assertRefuses('change_order_position_repeated', [$this->line(0, ['source_profile_line_id' => 7])], $lines, 'sort_order');
+        $this->assertRefuses('change_order_position_repeated', $lines, $lines, 'sort_order');
+    }
+
+    public function test_the_same_product_at_a_new_position_is_removed_plus_added(): void
+    {
+        $diff = $this->diff([$this->line(0), $this->line(1, ['sku_id' => 5])], [$this->line(0), $this->line(2, ['sku_id' => 5])]);
+        $this->assertCounts(0, 1, 1, $diff);
+    }
+
+    public function test_a_different_product_at_the_same_position_refuses(): void
+    {
+        foreach ([[5, 6], [null, 6], [5, null]] as [$old, $new]) {
+            $this->assertRefuses('change_order_position_reused', [$this->line(0, ['sku_id' => $old])], [$this->line(0, ['sku_id' => $new])], 'sku_id');
+        }
+    }
+
+    public function test_lines_without_a_product_match_by_position_only_when_each_side_has_one_left_over(): void
+    {
+        $none = fn (int $position, string $description) => $this->line($position, ['sku_id' => null, 'description' => $description]);
+        $this->assertCounts(1, 0, 0, $this->diff([$none(0, 'Example')], [$none(0, 'Example reworded')]));
+        $this->assertCounts(1, 0, 0, $this->diff([$none(0, 'Example'), $none(1, 'Example kept')], [$none(0, 'Example reworded'), $none(1, 'Example kept')]));
+        $two = [$none(0, 'Example a'), $none(1, 'Example b')];
+        $this->assertRefuses('change_order_null_product_ambiguous', $two, [$none(0, 'Example c'), $none(1, 'Example d')]);
+        $this->assertRefuses('change_order_null_product_ambiguous', $two, [$none(0, 'Example c')]);
+        $this->assertRefuses('change_order_null_product_ambiguous', [$none(0, 'Example c')], $two);
+    }
+
+    public function test_the_rebuild_refuses_a_diff_that_misses_any_difference(): void
+    {
+        $service = new ChangeOrderDiff;
+        $was = [$this->line(0), $this->line(1)];
+        $empty = $service->compare($was, $was);
+        foreach ([['source' => 'staff'], ['future_key' => 'x'], ['description' => 'Example reworded'], ['sort_order' => 4], ['term' => 'Example'], ['fixed_quantity' => '9.00']] as $change) {
+            $this->assertIncomplete($was, $empty, [$this->line(0, $change), $this->line(1)]);
+        }
+        $this->assertIncomplete($was, $empty, [$this->line(0)]);
+        $this->assertIncomplete($was, $empty, array_reverse($was));
+        $service->assertRebuilds($was, $empty, $was);
+    }
+
+    private function assertIncomplete(array $was, array $diff, array $becomes): void
+    {
+        try {
+            (new ChangeOrderDiff)->assertRebuilds($was, $diff, $becomes);
+        } catch (ChangeOrderRefused $refusal) {
+            $this->assertSame('change_order_diff_incomplete', $refusal->getMessage());
+
+            return;
+        }
+        $this->fail('An incomplete diff was accepted');
+    }
+}

@@ -27,6 +27,25 @@ class TemplateMerge
         return implode('; ', $bands);
     }
 
+    /** The Rate cell of a frozen line: its own bands, else the product's volume card, else the flat price. */
+    public static function rate(array $line): string
+    {
+        $tiers = $line['pricing_tiers'] ?? [];
+        if (TieredPricing::normalize($tiers) !== []) {
+            $bands = [];
+            foreach ($tiers as $tier) {
+                $bands[] = __('signing.rate_card.'.(isset($tier['up_to']) ? 'band' : 'unlimited_band'), ['limit' => $tier['up_to'] ?? '', 'price' => $tier['unit_price']]);
+            }
+
+            return implode('; ', $bands);
+        }
+        if (! empty($line['sku_volume_tiers'])) {
+            return __('signing.rate_card.volume_heading').' '.self::volumeBands($line['sku_volume_tiers']);
+        }
+
+        return (string) ($line['unit_price'] ?? '');
+    }
+
     public function purify(string $body): string
     {
         $config = HTMLPurifier_Config::createDefault();
@@ -47,21 +66,10 @@ class TemplateMerge
         $table = '<table><thead><tr><th>'.__('signing.rate_card.description').'</th><th>'.__('signing.rate_card.basis').'</th><th>'.__('signing.rate_card.quantity').'</th><th>'.__('signing.rate_card.rate').'</th><th>'.__('signing.rate_card.taxable').'</th><th>'.__('signing.rate_card.option_group').'</th><th>'.__('signing.rate_card.term').'</th></tr></thead><tbody>';
         foreach ($document->rendered_lines as $line) {
             $basis = QuantityType::from($line['quantity_type']);
-            $tiers = $line['pricing_tiers'] ?? [];
-            $rate = (string) ($line['unit_price'] ?? '');
-            if (TieredPricing::normalize($tiers) !== []) {
-                $bands = [];
-                foreach ($tiers as $tier) {
-                    $bands[] = __('signing.rate_card.'.(isset($tier['up_to']) ? 'band' : 'unlimited_band'), ['limit' => $tier['up_to'] ?? '', 'price' => $tier['unit_price']]);
-                }
-                $rate = implode('; ', $bands);
-            } elseif (! empty($line['sku_volume_tiers'])) {
-                $rate = __('signing.rate_card.volume_heading').' '.self::volumeBands($line['sku_volume_tiers']);
-            }
             $cells = [
                 $line['description'], __('signing.rate_card.'.$basis->value),
                 $basis === QuantityType::Fixed ? $line['fixed_quantity'] : __('signing.rate_card.variable'),
-                $rate, __('signing.rate_card.'.(! empty($line['is_taxable']) ? 'yes' : 'no')),
+                self::rate($line), __('signing.rate_card.'.(! empty($line['is_taxable']) ? 'yes' : 'no')),
                 $line['option_group'] ?? '', $line['term'] ?? '',
             ];
             $table .= '<tr>';

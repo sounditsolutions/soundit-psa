@@ -47,6 +47,21 @@ return [
             'body' => "Review your proposal using this link:\n:url",
         ],
     ],
+    // Change orders: approved wording, used exactly as written.
+    'change_order' => [
+        'title' => 'Change order :number to agreement v:version',
+        'intro' => 'This changes your signed agreement of :date (agreement v:version). Only the lines below change.',
+        'rest' => 'Everything else stays as signed.',
+        'line' => 'Line',
+        'what_changes' => 'What changes',
+        'was' => 'Was',
+        'becomes' => 'Becomes',
+        'added' => 'Added line',
+        'removed' => 'Removed line',
+        'pricing' => 'Pricing',
+        'pricing_graduated' => 'each band at its own rate',
+        'pricing_volume' => 'the whole quantity at one rate',
+    ],
     'rate_card' => [
         'volume_heading' => 'Volume pricing, every GB at one rate:',
         'volume_band' => 'up to :limit GB: :price',
