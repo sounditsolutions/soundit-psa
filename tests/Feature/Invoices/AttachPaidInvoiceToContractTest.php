@@ -466,7 +466,7 @@ class AttachPaidInvoiceToContractTest extends TestCase
             'Hours added: none (--deposit was not given)',
             'No hours are added.',
             'This command cannot add them later, because it refuses an invoice that has a contract.',
-            'If the invoice is later marked unpaid and then paid again, the normal payment path adds them.',
+            'If the invoice is later marked unpaid and then paid again, the normal payment path adds them, unless the contract has been deleted or changed to dollar prepay by then.',
         ];
         foreach ([[], ['--write' => true]] as $options) {
             [, $output] = $this->attach($invoice->id, $contract->id, $options);
@@ -486,6 +486,35 @@ class AttachPaidInvoiceToContractTest extends TestCase
         $this->assertSame('6.50', $contract->fresh()->prepay_balance);
     }
 
+    public static function contractsThatTakeNoHours(): array
+    {
+        return ['deleted' => [['deleted_at' => '2026-06-15 12:00:00']], 'dollar prepay' => [['prepay_as_amount' => true]]];
+    }
+
+    #[DataProvider('contractsThatTakeNoHours')]
+    public function test_paying_again_adds_no_hours_when_the_contract_was_deleted_or_moved_to_dollars(array $change): void
+    {
+        [$invoice, $contract] = $this->pair();
+        $this->assertSame(0, $this->attach($invoice->id, $contract->id, ['--write' => true])[0]);
+        DB::table('contracts')->where('id', $contract->id)->update($change);
+
+        $invoice->fresh()->update(['status' => InvoiceStatus::Posted]);
+        $invoice->fresh()->update(['status' => InvoiceStatus::Paid]);
+
+        $this->assertSame(InvoiceStatus::Paid, $invoice->fresh()->status);
+        $this->assertSame(0, PrepayTransaction::count());
+        $this->assertSame('4.00', Contract::withTrashed()->find($contract->id)->prepay_balance);
+    }
+
+    public function test_the_help_text_limits_the_command_to_its_one_approved_run(): void
+    {
+        $help = Artisan::all()['invoices:attach-contract']->getHelp();
+        $this->assertStringContainsString('approved for one run, on one invoice and one contract', $help);
+        $this->assertStringContainsString('Do not use it for any other invoice until these two gaps are decided', $help);
+        $this->assertStringContainsString('credited by hand would be added a second time', $help);
+        $this->assertStringContainsString("another contract's recurring profile could be attached to the wrong contract", $help);
+    }
+
     public function test_with_deposit_the_warning_is_not_printed(): void
     {
         [$invoice, $contract] = $this->pair();
@@ -496,7 +525,68 @@ class AttachPaidInvoiceToContractTest extends TestCase
         }
     }
 
+    // ── Printed hours ──
+
+    public function test_hours_that_do_not_divide_evenly_print_the_same_in_both_modes(): void
+    {
+        [$invoice, $contract] = $this->pair([], [], [100]);
+
+        foreach ([['--deposit' => true], ['--deposit' => true, '--write' => true]] as $options) {
+            $output = $this->attach($invoice->id, $contract->id, $options)[1];
+            $this->assertStringContainsString('Hours added: 1.67', $output);
+            $this->assertStringContainsString('Prepay balance: 4.00 -> 5.67 hours', $output);
+        }
+        $this->assertSame('1.6667', PrepayTransaction::sole()->hours);
+        $this->assertSame('5.67', $contract->fresh()->prepay_balance);
+    }
+
+    public function test_a_write_prints_the_ledger_rows_hours_and_expiry_and_the_stored_balance(): void
+    {
+        [$invoice, $contract] = $this->pair();
+        $real = app(PrepayService::class);
+        $this->mock(PrepayService::class)->makePartial()->shouldReceive('depositFromInvoice')->once()
+            ->andReturnUsing(function (Invoice $i, Contract $c) use ($real) {
+                $row = $real->depositFromInvoice($i, $c);
+                $row->update(['hours' => 1.25, 'expiry_date' => '2028-01-31']);
+                DB::table('contracts')->where('id', $c->id)->update(['prepay_balance' => 9.75]);
+
+                return $row;
+            });
+
+        [$exit, $output] = $this->attach($invoice->id, $contract->id, ['--write' => true, '--deposit' => true]);
+
+        $this->assertSame(0, $exit);
+        $this->assertStringContainsString('Hours added: 1.25', $output);
+        $this->assertStringContainsString('Prepay balance: 4.00 -> 9.75 hours', $output);
+        $this->assertStringContainsString('Deposit expires: 2028-01-31 (not yet past)', $output);
+    }
+
     // ── Rollback ──
+
+    public function test_a_contract_set_after_the_check_is_not_overwritten_and_the_run_fails(): void
+    {
+        [$invoice, $contract] = $this->pair();
+        $other = $this->contract(['client_id' => $contract->client_id, 'name' => 'Synthetic other']);
+        $before = $this->snapshot();
+        $logged = $this->captureLog();
+        $setBeforeUpdate = false;
+        DB::connection()->beforeExecuting(function (string $sql) use ($invoice, $other, &$setBeforeUpdate) {
+            if (! $setBeforeUpdate && str_starts_with($sql, 'update "invoices" set "contract_id"')) {
+                $setBeforeUpdate = true;
+                DB::table('invoices')->where('id', $invoice->id)->update(['contract_id' => $other->id]);
+            }
+        });
+
+        [$exit, $output] = $this->attach($invoice->id, $contract->id, ['--write' => true]);
+
+        $this->assertTrue($setBeforeUpdate);
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('Failed: RuntimeException.', $output);
+        $this->assertStringContainsString('Everything was rolled back', $output);
+        $this->assertStringNotContainsString('WRITTEN', $output);
+        $this->assertSame($before, $this->snapshot());
+        $this->assertSame([], $logged->getArrayCopy());
+    }
 
     public static function depositFaults(): array
     {

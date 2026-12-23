@@ -20,7 +20,8 @@ use Symfony\Component\Console\Formatter\OutputFormatter;
  *
  * Dry run by default; --write opts in. The only invoice column written is
  * contract_id (updated_at keeps its value), through the query builder, so no
- * model event runs.
+ * invoice event runs. With --deposit, the ledger row and the contract are saved
+ * through their models, and their events do run.
  *
  * With --deposit, PrepayService::depositFromInvoice() runs in the same
  * transaction. It can return null without throwing; null or an exception rolls
@@ -39,6 +40,13 @@ class AttachPaidInvoiceToContract extends Command
         {--write : Write the change; without it the command only reports}';
 
     protected $description = 'Attach one paid invoice that has no contract to one hours-based contract of the same client (dry run unless --write)';
+
+    protected $help = <<<'HELP'
+        This command is approved for one run, on one invoice and one contract.
+        Do not use it for any other invoice until these two gaps are decided:
+        - Hours already credited by hand would be added a second time.
+        - An invoice from another contract's recurring profile could be attached to the wrong contract.
+        HELP;
 
     public function handle(PrepayService $prepay): int
     {
@@ -214,7 +222,7 @@ class AttachPaidInvoiceToContract extends Command
         if (! $deposit && $plan['minutes'] > 0) {
             $this->warn('No hours are added.');
             $this->warn('This command cannot add them later, because it refuses an invoice that has a contract.');
-            $this->warn('If the invoice is later marked unpaid and then paid again, the normal payment path adds them.');
+            $this->warn('If the invoice is later marked unpaid and then paid again, the normal payment path adds them, unless the contract has been deleted or changed to dollar prepay by then.');
         }
     }
 
