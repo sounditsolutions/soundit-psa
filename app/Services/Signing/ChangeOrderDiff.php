@@ -5,6 +5,7 @@ namespace App\Services\Signing;
 use App\Enums\PricingMode;
 use App\Enums\QuantityType;
 use App\Support\TieredPricing;
+use Illuminate\Support\Str;
 
 /**
  * What a change order changes: the one classifier of the difference between two
@@ -29,6 +30,9 @@ use App\Support\TieredPricing;
  *    band's own keys. The number and order of bands both count.
  * Every other value, including any key not named here, is compared by type and
  * value, so a difference in form alone refuses rather than being hidden.
+ *
+ * A quantity the document prints for a resulting Fixed line must be the one
+ * billing uses: a whole number, zero included. See unbillableQuantity().
  */
 class ChangeOrderDiff
 {
@@ -196,8 +200,10 @@ class ChangeOrderDiff
     /**
      * Which line became which. Three steps, each on what the earlier ones left:
      * the same profile link; the same product, description and basis; the same
-     * position and product. A half-match refuses. It is never read as one line
-     * removed and another added.
+     * position and product. A half-match refuses. What no step matches is read as
+     * removed or added. So a line with no profile link that is both moved, to a
+     * position no signed line has, and reworded or given a new basis, is read as
+     * one line removed and another added.
      *
      * @return array{0: list<array{0: array, 1: array}>, 1: list<array>, 2: list<array>} pairs, removed, added
      */
@@ -229,7 +235,7 @@ class ChangeOrderDiff
         $severalProductless = $productless($was) > 1 || $productless($becomes) > 1;
         foreach ($this->take($was, $becomes, fn (array $line) => (string) $this->position($line)) as [$old, $new]) {
             if (! $this->same('sku_id', $old['sku_id'] ?? null, $new['sku_id'] ?? null)) {
-                throw new ChangeOrderRefused('change_order_position_reused', $this->name($new).' sits where '.$this->name($old).' was signed, but its product is different. To change a product, remove the line and add a new one at the end.', 'sku_id');
+                throw new ChangeOrderRefused('change_order_position_reused', $this->name($new).' sits where '.$this->name($old).' was signed, but its product is different. To change a product, remove the line and add the new one at a position that none of the signed lines has.', 'sku_id');
             }
             if (($old['sku_id'] ?? null) === null && $severalProductless) {
                 throw new ChangeOrderRefused('change_order_null_product_ambiguous', $this->name($old).' has no product, and neither does another line that could not be matched, so it is not certain which line became which.');
@@ -303,7 +309,7 @@ class ChangeOrderDiff
         }
     }
 
-    /** A new line's own unknown keys, and those inside its bands: the client could not be shown them. */
+    /** What a new line cannot carry: unknown keys, bands its Rate cell cannot show, and a Fixed quantity billing would not use. */
     private function refuseUnshownKeys(array $line): void
     {
         foreach ($line as $field => $value) {
@@ -311,28 +317,97 @@ class ChangeOrderDiff
                 $this->refuseNewLine($line, $field, 'there is no client wording for its "'.$field.'" value');
             }
             if (($why = $this->unshownInBands($field, $value)) !== null) {
-                $this->refuseNewLine($line, $field, $why);
+                $this->refuseNewLine($line, $field, 'its '.self::STAFF_NAMES[$field].' cannot be shown, because '.$why);
             }
+        }
+        if (($why = $this->unbillableQuantity($line)) !== null) {
+            $this->refuseNewLine($line, 'fixed_quantity', $why);
         }
     }
 
-    /** Why a changed or new list of bands refuses: it is not a list of bands, or a band has a key besides the limit and price the Rate cell shows. */
+    /**
+     * Why the quantity of a resulting line refuses. Billing cuts a Fixed quantity
+     * to its whole part, charges a negative one as 0 and an empty one as 1, so
+     * those would print one quantity and bill another. Zero is billed as zero. It
+     * is asked about an added line, and about a changed one when its quantity or
+     * basis changed; never about the signed side, and not about a counted line.
+     */
+    private function unbillableQuantity(array $line): ?string
+    {
+        if ($this->basis($line)->isDynamic()) {
+            return null;
+        }
+        $quantity = $line['fixed_quantity'] ?? '';
+        if ($quantity === '') {
+            return 'the line has no quantity';
+        }
+
+        return (int) $quantity < 0 || $this->number($quantity) !== (string) (int) $quantity ? $this->notAsWritten('quantity', $quantity, '') : null;
+    }
+
+    /**
+     * Why a list of bands refuses. It is asked about the bands of an added line,
+     * both sides of changed bands, and unchanged bands beside another change in
+     * the Rate cell; not about a removed line. Each printed limit and price must
+     * be the one billing uses, and every printed band one billing can charge.
+     */
     private function unshownInBands(string $field, mixed $tiers): ?string
     {
         $bound = ['pricing_tiers' => 'up_to', 'sku_volume_tiers' => 'up_to_gb'][$field] ?? null;
-        if ($bound === null || $tiers === null) {
+        if ($bound === null || $tiers === null || $tiers === []) {
             return null;
         }
-        foreach (is_array($tiers) ? $tiers : [$tiers] as $tier) {
+        if (! is_array($tiers) || ! array_is_list($tiers)) {
+            return 'the value is not stored as a list of bands';
+        }
+        $limits = [];
+        foreach ($tiers as $tier) {
             if (! is_array($tier)) {
                 return 'the value is not stored as a list of bands';
             }
-            foreach (array_diff(array_keys($tier), [$bound, 'unit_price']) as $key) {
-                return 'the "'.$key.'" value inside a band has no client wording';
+            if ($tier !== [] && array_is_list($tier)) {
+                return 'a list is stored where a band should be';
             }
+            foreach (array_diff(array_keys($tier), [$bound, 'unit_price']) as $key) {
+                return 'the '.$this->quoted($key).' value inside a band has no client wording';
+            }
+            $price = $tier['unit_price'] ?? '';
+            if ($price === '') {
+                return 'a band has no price';
+            }
+            if ($this->number($price) !== $this->number(round((float) $price, 2))) {
+                return $this->notAsWritten('price', $price);
+            }
+            // The volume card's cell reads the limit of every band; a line's own band without one is unlimited.
+            if ($field === 'sku_volume_tiers' && ! array_key_exists($bound, $tier)) {
+                return 'a band has no limit';
+            }
+            $limit = $tier[$bound] ?? null;
+            if ($limit !== null && ((int) $limit < 1 || $this->number($limit) !== (string) (int) $limit)) {
+                return $this->notAsWritten('limit', $limit);
+            }
+            $limits[] = $limit === null ? 'unlimited' : (string) (int) $limit;
+        }
+        if (count(array_unique($limits)) < count($limits)) {
+            return 'two bands have the same limit, so the client could not tell which one is charged';
+        }
+        // The volume card's cell prints this last step itself.
+        if ($field === 'pricing_tiers' && ! in_array('unlimited', $limits, true)) {
+            return 'the highest band has a limit, and billing would charge its price above that limit too';
         }
 
         return null;
+    }
+
+    /** A stored value for a refusal: plain text, cut short, and not escaped here. Whatever prints it must escape it. */
+    private function quoted(string|int|float $value): string
+    {
+        return '"'.Str::limit((string) $value, 40).'"';
+    }
+
+    private function notAsWritten(string $what, mixed $value, string $where = ' in a band'): string
+    {
+        return 'billing would not use the '.$what.(is_string($value) || is_int($value) || is_float($value) ? ' '.$this->quoted($value) : '').$where.' as it is written';
     }
 
     /** @return array<string, array{was: mixed, becomes: mixed, applies_at_signing: bool}> */
@@ -360,6 +435,10 @@ class ChangeOrderDiff
                 if (($why = $this->unshownInBands($bands, $old[$bands] ?? null) ?? $this->unshownInBands($bands, $new[$bands] ?? null)) !== null) {
                     $this->refuseField($new, $field, 'its '.self::STAFF_NAMES[$bands].' cannot be shown, because '.$why);
                 }
+            }
+            // Either change prints a Quantity cell. Only the new quantity is checked, so a signed fraction can be corrected.
+            if (in_array($field, ['quantity_type', 'fixed_quantity'], true) && ($why = $this->unbillableQuantity($new)) !== null) {
+                $this->refuseField($new, 'fixed_quantity', $why);
             }
             // An unchanged mode has no Pricing row here, and without one new bands read as graduated. A changed mode refuses as itself, above.
             if ($field === 'pricing_tiers' && ! $this->hasBands($old) && $this->hasBands($new)
