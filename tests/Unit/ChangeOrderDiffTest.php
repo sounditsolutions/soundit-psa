@@ -125,11 +125,61 @@ class ChangeOrderDiffTest extends TestCase
         $this->assertSame([false, false], array_column((new ChangeOrderDiff)->table($diff), 'applies_at_signing'));
     }
 
+    /** Another real change keeps the line in the table; the quantity is only written differently. */
+    public function test_a_quantity_written_differently_gets_no_row(): void
+    {
+        foreach ([[2, '2.00'], ['2.00', 2]] as [$old, $new]) {
+            $diff = $this->diff([$this->line(0, ['fixed_quantity' => $old])], [$this->line(0, ['fixed_quantity' => $new, 'unit_price' => '48.00'])]);
+            $this->assertSame([['Example line 0', 'Rate', '45.00', '48.00']], $this->rows($diff));
+        }
+    }
+
+    public function test_a_line_that_gains_bands_under_a_stored_volume_mode_refuses(): void
+    {
+        $volume = ['pricing_mode' => 'volume'];
+        $refusal = $this->assertRefuses('change_order_field_unsupported', [$this->line(0, $volume)], [$this->line(0, $volume + ['pricing_tiers' => self::BANDS])], 'pricing_tiers');
+        $this->assertSame('A change order cannot change the rate bands on the line "Example line 0": the client would not see how the new bands are charged.', $refusal->reason);
+        // Bands with no price in them are not bands, so the sentence about new bands is not used.
+        $refusal = $this->assertRefuses('change_order_field_unsupported', [$this->line(0, $volume)], [$this->line(0, $volume + ['pricing_tiers' => [['up_to' => 10, 'unit_price' => '']]])], 'pricing_tiers');
+        $this->assertSame('A change order cannot change the rate bands on the line "Example line 0": the client would not see it in the table of changes.', $refusal->reason);
+    }
+
+    #[DataProvider('bandsThatMayChange')]
+    public function test_bands_may_still_be_gained_changed_or_lost(array $was, array $becomes, string $old, string $new): void
+    {
+        $diff = $this->diff([$this->line(0, $was)], [$this->line(0, $becomes)]);
+        $this->assertSame([['Example line 0', 'Rate', $old, $new]], $this->rows($diff));
+    }
+
+    public static function bandsThatMayChange(): array
+    {
+        $bands = 'Up to 10: 12; Up to unlimited: 9';
+        $volume = ['pricing_mode' => 'volume'];
+
+        return [
+            'gained, graduated' => [[], ['pricing_tiers' => self::BANDS], '45.00', $bands],
+            'gained, no mode stored' => [['pricing_mode' => null], ['pricing_mode' => null, 'pricing_tiers' => self::BANDS], '45.00', $bands],
+            'changed, volume' => [$volume + ['pricing_tiers' => self::BANDS], $volume + ['pricing_tiers' => [['up_to' => null, 'unit_price' => 8]]], $bands, 'Up to unlimited: 8'],
+            'lost, volume' => [$volume + ['pricing_tiers' => self::BANDS], $volume, $bands, '45.00'],
+        ];
+    }
+
+    public function test_the_table_lists_changes_by_position_whatever_their_kind(): void
+    {
+        $diff = $this->diff(
+            [$this->line(1), $this->line(2), $this->line(3)],
+            [$this->line(0), $this->line(1), $this->line(3, ['unit_price' => '48.00'])],
+        );
+        $this->assertSame([['Example line 0', 'Added line'], ['Example line 2', 'Removed line'], ['Example line 3', 'Rate']],
+            array_map(fn (array $row) => [$row[0], $row[1]], $this->rows($diff)));
+        $this->assertSame([0, 2], array_column($diff['not_applied'], 'position'));
+    }
+
     public function test_volume_rate_card_is_shown_but_billing_will_not_apply_it(): void
     {
         $with = fn (string $price) => ['quantity_type' => 'per_backup_storage_gb', 'sku_volume_tiers' => [['up_to_gb' => null, 'unit_price' => $price]]];
         $diff = $this->diff([$this->line(0, $with('0.18'))], [$this->line(0, $with('0.20'))]);
-        $this->assertSame([['Example line 0', 'Rate', 'Volume pricing, every GB at one rate: above that: 0.18', 'Volume pricing, every GB at one rate: above that: 0.20']], $this->rows($diff));
+        $this->assertSame([['Example line 0', 'Rate', 'Volume pricing, every GB at one rate: any amount: 0.18', 'Volume pricing, every GB at one rate: any amount: 0.20']], $this->rows($diff));
         $this->assertSame([['position' => 0, 'change' => 'changed', 'field' => 'sku_volume_tiers']], $diff['not_applied']);
         $this->assertFalse($diff['applies_at_signing']);
     }
@@ -170,7 +220,7 @@ class ChangeOrderDiffTest extends TestCase
             'counted, no bands' => [['quantity_type' => 'per_user', 'fixed_quantity' => null], 'Per User · Rate: 45.00 · Taxable: No'],
             'product volume card' => [
                 ['quantity_type' => 'per_backup_storage_gb', 'fixed_quantity' => null, 'pricing_mode' => 'volume', 'sku_volume_tiers' => [['up_to_gb' => null, 'unit_price' => '0.18']]],
-                'Backup Storage (GB) · Rate: Volume pricing, every GB at one rate: above that: 0.18 · Taxable: No',
+                'Backup Storage (GB) · Rate: Volume pricing, every GB at one rate: any amount: 0.18 · Taxable: No',
             ],
             'bands, no mode stored' => [['pricing_tiers' => self::BANDS, 'pricing_mode' => null], $bands.'each band at its own rate · Taxable: No'],
             'bands, graduated' => [['pricing_tiers' => self::BANDS, 'pricing_mode' => 'graduated'], $bands.'each band at its own rate · Taxable: No'],
@@ -200,6 +250,8 @@ class ChangeOrderDiffTest extends TestCase
     public static function unsupported(): array
     {
         $link = ['source_profile_line_id' => 7];
+        $card = fn (string $price) => ['sku_volume_tiers' => [['up_to_gb' => null, 'unit_price' => $price]]];
+        $twoTiers = [['up_to_gb' => 100, 'unit_price' => '0.20'], ['up_to_gb' => null, 'unit_price' => '0.18']];
 
         return [
             'product, same link' => ['sku_id', $link, $link + ['sku_id' => 99]],
@@ -214,6 +266,14 @@ class ChangeOrderDiffTest extends TestCase
             'mode, bands on one side' => ['pricing_mode', [], ['pricing_mode' => 'volume', 'pricing_tiers' => self::BANDS]],
             'flat price behind bands' => ['unit_price', ['pricing_tiers' => self::BANDS], ['pricing_tiers' => self::BANDS, 'unit_price' => '48.00']],
             'flat price hidden by new bands' => ['unit_price', [], ['pricing_tiers' => self::BANDS, 'unit_price' => '48.00']],
+            // In the next four another change in the same cell changes its text, so only the rule for the field can refuse.
+            'flat price hidden by a new volume card' => ['unit_price', [], $card('0.18') + ['unit_price' => '48.00']],
+            'volume card that was behind bands' => ['sku_volume_tiers', $card('0.18') + ['pricing_tiers' => self::BANDS], $card('0.20')],
+            'volume card hidden by new bands' => ['sku_volume_tiers', $card('0.18'), $card('0.20') + ['pricing_tiers' => self::BANDS]],
+            'bands without a price, beside a new flat price' => ['pricing_tiers', [], ['pricing_tiers' => [['up_to' => 10, 'unit_price' => '']], 'unit_price' => '48.00']],
+            // In the next two the field has the cell to itself and the cell reads the same before and after.
+            'a key inside a band that the cell does not show' => ['pricing_tiers', ['pricing_tiers' => [['up_to' => null, 'unit_price' => 9]]], ['pricing_tiers' => [['up_to' => null, 'unit_price' => 9, 'note' => 'x']]]],
+            'volume card in another order' => ['sku_volume_tiers', ['sku_volume_tiers' => $twoTiers], ['sku_volume_tiers' => array_reverse($twoTiers)]],
         ];
     }
 
@@ -337,6 +397,8 @@ class ChangeOrderDiffTest extends TestCase
         foreach ([['source' => 'staff'], ['future_key' => 'x'], ['description' => 'Example reworded'], ['sort_order' => 4], ['term' => 'Example'], ['fixed_quantity' => '9.00']] as $change) {
             $this->assertIncomplete($was, $empty, [$this->line(0, $change), $this->line(1)]);
         }
+        // A value that only the signed line has.
+        $this->assertIncomplete([$this->line(0, ['future_key' => 'x']), $this->line(1)], $empty, $was);
         $this->assertIncomplete($was, $empty, [$this->line(0)]);
         $this->assertIncomplete($was, $empty, array_reverse($was));
         $service->assertRebuilds($was, $empty, $was);

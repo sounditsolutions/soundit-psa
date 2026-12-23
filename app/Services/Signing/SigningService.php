@@ -319,9 +319,11 @@ class SigningService
     }
 
     /**
-     * A draft change order: what the newest contract lines change on the newest
-     * signed document of the contract's agreement. It stores the full resulting
-     * lines; the PDF shows only the changes. Nothing is stored on any refusal.
+     * A draft change order: what the newest contract lines change on the last
+     * final document of the contract's chain (the agreement, or the last final
+     * change order on it). It refuses while another change order is open. It
+     * stores the full resulting lines; the PDF shows only the changes. Nothing is
+     * stored on any refusal.
      *
      * Like generate(), this checks signing.enabled and leaves the admin check to
      * the caller. Nothing calls it yet; a route to it must sit behind the admin
@@ -396,7 +398,7 @@ class SigningService
             ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
         $agreements = $documents->filter(fn (SignableDocument $document) => $document->kind === 'agreement' && $document->isFinal());
         if ($agreements->isEmpty()) {
-            throw new ChangeOrderRefused('chain_no_final_agreement', 'This contract has no final agreement to change. An agreement is final once both sides have signed.');
+            throw new ChangeOrderRefused('chain_no_final_agreement', 'This contract has no final agreement to change. An agreement is final once the client has signed it and, if its template needs a countersignature, it has been countersigned.');
         }
         if ($agreements->count() > 1) {
             throw new ChangeOrderRefused('chain_second_final_agreement', 'This contract has more than one signed agreement, so it is not clear which one to change.');
@@ -429,7 +431,7 @@ class SigningService
             throw new ChangeOrderRefused('chain_orphan_final', 'A final change order does not lead back to the signed agreement.');
         }
         if ($live->count() > $finals->count()) {
-            throw new ChangeOrderRefused('change_order_open', 'Another change order is still open. Finish it or void it first.');
+            throw new ChangeOrderRefused('change_order_open', 'Another change order is still open. Void it first.');
         }
 
         return [$agreement, $last];
