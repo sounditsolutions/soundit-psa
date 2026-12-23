@@ -455,4 +455,19 @@ class ActionRedactorTest extends TestCase
         $this->assertStringContainsString('-ServosityCredPass', $joined);
         $this->assertContains('-Verbose', $clean);
     }
+
+    /** Synthetic values. The quoted and prefixed key forms, through the command-line path. */
+    public function test_redact_command_string_hides_quoted_and_prefixed_secrets(): void
+    {
+        foreach ([
+            'curl -d \'{"password":"zq1 zq2","host":"pc"}\' https://pc.example.test' => 'curl -d \'{[REDACTED:credential],"host":"pc"}\' https://pc.example.test',
+            'curl -d "{\"client_secret\":\"zq1 zq2\"}" https://pc.example.test' => 'curl -d "{[REDACTED:credential]}" https://pc.example.test',
+            'set DB_PASSWORD="zq1 zq2" && run' => 'set [REDACTED:credential] && run',
+            'setup.exe client_secret=zq1 /quiet' => 'setup.exe [REDACTED:credential] /quiet',
+        ] as $command => $expected) {
+            $this->assertSame($expected, $this->redactor->redactCommandString($command));
+        }
+        $plain = 'Get-Service -Name "TokenBroker" | Restart-Service';
+        $this->assertSame($plain, $this->redactor->redactCommandString($plain));
+    }
 }

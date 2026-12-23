@@ -1,0 +1,216 @@
+<?php
+
+namespace Tests\Unit\Wiki;
+
+use App\Services\Wiki\Mining\WikiRedactor;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+
+/** Every value here is synthetic. */
+class QuotedSecretRedactionTest extends TestCase
+{
+    private const MARK = '[REDACTED:credential]';
+
+    /** @return array<string, array{string, string}> text, expected redaction */
+    public static function hiddenForms(): array
+    {
+        return [
+            'json compact' => ['{"user":"bob","password":"zq1","host":"pc"}', '{"user":"bob",'.self::MARK.',"host":"pc"}'],
+            'json spaced, two words' => ['{"password" : "zq1 zq2", "host":"pc"}', '{'.self::MARK.', "host":"pc"}'],
+            'json api_key' => ['{"api_key":"zq1"}', '{'.self::MARK.'}'],
+            'json access key' => ['{"Access-Key":"zq1"}', '{'.self::MARK.'}'],
+            'json auth_token' => ['{"auth_token":"zq1"}', '{'.self::MARK.'}'],
+            'php array' => ["['password' => 'zq1 zq2', 'host' => 'pc']", '['.self::MARK.", 'host' => 'pc']"],
+            'quoted key, equals sign' => ["@{'password'='zq1 zq2'}", '@{'.self::MARK.'}'],
+            'other quote inside' => ['{"password":"zq1\'s zq2"}', '{'.self::MARK.'}'],
+            'escaped quote inside' => ['{"password":"zq1\\" zq2","host":"pc"}', '{'.self::MARK.',"host":"pc"}'],
+            'value ends in a backslash' => ['{"password":"zq1\\\\","host":"pc"}', '{'.self::MARK.',"host":"pc"}'],
+            'doubled quote inside' => ["@{'password'='zq1'' zq2'; 'host'='pc'}", '@{'.self::MARK."; 'host'='pc'}"],
+            'one level of escaping' => ['{"log":"{\\"password\\":\\"zq1 zq2\\",\\"host\\":\\"pc\\"}"}', '{"log":"{'.self::MARK.',\\"host\\":\\"pc\\"}"}'],
+            'bare number' => ['{"password": 90210, "host":"pc"}', '{'.self::MARK.', "host":"pc"}'],
+            'bare word' => ["'password' => zq1", self::MARK],
+            'bare word that starts like null' => ['{"password": nullzq1 }', '{'.self::MARK.' }'],
+            'bare number before a second key' => ['{"token":90210,"password":"zq1 zq2"}', '{'.self::MARK.','.self::MARK.'}'],
+            'cut in the middle' => ["{\"password\":\"zq1 zq2, zq3\nnext line", '{'.self::MARK."\nnext line"],
+            'cut in the middle, escaped' => ["{\\\"password\\\":\\\"zq1 zq2\nnext line", '{'.self::MARK."\nnext line"],
+            'plain key, double quotes' => ['set password="zq1 zq2" now', 'set '.self::MARK.' now'],
+            'plain key, single quotes' => ["password: 'zq1 zq2' now", self::MARK.' now'],
+            'plain key, arrow' => ["password => 'zq1 zq2' now", self::MARK.' now'],
+            'plain key, escaped quotes' => ['set password=\\"zq1 zq2\\" now', 'set '.self::MARK.' now'],
+            'plain key, cut in the middle' => ["password=\"zq1 zq2 zq3\nnext line", self::MARK."\nnext line"],
+            // The plain-key rule has always run to the next space; it must not hide less now.
+            'plain key, text joined to the quote' => ["password='zq1'zq2 now", self::MARK.' now'],
+            'plain key, then a quoted key' => ['password=zq1,"secret":"zq2 zq3"', self::MARK.self::MARK],
+            'plain key, then a quoted key with a list' => ['password=zq1,"secret":["zq2"]', self::MARK],
+            'connection string, then a quoted key' => ['{"url":"mysql://bob:zq1@db.example.test/x","password":"zq2 zq3"}', '{"url":"'.self::MARK.self::MARK.'}'],
+            'plain key, value over two lines' => ["password=\"zq1\nzq2\"\nnext line", self::MARK."\nnext line"],
+
+            // Letters, digits and underscores in front of the key word.
+            'snake_case' => ['use client_secret=zq1 now', 'use '.self::MARK.' now'],
+            'snake_case, db' => ['db_password=zq1', self::MARK],
+            'snake_case, short word' => ['db_pass=zq1', self::MARK],
+            'env name, two words' => ['DB_PASSWORD="zq1 zq2" next', self::MARK.' next'],
+            'env name, nothing between' => ['PGPASSWORD=zq1 psql', self::MARK.' psql'],
+            'camelCase' => ['clientSecret: zq1', self::MARK],
+            'digit in front' => ['oauth2_token=zq1', self::MARK],
+            'empty quotes, then a value' => ['client_secret=""zq1', self::MARK],
+            'quoted snake_case' => ['{"client_secret":"zq1"}', '{'.self::MARK.'}'],
+            'quoted camelCase' => ['{"clientSecret":"zq1"}', '{'.self::MARK.'}'],
+            'quoted kebab-case' => ['{"x-api-key":"zq1"}', '{'.self::MARK.'}'],
+            'quoted dotted' => ['{"spring.password":"zq1"}', '{'.self::MARK.'}'],
+            'quoted with a space' => ['{"WiFi Password":"zq1 zq2"}', '{'.self::MARK.'}'],
+            'quoted, escaped, in front' => ['{\\"client_secret\\":\\"zq1 zq2\\"}', '{'.self::MARK.'}'],
+            'quoted, start of the key cut off' => ['ent_secret":"zq1 zq2"}', 'ent_'.self::MARK.'}'],
+
+            // What may stand behind the key word.
+            'suffix key' => ['secret_key=zq1', self::MARK],
+            'suffix hash' => ['password_hash=zq1', self::MARK],
+            'suffix value' => ['{"secretValue":"zq1"}', '{'.self::MARK.'}'],
+            'suffix text' => ['{"secretText":"zq1"}', '{'.self::MARK.'}'],
+            'suffix confirmation' => ['{"password_confirmation":"zq1"}', '{'.self::MARK.'}'],
+            'suffix number' => ['password2=zq1', self::MARK],
+        ];
+    }
+
+    #[DataProvider('hiddenForms')]
+    public function test_redact_hides_the_whole_value(string $text, string $expected): void
+    {
+        $this->assertSame($expected, (new WikiRedactor)->redact($text));
+    }
+
+    #[DataProvider('hiddenForms')]
+    public function test_scan_flags_the_text(string $text, string $expected): void
+    {
+        $this->assertContains('credential', array_column((new WikiRedactor)->scan($text), 'class'));
+    }
+
+    /** A caller scans its own redacted output and withholds it on any hit. */
+    #[DataProvider('hiddenForms')]
+    public function test_redacted_output_is_stable_and_clean(string $text, string $expected): void
+    {
+        $redactor = new WikiRedactor;
+        $once = $redactor->redact($text);
+
+        $this->assertSame($once, $redactor->redact($once));
+        $this->assertSame([], $redactor->scan($once));
+    }
+
+    public function test_repeated_json_encoding_is_hidden_at_each_depth(): void
+    {
+        $redactor = new WikiRedactor;
+        $text = json_encode(['password' => 'zq1 "zq2" zq3\\', 'host' => 'pc 7']);
+        for ($depth = 0; $depth <= 4; $depth++) {
+            $once = $redactor->redact($text);
+            $this->assertStringNotContainsString('zq', $once, "depth {$depth}");
+            $this->assertStringContainsString('pc 7', $once, "depth {$depth}");
+            $this->assertSame([], $redactor->scan($once), "depth {$depth}");
+            $this->assertSame($once, $redactor->redact($once), "depth {$depth}");
+            $text = json_encode(['log' => $text]);
+        }
+    }
+
+    /** Hidden before this rule was widened, and still hidden. */
+    public function test_the_plain_key_rule_keeps_what_it_hid(): void
+    {
+        $redactor = new WikiRedactor;
+        foreach (['password=null', 'password: true', 'password=""', 'token is expired', "password:\nzq1", 'client-secret=zq1'] as $text) {
+            $this->assertStringContainsString(self::MARK, $redactor->redact($text), $text);
+            $this->assertNotSame([], $redactor->scan($text), $text);
+        }
+    }
+
+    /** @return array<string, array{string}> */
+    public static function untouchedForms(): array
+    {
+        return [
+            'empty string' => ['{"password":"","host":"pc"}'],
+            'empty string, single quotes' => ["['password' => '', 'host' => 'pc']"],
+            'empty string, escaped' => ['{\\"password\\":\\"\\",\\"host\\":\\"pc\\"}'],
+            'null' => ['{"password":null,"host":"pc"}'],
+            'null with a space, any case' => ["['password' => NULL]"],
+            'true' => ['{"password": true}'],
+            'false' => ['{"password":false}'],
+            'null at the end' => ['"password": null'],
+            'prose' => ['the "password" field is empty'],
+            'prose, escaped' => ['the \\"password\\" field is empty'],
+            'form markup' => ['<input type="password" name="password" value="">'],
+            'another key' => ['{"passenger":"bob","host":"pc"}'],
+            'prefixed key, empty' => ['client_secret="" next'],
+            'prefixed key, null' => ['client_secret: null'],
+            'prefixed key, false' => ['{"client_secret":false}'],
+            'prefixed key, nothing on this line' => ["DB_PASSWORD=\nDB_HOST=pc"],
+            'prefixed key named in prose' => ['the client_secret is stored in the vault'],
+            'count' => ['token_count=5 and {"tokens_used":7,"max_tokens":9}'],
+            'id, date and label' => ['{"token_id":7,"password_changed_at":"monday","token_label":"desk"}'],
+            'comparison' => ['if client_secret === other'],
+            'class constant' => ['ClientSecret::make'],
+            // Ordinary text with a key word inside a longer word.
+            'ticket note' => ['Moved the user to passwordless sign-in: works on both laptops, passkey: enrolled.'],
+            'ticket note, products' => ['1Password: vault shared with the team. LastPass: retired. KeePass: file archived.'],
+            'wiki line' => ['Card tokenization: handled by the payment vendor, nothing is stored on site.'],
+            'operator message' => ['The secretary: out until Monday. New keyboard: ordered, bypass: approved.'],
+        ];
+    }
+
+    #[DataProvider('untouchedForms')]
+    public function test_text_with_nothing_to_hide_is_left_alone(string $text): void
+    {
+        $redactor = new WikiRedactor;
+
+        $this->assertSame($text, $redactor->redact($text));
+        $this->assertSame([], $redactor->scan($text));
+    }
+
+    /** @return array<string, array{string}> */
+    public static function hostileTexts(): array
+    {
+        $n = 100000;
+
+        return [
+            'long value' => ['"password":"'.str_repeat('a ', $n / 2).'"'],
+            'long value, never closed' => ['"password":"'.str_repeat('a ', $n / 2)],
+            'long value of escaped quotes' => ['"password":"'.str_repeat('\\"', $n / 2)],
+            'long bare value' => ['"password":'.str_repeat('a', $n)],
+            'long bare value of quotes' => ['password=x'.str_repeat('"', $n)],
+            'many keys' => [str_repeat('"password":"', $n / 12)],
+            'many key words' => [str_repeat('"password', $n / 9)],
+            'many keys on a plain value' => ['password=x'.str_repeat('"password"', $n / 10)],
+            'backslashes only' => [str_repeat('\\', $n)],
+            'backslashes after the key word' => ['"password'.str_repeat('\\', $n)],
+            'backslashes before the value' => ['"password":'.str_repeat('\\', $n).'"a'],
+            'backslashes in an escaped value' => ['"password":'.str_repeat('\\', 31).'"'.str_repeat('\\', $n)],
+            'spaces after the key' => ['"password"'.str_repeat(' ', $n)],
+            'spaces after a prefixed key' => ['client_secret'.str_repeat(' ', $n)],
+            'one long word' => [str_repeat('a', $n)],
+            'one long word of key words' => [str_repeat('client_secret', $n / 13)],
+            'many quotes' => [str_repeat('"a ', $n / 3)],
+            'many values never closed' => [str_repeat("password='\npassword=\"\n", $n / 22)],
+        ];
+    }
+
+    #[DataProvider('hostileTexts')]
+    public function test_hostile_text_is_linear_and_has_no_engine_error(string $text): void
+    {
+        $redactor = new WikiRedactor;
+        $start = microtime(true);
+        $redactor->redact($text);
+        $this->assertSame(PREG_NO_ERROR, preg_last_error());
+        $redactor->scan($text);
+        $this->assertSame(PREG_NO_ERROR, preg_last_error());
+        $this->assertLessThan(1.0, microtime(true) - $start);
+    }
+
+    public function test_an_engine_error_on_a_quoted_secret_withholds_the_whole_text(): void
+    {
+        $jit = ini_set('pcre.jit', '0');
+        $limit = ini_set('pcre.backtrack_limit', '5');
+        try {
+            $redactor = new WikiRedactor;
+            $this->assertSame(self::MARK, $redactor->redact('ordinary words {"password":"zq1 zq2"}'));
+            $this->assertContains('credential', array_column($redactor->scan('ordinary words {"password":"zq1 zq2"}'), 'class'));
+        } finally {
+            ini_set('pcre.jit', (string) $jit);
+            ini_set('pcre.backtrack_limit', (string) $limit);
+        }
+    }
+}

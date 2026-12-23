@@ -1343,4 +1343,14 @@ class ClientSituationContextTest extends TestCase
         $this->assertNotNull($engagedLine, 'expected an in-motion human sibling line');
         $this->assertStringContainsString('Access / Password reset', $engagedLine);
     }
+
+    public function test_a_quoted_or_prefixed_secret_is_withheld_and_ordinary_text_is_not(): void
+    {
+        foreach (['log says {"password":"zq1 zq2"}', 'set client_secret=zq1', 'sent {"client_secret":"zq1"}'] as $text) {
+            $this->assertSame('[withheld]', ClientSituationContextBuilder::scrub($text, 400), $text);
+        }
+        foreach (['Moved the user to passwordless sign-in: works.', 'The "password" field is empty.', 'sent {"password":null}'] as $text) {
+            $this->assertSame($text, ClientSituationContextBuilder::scrub($text, 400));
+        }
+    }
 }

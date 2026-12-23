@@ -4,6 +4,53 @@ namespace App\Services\Wiki\Mining;
 
 class WikiRedactor
 {
+    /** The key words. A long word may have letters glued in front (PGPASSWORD, clientSecret). */
+    private const LONG_WORDS = 'password|passwd|pwd|secret|api[_\s-]?key|access[_\s-]?key|auth[_\s-]?token|token|license[_\s-]?key';
+
+    /** These two may not: "bypass:", "KeePass:" and "LastPass:" are ordinary text. */
+    private const SHORT_WORDS = 'pass|pw';
+
+    /**
+     * A key word inside a longer key name. After a long word only key, value, text, hash,
+     * confirmation or a number may follow: token_id, token_count and password_changed_at do not
+     * name a secret. "1Password" is a product name, not a key.
+     */
+    private const AFFIXED_KEY = '(?:(?<!\b1)(?:'.self::LONG_WORDS.')(?:[_-]?(?:key|value|text|hash|confirmation)|_?[0-9]+)?|(?<![A-Za-z0-9])(?:'.self::SHORT_WORDS.'))';
+
+    private const SEPARATOR = '(?:=>|:=|=(?![=>])|:(?![:=]))';
+
+    /** The opening quote is optional, so a key whose start was cut off or is over 64 characters is still seen. */
+    private const QUOTED_KEY = '(?:(?<!\\\\)\\\\*+["\'][\w .-]{0,64}?)?'.self::AFFIXED_KEY.'\\\\*+["\']\s*+'.self::SEPARATOR;
+
+    /** An empty string, null, true or false has nothing to hide. */
+    private const NOT_EMPTY = '(?!(?:(\\\\{0,31}+)(["\'])\g{-2}\g{-1}(?!\g{-2}\g{-1})|null|true|false)(?:\.?(?:[\s,;}\])\[\\\\"\'<>&]|\z)))';
+
+    /**
+     * One character inside a quoted value. \g{-2} is the run of backslashes in front of the opening
+     * quote and \g{-1} is that quote. Text that was JSON-encoded k times has n = 2^k - 1 backslashes
+     * there: the same n close the value, 2n + 1 are a quote inside it, 2n + 2 are a backslash inside it.
+     */
+    private const QUOTED_ESCAPES = '\g{-2}\\\\\g{-2}(?:\\\\|\g{-1})|\g{-2}\g{-1}\g{-2}\g{-1}|(?!\g{-2}\g{-1})[\\\\"\']';
+
+    /**
+     * A quoted value, to its closing quote. A closing quote on a later line counts only where a
+     * value can end (before , ; } ] ) or a line end); otherwise the text was cut and the value is
+     * the rest of the line.
+     */
+    private const QUOTED_VALUE = '(\\\\{0,31}+)(["\'])(?:[^\\\\"\'\r\n]|'.self::QUOTED_ESCAPES.')*+'
+        .'(?:\g{-2}\g{-1}|(?=[\r\n])(?:[^\\\\"\']|'.self::QUOTED_ESCAPES.')*+\g{-2}\g{-1}(?=[ \t]*+(?:[,;}\])\r\n]|\z))|)';
+
+    /** A bare value after a quoted key. A , ; } ] ) or quote ends it where the structure goes on. */
+    private const BARE_JSON_VALUE = '(?![\[{])(?:[^\s,;}\])"\']|(?!'.self::QUOTED_PAIR.')[,;}\])"\'](?![\s,;}\])"\'\\\\]|\z))++';
+
+    /** A quoted key whose value the quoted-key rule hides. */
+    private const QUOTED_PAIR = self::QUOTED_KEY.'\s*+'.self::NOT_EMPTY.'(?![\[{\s]|\z)';
+
+    /** One character on the way to the next space, but never into a quoted pair, whose value may hold spaces. */
+    private const TO_SPACE = '(?:[^\s\\\\"\']|(?!'.self::QUOTED_PAIR.')[\\\\"\'])';
+
+    private const PLAIN_VALUE = '(?:(?='.self::QUOTED_PAIR.')|'.self::QUOTED_VALUE.self::TO_SPACE.'*+|'.self::TO_SPACE.'++)';
+
     /**
      * Secret-shape corpus (spec §5.2 layer 1). Order matters: PEM and connection
      * strings before generic keyword forms. Known gaps (documented in spec §5.2):
@@ -13,14 +60,19 @@ class WikiRedactor
         // PEM blocks (multi-line)
         '/-----BEGIN [A-Z ]+-----.*?-----END [A-Z ]+-----/s',
         // connection strings with embedded credentials
-        '/\b[a-z][a-z0-9+.-]*:\/\/[^\s:@\/]+:[^\s@\/]+@[^\s]+/i',
-        // keyword = / : value forms (password, pass, pwd, pw, secret, token, api key, license).
-        // NOTE: the bare `token` keyword is a known false-positive class (also matches "token is
-        // expired", "token was rotated", etc.). Accepted: this is PRE-AI input redaction, so the
-        // AI still sees the surrounding context (only the value is gone, the sentence shape
-        // remains); and the alternative — requiring an auth_/access_ prefix — would under-catch
-        // real bare "token: <value>" forms that ticket authors commonly write. Do not narrow it.
-        '/\b(?:password|passwd|pass|pwd|pw|secret|api[_\s-]?key|access[_\s-]?key|auth[_\s-]?token|token|license[_\s-]?key)\s*(?:is|was|[:=])\s*\S+/i',
+        '/\b[a-z][a-z0-9+.-]*:\/\/[^\s:@\/]+:[^\s@\/]+@'.self::TO_SPACE.'++/i',
+        // A key word and its value. NOTE: the bare `token` keyword is a known false-positive
+        // class (also matches "token is expired", "token was rotated", etc.). Accepted: this is
+        // PRE-AI input redaction, so the AI still sees the surrounding context (only the value is
+        // gone, the sentence shape remains); and the alternative — requiring an auth_/access_
+        // prefix — would under-catch real bare "token: <value>" forms that ticket authors
+        // commonly write. Do not narrow it.
+        '~'
+        // "password":"x", 'client_secret' => 'x', \"api_key\":\"x\", "token": 90210
+        .self::QUOTED_KEY.'\s*+'.self::NOT_EMPTY.'(?:'.self::QUOTED_VALUE.'|'.self::BARE_JSON_VALUE.')'
+        // password is x, token: x, password="two words"
+        .'|\b(?:'.self::LONG_WORDS.'|'.self::SHORT_WORDS.')\s*(?:is|was|=>|:=|[:=])\s*'.self::PLAIN_VALUE
+        .'~i',
         // conversational: "set the X password to VALUE", "credentials are user / pass"
         '/\b(?:password|passphrase|pin)\s+(?:to|is now|set to)\s+\S+/i',
         '/\bcredentials?\s+(?:are|is)\s+\S+(?:\s*\/\s*\S+)?/i',
@@ -29,6 +81,9 @@ class WikiRedactor
         // Contextual secrets need no case mix. Same policy in both consumers.
         '~(?i:https?://(?:hooks\.slack\.com/|(?:[a-z0-9-]+\.)?webhook\.office\.com/webhookb2/|(?:canary\.|ptb\.)?discord(?:app)?\.com/api(?:/v[0-9]+)?/webhooks/))[^\s<>"\x27]+'
         .'|[?&](?i:sig|signature|x-amz-signature|x-goog-signature)=[^\s&#<>"\x27]+'
+        // client_secret=x, DB_PASSWORD=x, clientSecret: x, secret_key=x. Kept after the key word and
+        // conversational rules, so that "client_secret: token is x" still loses the x.
+        .'|(?i:(?<![A-Za-z0-9_])\w*?'.self::AFFIXED_KEY.'[ \t]*+'.self::SEPARATOR.'[ \t]*+'.self::NOT_EMPTY.self::PLAIN_VALUE.')'
         .'~',
         // Padding boundary: a trailing \b after '=' (a non-word char) only matches when a WORD
         // char follows the padding, so padded tokens at end-of-string or before whitespace (the

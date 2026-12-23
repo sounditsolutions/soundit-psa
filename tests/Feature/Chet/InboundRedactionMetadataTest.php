@@ -174,4 +174,18 @@ class InboundRedactionMetadataTest extends TestCase
             $row->delete();
         }
     }
+
+    public function test_quoted_and_prefixed_secrets_are_redacted_not_withheld(): void
+    {
+        foreach (['{"password":"zq1 zq2"}', 'client_secret=zq1', '{"client_secret":"zq1"}', 'password="zq1 zq2'] as $secret) {
+            $meta = app(OperatorBridgeTextSanitizer::class)->sanitizeForPromptWithMeta('please check '.$secret);
+            $this->assertStringStartsWith('please check ', $meta['text'], $secret);
+            $this->assertStringNotContainsString('zq', $meta['text'], $secret);
+            $this->assertFalse($meta['withheld'], $secret);
+            $this->assertTrue($meta['redacted'], $secret);
+        }
+        $plain = 'The secretary: out until Monday. New keyboard: ordered, bypass: approved.';
+        $meta = app(OperatorBridgeTextSanitizer::class)->sanitizeForPromptWithMeta($plain);
+        $this->assertSame([$plain, false, false], [$meta['text'], $meta['withheld'], $meta['redacted']]);
+    }
 }
