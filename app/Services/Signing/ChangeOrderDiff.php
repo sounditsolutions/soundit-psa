@@ -308,21 +308,25 @@ class ChangeOrderDiff
     {
         foreach ($line as $field => $value) {
             if ($value !== null && ! isset(self::SHOWN[$field]) && ! in_array($field, [...self::BOOKKEEPING, ...self::UNSHOWN_ON_NEW_LINE], true)) {
-                $this->refuseField($line, $field, 'there is no client wording for it');
+                $this->refuseNewLine($line, $field, 'there is no client wording for its "'.$field.'" value');
             }
-            $this->refuseUnshownBandKeys($line, $field, $value);
+            if (($key = $this->unshownBandKey($field, $value)) !== null) {
+                $this->refuseNewLine($line, $field, 'the "'.$key.'" value inside a band has no client wording');
+            }
         }
     }
 
     /** The Rate cell shows a band's limit and price only, so any other key in a changed or new list of bands refuses. */
-    private function refuseUnshownBandKeys(array $line, string $field, mixed $tiers): void
+    private function unshownBandKey(string $field, mixed $tiers): int|string|null
     {
         $bound = ['pricing_tiers' => 'up_to', 'sku_volume_tiers' => 'up_to_gb'][$field] ?? null;
         foreach ($bound !== null && is_array($tiers) ? $tiers : [] as $tier) {
             foreach (is_array($tier) ? array_diff(array_keys($tier), [$bound, 'unit_price']) : [] as $key) {
-                $this->refuseField($line, $field, 'the "'.$key.'" value inside a band has no client wording');
+                return $key;
             }
         }
+
+        return null;
     }
 
     /** @return array<string, array{was: mixed, becomes: mixed, applies_at_signing: bool}> */
@@ -342,8 +346,9 @@ class ChangeOrderDiff
             if ($field === 'pricing_mode' && ! ($this->hasBands($old) && $this->hasBands($new))) {
                 $this->refuseField($new, $field, 'the line does not have rate bands both before and after');
             }
-            $this->refuseUnshownBandKeys($new, $field, $was);
-            $this->refuseUnshownBandKeys($new, $field, $becomes);
+            if (($key = $this->unshownBandKey($field, $was) ?? $this->unshownBandKey($field, $becomes)) !== null) {
+                $this->refuseField($new, $field, 'the "'.$key.'" value inside a band has no client wording');
+            }
             // An unchanged mode has no Pricing row here, and without one new bands read as graduated. A changed mode refuses as itself, above.
             if ($field === 'pricing_tiers' && ! $this->hasBands($old) && $this->hasBands($new)
                 && PricingMode::fromStored($new['pricing_mode'] ?? null) === PricingMode::Volume
@@ -383,6 +388,12 @@ class ChangeOrderDiff
     private function refuseField(array $line, string $field, string $why): never
     {
         throw new ChangeOrderRefused('change_order_field_unsupported', 'A change order cannot change the '.(self::STAFF_NAMES[$field] ?? '"'.$field.'" value').' on '.$this->name($line).': '.$why.'.', $field);
+    }
+
+    /** An added line was not there before, so nothing on it is being changed. */
+    private function refuseNewLine(array $line, string $field, string $why): never
+    {
+        throw new ChangeOrderRefused('change_order_field_unsupported', 'A change order cannot add '.$this->name($line).': '.$why.'.', $field);
     }
 
     private function same(string $field, mixed $a, mixed $b): bool
