@@ -479,7 +479,8 @@ class BillingApplyOnSign
         // scheduled billing:generate does; staff who edit next_run_date and then
         // press it race this check like the midnight edge. The real close is a
         // profile lock in generateInvoice(), tracked separately. Nothing re-tries an
-        // apply refused here. next_run_date is NOT NULL in the schema.
+        // apply refused here by itself; an admin can re-run it once no run is due.
+        // next_run_date is NOT NULL in the schema.
         if ($profile->next_run_date->toDateString() <= today()->toDateString()) {
             throw new BillingApplyRefused('billing_run_due');
         }
@@ -749,7 +750,7 @@ class BillingApplyOnSign
     public static function refusalHelpFor(SignableDocument $document): ?string
     {
         return match (self::refusalFor($document)) {
-            'billing_run_due' => 'Billing was not changed because a billing run was due for this profile. Nothing applies it later: update the profile lines by hand to match this agreement.',
+            'billing_run_due' => 'Billing was not changed because a billing run was due for this profile. Once that run has made its invoice, an administrator can apply the signed values with signing:apply-billing. It lists every change before it writes anything.',
             'change_order_profile_drifted' => self::driftHelp(self::latest($document, [self::REFUSED])->changes),
             default => null,
         };

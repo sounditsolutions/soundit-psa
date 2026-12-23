@@ -22,7 +22,7 @@ class SigningApplyBilling extends Command
         {--user= : id of the admin running this, recorded as the actor (must be an admin)}
         {--apply-as-printed= : the code printed with the list. It is a check that the list was printed, not a secret}';
 
-    protected $description = 'Apply a final signed document to its recurring profile. Prints every change and writes nothing until it is run again with the printed code. Overwrites hand edits on every line';
+    protected $description = 'Apply a final signed document to its recurring profile. Prints every change and writes nothing until it is run again with the printed code. Overwrites hand edits on every line.';
 
     public function handle(BillingApplyOnSign $service): int
     {

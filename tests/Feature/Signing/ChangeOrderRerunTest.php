@@ -4,14 +4,17 @@ namespace Tests\Feature\Signing;
 
 use App\Models\Client;
 use App\Models\ContractActivity;
+use App\Models\Invoice;
 use App\Models\SignableDocument;
 use App\Models\Sku;
 use App\Models\User;
+use App\Services\BillingService;
 use App\Services\Signing\BillingApplyOnSign;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /** Restoring in chain order, and the admin's re-run (signing:apply-billing). Synthetic data only. */
@@ -39,6 +42,12 @@ class ChangeOrderRerunTest extends TestCase
         return [$exit, Artisan::output()];
     }
 
+    /** The command's output as its lines, so a sentence is compared entire. */
+    private function lines(string $output): array
+    {
+        return explode("\n", rtrim($output, "\n"));
+    }
+
     /** Print the list and return its code; prove printing wrote nothing. */
     private function printed(SignableDocument $document, ?string &$output = null): string
     {
@@ -55,7 +64,7 @@ class ChangeOrderRerunTest extends TestCase
     {
         [$exit, $output] = $this->runCommand($document, $this->printed($document));
         $this->assertSame(0, $exit, $output);
-        $this->assertStringContainsString('status=applied', $output);
+        $this->assertSame('status=applied', last($this->lines($output)));
     }
 
     private function assertRerunRefuses(string $reason, SignableDocument $document, ?string $code = null): string
@@ -63,8 +72,7 @@ class ChangeOrderRerunTest extends TestCase
         $before = [$this->profileLines(), ContractActivity::count()];
         [$exit, $output] = $this->runCommand($document, $code);
         $this->assertSame(1, $exit, $output);
-        $this->assertStringContainsString('status=refused reason='.$reason."\n", $output);
-        $this->assertStringContainsString('Nothing was written.', $output);
+        $this->assertSame(['status=refused reason='.$reason, 'Nothing was written.'], array_slice($this->lines($output), -2));
         $this->assertSame($before, [$this->profileLines(), ContractActivity::count()], 'A refused re-run writes nothing');
 
         return $output;
@@ -185,7 +193,12 @@ class ChangeOrderRerunTest extends TestCase
 
         [$exit, $output] = $this->runCommand($change, $code);
         $this->assertSame(0, $exit, $output);
-        $this->assertStringContainsString($list[2], $output, 'The writing run prints the list too');
+        $written = $this->lines($output);
+        $this->assertSame('status=applied', array_pop($written));
+        sort($written);
+        $listed = array_slice($list, 0, -1);
+        sort($listed);
+        $this->assertSame($listed, $written, 'The writing run prints the list too');
         $after = $before;
         $after[0] = ['unit_price' => 48, 'fixed_quantity' => 2] + $after[0];
         $after[1] = ['pricing_tiers' => '[{"up_to":10,"unit_price":12},{"up_to":null,"unit_price":9}]', 'pricing_mode' => 'graduated'] + $after[1];
@@ -198,7 +211,7 @@ class ChangeOrderRerunTest extends TestCase
         ]);
         $this->assertNull(BillingApplyOnSign::refusalFor($change), 'The refusal is cleared from the card');
         [$exit, $output] = $this->runCommand($change, $code);
-        $this->assertSame([0, true], [$exit, str_contains($output, 'status=replayed')]);
+        $this->assertSame([0, ['status=replayed', 'Billing for this document is already applied. Nothing was written.']], [$exit, $this->lines($output)]);
         $this->assertCount(2, ContractActivity::where('action', BillingApplyOnSign::APPLIED)->get());
     }
 
@@ -229,7 +242,12 @@ class ChangeOrderRerunTest extends TestCase
         $this->editProfile(0, ['unit_price' => '48.00']);
         $lines = $this->profileLines();
         $code = $this->printed($change, $output);
-        $this->assertStringContainsString('The profile already holds every signed value, so no value would change.', $output);
+        $this->assertSame([
+            'Last billing run: 2026-12-01. Document sent: 2026-12-15.',
+            'This writes the signed values to every line of the recurring profile. It overwrites changes made by hand on any line.',
+            'The profile already holds every signed value, so no value would change. Billing would be recorded as applied.',
+            'Nothing was written. To write exactly these changes, run this again with --apply-as-printed='.$code,
+        ], $this->lines($output));
         $this->assertSame(0, $this->runCommand($change, $code)[0]);
         $this->assertSame($lines, $this->profileLines());
         $this->assertSame($change->id, $this->newestRecord()->changes['document_id']);
@@ -274,7 +292,8 @@ class ChangeOrderRerunTest extends TestCase
             $this->profile->fresh()->update(['last_run_date' => $date]);
             $this->assertRerunRefuses('last_run_date_changed', $change, $code);
         }
-        $never = $this->printed($change);
+        $never = $this->printed($change, $output);
+        $this->assertSame('Last billing run: never. Document sent: 2026-12-15.', $this->lines($output)[0]);
         $this->profile->fresh()->update(['last_run_date' => '2026-12-01']);
         $this->assertRerunRefuses('last_run_date_changed', $change, $never);
     }
@@ -428,6 +447,68 @@ class ChangeOrderRerunTest extends TestCase
         $this->assertEquals(1, $this->profileLine(0)['is_taxable']);
     }
 
+    // ---- what the card says after billing_run_due ----
+
+    public static function kinds(): array
+    {
+        return ['agreement' => ['agreement'], 'change order' => ['change_order']];
+    }
+
+    /** A document refused at signing because a billing run is due today. It signs 46.00 on the first line. */
+    private function refusedWhileARunIsDue(string $kind): SignableDocument
+    {
+        if ($kind === 'agreement') {
+            $this->contract->lines()->where('sort_order', 0)->update(['unit_price' => '46.00']);
+            $this->profile->update(['next_run_date' => '2026-12-15']);
+            $document = $this->agreement();
+        } else {
+            $this->agreement();
+            $document = $this->finalChangeOrder([0 => ['unit_price' => '46.00']]);
+            $this->profile->update(['next_run_date' => '2026-12-15']);
+            $this->assertSame('refused:billing_run_due', $this->billing()->afterFinal($document, null));
+        }
+        $this->assertSame($kind, $document->kind);
+        $this->assertSame('billing_run_due', BillingApplyOnSign::refusalFor($document));
+        $this->assertEquals(45, $this->profileLine(0)['unit_price']);
+
+        return $document;
+    }
+
+    #[DataProvider('kinds')]
+    public function test_the_card_says_what_to_do_after_a_billing_run_due_refusal(string $kind): void
+    {
+        $document = $this->refusedWhileARunIsDue($kind);
+        $sentence = 'Billing was not changed because a billing run was due for this profile. Once that run has made its invoice, an administrator can apply the signed values with signing:apply-billing. It lists every change before it writes anything.';
+        $this->assertSame($sentence, BillingApplyOnSign::refusalHelpFor($document));
+        $this->actingAs($this->admin)->get(route('contracts.show', $this->contract))->assertOk()
+            ->assertSee('<small class="d-block text-danger">'.$sentence.'</small>', false);
+    }
+
+    /** The first half of that sentence: not before the run. */
+    #[DataProvider('kinds')]
+    public function test_a_rerun_refuses_while_the_billing_run_is_due(string $kind): void
+    {
+        $document = $this->refusedWhileARunIsDue($kind);
+        $this->assertRerunRefuses('billing_run_due', $document);
+        $this->profile->update(['next_run_date' => '2027-01-01']);
+        $code = $this->printed($document);
+        $this->profile->update(['next_run_date' => '2026-12-15']);
+        $this->assertRerunRefuses('billing_run_due', $document, $code);
+    }
+
+    /** The second half: billing's own run makes its invoice, and then the re-run applies with the code. */
+    #[DataProvider('kinds')]
+    public function test_a_rerun_applies_with_the_code_once_the_due_run_has_made_its_invoice(string $kind): void
+    {
+        $document = $this->refusedWhileARunIsDue($kind);
+        $this->assertSame(['created'], array_column(app(BillingService::class)->generateInvoicesForDueProfiles(), 'status'));
+        $this->assertEquals(45, Invoice::sole()->lines()->where('description', 'Example care')->sole()->unit_price, 'The run bills what the profile held');
+        $code = $this->printed($document);
+        $this->assertSame(0, $this->runCommand($document, $code)[0]);
+        $this->assertEquals(46, $this->profileLine(0)['unit_price']);
+        $this->assertNull(BillingApplyOnSign::refusalHelpFor($document));
+    }
+
     public function test_a_billing_run_since_the_document_was_sent_needs_the_code_and_is_recorded(): void
     {
         $this->agreement();
@@ -435,7 +516,11 @@ class ChangeOrderRerunTest extends TestCase
         $this->profile->update(['last_run_date' => '2026-12-15']);
         $this->assertSame('refused:invoiced_since_sent', $this->billing()->afterFinal($change, null));
         $code = $this->printed($change, $output);
-        $this->assertStringContainsString('A billing run on 2026-12-15 came on or after the day this document was sent (2026-12-15).', $output);
+        $this->assertSame([
+            'Last billing run: 2026-12-15. Document sent: 2026-12-15.',
+            'A billing run on 2026-12-15 came on or after the day this document was sent (2026-12-15).',
+            'This writes the signed values to every line of the recurring profile. It overwrites changes made by hand on any line.',
+        ], array_slice($this->lines($output), 0, 3));
         $this->assertSame(0, $this->runCommand($change, $code)[0]);
         $this->assertEquals(48, $this->profileLine(0)['unit_price']);
         $this->assertSame(['2026-12-15', true], [$this->newestRecord()->changes['last_run_date'], $this->newestRecord()->changes['run_since_sent']]);
@@ -538,8 +623,9 @@ class ChangeOrderRerunTest extends TestCase
 
     public function test_the_help_says_what_the_code_is_and_that_hand_edits_are_overwritten(): void
     {
-        $definition = Artisan::all()['signing:apply-billing'];
-        $this->assertStringContainsString('It is a check that the list was printed, not a secret', $definition->getDefinition()->getOption('apply-as-printed')->getDescription());
-        $this->assertStringContainsString('Overwrites hand edits on every line', $definition->getDescription());
+        $command = Artisan::all()['signing:apply-billing'];
+        $this->assertSame('Apply a final signed document to its recurring profile. Prints every change and writes nothing until it is run again with the printed code. Overwrites hand edits on every line.', $command->getDescription());
+        $this->assertSame('id of the admin running this, recorded as the actor (must be an admin)', $command->getDefinition()->getOption('user')->getDescription());
+        $this->assertSame('the code printed with the list. It is a check that the list was printed, not a secret', $command->getDefinition()->getOption('apply-as-printed')->getDescription());
     }
 }

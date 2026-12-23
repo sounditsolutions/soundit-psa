@@ -398,10 +398,12 @@ class ChangeOrderApplyTest extends TestCase
         $second = $this->finalChangeOrder([0 => ['unit_price' => '51.00']]);
         $this->editProfile(1, ['pricing_mode' => 'volume', 'is_taxable' => 1, 'pricing_tiers' => '[]']);
         $this->assertSame('applied', $this->apply($second));
-        $this->card()->assertSee('Billing applied. These profile values already differed from what was signed and were left as they are: '
+        $sentence = 'Billing applied. These profile values already differed from what was signed and were left as they are: '
             .'Example endpoints, rate bands: signed Up to 10: 12; Up to unlimited: 9, profile none; '
             .'Example endpoints, pricing mode: signed graduated, profile volume; '
-            .'Example endpoints, taxable: signed no, profile yes.');
+            .'Example endpoints, taxable: signed no, profile yes.';
+        $this->assertSame($sentence, BillingApplyOnSign::leftAloneFor($second));
+        $this->card()->assertSee('<small class="d-block">'.$sentence.'</small>', false);
         $shown = BillingApplyOnSign::streamChanges(BillingApplyOnSign::APPLIED, $this->record($second)->changes);
         $this->assertArrayNotHasKey('left_alone', $shown);
         $this->assertArrayHasKey('after', $shown);
@@ -415,7 +417,9 @@ class ChangeOrderApplyTest extends TestCase
         $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
         $this->editProfile(0, ['unit_price' => '46.00']);
         $this->assertRefused('change_order_profile_drifted', $document);
-        $this->card()->assertSee('The recurring profile no longer matches the last signed document on Example care, rate. An administrator can re-run billing for this change order (signing:apply-billing). If this line was reworded, first give it the signed wording on the profile.');
+        $sentence = 'The recurring profile no longer matches the last signed document on Example care, rate. An administrator can re-run billing for this change order (signing:apply-billing). If this line was reworded, first give it the signed wording on the profile.';
+        $this->assertSame($sentence, BillingApplyOnSign::refusalHelpFor($document));
+        $this->card()->assertSee('<small class="d-block text-danger">'.$sentence.'</small>', false);
         $shown = BillingApplyOnSign::streamChanges(BillingApplyOnSign::REFUSED, $this->record($document, BillingApplyOnSign::REFUSED)->changes);
         $this->assertSame(['document_id', 'reason'], array_keys($shown));
     }
