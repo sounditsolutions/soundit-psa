@@ -8,6 +8,7 @@ use App\Services\Signing\BillingApplyOnSign;
 use App\Services\Signing\ChangeOrderDiff;
 use App\Services\Signing\ProfileValues;
 use Illuminate\Console\Command;
+use Symfony\Component\Console\Formatter\OutputFormatter;
 
 /**
  * An admin's re-run of billing for a final agreement or change order whose
@@ -66,8 +67,9 @@ class SigningApplyBilling extends Command
             $this->line('The profile already holds every signed value, so no value would change. Billing would be recorded as applied.');
         }
         foreach ($plan['changes'] as $change) {
-            $this->line('Line '.$change['line_id'].' "'.$change['line'].'", '.ChangeOrderDiff::staffName($change['field'])
-                .': '.ProfileValues::text($change['field'], $change['was']).' -> '.ProfileValues::text($change['field'], $change['becomes']));
+            // Escaped, or a tag-like part of a description would be taken as console styling and not printed.
+            $this->line(OutputFormatter::escape('Line '.$change['line_id'].' "'.$change['line'].'", '.ChangeOrderDiff::staffName($change['field'])
+                .': '.ProfileValues::text($change['field'], $change['was']).' -> '.ProfileValues::text($change['field'], $change['becomes'])));
         }
     }
 

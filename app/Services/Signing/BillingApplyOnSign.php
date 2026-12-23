@@ -643,8 +643,8 @@ class BillingApplyOnSign
     }
 
     /**
-     * Put a profile's lines back to the `before` rows of a document's apply
-     * newest apply record, by UPDATE on each id. Refuses (writing nothing) when
+     * Put a profile's lines back to the `before` rows of a document's newest
+     * apply record, by UPDATE on each id. Refuses (writing nothing) when
      * any id is gone or any line no longer equals the recorded `after` (card
      * change 3), and while a later document in the chain is applied. After a
      * restore only an admin's re-run applies the document again.

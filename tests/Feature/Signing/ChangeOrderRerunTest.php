@@ -235,6 +235,15 @@ class ChangeOrderRerunTest extends TestCase
         $this->assertSame($change->id, $this->newestRecord()->changes['document_id']);
     }
 
+    public function test_a_description_that_looks_like_console_styling_is_printed_whole(): void
+    {
+        $this->agreement();
+        $change = $this->finalChangeOrder([0 => ['description' => 'Example <info>new</info> care']]);
+        $this->editProfile(0, ['description' => 'Example <error>old</error> care']);
+        $this->printed($change, $output);
+        $this->assertStringContainsString('description: Example <error>old</error> care -> Example <info>new</info> care', $output);
+    }
+
     // ---- the code ----
 
     private function driftedChangeOrder(): SignableDocument
