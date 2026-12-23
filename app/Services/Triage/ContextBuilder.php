@@ -2,6 +2,7 @@
 
 namespace App\Services\Triage;
 
+use App\Enums\AlertSource;
 use App\Enums\NoteType;
 use App\Enums\WhoType;
 use App\Enums\WikiPageKind;
@@ -12,6 +13,7 @@ use App\Services\AttachmentService;
 use App\Services\Comet\CometClient;
 use App\Services\Comet\CometJobService;
 use App\Services\Wiki\Mining\WikiRedactor;
+use App\Support\CheckOutput;
 use App\Support\WikiConfig;
 use Illuminate\Support\Facades\Log;
 
@@ -52,7 +54,8 @@ class ContextBuilder
      *                                        AFTER $skipNotes so the positional LessonCapture caller never shifts;
      *                                        the situationContextEnabled() gate is re-checked below, so the section
      *                                        stays byte-absent unless BOTH the caller opts in AND the flag is on.
-     * @param  bool  $withholdCheckOutput  Leave out what a failing Tactical check printed (for client-facing drafts)
+     * @param  bool  $withholdCheckOutput  Leave out what a Tactical check printed: in the ticket's description,
+     *                                     in Tactical alert messages and in the telemetry block (client-facing drafts)
      */
     public static function buildForTicket(Ticket $ticket, bool $skipNotes = false, bool $includeClientSituation = false, bool $withholdCheckOutput = false): string
     {
@@ -81,7 +84,7 @@ class ContextBuilder
         $sections = [];
 
         // Ticket info
-        $sections[] = self::buildTicketSection($ticket);
+        $sections[] = self::buildTicketSection($ticket, $withholdCheckOutput);
 
         // Client info
         if ($ticket->client) {
@@ -343,9 +346,9 @@ class ContextBuilder
         return $blocks;
     }
 
-    private static function buildTicketSection(Ticket $ticket): string
+    private static function buildTicketSection(Ticket $ticket, bool $withholdCheckOutput): string
     {
-        $body = $ticket->description ?? '';
+        $body = ($withholdCheckOutput ? $ticket->client_description : $ticket->description) ?? '';
         if (strlen($body) > self::MAX_TICKET_BODY) {
             $body = substr($body, 0, self::MAX_TICKET_BODY)."\n[TRUNCATED]";
         }
@@ -696,7 +699,11 @@ class ContextBuilder
             if ($activeAlerts->count() > 0) {
                 $info .= ' | Active Alerts: '.$activeAlerts->count();
                 foreach ($activeAlerts->take(3) as $alert) {
-                    $info .= "\n  - [{$alert->severity->label()}] {$alert->title}: ".mb_substr($alert->message ?? '', 0, 200);
+                    $message = $alert->message ?? '';
+                    if ($withholdCheckOutput && $alert->source === AlertSource::Tactical) {
+                        $message = CheckOutput::cut($message);
+                    }
+                    $info .= "\n  - [{$alert->severity->label()}] {$alert->title}: ".mb_substr($message, 0, 200);
                 }
             }
 

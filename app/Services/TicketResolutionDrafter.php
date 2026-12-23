@@ -67,7 +67,9 @@ PROMPT;
             'triggered_by' => $triggeredBy,
         ]);
 
-        $context = $this->context->build($ticket);
+        // A 'technician' draft becomes a proposal that approval sends to the client.
+        $withholdCheckOutput = $triggeredBy === 'technician';
+        $context = $this->context->build($ticket, $withholdCheckOutput);
 
         // G3: token-budgeted, redacted, injection-fenced Tactical telemetry for the
         // resolution surface. Mirrors the triage/chat wiring (§5.4). The block is
@@ -77,8 +79,7 @@ PROMPT;
         // are visible in application logs. Actual token spend (including the block) is
         // captured faithfully by cumulativeInputTokens() below, since the block text is
         // part of the context string sent to the API — it appears in WikiRun.ai_tokens_used.
-        // A 'technician' draft becomes a proposal that approval sends to the client.
-        $tacticalBlock = $this->resolveTacticalBlock($ticket, withholdCheckOutput: $triggeredBy === 'technician');
+        $tacticalBlock = $this->resolveTacticalBlock($ticket, $withholdCheckOutput);
         if ($tacticalBlock !== null) {
             Log::info('[TicketResolutionDrafter] Appending Tactical telemetry block', [
                 'ticket_id' => $ticket->id,
