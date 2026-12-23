@@ -314,8 +314,8 @@ class TacticalReadToolsPhase1Test extends TestCase
         $this->assertTrue($diagnosis['insight']['low_disk']);
         $this->assertSame(1, $diagnosis['patches']['count']);
         $this->assertSame(1, $diagnosis['tasks']['count']);
-        $this->assertStringContainsString('[neutralized-instruction]', $diagnosis['insight']['failing_checks'][0]['stdout']);
-        $this->assertStringNotContainsString('SuperSecret123', $diagnosis['insight']['failing_checks'][0]['stdout']);
+        $this->assertTrue($diagnosis['insight']['failing_checks'][0]['stdout_withheld']);
+        $this->assertStringNotContainsString('SuperSecret123', json_encode($diagnosis, JSON_THROW_ON_ERROR));
 
         $this->assertSame(0, TacticalActionLog::count());
         $this->assertSame(0, TechnicianActionLog::count());

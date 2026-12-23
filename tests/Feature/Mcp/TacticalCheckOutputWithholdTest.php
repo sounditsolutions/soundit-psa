@@ -1,0 +1,178 @@
+<?php
+
+namespace Tests\Feature\Mcp;
+
+use App\Models\Asset;
+use App\Models\Client;
+use App\Models\Setting;
+use App\Models\TacticalActionLog;
+use App\Models\TacticalAsset;
+use App\Services\Tactical\TacticalClient;
+use App\Services\Tactical\TacticalReadOnlyToolset;
+use App\Support\McpConfig;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\TestCase;
+
+/**
+ * What a check or an action printed is never shown by these four reads, only
+ * whether there was any. All values here are made up.
+ */
+class TacticalCheckOutputWithholdTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const CHECKS = 'tactical_get_device_checks';
+
+    private const ACTIONS = 'tactical_list_recent_actions';
+
+    private const DIAGNOSIS = 'tactical_diagnose_device';
+
+    private const INSIGHT = 'tactical_get_endpoint_insight';
+
+    /** A form the credential patterns do not catch. */
+    private const PRINTED = 'Login svc_backup / Example-Pass-1';
+
+    /** @return array<string, mixed> */
+    private function read(string $tool, array $checkResult = [], array $action = []): array
+    {
+        Setting::setValue('tactical_api_url', 'https://tactical.example.test');
+        Setting::setEncrypted('tactical_api_key', 'example');
+
+        $client = Client::factory()->create(['tactical_site_id' => 'Acme|Main']);
+        $asset = Asset::factory()->create(['client_id' => $client->id, 'hostname' => 'PC-01', 'name' => 'PC-01']);
+        TacticalAsset::create([
+            'asset_id' => $asset->id, 'agent_id' => 'agent-1', 'hostname' => 'PC-01', 'status' => 'online',
+            'client_name' => 'Acme', 'site_name' => 'Main', 'synced_at' => now(),
+        ]);
+        TacticalActionLog::create($action + [
+            'actor_label' => 'tech-one', 'action_key' => 'run_script', 'agent_id' => 'agent-1', 'asset_id' => $asset->id,
+            'target_label' => 'PC-01', 'params' => [], 'result_status' => 'failed', 'retcode' => 3, 'correlation_id' => 'c-1',
+        ]);
+
+        $tactical = Mockery::mock(TacticalClient::class);
+        $tactical->shouldReceive('getAgentChecks')->andReturn([[
+            'name' => 'Disk check',
+            'check_type' => 'script',
+            'check_result' => $checkResult + ['status' => 'failing', 'retcode' => 7, 'last_run' => '2026-01-05T02:00:03Z'],
+        ]]);
+        $tactical->shouldReceive('getAgentPatches', 'getAgentTasks')->andReturn([]);
+        $tactical->shouldReceive('getAgent')->andReturn(['hostname' => 'PC-01', 'status' => 'online']);
+        $this->app->instance(TacticalClient::class, $tactical);
+
+        $response = $this->withHeaders(['Authorization' => 'Bearer '.McpConfig::rotateStaffToken(allowedTools: [$tool], label: 'opsbot')])
+            ->postJson('/api/mcp/staff', [
+                'jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call',
+                'params' => ['name' => $tool, 'arguments' => ['client_id' => $client->id, 'hostname' => 'PC-01']],
+            ])->assertOk();
+        $this->assertNotTrue($response->json('result.isError'), (string) $response->json('result.content.0.text'));
+
+        return json_decode((string) $response->json('result.content.0.text'), true, flags: JSON_THROW_ON_ERROR);
+    }
+
+    /** @return array<string, array{0: string, 1: string, 2: string}> tool, field, path of the row */
+    public static function withheldPlaces(): array
+    {
+        return [
+            'device checks: output' => [self::CHECKS, 'stdout', 'checks.0'],
+            'diagnosis: failing check output' => [self::DIAGNOSIS, 'stdout', 'insight.failing_checks.0'],
+            'endpoint insight: failing check output' => [self::INSIGHT, 'stdout', 'insight.failing_checks.0'],
+            'recent actions: message' => [self::ACTIONS, 'message', 'actions.0'],
+            'recent actions: output' => [self::ACTIONS, 'output', 'actions.0'],
+            'diagnosis: action message' => [self::DIAGNOSIS, 'message', 'recent_actions.actions.0'],
+            'diagnosis: action output' => [self::DIAGNOSIS, 'output', 'recent_actions.actions.0'],
+        ];
+    }
+
+    #[DataProvider('withheldPlaces')]
+    public function test_the_text_in_this_place_never_reaches_the_caller(string $tool, string $field, string $row): void
+    {
+        $values = [$field => self::PRINTED];
+        $answer = $field === 'stdout' ? $this->read($tool, $values) : $this->read($tool, action: $values);
+
+        $this->assertStringNotContainsString('Example-Pass-1', json_encode($answer, JSON_THROW_ON_ERROR));
+        $this->assertStringNotContainsString('svc_backup', json_encode($answer, JSON_THROW_ON_ERROR));
+        $this->assertTrue(data_get($answer, $row.'.'.$field.'_withheld'));
+        $this->assertArrayNotHasKey($field, data_get($answer, $row));
+    }
+
+    /** @return iterable<string, array{0: string, 1: string, 2: string, 3: mixed, 4: bool}> */
+    public static function flagValues(): iterable
+    {
+        foreach (self::withheldPlaces() as $place => $case) {
+            yield $place.', null' => [...$case, null, false];
+            yield $place.', empty' => [...$case, '', false];
+            yield $place.', the text 0' => [...$case, '0', true];
+            yield $place.', a line break' => [...$case, "\n", true];
+        }
+    }
+
+    #[DataProvider('flagValues')]
+    public function test_the_flag_says_whether_there_was_any(string $tool, string $field, string $row, mixed $value, bool $expected): void
+    {
+        $values = [$field => $value];
+        $answer = $field === 'stdout' ? $this->read($tool, $values) : $this->read($tool, action: $values);
+
+        $this->assertSame($expected, data_get($answer, $row.'.'.$field.'_withheld'));
+    }
+
+    public function test_a_check_that_never_reported_has_no_output(): void
+    {
+        $this->assertFalse($this->read(self::CHECKS)['checks'][0]['stdout_withheld']);
+    }
+
+    public function test_a_number_nought_counts_as_output(): void
+    {
+        $this->assertTrue($this->read(self::CHECKS, ['stdout' => 0])['checks'][0]['stdout_withheld']);
+    }
+
+    public function test_the_kept_fields_of_a_check_are_still_shown(): void
+    {
+        $check = $this->read(self::CHECKS, ['stdout' => self::PRINTED])['checks'][0];
+
+        $this->assertSame('Disk check', $check['name']);
+        $this->assertSame('script', $check['check_type']);
+        $this->assertSame('failing', $check['status']);
+        $this->assertSame(7, $check['retcode']);
+        $this->assertSame('2026-01-05T02:00:03Z', $check['last_run']);
+        $this->assertArrayHasKey('platform_mismatch', $check);
+        $this->assertArrayHasKey('platform_mismatch_reason', $check);
+    }
+
+    public function test_the_kept_fields_of_an_action_are_still_shown(): void
+    {
+        $action = $this->read(self::ACTIONS, action: ['message' => self::PRINTED])['actions'][0];
+
+        $this->assertSame('run_script', $action['action']);
+        $this->assertSame('tech-one', $action['actor']);
+        $this->assertSame('failed', $action['result_status']);
+        $this->assertSame(3, $action['retcode']);
+        $this->assertStringContainsString('PC-01', $action['target_label']);
+        $this->assertNotNull($action['created_at']);
+        $this->assertArrayHasKey('id', $action);
+        $this->assertArrayHasKey('ticket_id', $action);
+    }
+
+    public function test_the_kept_fields_of_the_diagnosis_are_still_shown(): void
+    {
+        $answer = $this->read(self::DIAGNOSIS, ['stdout' => self::PRINTED]);
+
+        $this->assertSame(
+            ['name' => 'Disk check', 'status' => 'failing', 'retcode' => 7, 'stdout_withheld' => true],
+            $answer['insight']['failing_checks'][0],
+        );
+        $this->assertSame('failed', $answer['recent_actions']['actions'][0]['result_status']);
+    }
+
+    public function test_the_tool_descriptions_say_the_text_is_withheld(): void
+    {
+        $text = array_column(TacticalReadOnlyToolset::definitions(), 'description', 'name');
+
+        $this->assertStringContainsString('stdout_withheld', $text[self::CHECKS]);
+        $this->assertStringNotContainsString('and output, plus', $text[self::CHECKS]);
+        $this->assertStringContainsString('stdout_withheld', $text[self::INSIGHT]);
+        $this->assertStringContainsString('message_withheld and output_withheld', $text[self::ACTIONS]);
+        $this->assertStringContainsString('stdout_withheld, message_withheld and output_withheld', $text[self::DIAGNOSIS]);
+    }
+}
