@@ -112,6 +112,12 @@ class NonAllowlistedOperatorTextParityTest extends TestCase
         $expected = json_decode((string) file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
         $this->assertSame(array_keys($expected), array_keys($table));
         foreach ($expected as $label => $facts) {
+            // The key-word rule was widened since the table was made, so its own text is another one. What
+            // scan() says of each input, by class, and every stored, polled and redacted text stay as they were.
+            foreach ([&$facts, &$table[$label]] as &$side) {
+                $side['wiki_scan'] = array_values(array_unique(array_column($side['wiki_scan'], 'class')));
+            }
+            unset($side);
             $this->assertSame($facts, $table[$label], $label);
         }
         // Positive control: the table separates the pipelines at all.

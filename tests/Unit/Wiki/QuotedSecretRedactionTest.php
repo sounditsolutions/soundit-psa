@@ -101,6 +101,7 @@ class QuotedSecretRedactionTest extends TestCase
             // Both rules left these two before.
             'two keys, colon first' => ['token: password is zq1 now', self::MARK.' now'],
             'two keys, is first' => ['password is token => zq1 now', self::MARK.' now'],
+            'two keys, nothing behind the second' => ["token=\nDB_PASSWORD=\nDB_HOST=pc", self::MARK."\nDB_HOST=pc"],
             'three keys' => ['password => token => secret => zq1 now', self::MARK.' now'],
             'prefixed key, then a quoted key with a list' => ['client_secret=zq1,"secret":["zq2"] now', self::MARK.' now'],
             'long path in front of a prefixed key' => [str_repeat('Zq3x', 9).'/zq1token: zq2 now', self::MARK.' now'],
@@ -244,6 +245,9 @@ class QuotedSecretRedactionTest extends TestCase
             'one long word' => [str_repeat('a', $n)],
             'one long word of key words' => [str_repeat('client_secret', $n / 13)],
             'two key words, over and over' => [str_repeat('password: ', $n / 10)],
+            'two key words, over and over, then no value' => ['"token":'.str_repeat('a_token= ', $n / 9).'['],
+            'prefixed key names, over and over, then null' => [str_repeat('a_token= ', $n / 9).'null'],
+            'two key words, over and over, then null' => ['client_secret='.str_repeat('token: ', $n / 7).'null'],
             'many quotes' => [str_repeat('"a ', $n / 3)],
             'many values never closed' => [str_repeat("password='\npassword=\"\n", $n / 22)],
         ];
@@ -258,7 +262,7 @@ class QuotedSecretRedactionTest extends TestCase
         $this->assertSame(PREG_NO_ERROR, preg_last_error());
         $redactor->scan($text);
         $this->assertSame(PREG_NO_ERROR, preg_last_error());
-        $this->assertLessThan(1.0, microtime(true) - $start);
+        $this->assertLessThan(0.3, microtime(true) - $start);
     }
 
     public function test_an_engine_error_on_a_quoted_secret_withholds_the_whole_text(): void

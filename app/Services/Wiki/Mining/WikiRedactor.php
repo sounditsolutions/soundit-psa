@@ -54,8 +54,11 @@ class WikiRedactor
     /** A key word standing alone, and what may stand between it and its value. */
     private const PLAIN_KEY = '\b(?:'.self::LONG_WORDS.'|'.self::SHORT_WORDS.')\s*(?:is|was|=>|:=|[:=])\s*';
 
-    /** Further key names in front of the value, as in "password => token: x": the value is behind the last one. */
-    private const MORE_KEYS = '(?:'.self::PLAIN_KEY.'|\w*?'.self::AFFIXED_KEY.'\s*+'.self::SEPARATOR.'\s*+)*';
+    /**
+     * One or more further key names, and the value behind the last one, as in "password => token: x".
+     * It never gives a key name back, so a long row of them is read once.
+     */
+    private const MORE_KEYS_AND_VALUE = '(?:'.self::PLAIN_KEY.'|\w*?'.self::AFFIXED_KEY.'[ \t]*+'.self::SEPARATOR.'[ \t]*+)++(?:'.self::PLAIN_VALUE.'|(?=\s|\z))';
 
     /**
      * Secret-shape corpus (spec §5.2 layer 1). Order matters: PEM and connection
@@ -75,9 +78,9 @@ class WikiRedactor
         // commonly write. Do not narrow it.
         'key word' => '~'
         // "password":"x", 'client_secret' => 'x', \"api_key\":\"x\", "token": 90210
-        .self::QUOTED_KEY.'\s*+'.self::MORE_KEYS.self::NOT_EMPTY.'(?:'.self::QUOTED_VALUE.'|'.self::BARE_JSON_VALUE.')'
+        .self::QUOTED_KEY.'\s*+(?:'.self::MORE_KEYS_AND_VALUE.'|'.self::NOT_EMPTY.'(?:'.self::QUOTED_VALUE.'|'.self::BARE_JSON_VALUE.'))'
         // password is x, token: x, password="two words", password => token: x
-        .'|'.self::PLAIN_KEY.self::MORE_KEYS.self::PLAIN_VALUE
+        .'|'.self::PLAIN_KEY.'(?:'.self::MORE_KEYS_AND_VALUE.'|'.self::PLAIN_VALUE.')'
         .'~i',
         // conversational: "set the X password to VALUE", "credentials are user / pass"
         '/\b(?:password|passphrase|pin)\s+(?:to|is now|set to)\s+\S+/i',
@@ -90,7 +93,7 @@ class WikiRedactor
         .'~',
         // client_secret=x, DB_PASSWORD=x, clientSecret: x, secret_key=x. Kept after the key word and
         // conversational rules, so that "client_secret: token is x" still loses the x.
-        'prefixed key' => '~(?<![A-Za-z0-9_])\w*?'.self::AFFIXED_KEY.'[ \t]*+'.self::SEPARATOR.'[ \t]*+'.self::MORE_KEYS.self::NOT_EMPTY.self::PLAIN_VALUE.'~i',
+        'prefixed key' => '~(?<![A-Za-z0-9_])\w*?'.self::AFFIXED_KEY.'[ \t]*+'.self::SEPARATOR.'[ \t]*+(?:'.self::MORE_KEYS_AND_VALUE.'|'.self::NOT_EMPTY.self::PLAIN_VALUE.')~i',
         // Padding boundary: a trailing \b after '=' (a non-word char) only matches when a WORD
         // char follows the padding, so padded tokens at end-of-string or before whitespace (the
         // common case) escaped. Use a non-word lookahead so EOL/whitespace match too.
