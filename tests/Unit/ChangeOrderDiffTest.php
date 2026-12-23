@@ -166,7 +166,14 @@ class ChangeOrderDiffTest extends TestCase
     {
         $name = ['pricing_tiers' => 'rate bands', 'sku_volume_tiers' => 'product volume rate card'][$field];
         $refusal = $this->assertRefuses('change_order_field_unsupported', $was, $becomes, $field);
-        $this->assertSame('A change order cannot change the '.$name.' on the line "Example line '.(count($becomes) - 1).'": the "note" value inside a band has no client wording.', $refusal->reason);
+        $start = count($becomes) > count($was) ? 'A change order cannot add the line "Example line 1"' : 'A change order cannot change the '.$name.' on the line "Example line 0"';
+        $this->assertSame($start.': the "note" value inside a band has no client wording.', $refusal->reason);
+    }
+
+    public function test_an_unknown_value_on_an_added_line_says_the_line_cannot_be_added(): void
+    {
+        $refusal = $this->assertRefuses('change_order_field_unsupported', [$this->line(0)], [$this->line(0), $this->line(1, ['note' => 'x'])], 'note');
+        $this->assertSame('A change order cannot add the line "Example line 1": there is no client wording for its "note" value.', $refusal->reason);
     }
 
     public static function unshownBandKeys(): array
