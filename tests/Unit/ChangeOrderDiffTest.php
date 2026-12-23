@@ -257,10 +257,16 @@ class ChangeOrderDiffTest extends TestCase
     /** Each side has its own fault. The sentence says "as signed", so it must name the signed one. */
     public function test_when_both_sides_cannot_be_shown_the_signed_reason_is_given(): void
     {
-        $refusal = $this->assertRefuses('change_order_field_unsupported',
-            [$this->line(0, ['pricing_tiers' => [['up_to' => null, 'unit_price' => 9.125]]])],
-            [$this->line(0, ['pricing_tiers' => [['up_to' => null, 'unit_price' => 9.135]]])], 'pricing_tiers');
-        $this->assertSame('A change order cannot change the rate bands on the line "Example line 0": as signed, billing would not use the price "9.125" in a band as it is written.', $refusal->reason);
+        $price = ['up_to' => null, 'unit_price' => 9.125];
+        $limit = ['up_to' => 10.5, 'unit_price' => 5];
+        foreach ([
+            'both prices' => [[$price], [['up_to' => null, 'unit_price' => 9.135]], 'price "9.125"'],
+            'signed price, new limit' => [[$price], [$limit, ['up_to' => null, 'unit_price' => 9]], 'price "9.125"'],
+            'signed limit, new price' => [[$limit, ['up_to' => null, 'unit_price' => 9]], [$price], 'limit "10.5"'],
+        ] as $case => [$was, $becomes, $fault]) {
+            $refusal = $this->assertRefuses('change_order_field_unsupported', [$this->line(0, ['pricing_tiers' => $was])], [$this->line(0, ['pricing_tiers' => $becomes])], 'pricing_tiers');
+            $this->assertSame('A change order cannot change the rate bands on the line "Example line 0": as signed, billing would not use the '.$fault.' in a band as it is written.', $refusal->reason, $case);
+        }
     }
 
     /** An empty limit and none are the same card, so only the bands changed. Gained bands leave the signed card in the cell the client compares with. A line signed with bands of its own prints no card, and refuses too. */
@@ -308,6 +314,7 @@ class ChangeOrderDiffTest extends TestCase
             'limit written with an exponent' => ['pricing_tiers', [['up_to' => '1e1', 'unit_price' => 5], $last], $not('limit', ' "1e1"')],
             'limits that fall' => ['pricing_tiers', [$second, $first, $last], $order],
             'limits that fall between the lowest and the unlimited band' => ['pricing_tiers', [$first, ['up_to' => 30, 'unit_price' => 4], $second, $last], $order],
+            'limits that fall only at the start' => ['pricing_tiers', [['up_to' => 30, 'unit_price' => 4], $first, $second, $last], $order],
             'unlimited band first' => ['pricing_tiers', [$last, $first], $order],
             'unlimited band between two others' => ['pricing_tiers', [$first, $last, $second], $order],
             'two unlimited bands' => ['pricing_tiers', [$last, ['up_to' => null, 'unit_price' => 8]], $same],
@@ -351,6 +358,7 @@ class ChangeOrderDiffTest extends TestCase
             ['pricing_tiers', [['up_to' => '10', 'unit_price' => '12.50'], ['up_to' => null, 'unit_price' => 9.1]], 'Up to 10: 12.50; Up to unlimited: 9.1'],
             ['pricing_tiers', [['unit_price' => 0]], 'Up to unlimited: 0'],
             'price of a thousand or more' => ['pricing_tiers', [['up_to' => 10, 'unit_price' => '1500.00'], ['up_to' => null, 'unit_price' => 1200]], 'Up to 10: 1500.00; Up to unlimited: 1200'],
+            'price of a thousand or more, stored as a decimal number' => ['pricing_tiers', [['up_to' => 10, 'unit_price' => 1500.5], ['up_to' => null, 'unit_price' => 1200.25]], 'Up to 10: 1500.5; Up to unlimited: 1200.25'],
             'lowest limit' => ['pricing_tiers', [['up_to' => 1, 'unit_price' => 12], ['up_to' => null, 'unit_price' => 9]], 'Up to 1: 12; Up to unlimited: 9'],
             'lowest limit, volume card' => ['sku_volume_tiers', [['up_to_gb' => 1, 'unit_price' => '0.20'], ['up_to_gb' => null, 'unit_price' => '0.18']], null],
             ['pricing_tiers', [['up_to' => 10, 'unit_price' => '12.500'], ['up_to' => null, 'unit_price' => 9]], 'Up to 10: 12.500; Up to unlimited: 9'],

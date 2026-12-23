@@ -207,7 +207,9 @@ class ChangeOrderDiff
      * that is both moved, to a position no signed line has, and reworded or given
      * a new basis, is read as one line removed and another added. That is not so
      * when a line no earlier step matched now has its old position: with the same
-     * product those two are paired, and with another product, or none, it refuses.
+     * product those two are paired, and with another product it refuses. When
+     * neither of the two has a product it refuses if any other line without one is
+     * left. The moved line is such a line, unless it has also gained a product.
      *
      * @return array{0: list<array{0: array, 1: array}>, 1: list<array>, 2: list<array>} pairs, removed, added
      */
