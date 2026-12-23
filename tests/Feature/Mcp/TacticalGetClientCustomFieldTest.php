@@ -16,7 +16,9 @@ use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -141,6 +143,10 @@ class TacticalGetClientCustomFieldTest extends TestCase
     public function test_it_returns_the_stored_value_with_reads_only_and_keeps_it_out_of_the_logs(): void
     {
         $client = $this->mappedClient();
+        $logged = '';
+        Log::listen(function (MessageLogged $entry) use (&$logged): void {
+            $logged .= $entry->message.json_encode($entry->context);
+        });
         $this->tactical([$this->clients('Example', 'Other'), $this->definitions(), $this->record($this->row(self::FIELD, self::KEY))]);
 
         $answer = $this->answer($this->read($client));
@@ -154,7 +160,7 @@ class TacticalGetClientCustomFieldTest extends TestCase
         $log = TechnicianActionLog::sole();
         $this->assertSame([self::TOOL, 'executed', $client->id, 'mcp-staff:opsbot'], [$log->action_type, $log->result_status, $log->client_id, $log->actor_label]);
         $this->assertStringContainsString('a value is stored', $log->summary);
-        $this->assertStringNotContainsString(self::KEY, TechnicianActionLog::all()->toJson().McpAuditLog::all()->toJson());
+        $this->assertStringNotContainsString(self::KEY, TechnicianActionLog::all()->toJson().McpAuditLog::all()->toJson().$logged);
     }
 
     /** @return array<string, array{list<array{int, mixed}>}> */
@@ -189,13 +195,14 @@ class TacticalGetClientCustomFieldTest extends TestCase
     {
         Setting::setValue(HuntressConfig::TACTICAL_CLIENT_ORG_KEY_FIELD_SETTING, (string) self::CONTROL_D_FIELD);
         $this->tactical([$this->clients('Example'), $this->definitions(), $this->record()]);
-        $this->assertRefused($this->read($this->mappedClient()), 'holds the id of the Control D field');
+        $this->assertRefused($this->read($this->mappedClient()), "The settings '".HuntressConfig::TACTICAL_CLIENT_ORG_KEY_FIELD_SETTING."' and '".ControlDConfig::TACTICAL_CLIENT_ORG_FIELD_SETTING."' hold the same field id, so at least one of them is wrong.");
         $this->assertSame([], $this->requests());
 
         // The Control D setting is empty, so only the field's own name tells.
         Setting::setValue(ControlDConfig::TACTICAL_CLIENT_ORG_FIELD_SETTING, '');
         $this->tactical([$this->clients('Example'), $this->definitions(), $this->record()]);
         $this->assertRefused($this->read($this->mappedClient()), 'could not be confirmed');
+        $this->assertSame(['GET clients/', 'GET core/customfields/'], $this->requests());
     }
 
     /** @return array<string, array{mixed}> */
@@ -209,7 +216,7 @@ class TacticalGetClientCustomFieldTest extends TestCase
     {
         $this->tactical([]);
 
-        $this->assertTrue((bool) $this->read($this->mappedClient(), ['field_key' => $key])->json('result.isError'));
+        $this->assertRefused($this->read($this->mappedClient(), ['field_key' => $key]), 'field_key is not an allowlisted');
         $this->assertSame([], $this->requests());
     }
 
@@ -266,6 +273,16 @@ class TacticalGetClientCustomFieldTest extends TestCase
         $this->tactical([$this->clients('Example'), $this->definitions($change), $this->record($this->row(self::FIELD, self::KEY))]);
 
         $this->assertRefused($this->read($this->mappedClient()), 'could not be confirmed');
+        $this->assertSame(['GET clients/', 'GET core/customfields/'], $this->requests());
+    }
+
+    public function test_a_field_list_of_another_shape_is_an_error_and_blames_no_setting(): void
+    {
+        $this->tactical([$this->clients('Example'), ['count' => 2, 'results' => $this->definitions()], $this->record($this->row(self::FIELD, self::KEY))]);
+
+        $this->assertRefused($this->read($this->mappedClient()), "Tactical's list of custom fields could not be understood; no custom-field value was read.");
+        $this->assertSame(['GET clients/', 'GET core/customfields/'], $this->requests());
+        $this->assertSame('error', TechnicianActionLog::sole()->result_status);
     }
 
     /** @return array<string, array{mixed}> */
@@ -278,8 +295,10 @@ class TacticalGetClientCustomFieldTest extends TestCase
             'no field list' => [['id' => 7]],
             'empty answer' => [[]],
             'a row that is not an object' => [['id' => 7, 'custom_fields' => ['x']]],
-            'a row without its field' => [['id' => 7, 'custom_fields' => [['id' => 1, 'value' => 'x']]]],
-            'a row without a value key' => [['id' => 7, 'custom_fields' => [['id' => 1, 'field' => self::FIELD]]]],
+            'a row without its field' => [['id' => 7, 'custom_fields' => [['id' => 1, 'client' => 7, 'value' => 'x']]]],
+            'a row whose field is not a number' => [['id' => 7, 'custom_fields' => [['field' => (string) self::FIELD] + $row]]],
+            'a row of another client' => [['id' => 7, 'custom_fields' => [['client' => 8] + $row]]],
+            'a row without a value key' => [['id' => 7, 'custom_fields' => [['id' => 1, 'client' => 7, 'field' => self::FIELD]]]],
             'the field twice' => [['id' => 7, 'custom_fields' => [$row, $row]]],
             'a value that is not text' => [['id' => 7, 'custom_fields' => [['value' => true] + $row]]],
         ];
@@ -306,6 +325,7 @@ class TacticalGetClientCustomFieldTest extends TestCase
             $this->assertRefused($response, $says);
             $this->assertStringNotContainsString('upstream text', (string) $response->getContent());
             $this->assertCount($at + 1, $this->requests());
+            $this->assertSame('error', TechnicianActionLog::latest('id')->first()->result_status);
         }
     }
 

@@ -3701,7 +3701,7 @@ class StaffTacticalAdminToolExecutor
             return ['field_key' => $key, 'error' => "The Tactical CLIENT custom field id for '{$key}' is not configured (setting '{$setting}'); no upstream call was made."];
         }
         if ($fieldId === ControlDConfig::tacticalClientOrgFieldId()) {
-            return ['field_key' => $key, 'error' => "The setting '{$setting}' holds the id of the Control D field, whose value cannot be read with this tool; no upstream call was made."];
+            return ['field_key' => $key, 'error' => "The settings '{$setting}' and '".ControlDConfig::TACTICAL_CLIENT_ORG_FIELD_SETTING."' hold the same field id, so at least one of them is wrong. The Control D field cannot be read with this tool; no upstream call was made."];
         }
 
         $client = Client::find($clientId);
@@ -3711,19 +3711,24 @@ class StaffTacticalAdminToolExecutor
 
         $upstream = $this->resolveUpstreamTacticalClient($client, 'no custom-field value was read');
         if (isset($upstream['error'])) {
-            return ['field_key' => $key, 'error' => $upstream['error']];
+            return ['field_key' => $key, 'status' => $upstream['status'] ?? 'rejected', 'error' => $upstream['error']];
         }
 
+        // The record holds every field of the client, so it is fetched only once the id is confirmed.
         try {
             $definitions = $this->client->getCustomFields();
-            $record = $definitions === null ? [] : $this->client->get("clients/{$upstream['id']}/");
+            if ($definitions === null) {
+                return ['field_key' => $key, 'status' => 'error', 'error' => "Tactical's list of custom fields could not be understood; no custom-field value was read."];
+            }
+
+            $definition = array_values(array_filter($definitions, static fn (array $row): bool => ($row['id'] ?? null) === $fieldId))[0] ?? [];
+            if (($definition['name'] ?? null) !== $fieldName || ($definition['model'] ?? null) !== 'client' || ($definition['type'] ?? null) !== 'text') {
+                return ['field_key' => $key, 'error' => "The id in setting '{$setting}' could not be confirmed as Tactical's client text field '{$fieldName}'; no custom-field value was read."];
+            }
+
+            $record = $this->client->get("clients/{$upstream['id']}/");
         } catch (TacticalClientException $e) {
             return ['field_key' => $key, 'status' => 'error', 'error' => 'Tactical could not be read (HTTP '.($e->statusCode() ?? 'unknown').'); no custom-field value was read.'];
-        }
-
-        $definition = array_values(array_filter($definitions ?? [], static fn (array $row): bool => ($row['id'] ?? null) === $fieldId))[0] ?? [];
-        if (($definition['name'] ?? null) !== $fieldName || ($definition['model'] ?? null) !== 'client' || ($definition['type'] ?? null) !== 'text') {
-            return ['field_key' => $key, 'error' => "The id in setting '{$setting}' could not be confirmed as Tactical's client text field '{$fieldName}'; no custom-field value was read."];
         }
 
         $value = $this->storedClientFieldValue($record, $upstream['id'], $fieldId);
@@ -3747,7 +3752,7 @@ class StaffTacticalAdminToolExecutor
 
         $values = [];
         foreach ($rows as $row) {
-            if (! is_int($row['field'] ?? null) || ! array_key_exists('value', $row)) {
+            if (! is_int($row['field'] ?? null) || ($row['client'] ?? null) !== $upstreamClientId || ! array_key_exists('value', $row)) {
                 return false;
             }
             if ($row['field'] === $fieldId) {
@@ -3839,7 +3844,7 @@ class StaffTacticalAdminToolExecutor
      * filed separately; widening this build to it is a different change.)
      *
      * @param  string  $notDone  what a refusal after the read attempt says did not happen
-     * @return array{id?: int, name?: string, error?: string}
+     * @return array{id?: int, name?: string, error?: string, status?: string}
      */
     private function resolveUpstreamTacticalClient(Client $client, string $notDone = 'no custom-field write was sent'): array
     {
@@ -3857,7 +3862,7 @@ class StaffTacticalAdminToolExecutor
         try {
             $candidates = $this->client->getClients();
         } catch (TacticalClientException) {
-            return ['error' => "Could not read Tactical clients to resolve the custom-field target; {$notDone}."];
+            return ['status' => 'error', 'error' => "Could not read Tactical clients to resolve the custom-field target; {$notDone}."];
         }
 
         $matches = [];
