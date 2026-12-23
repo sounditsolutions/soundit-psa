@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Signing;
 
+use App\Models\Asset;
 use App\Models\Client;
 use App\Models\ContractActivity;
 use App\Models\Invoice;
@@ -10,11 +11,13 @@ use App\Models\Sku;
 use App\Models\User;
 use App\Services\BillingService;
 use App\Services\Signing\BillingApplyOnSign;
+use App\Services\Signing\SigningService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\DataProvider;
+use RuntimeException;
 use Tests\TestCase;
 
 /** Restoring in chain order, and the admin's re-run (signing:apply-billing). Synthetic data only. */
@@ -424,6 +427,66 @@ class ChangeOrderRerunTest extends TestCase
         $this->assertArrayNotHasKey('sku_volume_tiers', $change->rendered_lines[3]);
         $this->assertRerunApplies($change);
         $this->assertEquals(48, $this->profileLine(0)['unit_price']);
+    }
+
+    public function test_an_added_line_signed_with_no_card_refuses_once_the_product_has_one(): void
+    {
+        $sku = $this->storage(null);
+        $change = $this->addedStorageLine($sku);
+        $code = $this->printed($change);
+        $sku->backupStorageTiers()->create(['up_to_gb' => null, 'unit_price' => '0.60']);
+        $before = $this->profileLines();
+        $this->assertRerunRefuses('change_unappliable_volume_tiers', $change);
+        $this->assertRerunRefuses('change_unappliable_volume_tiers', $change, $code);
+        $this->assertSame($before, $this->profileLines());
+    }
+
+    /** Why the test above refuses: billing prices such a line from the product's card, not from its own rate. */
+    public function test_billing_prices_a_line_signed_with_no_card_from_the_card_the_product_has_now(): void
+    {
+        $sku = $this->storage(null);
+        $this->assertRerunApplies($this->addedStorageLine($sku));
+        Asset::factory()->create(['client_id' => $this->contract->client_id, 'is_active' => true, 'backup_cloud_bytes' => 100 * 1024 ** 3]);
+        $price = fn (): array => collect(app(BillingService::class)->previewInvoice($this->profile->fresh())['lines'])
+            ->where('description', 'Example storage')->map(fn (array $line) => [(float) $line['quantity'], (float) $line['unit_price']])->values()->all();
+        $this->assertSame([[100.0, 2.0]], $price());
+        $sku->backupStorageTiers()->create(['up_to_gb' => null, 'unit_price' => '0.60']);
+        $this->assertSame([[100.0, 0.6]], $price());
+    }
+
+    /** The facts INSTALL states about change_unappliable_volume_tiers: it refuses, a newer change order cannot be applied, and it cannot be voided. */
+    public function test_a_change_order_with_a_stale_card_cannot_be_applied_passed_over_or_voided(): void
+    {
+        $sku = $this->storage('0.50');
+        $change = $this->addedStorageLine($sku);
+        $sku->backupStorageTiers()->update(['unit_price' => '0.60']);
+        $before = $this->profileLines();
+        $this->assertRerunRefuses('change_unappliable_volume_tiers', $change);
+
+        $newer = $this->finalChangeOrder([0 => ['unit_price' => '51.00']]);
+        $this->assertSame('refused:chain_parent_not_applied', $this->billing()->afterFinal($newer, null));
+        $this->assertRerunRefuses('chain_parent_not_applied', $newer);
+
+        try {
+            app(SigningService::class)->void($change);
+            $this->fail('A final change order was voided');
+        } catch (RuntimeException $refusal) {
+            $this->assertSame('signing_void_unavailable', $refusal->getMessage());
+        }
+        $this->assertSame('signed', $change->fresh()->status);
+        $this->assertSame($before, $this->profileLines());
+    }
+
+    public function test_install_says_what_each_refusal_means(): void
+    {
+        $rows = array_values(array_filter(file(base_path('docs/INSTALL.md')), fn (string $row) => str_starts_with($row, '| Apply billing by hand |')));
+        $this->assertCount(1, $rows);
+        $this->assertStringEndsWith(
+            ' If it refuses with billing_run_due, a billing run is due for the profile; a profile more than one billing cycle behind keeps refusing until billing has caught up.'
+            .' If it refuses with change_unappliable_volume_tiers, the product\'s volume rate card is no longer the one the client signed. This command will not apply it, and billing stays as it was. Do not change the product\'s card to make it pass: the card is shared, and every client billed from it would be billed from the old card. A new change order cannot be applied while this one is unapplied, and a final document cannot be voided, so this needs a developer.'
+            ." It refuses with the same code when the change order added a line that was signed with no volume rate card and the product has one now: billing would use a card the client never signed. Do not remove the product's card to make it pass: every other client billed from it would lose it. This needs a developer too. |\n",
+            $rows[0],
+        );
     }
 
     /**

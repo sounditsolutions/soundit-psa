@@ -432,16 +432,16 @@ class BillingApplyOnSign
 
     /**
      * Billing reads the product's volume card as it is now, so where the change
-     * order added or changed that card, the signed card must be the product's card
-     * today. Unchanged and removed lines are not checked, nor is an added line
-     * signed without a card.
+     * order added a line or changed that card, the signed card must be the
+     * product's card today. An added line signed with no card is refused once the
+     * product has a card that billing would use for it. Unchanged and removed lines
+     * are not checked, nor is a changed line whose signed card did not change.
      */
     private function refuseStaleVolumeCards(array $diff): void
     {
         foreach ($diff['lines'] as $change) {
             $line = $change['becomes'];
-            $cardAdded = $change['change'] === 'added' && ! empty($line['sku_volume_tiers']);
-            if (! $cardAdded && ! isset($change['fields']['sku_volume_tiers'])) {
+            if ($change['change'] !== 'added' && ! isset($change['fields']['sku_volume_tiers'])) {
                 continue;
             }
             // Read under lock: a plain read here could be older than the locks this transaction waited for.
