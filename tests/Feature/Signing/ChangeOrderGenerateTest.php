@@ -21,6 +21,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use LogicException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Tests\TestCase;
 
@@ -175,6 +176,12 @@ class ChangeOrderGenerateTest extends TestCase
         return (new ChangeOrderDiff)->compare(SignableDocument::findOrFail($changeOrder->parent_document_id)->rendered_lines, $changeOrder->rendered_lines);
     }
 
+    /** The stored PDF of the test renderer, without its tags. */
+    private function pdfText(SignableDocument $document): string
+    {
+        return trim(preg_replace('/\s+/', ' ', strip_tags(str_replace('<', ' <', Storage::disk('local')->get($document->pdf_path)))));
+    }
+
     public function test_it_stores_the_full_resulting_lines_and_a_pdf_of_the_changes_only(): void
     {
         $agreement = $this->agreement();
@@ -191,8 +198,7 @@ class ChangeOrderGenerateTest extends TestCase
         $this->assertSame(hash('sha256', $document->getRawOriginal('rendered_lines')), $document->rendered_lines_sha256);
         $pdf = Storage::disk('local')->get($document->pdf_path);
         $this->assertSame(hash('sha256', $pdf), $document->pdf_sha256);
-        $text = trim(preg_replace('/\s+/', ' ', strip_tags(str_replace('<', ' <', $pdf))));
-        $this->assertSame('%PDF-example Change order 1 to agreement v1 This changes your signed agreement of Dec 20, 2026 (agreement v1). Only the lines below change. Everything else stays as signed. Line What changes Was Becomes Example care Rate 45.00 48.00', $text);
+        $this->assertSame('%PDF-example Change order 1 to agreement v1 This changes your signed agreement of Dec 20, 2026 (agreement v1). Only the lines below change. Everything else stays as signed. Line What changes Was Becomes Example care Rate 45.00 48.00', $this->pdfText($document));
         $this->assertSame('countersigned', $agreement->fresh()->status);
     }
 
@@ -242,7 +248,8 @@ class ChangeOrderGenerateTest extends TestCase
             fn (array $row) => [$row['line'], $row['what'], $row['was'], $row['becomes']],
             (new ChangeOrderDiff)->table($this->diffOf($second)),
         ));
-        $this->assertStringContainsString('Change order 3 to agreement v1', Storage::disk('local')->get($second->pdf_path));
+        // The PDF lists only what differs from the first change order, not what the client already signed there.
+        $this->assertSame('%PDF-example Change order 3 to agreement v1 This changes your signed agreement of Dec 20, 2026 (agreement v1). Only the lines below change. Everything else stays as signed. Line What changes Was Becomes Example support Rate 45.00 50.00', $this->pdfText($second));
     }
 
     public function test_a_later_edit_of_the_contract_lines_does_not_move_the_diff(): void
@@ -328,7 +335,7 @@ class ChangeOrderGenerateTest extends TestCase
     public function test_no_final_agreement_refuses(): void
     {
         $this->nextLines([0 => ['unit_price' => '48.00']]);
-        $reason = 'This contract has no final agreement to change. An agreement is final once both sides have signed.';
+        $reason = 'This contract has no final agreement to change. An agreement is final once the client has signed it and, if its template needs a countersignature, it has been countersigned.';
         $this->assertSame($reason, $this->assertRefuses('chain_no_final_agreement')->reason);
         $draft = $this->service()->generate($this->contract, $this->template, ['name' => 'Alex Example', 'email' => 'alex@example.test']);
         $this->assertSame($reason, $this->assertRefuses('chain_no_final_agreement')->reason);
@@ -406,10 +413,32 @@ class ChangeOrderGenerateTest extends TestCase
         $open = $this->changeOrder();
         foreach (['draft', 'sent', 'viewed', 'signed'] as $status) {
             $open->update(['status' => $status]);
-            $this->assertRefuses('change_order_open');
+            $this->assertSame('Another change order is still open. Void it first.', $this->assertRefuses('change_order_open')->reason);
         }
         $this->service()->void($open);
         $this->assertSame(2, $this->changeOrder()->version);
+    }
+
+    /** What the refusal tells staff to do works in every state it can meet: the card has the button, and its route voids. */
+    #[DataProvider('openStates')]
+    public function test_an_admin_can_void_an_open_change_order_from_the_contract_page_and_generate_again(string $status): void
+    {
+        $this->agreement();
+        $this->nextLines([0 => ['unit_price' => '48.00']]);
+        $open = $this->changeOrder();
+        $open->update(['status' => $status]);
+        $this->assertRefuses('change_order_open');
+        $void = route('signing.action', [$this->contract, $open, 'void']);
+        $this->actingAs($this->admin)->get(route('contracts.show', $this->contract))->assertOk()
+            ->assertSeeInOrder(['action="'.$void.'"', '>Void</button>'], false);
+        $this->post($void)->assertRedirect(route('contracts.show', $this->contract))->assertSessionMissing('signing_error');
+        $this->assertSame('void', $open->fresh()->status);
+        $this->assertSame([2, 'draft'], [($next = $this->changeOrder())->version, $next->status]);
+    }
+
+    public static function openStates(): array
+    {
+        return ['draft' => ['draft'], 'sent' => ['sent'], 'viewed' => ['viewed'], 'signed, not countersigned' => ['signed']];
     }
 
     public function test_parent_lines_that_do_not_match_their_hash_refuse(): void
@@ -417,6 +446,18 @@ class ChangeOrderGenerateTest extends TestCase
         $agreement = $this->agreement();
         $this->nextLines([0 => ['unit_price' => '48.00']]);
         DB::table('signable_documents')->where('id', $agreement->id)->update(['rendered_lines' => str_replace('45.00', '44.00', $agreement->getRawOriginal('rendered_lines'))]);
+        $this->assertRefuses('change_order_parent_hash_mismatch');
+    }
+
+    /** The starting point is the last change order, so its lines are the ones checked. */
+    public function test_a_final_change_order_whose_lines_do_not_match_their_hash_refuses_the_next_one(): void
+    {
+        $this->agreement();
+        $this->nextLines([0 => ['unit_price' => '48.00']]);
+        $first = $this->changeOrder();
+        $first->update(['status' => 'countersigned']);
+        $this->nextLines([1 => ['unit_price' => '50.00']]);
+        DB::table('signable_documents')->where('id', $first->id)->update(['rendered_lines' => str_replace('48.00', '47.00', $first->getRawOriginal('rendered_lines'))]);
         $this->assertRefuses('change_order_parent_hash_mismatch');
     }
 

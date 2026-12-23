@@ -330,9 +330,11 @@ class SigningService
     }
 
     /**
-     * A draft change order: what the newest contract lines change on the newest
-     * signed document of the contract's agreement. It stores the full resulting
-     * lines; the PDF shows only the changes. Nothing is stored on any refusal.
+     * A draft change order: what the newest contract lines change on the last
+     * final document of the contract's chain (the agreement, or the last final
+     * change order on it). It refuses while another change order is open. It
+     * stores the full resulting lines; the PDF shows only the changes. Nothing is
+     * stored on any refusal.
      *
      * Like generate(), this checks signing.enabled and leaves the admin check to
      * the caller. Nothing calls it yet; a route to it must sit behind the admin
@@ -406,7 +408,7 @@ class SigningService
         $chain = ChangeOrderChain::locked($contract->id);
         $finals = $chain->finals();
         if ($chain->hasOpen()) {
-            throw new ChangeOrderRefused('change_order_open', 'Another change order is still open. Finish it or void it first.');
+            throw new ChangeOrderRefused('change_order_open', 'Another change order is still open. Void it first.');
         }
 
         return [$finals[0], $finals[count($finals) - 1]];

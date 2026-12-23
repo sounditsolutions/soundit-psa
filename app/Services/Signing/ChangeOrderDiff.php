@@ -18,13 +18,15 @@ use App\Support\TieredPricing;
  * Treated as EQUAL, and nothing else is:
  *  - a missing key and null, on any key;
  *  - unit_price, fixed_quantity, sku_id and sort_order: the same number written
- *    differently ("45.00", "45", 45, 45.0). No rounding: 45.001 is not 45;
- *  - is_taxable: false, 0, "0", "" and null are "no"; every other value is "yes";
+ *    differently ("45.00", "45", 45, 45.0). 45.001 is not 45. A float is read as
+ *    the text PHP writes for it, so digits beyond PHP's precision setting are lost;
+ *  - is_taxable: every value PHP reads as false is "no", every other value is "yes";
  *  - pricing_mode: missing, null or an unknown value reads as graduated;
  *  - option_group and term: null and "";
  *  - pricing_tiers and sku_volume_tiers: null and an empty list; inside a band,
- *    a bound that is null, "" or missing, and a bound or price that is the same
- *    number written differently. The number and order of bands both count.
+ *    a bound that is null, "" or missing, a price that is null or missing, a bound
+ *    or price that is the same number written differently, and the order of the
+ *    band's own keys. The number and order of bands both count.
  * Every other value, including any key not named here, is compared by type and
  * value, so a difference in form alone refuses rather than being hidden.
  */
@@ -55,14 +57,18 @@ class ChangeOrderDiff
     /** Shown to the client, but billing will not apply it at signing. So is any added or removed line. */
     private const NOT_APPLIED_AT_SIGNING = ['quantity_type', 'sku_volume_tiers'];
 
-    /** Keys a new line carries without a cell of their own; the agreement's rate card does not show them either. */
+    /**
+     * Keys that do not refuse a new line although its cell leaves them out. The
+     * agreement's rate card does show option_group and term; compare() refuses a
+     * resulting line that has either, so here they are always empty.
+     */
     private const UNSHOWN_ON_NEW_LINE = ['sku_id', 'sort_order', 'source', 'option_group', 'term'];
 
     /**
      * @param  array<int, array<string, mixed>>  $was  the parent's rendered lines
      * @param  array<int, array<string, mixed>>  $becomes  the resulting rendered lines, complete
      * @return array{
-     *     lines: list<array{change: string, position: int, was: ?array, becomes: ?array, fields: array<string, array{was: mixed, becomes: mixed, applies_at_signing: bool}>, applies_at_signing: bool}>,
+     *     lines: list<array{change: string, position: int, was: ?array, becomes: ?array, fields: array<string, array{was: mixed, becomes: mixed, applies_at_signing: bool}>}>,
      *     counts: array{changed: int, added: int, removed: int},
      *     not_applied: list<array{position: int, change: string, field: ?string}>,
      *     applies_at_signing: bool
@@ -80,18 +86,15 @@ class ChangeOrderDiff
         foreach ($pairs as [$old, $new]) {
             $fields = $this->changedFields($old, $new);
             if ($fields !== []) {
-                $lines[] = [
-                    'change' => 'changed', 'position' => $this->position($old), 'was' => $old, 'becomes' => $new, 'fields' => $fields,
-                    'applies_at_signing' => ! in_array(false, array_column($fields, 'applies_at_signing'), true),
-                ];
+                $lines[] = ['change' => 'changed', 'position' => $this->position($old), 'was' => $old, 'becomes' => $new, 'fields' => $fields];
             }
         }
         foreach ($removed as $line) {
-            $lines[] = ['change' => 'removed', 'position' => $this->position($line), 'was' => $line, 'becomes' => null, 'fields' => [], 'applies_at_signing' => false];
+            $lines[] = ['change' => 'removed', 'position' => $this->position($line), 'was' => $line, 'becomes' => null, 'fields' => []];
         }
         foreach ($added as $line) {
             $this->refuseUnshownKeys($line);
-            $lines[] = ['change' => 'added', 'position' => $this->position($line), 'was' => null, 'becomes' => $line, 'fields' => [], 'applies_at_signing' => false];
+            $lines[] = ['change' => 'added', 'position' => $this->position($line), 'was' => null, 'becomes' => $line, 'fields' => []];
         }
         usort($lines, fn (array $a, array $b) => $a['position'] <=> $b['position']);
 
@@ -176,7 +179,8 @@ class ChangeOrderDiff
                 $was = $this->text($label, $line['was']);
                 $becomes = $this->text($label, $line['becomes']);
                 // A new basis changes the Quantity cell ("variable" or a number) even when the stored quantity stays.
-                if ($fields === [] && ! ($label === self::SHOWN['fixed_quantity'] && $was !== $becomes)) {
+                $newBasis = $label === self::SHOWN['fixed_quantity'] && isset($line['fields']['quantity_type']);
+                if ($fields === [] && ! ($newBasis && $was !== $becomes)) {
                     continue;
                 }
                 $rows[] = [
@@ -321,6 +325,11 @@ class ChangeOrderDiff
             }
             if ($field === 'pricing_mode' && ! ($this->hasBands($old) && $this->hasBands($new))) {
                 $this->refuseField($new, $field, 'the line does not have rate bands both before and after');
+            }
+            // The stored mode has no Pricing row of its own here, and without one new bands read as graduated.
+            if ($field === 'pricing_tiers' && ! $this->hasBands($old) && $this->hasBands($new)
+                && PricingMode::fromStored($old['pricing_mode'] ?? null) === PricingMode::Volume) {
+                $this->refuseField($new, $field, 'the client would not see how the new bands are charged');
             }
             if (! $this->isVisible($field, $old, $new)) {
                 $this->refuseField($new, $field, 'the client would not see it in the table of changes');

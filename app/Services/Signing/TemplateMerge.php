@@ -14,6 +14,9 @@ class TemplateMerge
     public static function volumeBands(array $tiers): string
     {
         usort($tiers, [BackupStorageTier::class, 'compareRateCard']);
+        if (count($tiers) === 1 && $tiers[0]['up_to_gb'] === null) {
+            return __('signing.rate_card.volume_single_band', ['price' => $tiers[0]['unit_price']]);
+        }
         $bands = [];
         $hasUnlimited = false;
         foreach ($tiers as $tier) {

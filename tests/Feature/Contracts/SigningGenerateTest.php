@@ -472,6 +472,25 @@ class SigningGenerateTest extends TestCase
         return ['bounded only' => [false], 'unbounded' => [true]];
     }
 
+    /** #7700: one open-ended tier, from the saved rate card through generate() to the stored PDF. */
+    public function test_a_single_open_ended_sku_tier_reads_any_amount_in_the_stored_pdf(): void
+    {
+        $sku = \App\Models\Sku::create([
+            'name' => 'Example backup storage', 'sku_code' => 'EXAMPLE-BKP-ONE', 'unit_price' => '0', 'unit_cost' => '0',
+            'default_quantity_type' => \App\Enums\QuantityType::PerBackupStorageGb, 'is_taxable' => false, 'is_active' => true,
+        ]);
+        $sku->backupStorageTiers()->create(['up_to_gb' => null, 'unit_price' => '0.10']);
+        $this->contract->lines()->create([
+            'version' => 1, 'source' => 'example', 'sku_id' => $sku->id, 'description' => 'Example backup storage',
+            'quantity_type' => 'per_backup_storage_gb', 'unit_price' => '0.00', 'is_taxable' => false, 'sort_order' => 1,
+        ]);
+        $document = $this->generate()->fresh();
+        $this->assertSame([['up_to_gb' => null, 'unit_price' => '0.10']], $document->rendered_lines[1]['sku_volume_tiers']);
+        $stored = Storage::disk('local')->get($document->pdf_path);
+        $this->assertStringContainsString('Volume pricing, every GB at one rate: any amount: 0.10', $stored);
+        $this->assertStringNotContainsString('above that:', $stored);
+    }
+
     public function test_line_whose_own_tiers_normalize_away_renders_the_frozen_sku_card_at_both_layers(): void
     {
         $sku = \App\Models\Sku::create([
