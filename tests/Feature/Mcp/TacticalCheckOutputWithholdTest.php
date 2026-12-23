@@ -9,6 +9,7 @@ use App\Models\TacticalActionLog;
 use App\Models\TacticalAsset;
 use App\Services\Tactical\TacticalClient;
 use App\Services\Tactical\TacticalReadOnlyToolset;
+use App\Services\Triage\TriageToolDefinitions;
 use App\Support\McpConfig;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Mockery;
@@ -163,6 +164,33 @@ class TacticalCheckOutputWithholdTest extends TestCase
             $answer['insight']['failing_checks'][0],
         );
         $this->assertSame('failed', $answer['recent_actions']['actions'][0]['result_status']);
+    }
+
+    public function test_the_actions_in_the_endpoint_insight_hold_no_text(): void
+    {
+        $answer = $this->read(self::INSIGHT, action: ['message' => self::PRINTED, 'output' => self::PRINTED]);
+
+        $this->assertSame('run_script', $answer['insight']['recent_actions'][0]['action']);
+        $this->assertStringNotContainsString('Example-Pass-1', json_encode($answer, JSON_THROW_ON_ERROR));
+    }
+
+    public function test_the_descriptions_say_the_flag_covers_standard_output_only(): void
+    {
+        $text = array_column(TacticalReadOnlyToolset::definitions(), 'description', 'name');
+
+        foreach ([self::CHECKS, self::INSIGHT, self::DIAGNOSIS] as $tool) {
+            $this->assertStringContainsString('wrote anything to standard output', $text[$tool], $tool);
+            $this->assertStringContainsString('Error output and other check details are neither shown nor flagged.', $text[$tool], $tool);
+            $this->assertStringNotContainsString('printed anything', $text[$tool], $tool);
+        }
+    }
+
+    public function test_the_triage_loop_keeps_its_own_description(): void
+    {
+        $text = array_column(TriageToolDefinitions::tacticalTools(), 'description', 'name')[self::CHECKS];
+
+        $this->assertStringContainsString('and output, plus', $text);
+        $this->assertStringNotContainsString('stdout_withheld', $text);
     }
 
     public function test_the_tool_descriptions_say_the_text_is_withheld(): void
