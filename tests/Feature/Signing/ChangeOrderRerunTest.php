@@ -1,0 +1,466 @@
+<?php
+
+namespace Tests\Feature\Signing;
+
+use App\Models\Client;
+use App\Models\ContractActivity;
+use App\Models\SignableDocument;
+use App\Models\Sku;
+use App\Models\User;
+use App\Services\Signing\BillingApplyOnSign;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
+use Tests\TestCase;
+
+/** Restoring in chain order, and the admin's re-run (signing:apply-billing). Synthetic data only. */
+class ChangeOrderRerunTest extends TestCase
+{
+    use BuildsChangeOrders, RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->buildContract();
+    }
+
+    protected function tearDown(): void
+    {
+        Carbon::setTestNow();
+        parent::tearDown();
+    }
+
+    /** @return array{0: int, 1: string} exit code and output */
+    private function runCommand(SignableDocument $document, ?string $code = null, ?User $user = null): array
+    {
+        $exit = Artisan::call('signing:apply-billing', ['document' => $document->id, '--user' => ($user ?? $this->admin)->id] + ($code === null ? [] : ['--apply-as-printed' => $code]));
+
+        return [$exit, Artisan::output()];
+    }
+
+    /** Print the list and return its code; prove printing wrote nothing. */
+    private function printed(SignableDocument $document, ?string &$output = null): string
+    {
+        $before = [$this->profileLines(), ContractActivity::count()];
+        [$exit, $output] = $this->runCommand($document);
+        $this->assertSame(0, $exit, $output);
+        $this->assertSame($before, [$this->profileLines(), ContractActivity::count()], 'Printing writes nothing');
+        $this->assertSame(1, preg_match('/--apply-as-printed=(\S+)/', $output, $match), $output);
+
+        return $match[1];
+    }
+
+    private function assertRerunApplies(SignableDocument $document): void
+    {
+        [$exit, $output] = $this->runCommand($document, $this->printed($document));
+        $this->assertSame(0, $exit, $output);
+        $this->assertStringContainsString('status=applied', $output);
+    }
+
+    private function assertRerunRefuses(string $reason, SignableDocument $document, ?string $code = null): string
+    {
+        $before = [$this->profileLines(), ContractActivity::count()];
+        [$exit, $output] = $this->runCommand($document, $code);
+        $this->assertSame(1, $exit, $output);
+        $this->assertStringContainsString('status=refused reason='.$reason."\n", $output);
+        $this->assertStringContainsString('Nothing was written.', $output);
+        $this->assertSame($before, [$this->profileLines(), ContractActivity::count()], 'A refused re-run writes nothing');
+
+        return $output;
+    }
+
+    private function newestRecord(string $action = BillingApplyOnSign::APPLIED): ContractActivity
+    {
+        return ContractActivity::where('action', $action)->orderByDesc('id')->firstOrFail();
+    }
+
+    private function applied(array $changes): SignableDocument
+    {
+        $document = $this->finalChangeOrder($changes);
+        $this->assertSame('applied', $this->billing()->afterFinal($document, null));
+
+        return $document;
+    }
+
+    /** The lines without updated_at, which every write moves. */
+    private function values(): array
+    {
+        return array_map(fn (array $row) => array_diff_key($row, ['updated_at' => 1]), $this->profileLines());
+    }
+
+    // ---- restore ----
+
+    public function test_only_the_newest_applied_document_restores_and_then_the_one_before(): void
+    {
+        $original = $this->values();
+        $this->contract->lines()->where('sort_order', 0)->update(['unit_price' => '46.00']);
+        $agreement = $this->agreement();
+        $signed = $this->values();
+        $change = $this->applied([0 => ['unit_price' => '48.00']]);
+        $lines = $this->profileLines();
+        $this->assertSame('refused:restore_later_apply_stands', $this->billing()->restore($agreement, $this->admin));
+        $this->assertSame($lines, $this->profileLines());
+        $appliedRecord = $this->newestRecord();
+        $this->assertSame('restored', $this->billing()->restore($change, $this->admin));
+        $this->assertEquals($signed, $this->values());
+        $this->assertSame($appliedRecord->id, $this->newestRecord(BillingApplyOnSign::RESTORED)->changes['applied_record_id']);
+        $this->assertSame('restored', $this->billing()->restore($agreement, $this->admin));
+        $this->assertEquals($original, $this->values());
+    }
+
+    /** Even a chain that is broken in the middle keeps the order: a change order two steps on still stands. */
+    public function test_a_later_apply_two_steps_on_also_blocks_a_restore(): void
+    {
+        $agreement = $this->agreement();
+        $first = $this->applied([0 => ['unit_price' => '48.00']]);
+        $this->applied([0 => ['unit_price' => '51.00']]);
+        ContractActivity::create(['contract_id' => $this->contract->id, 'action' => BillingApplyOnSign::RESTORED, 'changes' => ['document_id' => $first->id], 'created_at' => now()]);
+        $this->assertSame('refused:restore_later_apply_stands', $this->billing()->restore($agreement, $this->admin));
+    }
+
+    public function test_a_restore_after_a_rerun_returns_to_the_hand_edited_profile(): void
+    {
+        $this->agreement();
+        $change = $this->applied([0 => ['unit_price' => '48.00']]);
+        $this->assertSame('restored', $this->billing()->restore($change, $this->admin));
+        $this->editProfile(0, ['unit_price' => '46.50', 'unit_cost_override' => '3.21']);
+        $this->editProfile(1, ['is_taxable' => 1]);
+        $edited = $this->values();
+        $this->assertRerunApplies($change);
+        $this->assertNotEquals($edited, $this->values());
+        $this->assertSame('restored', $this->billing()->restore($change, $this->admin));
+        $this->assertEquals($edited, $this->values(), 'The state just before the re-run, not before the first apply');
+        $this->assertSame('refused:restore_already_done', $this->billing()->restore($change, $this->admin));
+    }
+
+    public function test_records_that_do_not_alternate_refuse_to_restore(): void
+    {
+        $agreement = $this->agreement();
+        $record = $this->newestRecord();
+        $again = fn (string $action) => ContractActivity::create(['contract_id' => $this->contract->id, 'action' => $action, 'changes' => $record->changes, 'created_at' => now()]);
+        $second = $again(BillingApplyOnSign::APPLIED);
+        $this->assertSame('refused:restore_record_missing', $this->billing()->restore($agreement, $this->admin));
+        $second->delete();
+        $again(BillingApplyOnSign::RESTORED);
+        $again(BillingApplyOnSign::RESTORED);
+        $again(BillingApplyOnSign::APPLIED);
+        $this->assertSame('refused:restore_record_missing', $this->billing()->restore($agreement, $this->admin));
+        ContractActivity::where('action', BillingApplyOnSign::APPLIED)->delete();
+        $this->assertSame('refused:restore_record_missing', $this->billing()->restore($agreement, $this->admin));
+        ContractActivity::where('action', BillingApplyOnSign::RESTORED)->delete();
+        $this->assertSame('refused:restore_record_missing', $this->billing()->restore($agreement, $this->admin));
+    }
+
+    // ---- the re-run: what it prints and writes ----
+
+    public function test_it_prints_the_dates_and_every_change_then_writes_every_line(): void
+    {
+        $this->agreement();
+        $change = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        // A drift refusal at signing, with hand edits on lines the change order does not touch.
+        $this->editProfile(0, ['unit_price' => '46.00', 'fixed_quantity' => '5.00']);
+        $this->editProfile(1, ['pricing_tiers' => json_encode([['up_to' => null, 'unit_price' => 3]]), 'pricing_mode' => 'volume', 'fixed_quantity' => '9.00']);
+        $this->editProfile(2, ['is_taxable' => 0, 'unit_cost_override' => '3.21']);
+        $this->assertSame('refused:change_order_profile_drifted', $this->billing()->afterFinal($change, null));
+        $before = $this->profileLines();
+
+        $code = $this->printed($change, $output);
+        $list = [
+            'Last billing run: 2026-12-01. Document sent: 2026-12-15.',
+            'This writes the signed values to every line of the recurring profile. It overwrites changes made by hand on any line.',
+            'Line '.$this->rows[0].' "Example care", rate: 46 -> 48.00',
+            'Line '.$this->rows[0].' "Example care", quantity: 5 -> 2.00',
+            'Line '.$this->rows[1].' "Example endpoints", rate bands: Up to unlimited: 3 -> Up to 10: 12; Up to unlimited: 9',
+            'Line '.$this->rows[1].' "Example endpoints", pricing mode: volume -> graduated',
+            'Line '.$this->rows[2].' "Example support", taxable: no -> yes',
+            'Nothing was written. To write exactly these changes, run this again with --apply-as-printed='.$code,
+        ];
+        $printed = explode("\n", trim($output));
+        sort($printed);
+        $sorted = $list;
+        sort($sorted);
+        $this->assertSame($sorted, $printed, 'Every change and nothing else');
+        $this->assertLessThan(strpos($output, 'Line '), strpos($output, 'It overwrites changes made by hand on any line.'), 'The warning stands above the list');
+
+        [$exit, $output] = $this->runCommand($change, $code);
+        $this->assertSame(0, $exit, $output);
+        $this->assertStringContainsString($list[2], $output, 'The writing run prints the list too');
+        $after = $before;
+        $after[0] = ['unit_price' => 48, 'fixed_quantity' => 2] + $after[0];
+        $after[1] = ['pricing_tiers' => '[{"up_to":10,"unit_price":12},{"up_to":null,"unit_price":9}]', 'pricing_mode' => 'graduated'] + $after[1];
+        $after[2] = ['is_taxable' => 1] + $after[2];
+        $this->assertEquals($after, $this->profileLines());
+        $record = $this->newestRecord();
+        $this->assertSame($this->admin->id, $record->user_id);
+        $this->assertEquals([$change->id, $before, $after, '2026-12-01', false], [
+            $record->changes['document_id'], $record->changes['before'], $record->changes['after'], $record->changes['last_run_date'], $record->changes['run_since_sent'],
+        ]);
+        $this->assertNull(BillingApplyOnSign::refusalFor($change), 'The refusal is cleared from the card');
+        [$exit, $output] = $this->runCommand($change, $code);
+        $this->assertSame([0, true], [$exit, str_contains($output, 'status=replayed')]);
+        $this->assertCount(2, ContractActivity::where('action', BillingApplyOnSign::APPLIED)->get());
+    }
+
+    /** No applied, restored or refused record at all: the same rules as after a refusal. */
+    public function test_a_final_document_with_no_billing_record_applies(): void
+    {
+        $this->template->update(['apply_billing_on_sign' => false]);
+        $agreement = $this->agreement();
+        $this->template->update(['apply_billing_on_sign' => true]);
+        $this->assertSame([BillingApplyOnSign::SENT], ContractActivity::pluck('action')->all());
+        $this->editProfile(0, ['unit_price' => '40.00']);
+        $this->assertRerunRefuses('rerun_rows_changed', $agreement, '20261201-0123456789abcdef');
+        $this->profile->update(['is_active' => false]);
+        $this->assertRerunRefuses('profile_inactive', $agreement);
+        $this->profile->update(['is_active' => true]);
+        $this->assertRerunApplies($agreement);
+        $this->assertEquals(45, $this->profileLine(0)['unit_price']);
+
+        $change = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $this->assertRerunApplies($change);
+        $this->assertEquals(48, $this->profileLine(0)['unit_price']);
+    }
+
+    public function test_a_profile_that_already_holds_every_value_is_said_so_and_recorded(): void
+    {
+        $this->agreement();
+        $change = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $this->editProfile(0, ['unit_price' => '48.00']);
+        $lines = $this->profileLines();
+        $code = $this->printed($change, $output);
+        $this->assertStringContainsString('The profile already holds every signed value, so no value would change.', $output);
+        $this->assertSame(0, $this->runCommand($change, $code)[0]);
+        $this->assertSame($lines, $this->profileLines());
+        $this->assertSame($change->id, $this->newestRecord()->changes['document_id']);
+    }
+
+    // ---- the code ----
+
+    private function driftedChangeOrder(): SignableDocument
+    {
+        $this->agreement();
+        $change = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $this->editProfile(0, ['unit_price' => '46.00']);
+
+        return $change;
+    }
+
+    public function test_a_code_from_before_a_value_moved_refuses(): void
+    {
+        $change = $this->driftedChangeOrder();
+        $code = $this->printed($change);
+        $this->editProfile(0, ['unit_price' => '47.00']);
+        $this->assertRerunRefuses('rerun_rows_changed', $change, $code);
+        $this->editProfile(0, ['unit_price' => '46.00']);
+        $this->editProfile(2, ['is_taxable' => 0]);
+        $this->assertRerunRefuses('rerun_rows_changed', $change, $code);
+    }
+
+    public function test_a_code_from_before_the_last_run_date_moved_refuses(): void
+    {
+        $change = $this->driftedChangeOrder();
+        $code = $this->printed($change);
+        foreach (['2026-12-02', '2026-12-15', null] as $date) {
+            $this->profile->fresh()->update(['last_run_date' => $date]);
+            $this->assertRerunRefuses('last_run_date_changed', $change, $code);
+        }
+        $never = $this->printed($change);
+        $this->profile->fresh()->update(['last_run_date' => '2026-12-01']);
+        $this->assertRerunRefuses('last_run_date_changed', $change, $never);
+    }
+
+    public function test_a_code_from_before_the_sent_date_moved_refuses(): void
+    {
+        $change = $this->driftedChangeOrder();
+        $code = $this->printed($change);
+        DB::table('signable_documents')->where('id', $change->id)->update(['sent_at' => '2026-12-14 18:00:00']);
+        $this->assertRerunRefuses('rerun_rows_changed', $change, $code);
+    }
+
+    public function test_a_made_up_code_on_a_first_run_refuses(): void
+    {
+        $change = $this->driftedChangeOrder();
+        foreach (['yes', '', '1', '20261201-0123456789abcdef', '20261201-'] as $code) {
+            $output = $this->assertRerunRefuses('rerun_rows_changed', $change, $code);
+            $this->assertStringContainsString('Line '.$this->rows[0], $output, 'The list is printed first');
+        }
+    }
+
+    public function test_a_code_for_one_document_does_not_pass_another(): void
+    {
+        $change = $this->driftedChangeOrder();
+        $code = $this->printed($change);
+        // The same lines, dates and changes, but another document in its place.
+        $twin = (array) DB::table('signable_documents')->where('id', $change->id)->first();
+        unset($twin['id']);
+        DB::table('signable_documents')->where('id', $change->id)->update(['status' => 'void']);
+        $twin = SignableDocument::findOrFail(DB::table('signable_documents')->insertGetId(['version' => 2] + $twin));
+        ContractActivity::create(['contract_id' => $this->contract->id, 'action' => BillingApplyOnSign::SENT,
+            'changes' => ['document_id' => $twin->id, 'client_id' => $this->contract->client_id], 'created_at' => now()]);
+        $this->assertRerunRefuses('rerun_rows_changed', $twin, $code);
+        $this->assertRerunApplies($twin);
+    }
+
+    public function test_a_code_for_other_stored_lines_refuses(): void
+    {
+        $change = $this->driftedChangeOrder();
+        $code = $this->printed($change);
+        // The same values written another way: the list is the same, the document's lines are not.
+        $json = json_encode($change->rendered_lines, JSON_PRETTY_PRINT);
+        DB::table('signable_documents')->where('id', $change->id)->update(['rendered_lines' => $json, 'rendered_lines_sha256' => hash('sha256', $json)]);
+        $this->assertRerunRefuses('rerun_rows_changed', $change, $code);
+    }
+
+    // ---- the five differences from signing ----
+
+    public function test_added_removed_and_recounted_lines_apply_once_the_profile_has_them(): void
+    {
+        $this->agreement();
+        $change = $this->finalChangeOrder([
+            0 => ['unit_price' => '48.00'], 1 => ['quantity_type' => 'per_user'], 2 => null, 3 => ['description' => 'Example new line', 'unit_price' => '20.00'],
+        ]);
+        $this->assertStringStartsWith('refused:', $this->billing()->afterFinal($change, null));
+        $this->assertRerunRefuses('paired_line_identity_changed', $change);
+        $this->editProfile(1, ['quantity_type' => 'per_user']);
+        $this->assertRerunRefuses('unpaired_frozen_line', $change);
+        $new = $this->profile->lines()->create(['description' => 'Example new line', 'unit_price' => '1.00', 'quantity_type' => 'fixed', 'fixed_quantity' => '1.00', 'is_taxable' => false, 'sort_order' => 3]);
+        $this->assertRerunRefuses('unpaired_profile_line', $change);
+        DB::table('recurring_invoice_profile_lines')->where('id', $this->rows[2])->delete();
+        $this->assertRerunApplies($change);
+        $this->assertSame('20.00', $new->fresh()->unit_price);
+        $this->assertEquals(48, $this->profileLine(0)['unit_price']);
+    }
+
+    public function test_a_changed_volume_card_applies_only_while_the_product_has_that_card(): void
+    {
+        $sku = Sku::create(['name' => 'Example storage', 'sku_code' => 'EX-GB', 'unit_price' => 1, 'is_taxable' => false, 'is_active' => true]);
+        $sku->backupStorageTiers()->create(['up_to_gb' => null, 'unit_price' => '0.50']);
+        $storage = ['sku_id' => $sku->id, 'quantity_type' => 'per_backup_storage_gb'];
+        $this->contract->lines()->where('sort_order', 0)->update($storage);
+        $this->editProfile(0, $storage);
+        $this->agreement();
+        $sku->backupStorageTiers()->update(['unit_price' => '0.60']);
+        $change = $this->finalChangeOrder([]);
+        $this->assertSame('refused:change_unappliable_volume_tiers', $this->billing()->afterFinal($change, null));
+        $sku->backupStorageTiers()->update(['unit_price' => '0.70']);
+        $this->assertRerunRefuses('change_unappliable_volume_tiers', $change);
+        $sku->backupStorageTiers()->update(['unit_price' => '0.60']);
+        $this->assertRerunApplies($change);
+    }
+
+    public function test_a_billing_run_since_the_document_was_sent_needs_the_code_and_is_recorded(): void
+    {
+        $this->agreement();
+        $change = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $this->profile->update(['last_run_date' => '2026-12-15']);
+        $this->assertSame('refused:invoiced_since_sent', $this->billing()->afterFinal($change, null));
+        $code = $this->printed($change, $output);
+        $this->assertStringContainsString('A billing run on 2026-12-15 came on or after the day this document was sent (2026-12-15).', $output);
+        $this->assertSame(0, $this->runCommand($change, $code)[0]);
+        $this->assertEquals(48, $this->profileLine(0)['unit_price']);
+        $this->assertSame(['2026-12-15', true], [$this->newestRecord()->changes['last_run_date'], $this->newestRecord()->changes['run_since_sent']]);
+    }
+
+    public function test_a_restored_document_applies_again_here_but_not_at_signing(): void
+    {
+        $this->agreement();
+        $change = $this->applied([0 => ['unit_price' => '48.00']]);
+        $this->assertSame('restored', $this->billing()->restore($change, $this->admin));
+        $this->assertSame('replayed', $this->billing()->afterFinal($change, null));
+        $this->assertEquals(45, $this->profileLine(0)['unit_price']);
+        $this->assertRerunApplies($change);
+        $this->assertEquals(48, $this->profileLine(0)['unit_price']);
+    }
+
+    public function test_two_change_orders_that_block_each_other_are_rerun_in_order(): void
+    {
+        $this->agreement();
+        $first = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $second = $this->finalChangeOrder([0 => ['unit_price' => '51.00']]);
+        $this->assertSame('refused:chain_not_newest', $this->billing()->afterFinal($first, null));
+        $this->assertSame('refused:chain_parent_not_applied', $this->billing()->afterFinal($second, null));
+        $this->assertRerunRefuses('chain_parent_not_applied', $second);
+        $this->assertRerunApplies($first);
+        $this->assertRerunApplies($second);
+        $this->assertEquals(51, $this->profileLine(0)['unit_price']);
+        // Only a hand-made record can leave the first unapplied under an applied second.
+        ContractActivity::create(['contract_id' => $this->contract->id, 'action' => BillingApplyOnSign::RESTORED, 'changes' => ['document_id' => $first->id], 'created_at' => now()]);
+        $this->assertRerunRefuses('chain_later_applied', $first);
+    }
+
+    // ---- everything else stays live ----
+
+    public function test_every_other_refusal_stands_with_and_without_a_code(): void
+    {
+        $agreement = $this->agreement();
+        $change = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $code = $this->printed($change);
+        $set = fn (string $table, int $id, array $values) => DB::table($table)->where('id', $id)->update($values);
+        $sent = ContractActivity::where('action', BillingApplyOnSign::SENT)->orderByDesc('id')->first();
+        $option = json_encode(array_map(fn (array $line) => ['term' => '12 months'] + $line, $change->rendered_lines));
+        $cases = [
+            ['billing_run_due', 'recurring_invoice_profiles', $this->profile->id, ['next_run_date' => '2026-12-15']],
+            ['profile_inactive', 'recurring_invoice_profiles', $this->profile->id, ['is_active' => 0]],
+            ['rendered_lines_hash_mismatch', 'signable_documents', $change->id, ['rendered_lines_sha256' => str_repeat('0', 64)]],
+            ['change_order_parent_hash_mismatch', 'signable_documents', $agreement->id, ['rendered_lines_sha256' => str_repeat('0', 64)]],
+            ['option_line_unchosen', 'signable_documents', $change->id, ['rendered_lines' => $option, 'rendered_lines_sha256' => hash('sha256', $option)]],
+            ['sent_at_missing', 'signable_documents', $change->id, ['sent_at' => null]],
+            ['document_not_final', 'signable_documents', $change->id, ['status' => 'viewed']],
+            ['chain_no_final_agreement', 'signable_documents', $agreement->id, ['status' => 'void']],
+            ['chain_broken_link', 'signable_documents', $change->id, ['parent_document_id' => null]],
+            ['client_at_send_unknown', 'contract_activities', $sent->id, ['action' => 'example_other']],
+            ['client_changed_since_send', 'contracts', $this->contract->id, ['client_id' => Client::factory()->create()->id]],
+            ['contract_unavailable', 'contracts', $this->contract->id, ['deleted_at' => now()]],
+            ['template_does_not_apply_billing', 'agreement_templates', $this->template->id, ['apply_billing_on_sign' => 0]],
+        ];
+        foreach ($cases as [$reason, $table, $id, $values]) {
+            $was = array_intersect_key((array) DB::table($table)->where('id', $id)->first(), $values);
+            $set($table, $id, $values);
+            $this->assertRerunRefuses($reason, $change);
+            $this->assertRerunRefuses($reason, $change, $code);
+            $set($table, $id, $was);
+        }
+        $second = \App\Models\RecurringInvoiceProfile::create(['contract_id' => $this->contract->id, 'name' => 'Example second', 'is_active' => true,
+            'next_run_date' => '2027-01-01', 'billing_period' => 'monthly', 'billing_day' => 1, 'payment_terms_days' => 30]);
+        $this->assertRerunRefuses('profile_count', $change, $code);
+        $second->delete();
+        config(['signing.enabled' => false]);
+        $this->assertRerunRefuses('signing_disabled', $change, $code);
+        config(['signing.enabled' => true]);
+        $this->assertSame(0, $this->runCommand($change, $code)[0], 'With everything back, the same code applies');
+    }
+
+    public function test_an_agreement_beside_a_second_final_one_refuses_as_at_signing(): void
+    {
+        $this->template->update(['apply_billing_on_sign' => false]);
+        $agreement = $this->agreement();
+        $this->template->update(['apply_billing_on_sign' => true]);
+        $row = (array) DB::table('signable_documents')->where('id', $agreement->id)->first();
+        unset($row['id']);
+        DB::table('signable_documents')->insert(['version' => 9] + $row);
+        $this->assertRerunRefuses('multiple_final_documents', $agreement);
+    }
+
+    public function test_only_an_admin_and_only_an_existing_document(): void
+    {
+        $change = $this->driftedChangeOrder();
+        $tech = User::factory()->create(['role' => 'tech']);
+        [$exit, $output] = $this->runCommand($change, null, $tech);
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('reason=rerun_forbidden', $output);
+        $this->assertStringNotContainsString('Line ', $output, 'Nothing is printed for anyone else');
+        $this->assertSame(['status' => 'refused:rerun_forbidden'], $this->billing()->rerun($change, $tech));
+        foreach (['', '0', 'abc', '999999'] as $user) {
+            $this->artisan('signing:apply-billing', ['document' => $change->id, '--user' => $user])->expectsOutputToContain('reason=rerun_forbidden')->assertFailed();
+        }
+        $this->artisan('signing:apply-billing', ['document' => 999999, '--user' => $this->admin->id])->expectsOutputToContain('reason=document_missing')->assertFailed();
+    }
+
+    public function test_the_help_says_what_the_code_is_and_that_hand_edits_are_overwritten(): void
+    {
+        $definition = Artisan::all()['signing:apply-billing'];
+        $this->assertStringContainsString('It is a check that the list was printed, not a secret', $definition->getDefinition()->getOption('apply-as-printed')->getDescription());
+        $this->assertStringContainsString('Overwrites hand edits on every line', $definition->getDescription());
+    }
+}

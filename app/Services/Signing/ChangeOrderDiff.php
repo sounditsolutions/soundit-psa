@@ -49,7 +49,7 @@ class ChangeOrderDiff
     private const STAFF_NAMES = [
         'description' => 'description', 'quantity_type' => 'quantity basis', 'fixed_quantity' => 'quantity', 'unit_price' => 'rate',
         'pricing_tiers' => 'rate bands', 'sku_volume_tiers' => 'product volume rate card', 'pricing_mode' => 'pricing mode',
-        'sku_id' => 'product', 'sort_order' => 'position', 'source' => 'source',
+        'is_taxable' => 'taxable', 'sku_id' => 'product', 'sort_order' => 'position', 'source' => 'source',
     ];
 
     /** Shown to the client, but billing will not apply it at signing. So is any added or removed line. */
@@ -354,10 +354,17 @@ class ChangeOrderDiff
 
     private function refuseField(array $line, string $field, string $why): never
     {
-        throw new ChangeOrderRefused('change_order_field_unsupported', 'A change order cannot change the '.(self::STAFF_NAMES[$field] ?? '"'.$field.'" value').' on '.$this->name($line).': '.$why.'.', $field);
+        throw new ChangeOrderRefused('change_order_field_unsupported', 'A change order cannot change the '.self::staffName($field).' on '.$this->name($line).': '.$why.'.', $field);
     }
 
-    private function same(string $field, mixed $a, mixed $b): bool
+    /** What staff call a key. */
+    public static function staffName(string $field): string
+    {
+        return self::STAFF_NAMES[$field] ?? '"'.$field.'" value';
+    }
+
+    /** Do two values of a key mean the same, by the rules at the top of this class? */
+    public function same(string $field, mixed $a, mixed $b): bool
     {
         return $this->meaning($field, $a) === $this->meaning($field, $b);
     }

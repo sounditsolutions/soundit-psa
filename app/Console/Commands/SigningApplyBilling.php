@@ -1,0 +1,81 @@
+<?php
+
+namespace App\Console\Commands;
+
+use App\Models\SignableDocument;
+use App\Models\User;
+use App\Services\Signing\BillingApplyOnSign;
+use App\Services\Signing\ChangeOrderDiff;
+use App\Services\Signing\ProfileValues;
+use Illuminate\Console\Command;
+
+/**
+ * An admin's re-run of billing for a final agreement or change order whose
+ * billing is not applied. It always prints the full list of changes first and
+ * writes only with the code that list was printed with. --user is typed, not
+ * authenticated; shell access is the gate, and the person named runs it.
+ */
+class SigningApplyBilling extends Command
+{
+    protected $signature = 'signing:apply-billing {document : signable document id}
+        {--user= : id of the admin running this, recorded as the actor (must be an admin)}
+        {--apply-as-printed= : the code printed with the list. It is a check that the list was printed, not a secret}';
+
+    protected $description = 'Apply a final signed document to its recurring profile. Prints every change and writes nothing until it is run again with the printed code. Overwrites hand edits on every line';
+
+    public function handle(BillingApplyOnSign $service): int
+    {
+        $user = preg_match('/^[1-9][0-9]*$/D', (string) $this->option('user')) ? User::find((int) $this->option('user')) : null;
+        if (! $user || ! $user->isAdmin()) {
+            return $this->refused('rerun_forbidden');
+        }
+        $document = preg_match('/^[1-9][0-9]*$/D', (string) $this->argument('document')) ? SignableDocument::find((int) $this->argument('document')) : null;
+        if (! $document) {
+            return $this->refused('document_missing');
+        }
+        $result = $service->rerun($document, $user);
+        if ($result['status'] === 'printed') {
+            $this->printPlan($result['plan']);
+            $code = $this->option('apply-as-printed');
+            if ($code === null) {
+                $this->line('Nothing was written. To write exactly these changes, run this again with --apply-as-printed='.$result['plan']['code']);
+
+                return self::SUCCESS;
+            }
+            $result = $service->rerun($document, $user, (string) $code);
+        }
+        if (str_starts_with($result['status'], 'refused:')) {
+            return $this->refused(substr($result['status'], strlen('refused:')));
+        }
+        $this->info('status='.$result['status']);
+        if ($result['status'] === 'replayed') {
+            $this->line('Billing for this document is already applied. Nothing was written.');
+        }
+
+        return self::SUCCESS;
+    }
+
+    private function printPlan(array $plan): void
+    {
+        $this->line('Last billing run: '.($plan['last_run_date'] ?? 'never').'. Document sent: '.$plan['sent_date'].'.');
+        if ($plan['run_since_sent']) {
+            $this->line('A billing run on '.$plan['last_run_date'].' came on or after the day this document was sent ('.$plan['sent_date'].').');
+        }
+        $this->line('This writes the signed values to every line of the recurring profile. It overwrites changes made by hand on any line.');
+        if ($plan['changes'] === []) {
+            $this->line('The profile already holds every signed value, so no value would change. Billing would be recorded as applied.');
+        }
+        foreach ($plan['changes'] as $change) {
+            $this->line('Line '.$change['line_id'].' "'.$change['line'].'", '.ChangeOrderDiff::staffName($change['field'])
+                .': '.ProfileValues::text($change['field'], $change['was']).' -> '.ProfileValues::text($change['field'], $change['becomes']));
+        }
+    }
+
+    private function refused(string $reason): int
+    {
+        $this->error('status=refused reason='.$reason);
+        $this->line('Nothing was written.');
+
+        return self::FAILURE;
+    }
+}

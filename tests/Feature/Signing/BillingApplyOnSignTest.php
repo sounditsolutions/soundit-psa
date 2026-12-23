@@ -536,7 +536,8 @@ class BillingApplyOnSignTest extends TestCase
         }
         $row = ContractActivity::where('action', BillingApplyOnSign::RESTORED)->sole();
         $this->assertSame($this->admin->id, $row->user_id);
-        $this->assertSame(['document_id' => $document->id, 'profile_id' => $this->profile->id], $row->changes);
+        $applied = ContractActivity::where('action', BillingApplyOnSign::APPLIED)->sole();
+        $this->assertSame(['document_id' => $document->id, 'profile_id' => $this->profile->id, 'applied_record_id' => $applied->id], $row->changes);
         $this->assertSame('replayed', app(BillingApplyOnSign::class)->afterFinal($document->fresh(), null), 'A restored document does not apply again');
     }
 

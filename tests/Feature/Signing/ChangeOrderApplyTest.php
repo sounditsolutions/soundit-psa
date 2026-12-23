@@ -1,0 +1,422 @@
+<?php
+
+namespace Tests\Feature\Signing;
+
+use App\Models\Client;
+use App\Models\Contract;
+use App\Models\ContractActivity;
+use App\Models\SignableDocument;
+use App\Models\Sku;
+use App\Services\Signing\BillingApplyOnSign;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\TestCase;
+
+/** Applying a final change order to the recurring profile at signing. Synthetic data only. */
+class ChangeOrderApplyTest extends TestCase
+{
+    use BuildsChangeOrders, RefreshDatabase;
+
+    private const BANDS = [['up_to' => 10, 'unit_price' => 12], ['up_to' => null, 'unit_price' => 7]];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->buildContract();
+    }
+
+    protected function tearDown(): void
+    {
+        Carbon::setTestNow();
+        parent::tearDown();
+    }
+
+    private function apply(SignableDocument $document): string
+    {
+        return $this->billing()->afterFinal($document, null);
+    }
+
+    private function record(SignableDocument $document, string $action = BillingApplyOnSign::APPLIED): ?ContractActivity
+    {
+        return ContractActivity::where('action', $action)->orderByDesc('id')->get()
+            ->first(fn (ContractActivity $row) => $row->changes['document_id'] === $document->id);
+    }
+
+    /** The apply refuses with this reason, writes no line and no apply record, and records the refusal. */
+    private function assertRefused(string $reason, SignableDocument $document): void
+    {
+        $before = $this->profileLines();
+        $this->assertSame('refused:'.$reason, $this->apply($document));
+        $this->assertSame($before, $this->profileLines(), 'A refusal writes no billing line');
+        $this->assertNull($this->record($document));
+        $this->assertSame($reason, $this->record($document, BillingApplyOnSign::REFUSED)->changes['reason']);
+    }
+
+    /** A document row put straight into the table, to build chains the service would not make. */
+    private function row(SignableDocument $like, array $with): SignableDocument
+    {
+        $values = $with + ['pdf_path' => 'signing/'.uniqid().'.pdf', 'token_hash' => null] + $like->getRawOriginal();
+        unset($values['id']);
+
+        return SignableDocument::findOrFail(DB::table('signable_documents')->insertGetId($values));
+    }
+
+    private function setDocument(SignableDocument $document, array $values): void
+    {
+        DB::table('signable_documents')->where('id', $document->id)->update($values);
+    }
+
+    /** Change a frozen line, keeping the document's hash consistent. */
+    private function setFrozen(SignableDocument $document, int $position, array $values): void
+    {
+        $lines = $document->fresh()->rendered_lines;
+        $lines[$position] = $values + $lines[$position];
+        $json = json_encode($lines);
+        $this->setDocument($document, ['rendered_lines' => $json, 'rendered_lines_sha256' => hash('sha256', $json)]);
+    }
+
+    private function otherContract(): Contract
+    {
+        return Contract::withoutEvents(fn () => Contract::create([
+            'client_id' => Client::factory()->create()->id, 'name' => 'Example other contract',
+            'type' => 'breakfix', 'status' => 'active', 'start_date' => '2026-01-01',
+        ]));
+    }
+
+    public function test_it_writes_only_the_changed_fields_and_records_every_row(): void
+    {
+        $agreement = $this->agreement();
+        $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00', 'fixed_quantity' => '3.00'], 1 => ['pricing_tiers' => self::BANDS]]);
+        $before = $this->profileLines();
+        $this->assertSame('applied', $this->apply($document));
+
+        $after = $before;
+        $after[0] = ['unit_price' => 48, 'fixed_quantity' => 3] + $after[0];
+        $after[1] = ['pricing_tiers' => json_encode(self::BANDS)] + $after[1];
+        $this->assertEquals($after, $this->profileLines());
+        $record = $this->record($document);
+        $this->assertEquals($before, $record->changes['before']);
+        $this->assertEquals($after, $record->changes['after']);
+        $this->assertSame([], $record->changes['left_alone']);
+        $this->assertNull($record->user_id);
+        $this->assertNotNull($this->record($agreement));
+        $this->assertSame('replayed', $this->apply($document));
+    }
+
+    /** Fields the client did not change are never written, even with the value they already mean. */
+    public function test_the_update_names_only_the_changed_columns(): void
+    {
+        $this->agreement();
+        $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $updates = [];
+        DB::listen(function ($query) use (&$updates) {
+            if (str_starts_with($query->sql, 'update "recurring_invoice_profile_lines"')) {
+                $updates[] = $query->sql;
+            }
+        });
+        $this->assertSame('applied', $this->apply($document));
+        $this->assertSame(['update "recurring_invoice_profile_lines" set "unit_price" = ?, "updated_at" = ? where "id" = ?'], $updates);
+    }
+
+    public static function drifts(): array
+    {
+        $bands = json_encode([['up_to' => null, 'unit_price' => 1]]);
+        $rate = ['unit_price' => '48.00'];
+        $tiers = ['pricing_tiers' => self::BANDS];
+        $mode = ['pricing_mode' => 'volume'];
+
+        return [
+            'rate, rate edited' => [0, $rate, ['unit_price' => '46.00'], 'unit_price'],
+            'rate, only bands edited' => [0, $rate, ['pricing_tiers' => $bands], 'pricing_tiers'],
+            'rate, only mode edited' => [0, $rate, ['pricing_mode' => 'volume'], 'pricing_mode'],
+            'bands, only rate edited' => [1, $tiers, ['unit_price' => '13.00'], 'unit_price'],
+            'bands, bands edited' => [1, $tiers, ['pricing_tiers' => $bands], 'pricing_tiers'],
+            'bands, only mode edited' => [1, $tiers, ['pricing_mode' => 'volume'], 'pricing_mode'],
+            'mode, only rate edited' => [1, $mode, ['unit_price' => '13.00'], 'unit_price'],
+            'mode, only bands edited' => [1, $mode, ['pricing_tiers' => $bands], 'pricing_tiers'],
+            'mode, already edited to the new mode' => [1, $mode, ['pricing_mode' => 'volume'], 'pricing_mode'],
+            'quantity, quantity edited' => [0, ['fixed_quantity' => '3.00'], ['fixed_quantity' => '5.00'], 'fixed_quantity'],
+            'description, description edited' => [0, ['description' => 'Example new care'], ['description' => 'Example hand edit'], 'description'],
+            'taxable, taxable edited' => [0, ['is_taxable' => true], ['is_taxable' => 1], 'is_taxable'],
+        ];
+    }
+
+    #[DataProvider('drifts')]
+    public function test_a_hand_edit_in_the_changed_group_refuses(int $position, array $change, array $edit, string $field): void
+    {
+        $this->agreement();
+        $document = $this->finalChangeOrder([$position => $change]);
+        $this->editProfile($position, $edit);
+        $this->assertRefused('change_order_profile_drifted', $document);
+        $line = ['Example care', 'Example endpoints'][$position];
+        $this->assertSame(['line' => $line, 'field' => $field], array_intersect_key($this->record($document, BillingApplyOnSign::REFUSED)->changes, ['line' => 1, 'field' => 1]));
+    }
+
+    public function test_a_hand_edit_outside_the_changed_groups_is_kept_and_listed(): void
+    {
+        $this->agreement();
+        $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $this->editProfile(0, ['fixed_quantity' => '5.00', 'is_taxable' => 1, 'description' => 'Example hand edit']);
+        $this->editProfile(1, ['pricing_mode' => 'volume', 'fixed_quantity' => '9.00']);
+        $this->assertSame('applied', $this->apply($document));
+        $line = $this->profileLine(0);
+        $this->assertEquals([48, 5, 1, 'Example hand edit'], [$line['unit_price'], $line['fixed_quantity'], $line['is_taxable'], $line['description']]);
+        $this->assertSame('volume', $this->profileLine(1)['pricing_mode']);
+        // A counted line's stored quantity is never written or compared.
+        $this->assertEquals([
+            ['line' => 'Example care', 'field' => 'fixed_quantity', 'signed' => '2.00', 'profile' => 5],
+            ['line' => 'Example care', 'field' => 'description', 'signed' => 'Example care', 'profile' => 'Example hand edit'],
+            ['line' => 'Example care', 'field' => 'is_taxable', 'signed' => false, 'profile' => 1],
+            ['line' => 'Example endpoints', 'field' => 'pricing_mode', 'signed' => 'graduated', 'profile' => 'volume'],
+        ], $this->record($document)->changes['left_alone']);
+    }
+
+    public function test_a_reworded_line_with_no_link_applies_to_its_own_row(): void
+    {
+        $this->agreement();
+        $document = $this->finalChangeOrder([2 => ['description' => 'Example support, reworded', 'unit_price' => '85.00']]);
+        // The profile's own order says nothing about which row is which.
+        $this->editProfile(0, ['sort_order' => 2]);
+        $this->editProfile(2, ['sort_order' => 0]);
+        $this->assertSame('applied', $this->apply($document));
+        $this->assertSame('Example support, reworded', $this->profileLine(2)['description']);
+        $this->assertEquals(85, $this->profileLine(2)['unit_price']);
+        $this->assertSame('Example care', $this->profileLine(0)['description']);
+        $this->assertEquals(45, $this->profileLine(0)['unit_price']);
+    }
+
+    public function test_a_parent_line_that_does_not_pair_refuses_and_position_never_pairs_it(): void
+    {
+        $this->agreement();
+        $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $this->editProfile(2, ['description' => 'Example hand edit']);
+        $this->assertRefused('unpaired_frozen_line', $document);
+    }
+
+    public function test_the_other_pairing_refusals_stand(): void
+    {
+        $this->agreement();
+        $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $extra = $this->profile->lines()->create(['description' => 'Example extra', 'unit_price' => '1.00', 'quantity_type' => 'fixed', 'fixed_quantity' => '1.00', 'is_taxable' => false, 'sort_order' => 9]);
+        $this->assertRefused('unpaired_profile_line', $document);
+        $extra->update(['description' => 'Example support']);
+        $this->assertRefused('ambiguous_pairing', $document);
+        $extra->delete();
+        // The basis belongs to the quantity: a row whose basis was edited never reaches the drift check.
+        $this->editProfile(0, ['quantity_type' => 'per_user']);
+        $this->assertRefused('paired_line_identity_changed', $document);
+    }
+
+    public function test_a_second_change_order_is_checked_against_the_first_ones_values(): void
+    {
+        $this->agreement();
+        $first = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $this->assertSame('applied', $this->apply($first));
+        $second = $this->finalChangeOrder([0 => ['unit_price' => '51.00']]);
+        $this->assertSame($first->id, $second->parent_document_id);
+        // Back at the agreement's rate: that is drift from what the first change order signed.
+        $this->editProfile(0, ['unit_price' => '45.00']);
+        $this->assertRefused('change_order_profile_drifted', $second);
+        $this->editProfile(0, ['unit_price' => '48.00']);
+        $this->assertSame('applied', $this->apply($second));
+        $this->assertEquals(51, $this->profileLine(0)['unit_price']);
+    }
+
+    public function test_changes_billing_cannot_make_at_signing_refuse_whole(): void
+    {
+        $this->agreement();
+        $rate = [0 => ['unit_price' => '48.00']];
+        foreach ([
+            'change_unappliable_quantity_type' => $rate + [2 => ['quantity_type' => 'per_user']],
+            'line_added_needs_staff' => $rate + [3 => ['description' => 'Example new line']],
+            'line_removed_needs_staff' => $rate + [2 => null],
+        ] as $reason => $changes) {
+            $document = $this->finalChangeOrder($changes);
+            $this->assertRefused($reason, $document);
+            $this->setDocument($document, ['status' => 'void']);
+            $this->contract->lines()->where('version', $document->lines_version)->delete();
+        }
+    }
+
+    public function test_a_changed_volume_card_refuses(): void
+    {
+        $sku = Sku::create(['name' => 'Example storage', 'sku_code' => 'EX-GB', 'unit_price' => 1, 'is_taxable' => false, 'is_active' => true]);
+        $sku->backupStorageTiers()->create(['up_to_gb' => null, 'unit_price' => '0.50']);
+        $storage = ['sku_id' => $sku->id, 'quantity_type' => 'per_backup_storage_gb'];
+        $this->contract->lines()->where('sort_order', 0)->update($storage);
+        $this->editProfile(0, $storage);
+        $this->agreement();
+        $sku->backupStorageTiers()->update(['unit_price' => '0.60']);
+        $this->assertRefused('change_unappliable_volume_tiers', $this->finalChangeOrder([]));
+    }
+
+    public function test_the_frozen_line_and_hash_checks_run_on_both_documents(): void
+    {
+        $agreement = $this->agreement();
+        $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $lines = $document->rendered_lines;
+        foreach ([[$document, 'rendered_lines_hash_mismatch'], [$agreement, 'change_order_parent_hash_mismatch']] as [$which, $reason]) {
+            $hash = $which->rendered_lines_sha256;
+            $this->setDocument($which, ['rendered_lines_sha256' => hash('sha256', 'other')]);
+            $this->assertRefused($reason, $document);
+            $this->setDocument($which, ['rendered_lines_sha256' => $hash]);
+        }
+        $this->setFrozen($document, 1, ['term' => '12 months']);
+        $this->assertRefused('option_line_unchosen', $document);
+        $this->setFrozen($document, 1, ['term' => null, 'sort_order' => 0]);
+        $this->assertRefused('change_order_position_repeated', $document);
+        $this->assertCount(3, $lines);
+    }
+
+    public function test_the_agreements_other_refusals_apply_to_a_change_order(): void
+    {
+        $this->agreement();
+        $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        foreach ([
+            'profile_inactive' => ['is_active' => false],
+            'billing_run_due' => ['next_run_date' => '2026-12-15'],
+            'invoiced_since_sent' => ['last_run_date' => '2026-12-15'],
+        ] as $reason => $values) {
+            $was = $this->profile->fresh()->only(array_keys($values));
+            $this->profile->fresh()->update($values);
+            $this->assertRefused($reason, $document);
+            $this->profile->fresh()->update($was);
+        }
+        $client = $this->contract->client_id;
+        DB::table('contracts')->where('id', $this->contract->id)->update(['client_id' => Client::factory()->create()->id]);
+        $this->assertRefused('client_changed_since_send', $document);
+        DB::table('contracts')->where('id', $this->contract->id)->update(['client_id' => $client]);
+        $this->assertSame('applied', $this->apply($document));
+    }
+
+    public function test_a_change_order_is_skipped_when_open_when_signing_is_off_or_the_template_does_not_bill(): void
+    {
+        $this->agreement();
+        $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $before = $this->profileLines();
+        $this->setDocument($document, ['status' => 'viewed']);
+        $this->assertSame('skipped', $this->apply($document->fresh()));
+        $this->assertSame('refused:document_not_final', $this->apply($document), 'A stale final copy is checked again under lock');
+        $this->setDocument($document, ['status' => 'signed']);
+        $this->template->update(['apply_billing_on_sign' => false]);
+        $this->assertSame('skipped', $this->apply($document));
+        $this->template->update(['apply_billing_on_sign' => true]);
+        config(['signing.enabled' => false]);
+        $this->assertSame('skipped', $this->apply($document));
+        $this->assertSame($before, $this->profileLines());
+    }
+
+    public function test_chain_second_final_agreement(): void
+    {
+        $agreement = $this->agreement();
+        $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $second = $this->row($agreement, ['version' => 9]);
+        $this->assertRefused('chain_second_final_agreement', $document);
+        $this->setDocument($second, ['status' => 'void']);
+        $this->setDocument($agreement, ['status' => 'void']);
+        $this->assertRefused('chain_no_final_agreement', $document);
+    }
+
+    public function test_chain_fork_counts_open_and_final_but_not_void(): void
+    {
+        $this->agreement();
+        $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $other = $this->row($document, ['version' => 9]);
+        foreach (['draft', 'sent', 'signed'] as $status) {
+            $this->setDocument($other, ['status' => $status]);
+            $this->assertRefused('chain_fork', $document);
+        }
+        $this->setDocument($other, ['status' => 'void']);
+        $this->assertSame('applied', $this->apply($document));
+    }
+
+    public function test_chain_orphan_final(): void
+    {
+        $this->agreement();
+        $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        // A final change order that points at itself never leads back to the agreement.
+        $orphan = $this->row($document, ['version' => 9, 'parent_document_id' => null]);
+        $this->setDocument($orphan, ['parent_document_id' => $orphan->id]);
+        $this->assertRefused('chain_orphan_final', $document);
+    }
+
+    public function test_chain_parent_not_final(): void
+    {
+        $this->agreement();
+        $first = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $second = $this->finalChangeOrder([0 => ['unit_price' => '51.00']]);
+        $this->setDocument($first, ['status' => 'viewed']);
+        $this->assertRefused('chain_parent_not_final', $second);
+    }
+
+    public function test_chain_broken_link(): void
+    {
+        $agreement = $this->agreement();
+        $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $void = $this->row($agreement, ['version' => 7, 'status' => 'void']);
+        $elsewhere = $this->row($agreement, ['contract_id' => $this->otherContract()->id]);
+        $proposal = $this->row($agreement, ['kind' => 'proposal', 'status' => 'accepted']);
+        foreach ([null, $void->id, $elsewhere->id, $proposal->id] as $parent) {
+            $this->setDocument($document, ['parent_document_id' => $parent]);
+            $this->assertRefused('chain_broken_link', $document);
+        }
+    }
+
+    public function test_chain_not_newest(): void
+    {
+        $this->agreement();
+        $first = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $this->finalChangeOrder([0 => ['unit_price' => '51.00']]);
+        $this->assertRefused('chain_not_newest', $first);
+    }
+
+    public function test_chain_parent_not_applied(): void
+    {
+        $this->profile->update(['is_active' => false]);
+        $agreement = $this->agreement();
+        $this->profile->update(['is_active' => true]);
+        $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $this->assertRefused('chain_parent_not_applied', $document);
+        $this->assertSame('applied', $this->apply($agreement));
+        $this->assertSame('restored', $this->billing()->restore($agreement, $this->admin));
+        $this->assertRefused('chain_parent_not_applied', $document);
+    }
+
+    private function card(): \Illuminate\Testing\TestResponse
+    {
+        return $this->actingAs($this->admin)->get(route('contracts.show', $this->contract))->assertOk();
+    }
+
+    public function test_the_card_lists_what_was_left_alone_and_the_stream_does_not(): void
+    {
+        $this->agreement();
+        $first = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $this->assertSame('applied', $this->apply($first));
+        $this->card()->assertDontSee('were left as they are');
+        $second = $this->finalChangeOrder([0 => ['unit_price' => '51.00']]);
+        $this->editProfile(1, ['pricing_mode' => 'volume', 'is_taxable' => 1, 'pricing_tiers' => '[]']);
+        $this->assertSame('applied', $this->apply($second));
+        $this->card()->assertSee('Billing applied. These profile values already differed from what was signed and were left as they are: '
+            .'Example endpoints, rate bands: signed Up to 10: 12; Up to unlimited: 9, profile none; '
+            .'Example endpoints, pricing mode: signed graduated, profile volume; '
+            .'Example endpoints, taxable: signed no, profile yes.');
+        $shown = BillingApplyOnSign::streamChanges(BillingApplyOnSign::APPLIED, $this->record($second)->changes);
+        $this->assertArrayNotHasKey('left_alone', $shown);
+        $this->assertArrayHasKey('after', $shown);
+        $this->assertSame('restored', $this->billing()->restore($second, $this->admin));
+        $this->card()->assertDontSee('were left as they are');
+    }
+
+    public function test_the_card_says_what_to_do_after_a_drift_refusal(): void
+    {
+        $this->agreement();
+        $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $this->editProfile(0, ['unit_price' => '46.00']);
+        $this->assertRefused('change_order_profile_drifted', $document);
+        $this->card()->assertSee('The recurring profile no longer matches the last signed document on Example care, rate. An administrator can re-run billing for this change order (signing:apply-billing). If this line was reworded, first give it the signed wording on the profile.');
+        $shown = BillingApplyOnSign::streamChanges(BillingApplyOnSign::REFUSED, $this->record($document, BillingApplyOnSign::REFUSED)->changes);
+        $this->assertSame(['document_id', 'reason'], array_keys($shown));
+    }
+}
