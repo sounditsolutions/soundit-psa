@@ -107,7 +107,7 @@ class HuntressSetupTacticalOrgKeyField extends Command
             return $this->refuse("Field {$id} is reserved for Control D.", saveOnly: true);
         }
         if (! $this->hasNoDefault($matches[0])) {
-            return $this->refuse("Field {$id} has a default value, or Tactical's answer did not show whether it has one. A script would get that default for every client without its own key. Clear the field's default in Tactical, then run this again.", saveOnly: true);
+            return $this->refuse($this->defaultRefusal($matches[0], $id), saveOnly: true);
         }
         if ($saved === (string) $id) {
             $this->info("Field {$id} is already saved. Nothing was changed.");
@@ -184,6 +184,41 @@ class HuntressSetupTacticalOrgKeyField extends Command
         return in_array($field['default_value_string'], [null, ''], true)
             && $field['default_value_bool'] === false
             && in_array($field['default_values_multiple'], [null, []], true);
+    }
+
+    /**
+     * The reason a field that failed hasNoDefault() is refused. Tactical gives a text field's
+     * scripts only default_value_string (core/models.py CustomField.default_value), and its form
+     * shows only that one for a text field, so the other two defaults get their own message.
+     *
+     * @param  array<array-key, mixed>  $field
+     */
+    private function defaultRefusal(array $field, int $id): string
+    {
+        $unclear = [];
+        foreach (['default_value_string', 'default_value_bool', 'default_values_multiple'] as $key) {
+            if (! array_key_exists($key, $field)) {
+                $unclear[] = "missing: {$key}";
+
+                continue;
+            }
+            $readable = match ($key) {
+                'default_value_string' => $field[$key] === null || is_string($field[$key]),
+                'default_value_bool' => is_bool($field[$key]),
+                'default_values_multiple' => $field[$key] === null || is_array($field[$key]),
+            };
+            if (! $readable) {
+                $unclear[] = "unexpected value: {$key}";
+            }
+        }
+        if ($unclear !== []) {
+            return "Tactical's answer did not show whether field {$id} has a default value (".implode(', ', $unclear).'). This command cannot check the field, so it does not accept it.';
+        }
+        if (! in_array($field['default_value_string'], [null, ''], true)) {
+            return "Field {$id} has a default value. A script would get that default for every client without its own key. Clear the field's default in Tactical, then run this again.";
+        }
+
+        return "Field {$id} is a text field but also holds a checkbox or list default. Tactical's form does not show that default for a text field. This command does not accept the field. Tactical's API can clear it: PUT core/customfields/{$id}/ with default_value_bool false and default_values_multiple [].";
     }
 
     private function unclear(string $reason): int
