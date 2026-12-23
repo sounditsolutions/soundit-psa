@@ -51,6 +51,12 @@ class WikiRedactor
 
     private const PLAIN_VALUE = '(?:(?='.self::QUOTED_PAIR.')|'.self::QUOTED_VALUE.self::TO_SPACE.'*+|'.self::TO_SPACE.'++)';
 
+    /** A key word standing alone, and what may stand between it and its value. */
+    private const PLAIN_KEY = '\b(?:'.self::LONG_WORDS.'|'.self::SHORT_WORDS.')\s*(?:is|was|=>|:=|[:=])\s*';
+
+    /** Further key names in front of the value, as in "password => token: x": the value is behind the last one. */
+    private const MORE_KEYS = '(?:'.self::PLAIN_KEY.'|\w*?'.self::AFFIXED_KEY.'\s*+'.self::SEPARATOR.'\s*+)*';
+
     /**
      * Secret-shape corpus (spec §5.2 layer 1). Order matters: PEM and connection
      * strings before generic keyword forms. Known gaps (documented in spec §5.2):
@@ -60,18 +66,18 @@ class WikiRedactor
         // PEM blocks (multi-line)
         '/-----BEGIN [A-Z ]+-----.*?-----END [A-Z ]+-----/s',
         // connection strings with embedded credentials
-        '/\b[a-z][a-z0-9+.-]*:\/\/[^\s:@\/]+:[^\s@\/]+@'.self::TO_SPACE.'++/i',
+        'connection string' => '/\b[a-z][a-z0-9+.-]*:\/\/[^\s:@\/]+:[^\s@\/]+@'.self::TO_SPACE.'++/i',
         // A key word and its value. NOTE: the bare `token` keyword is a known false-positive
         // class (also matches "token is expired", "token was rotated", etc.). Accepted: this is
         // PRE-AI input redaction, so the AI still sees the surrounding context (only the value is
         // gone, the sentence shape remains); and the alternative — requiring an auth_/access_
         // prefix — would under-catch real bare "token: <value>" forms that ticket authors
         // commonly write. Do not narrow it.
-        '~'
+        'key word' => '~'
         // "password":"x", 'client_secret' => 'x', \"api_key\":\"x\", "token": 90210
-        .self::QUOTED_KEY.'\s*+'.self::NOT_EMPTY.'(?:'.self::QUOTED_VALUE.'|'.self::BARE_JSON_VALUE.')'
-        // password is x, token: x, password="two words"
-        .'|\b(?:'.self::LONG_WORDS.'|'.self::SHORT_WORDS.')\s*(?:is|was|=>|:=|[:=])\s*'.self::PLAIN_VALUE
+        .self::QUOTED_KEY.'\s*+'.self::MORE_KEYS.self::NOT_EMPTY.'(?:'.self::QUOTED_VALUE.'|'.self::BARE_JSON_VALUE.')'
+        // password is x, token: x, password="two words", password => token: x
+        .'|'.self::PLAIN_KEY.self::MORE_KEYS.self::PLAIN_VALUE
         .'~i',
         // conversational: "set the X password to VALUE", "credentials are user / pass"
         '/\b(?:password|passphrase|pin)\s+(?:to|is now|set to)\s+\S+/i',
@@ -81,15 +87,32 @@ class WikiRedactor
         // Contextual secrets need no case mix. Same policy in both consumers.
         '~(?i:https?://(?:hooks\.slack\.com/|(?:[a-z0-9-]+\.)?webhook\.office\.com/webhookb2/|(?:canary\.|ptb\.)?discord(?:app)?\.com/api(?:/v[0-9]+)?/webhooks/))[^\s<>"\x27]+'
         .'|[?&](?i:sig|signature|x-amz-signature|x-goog-signature)=[^\s&#<>"\x27]+'
+        .'~',
         // client_secret=x, DB_PASSWORD=x, clientSecret: x, secret_key=x. Kept after the key word and
         // conversational rules, so that "client_secret: token is x" still loses the x.
-        .'|(?i:(?<![A-Za-z0-9_])\w*?'.self::AFFIXED_KEY.'[ \t]*+'.self::SEPARATOR.'[ \t]*+'.self::NOT_EMPTY.self::PLAIN_VALUE.')'
-        .'~',
+        'prefixed key' => '~(?<![A-Za-z0-9_])\w*?'.self::AFFIXED_KEY.'[ \t]*+'.self::SEPARATOR.'[ \t]*+'.self::MORE_KEYS.self::NOT_EMPTY.self::PLAIN_VALUE.'~i',
         // Padding boundary: a trailing \b after '=' (a non-word char) only matches when a WORD
         // char follows the padding, so padded tokens at end-of-string or before whitespace (the
         // common case) escaped. Use a non-word lookahead so EOL/whitespace match too.
         '/\b[A-Za-z0-9+\/_-]{32,}={1,2}(?!\w)/',
     ];
+
+    /**
+     * The connection-string and key-word rules from before quoted values and longer key names were
+     * read. In mixed text such as '"token":password is x' the newer rule can take the second key
+     * word as the value and stop in front of the x. redact() therefore hides what either set hides.
+     * scan() needs only the current set: it asks whether there is a match, and in every text where
+     * one of these two matches, a current rule matches too.
+     */
+    private const EARLIER_PATTERNS = [
+        'connection string' => '/\b[a-z][a-z0-9+.-]*:\/\/[^\s:@\/]+:[^\s@\/]+@[^\s]+/i',
+        'key word' => '/\b(?:password|passwd|pass|pwd|pw|secret|api[_\s-]?key|access[_\s-]?key|auth[_\s-]?token|token|license[_\s-]?key)\s*(?:is|was|[:=])\s*\S+/i',
+    ];
+
+    private const MARK = '[REDACTED:credential]';
+
+    /** Stands for one hidden byte: neither a space nor a word character. */
+    private const HIDDEN = "\x01";
 
     private const INJECTION_PATTERNS = [
         '/\bignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions\b/i',
@@ -137,7 +160,7 @@ class WikiRedactor
         return false;
     }
 
-    private function redactDistinctive(string $text): ?string
+    private function hideDistinctive(string $text): ?string
     {
         return preg_replace_callback(self::CANDIDATE_PATTERN, function (array $match) use ($text): string {
             [$run, $offset] = $match[0];
@@ -150,26 +173,76 @@ class WikiRedactor
                 && $length >= 1 && $length <= 6
                 && ($suffix[$length + 1] ?? '') !== '_';
 
-            return $this->distinctive($run, $extension) ? '[REDACTED:credential]' : $run;
+            return $this->distinctive($run, $extension) ? $this->filler($run) : $run;
         }, $text, -1, $count, PREG_OFFSET_CAPTURE);
     }
 
-    /** Layer 1. Engine errors explicitly withhold the WHOLE text, never a partial result. */
-    public function redact(string $text): string
+    /**
+     * The text with every hidden byte replaced, so that positions stay the same. Null on an engine error.
+     *
+     * @param  array<int, string>  $patterns
+     */
+    private function hide(string $text, array $patterns): ?string
     {
-        foreach (self::SECRET_PATTERNS as $pattern) {
-            $next = preg_replace($pattern, '[REDACTED:credential]', $text);
-            if ($next === null) {
-                return '[REDACTED:credential]';
+        $masked = $text;
+        foreach ($patterns as $pattern) {
+            $hidden = preg_replace_callback(
+                $pattern,
+                fn (array $match): string => $this->filler(substr($text, $match[0][1], strlen($match[0][0]))),
+                $masked, -1, $count, PREG_OFFSET_CAPTURE,
+            );
+            if ($hidden === null) {
+                return null;
             }
-            $text = $next;
-        }
-        $next = $this->redactDistinctive($text);
-        if ($next === null) {
-            return '[REDACTED:credential]';
+            $masked = $hidden;
         }
 
-        return $next;
+        return $this->hideDistinctive($masked);
+    }
+
+    /**
+     * As long as the value it stands for, and different from it at every byte. One byte is a colon,
+     * as in the mark: with it "scheme://user" + mark + "x@host" still reads as a connection string.
+     */
+    private function filler(string $value): string
+    {
+        // Where the value itself holds that byte, the next one stands for it.
+        $filler = str_repeat(self::HIDDEN, strlen($value));
+        for ($at = strpos($value, self::HIDDEN); $at !== false; $at = strpos($value, self::HIDDEN, $at + 1)) {
+            $filler[$at] = "\x02";
+        }
+        $colon = 1 + strspn($value, ':', 1);
+        if ($colon < strlen($value) - 1) {
+            $filler[$colon] = ':';
+        }
+
+        return $filler;
+    }
+
+    /**
+     * Layer 1. A byte is hidden when the current rules or the earlier ones hide it, and each hidden
+     * stretch becomes one mark. Engine errors explicitly withhold the WHOLE text, never a partial result.
+     */
+    public function redact(string $text): string
+    {
+        $current = $this->hide($text, self::SECRET_PATTERNS);
+        $earlier = $this->hide($text, array_replace(array_diff_key(self::SECRET_PATTERNS, ['prefixed key' => '']), self::EARLIER_PATTERNS));
+        if ($current === null || $earlier === null) {
+            return self::MARK;
+        }
+        // Zero bytes are where both kept the text.
+        $changed = ($current ^ $text) | ($earlier ^ $text);
+        $redacted = '';
+        for ($at = 0, $end = strlen($text); $at < $end;) {
+            $kept = strspn($changed, "\0", $at);
+            $redacted .= substr($text, $at, $kept);
+            $at += $kept;
+            $hidden = strcspn($changed, "\0", $at);
+            $redacted .= $hidden > 0 ? self::MARK : '';
+            $at += $hidden;
+        }
+
+        return $redacted;
     }
 
     /**
@@ -191,7 +264,7 @@ class WikiRedactor
                 }
             }
         }
-        $result = $this->redactDistinctive($text);
+        $result = $this->hideDistinctive($text);
         if ($result === null) {
             $violations[] = ['class' => 'credential', 'pattern' => self::CANDIDATE_PATTERN];
         } elseif ($result !== $text) {

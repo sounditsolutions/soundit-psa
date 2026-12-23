@@ -40,9 +40,9 @@ class QuotedSecretRedactionTest extends TestCase
             'plain key, cut in the middle' => ["password=\"zq1 zq2 zq3\nnext line", self::MARK."\nnext line"],
             // The plain-key rule has always run to the next space; it must not hide less now.
             'plain key, text joined to the quote' => ["password='zq1'zq2 now", self::MARK.' now'],
-            'plain key, then a quoted key' => ['password=zq1,"secret":"zq2 zq3"', self::MARK.self::MARK],
+            'plain key, then a quoted key' => ['password=zq1,"secret":"zq2 zq3"', self::MARK],
             'plain key, then a quoted key with a list' => ['password=zq1,"secret":["zq2"]', self::MARK],
-            'connection string, then a quoted key' => ['{"url":"mysql://bob:zq1@db.example.test/x","password":"zq2 zq3"}', '{"url":"'.self::MARK.self::MARK.'}'],
+            'connection string, then a quoted key' => ['{"url":"mysql://bob:zq1@db.example.test/x","password":"zq2 zq3"}', '{"url":"'.self::MARK.'}'],
             'plain key, value over two lines' => ["password=\"zq1\nzq2\"\nnext line", self::MARK."\nnext line"],
 
             // Letters, digits and underscores in front of the key word.
@@ -72,13 +72,40 @@ class QuotedSecretRedactionTest extends TestCase
 
             'plain key, colon and equals' => ['password := zq1', self::MARK],
             'prefixed key, colon and equals' => ['client_secret := zq1', self::MARK],
-            'plain key, then a quoted key on the next line' => ["password:\n\"secret\":\"zq1 zq2\"", self::MARK.self::MARK],
+            'plain key, then a quoted key on the next line' => ["password:\n\"secret\":\"zq1 zq2\"", self::MARK],
             'cut in the middle, quotes on a later line' => ["password=\"zq1 zq2\nsay \"hi\" now", self::MARK."\nsay \"hi\" now"],
             'three quotes' => ['"password":"""zq1 zq2"""', self::MARK],
             'bare value with a comma inside' => ['{"token":zq1,zq2 }', '{'.self::MARK.' }'],
             'passwd' => ['db_passwd=zq1', self::MARK],
             'pwd' => ['{"db_pwd":"zq1"}', '{'.self::MARK.'}'],
             'license key' => ['{"license_key":"zq1"}', '{'.self::MARK.'}'],
+
+            // Two key words in a row, and other mixed text where the first draft of this rule left a
+            // value that the rule before it had hidden.
+            'two keys, arrow first' => ['password => token: zq1 now', self::MARK.' now'],
+            'two keys, colon and equals first' => ['password := token is zq1 now', self::MARK.' now'],
+            'two keys, second of two words' => ['pw => api key = zq1 now', self::MARK.' now'],
+            'two keys, second on the next line' => ["pw:=\napi key=zq1 now", self::MARK.' now'],
+            'quoted key, then a plain key' => ['"token":password is zq1 now', self::MARK.' now'],
+            'quoted key with spaces, then a plain key' => ['{"secret" : pass was zq1 now', '{'.self::MARK.' now'],
+            'quoted key, escaped, then a plain key' => ['\\"token\\":pw = zq1 now', self::MARK.' now'],
+            'quoted key, then a plain key of two words' => ['"token" => api key : zq1 now', self::MARK.' now'],
+            'quoted key with a value, then a plain key' => ['"pw"=5;secret is zq1 now', self::MARK.' now'],
+            'quoted key with a value, then a plain key, comma' => ['"token":90210,password is zq1 now', self::MARK.' now'],
+            'quoted key, then a plain key joined to more text' => ['"secret":pass="zq1"}zq2 now', self::MARK.' now'],
+            'plain key, then a quoted key and empty quotes' => ['token=pw"=>""zq1 now', self::MARK.' now'],
+            'quoted key, then a sentence' => ['"password":pin is now zq1 now', self::MARK.' now'],
+            'quoted key, then credentials are' => ['"pw":credentials are zq1 now', self::MARK.' now'],
+            'web address, then a quoted key and a plain key' => ['https://u:"token":password is zq1 now', 'https://u:'.self::MARK.' now'],
+            'connection string, then a quoted key and empty quotes' => ['mysql://bob:zq1@h"token":""zq2 now', self::MARK.' now'],
+            // Both rules left these two before.
+            'two keys, colon first' => ['token: password is zq1 now', self::MARK.' now'],
+            'two keys, is first' => ['password is token => zq1 now', self::MARK.' now'],
+            'three keys' => ['password => token => secret => zq1 now', self::MARK.' now'],
+            'prefixed key, then a quoted key with a list' => ['client_secret=zq1,"secret":["zq2"] now', self::MARK.' now'],
+            'long path in front of a prefixed key' => [str_repeat('Zq3x', 9).'/zq1token: zq2 now', self::MARK.' now'],
+            'key block inside a connection string' => ['x://-----BEGIN KEY-----zq1-----END KEY-----"@zq2 now', self::MARK.' now'],
+            'the byte used while hiding' => ["password=zq1\x01\x01zq2 now", self::MARK.' now'],
         ];
     }
 
@@ -116,6 +143,27 @@ class QuotedSecretRedactionTest extends TestCase
             $this->assertSame([], $redactor->scan($once), "depth {$depth}");
             $this->assertSame($once, $redactor->redact($once), "depth {$depth}");
             $text = json_encode(['log' => $text]);
+        }
+    }
+
+    /** Each pair of key words with each pair of separators, first key plain or quoted. */
+    public function test_a_value_behind_two_key_words_is_hidden(): void
+    {
+        $redactor = new WikiRedactor;
+        $words = ['password', 'passwd', 'pass', 'pwd', 'pw', 'secret', 'api key', 'access_key', 'auth-token', 'token', 'license key', 'client_secret'];
+        foreach ($words as $first) {
+            foreach ([$first, '"'.$first.'"', '\\"'.$first.'\\"'] as $key) {
+                foreach ([':', '=', ' => ', ' := '] as $one) {
+                    foreach ($words as $second) {
+                        foreach ([': ', '=', ' => ', ' := ', ...($second === 'client_secret' ? [] : [' is ', ' was '])] as $two) {
+                            $text = 'note '.$key.$one.$second.$two.'zq1 end';
+                            $this->assertStringNotContainsString('zq1', $redactor->redact($text), $text);
+                            $this->assertStringEndsWith(' end', $redactor->redact($text), $text);
+                            $this->assertContains('credential', array_column($redactor->scan($text), 'class'), $text);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -195,6 +243,7 @@ class QuotedSecretRedactionTest extends TestCase
             'spaces after a prefixed key' => ['client_secret'.str_repeat(' ', $n)],
             'one long word' => [str_repeat('a', $n)],
             'one long word of key words' => [str_repeat('client_secret', $n / 13)],
+            'two key words, over and over' => [str_repeat('password: ', $n / 10)],
             'many quotes' => [str_repeat('"a ', $n / 3)],
             'many values never closed' => [str_repeat("password='\npassword=\"\n", $n / 22)],
         ];
