@@ -120,7 +120,7 @@ class QuotedSecretRedactionTest extends TestCase
             'quoted key, a sentence joined to the quote' => ['"pw":"zq1"password to zq2 now', self::MARK.' now'],
             'quoted key, a pin joined to the quote' => ['"pw":"zq1"pin is now zq2 now', self::MARK.' now'],
             'quoted key, credentials joined to the quote' => ['"pw":"zq1"credentials are zq2 now', self::MARK.' now'],
-            'quoted key, a sentence later in the joined text' => ['"pw":""a=pin is now zq2 now', self::MARK.'a='.self::MARK.' now'],
+            'quoted key, a sentence later in the joined text' => ['"pw":""a=pin is now zq2 now', self::MARK.' now'],
             'quoted key, a short key word joined to the quote' => ['"pw":"zq1"pass => zq2 now', self::MARK.' now'],
             'connection string, then a quoted key and joined credentials' => ['x://u:zq1@"token":""a=credentials are zq2 now', self::MARK.' now'],
             'quoted key, markup after the quote' => ['"password":"zq1"<br>next', self::MARK.'<br>next'],
@@ -134,6 +134,32 @@ class QuotedSecretRedactionTest extends TestCase
             'prefixed key, then a quoted key with a list' => ['client_secret=zq1,"secret":["zq2"] now', self::MARK.' now'],
             'long path in front of a prefixed key' => [str_repeat('Zq3x', 9).'/zq1token: zq2 now', self::MARK.' now'],
             'key block inside a connection string' => ['x://-----BEGIN KEY-----zq1-----END KEY-----"@zq2 now', self::MARK.' now'],
+            // A value that runs on through ; or , into the next key name takes the value behind that name too.
+            'quoted key, then a joined prefixed key' => ["@{'refresh_token'=\$rt;client_secret = 'zq1 zq2'}", '@{'.self::MARK.'}'],
+            'quoted key with a number, then a joined key' => ['{"token":5,clientSecret: '.'"zq1"}', '{'.self::MARK.'}'],
+            'plain key, then a joined prefixed key' => ['token=$rt;client_secret = zq1 now', self::MARK.' now'],
+            'plain key, then a joined plain key' => ['password=abc,secret = zq1 now', self::MARK.' now'],
+            'plain key, then a joined key with two words' => ['password=abc;db_password='.'"zq1 zq2" now', self::MARK.' now'],
+            'prefixed key, then a joined key with two words' => ['a_token=abc;client_secret='.'"zq1 zq2" now', self::MARK.' now'],
+            'connection string, then a joined key' => ['mysql://bob:zq1@h;password = zq2 now', self::MARK.' now'],
+            'quoted value, then a joined key' => ['password='.'"abc";client_secret = zq1 now', self::MARK.' now'],
+            'joined key, then a quoted key' => ['password=abc;token='.'"secret":"zq1 zq2" now', self::MARK.' now'],
+            'joined key, then a sentence' => ['"token":5;secret = pin is now zq1 now', self::MARK.' now'],
+            // The same quote inside a value that was not escaped.
+            'apostrophe in a value' => ["['password' => 'Bob's_zq1', 'host' => 'pc']", '['.self::MARK.", 'host' => 'pc']"],
+            'apostrophe and spaces in a value' => ["{'pw': 'it's zq1 zq2', 'host': 'pc'}", '{'.self::MARK.", 'host': 'pc'}"],
+            'apostrophe, then a sign' => ["['password' => 'it'!zq1', 'host' => 'pc']", '['.self::MARK.", 'host' => 'pc']"],
+            'apostrophe, then a key word that is no key' => ["['token' => 'a'mypinzq1', 'host' => 'pc']", '['.self::MARK.", 'host' => 'pc']"],
+            'double quote in a value' => ['{"password":"ab"cd zq1"}', '{'.self::MARK.'}'],
+            'joined text, then a longer key with an ending' => ['"password":"a"client_secret_key = zq1 now', self::MARK.' now'],
+            'joined key, then a further key word' => ['"token":;secret = token was zq1 now', self::MARK.' now'],
+            'joined text with a key word that is no key' => ["'pw':'zq1'mypinzq2 now", self::MARK.' now'],
+            'joined text, then a quoted word' => ["'pw':'zq1'b 'host' is up", self::MARK." 'host' is up"],
+            'joined text, then a comma and a plural' => ["'pw':'zq1'b, the pcs', ok", self::MARK.", the pcs', ok"],
+            'joined text, then a plural on the next line' => ["'pw':'zq1'b
+the pcs', ok", self::MARK."
+the pcs', ok"],
+            'joined text, then a longer key' => ["'secret'=>'a'b_token = zq1 now", self::MARK.' now'],
             'the byte used while hiding' => ["password=zq1\x01\x01zq2 now", self::MARK.' now'],
         ];
     }
@@ -165,7 +191,7 @@ class QuotedSecretRedactionTest extends TestCase
     {
         $redactor = new WikiRedactor;
         $text = json_encode(['password' => 'zq1 "zq2" zq3\\', 'host' => 'pc 7']);
-        for ($depth = 0; $depth <= 4; $depth++) {
+        for ($depth = 0; $depth <= 5; $depth++) {
             $once = $redactor->redact($text);
             $this->assertStringNotContainsString('zq', $once, "depth {$depth}");
             $this->assertStringContainsString('pc 7', $once, "depth {$depth}");
@@ -259,6 +285,12 @@ class QuotedSecretRedactionTest extends TestCase
             '#9403 mask as the value' => ['{"password":"***"}', '{'.self::MARK.'}'],
             '#9403 flag as the value' => ['{"has_password":1}', '{'.self::MARK.'}'],
             '#9404 script variable filled from a call' => ['$adminPassword = Read-Host -AsSecureString', '$'.self::MARK.' -AsSecureString'],
+            '#9431 cmdlet name before a colon' => ['Set-ADAccountPassword : Access is denied', 'Set-'.self::MARK.' is denied'],
+            '#9431 tool name before a colon' => ['chpasswd: cannot open the file', self::MARK.' open the file'],
+            '#9431 error name before a colon' => ['ERROR_WRONG_PASSWORD: the value is not correct', self::MARK.' value is not correct'],
+            '#9432 previous directory' => ['OLDPWD=/srv/app', self::MARK],
+            '#9432 working directory as a quoted key' => ['{"pwd":"/srv/app"}', '{'.self::MARK.'}'],
+            '#9432 count of passed tests' => ['{"pass": 12, "fail": 0}', '{'.self::MARK.', "fail": 0}'],
             '#9405 quoted label with the colon inside' => ['Typed it in the "Password:" box and got "Access denied".', 'Typed it in the "'.self::MARK.' denied".'],
         ];
     }
@@ -307,6 +339,9 @@ class QuotedSecretRedactionTest extends TestCase
             'many web address fields' => [str_repeat('?a_token=x&', $n / 11)],
             'many web address keys on one value' => [str_repeat('?a_token=x', $n / 10)],
             'many web address keys on one open quote' => [str_repeat('?a_token="', $n / 10)],
+            'many joined keys' => ['password=x'.str_repeat(';a_token= ', $n / 10)],
+            'many joined keys, no separator' => ['password=x'.str_repeat(';a_token', $n / 8)],
+            'many key words joined to a quoted value' => ['"password":"a"x'.str_repeat('pass', $n / 4)],
             'many quotes' => [str_repeat('"a ', $n / 3)],
             'many values never closed' => [str_repeat("password='\npassword=\"\n", $n / 22)],
         ];

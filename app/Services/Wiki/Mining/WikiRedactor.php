@@ -40,14 +40,26 @@ class WikiRedactor
     private const QUOTED_VALUE = '(\\\\{0,31}+)(["\'])(?:[^\\\\"\'\r\n]|'.self::QUOTED_ESCAPES.')*+'
         .'(?:\g{-2}\g{-1}|(?=[\r\n])(?:[^\\\\"\']|'.self::QUOTED_ESCAPES.')*+\g{-2}\g{-1}(?=[ \t]*+(?:[,;}\])\r\n]|\z))|)';
 
+    /**
+     * A ; or , with a key name joined to it, as in "token=a;client_secret = b". The value in front runs on
+     * through that name, so it takes the value behind it too. A sentence such as "pin is now x" or a
+     * further key word behind the name is left to the other rules, which need its first words.
+     */
+    private const JOINED_KEY = '[;,]\w*?'.self::AFFIXED_KEY.'[ \t]*+'.self::SEPARATOR.'[ \t]*+(?!(?:password|passphrase|pin)\s+(?:to|is now|set to)\s|credentials?\s+(?:are|is)\s|'.self::PLAIN_KEY.'|\w*?'.self::QUOTED_PAIR.')(?:(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.')?+';
+
     /** A bare value after a quoted key. A , ; } ] ) or quote ends it where the structure goes on. */
-    private const BARE_JSON_VALUE = '(?![\[{])(?:[^\s,;}\])"\']|(?!'.self::QUOTED_PAIR.')[,;}\])"\'](?![\s,;}\])"\'\\\\]|\z))++';
+    private const BARE_JSON_VALUE = '(?![\[{])(?:'.self::JOINED_KEY.'|[^\s,;}\])"\']|(?!'.self::QUOTED_PAIR.')[,;}\])"\'](?![\s,;}\])"\'\\\\]|\z))++';
+
+    /** A key name the other rules still have to find, with what stands between it and its value. */
+    private const KEY_AHEAD = '(?:'.self::LONG_WORDS.'|'.self::SHORT_WORDS.'|pin|passphrase|credentials?)\w{0,20}+\\\\*+["\']?\s*+(?:[:=]|(?:is|was|are|to|set)\b)';
 
     /**
-     * Text joined to the closing quote, as in 'x'y. It ends where the structure goes on. Where it holds
-     * a key word it is left to the other rules, which need that word to find the value behind it.
+     * Text joined to the closing quote, as in 'x'y. Where the same quote comes again on this line and ends
+     * the value there, as in 'it's x y', the text up to it belongs to the value. Otherwise the text starts
+     * with a word character and ends at a space or where the structure goes on, and text that leads into
+     * a further key is left to the other rules.
      */
-    private const JOINED_TEXT = '(?:(?![^\s,;}\])"\'\\\\]*?(?:'.self::LONG_WORDS.'|'.self::SHORT_WORDS.'|pin|credential))\w[^\s,;}\])"\'\\\\]*+)?+';
+    private const JOINED_TEXT = '(?:(?=[^\s,;}\])"\'\\\\])(?:[^\r\n,;:={}\[\]"\'\\\\]++\g{-2}\g{-1}(?=[ \t]*+(?:[,;}\])\r\n]|\z))|(?=\w)(?:(?!'.self::KEY_AHEAD.')[^\s,;}\])"\'\\\\])++))?+';
 
     /** A quoted key with something behind it that is not empty, a list or an object. */
     private const QUOTED_PAIR = self::QUOTED_KEY.'\s*+'.self::NOT_EMPTY.'(?![\[{\s]|\z)';
@@ -55,7 +67,7 @@ class WikiRedactor
     /** One character on the way to the next space, but never into a quoted pair, whose value may hold spaces. */
     private const TO_SPACE = '(?:[^\s\\\\"\']|(?!'.self::QUOTED_PAIR.')[\\\\"\'])';
 
-    private const PLAIN_VALUE = '(?:(?='.self::QUOTED_PAIR.')|'.self::QUOTED_VALUE.self::TO_SPACE.'*+|'.self::TO_SPACE.'++)';
+    private const PLAIN_VALUE = '(?:(?='.self::QUOTED_PAIR.')|'.self::QUOTED_VALUE.'(?:'.self::JOINED_KEY.'|'.self::TO_SPACE.')*+|(?:'.self::JOINED_KEY.'|'.self::TO_SPACE.')++)';
 
     /** The same value inside a web address: right after ? or &, the next & ends it and starts another field. */
     private const QUERY_VALUE = '(?:'.self::QUOTED_VALUE.'(?:(?!&)'.self::TO_SPACE.')*+|(?:(?!&)'.self::TO_SPACE.')++)(?=&)';
@@ -78,7 +90,7 @@ class WikiRedactor
         // PEM blocks (multi-line)
         '/-----BEGIN [A-Z ]+-----.*?-----END [A-Z ]+-----/s',
         // connection strings with embedded credentials
-        'connection string' => '/\b[a-z][a-z0-9+.-]*:\/\/[^\s:@\/]+:[^\s@\/]+@'.self::TO_SPACE.'++/i',
+        'connection string' => '/\b[a-z][a-z0-9+.-]*:\/\/[^\s:@\/]+:[^\s@\/]+@(?:'.self::JOINED_KEY.'|'.self::TO_SPACE.')++/i',
         // A key word and its value. NOTE: the bare `token` keyword is a known false-positive
         // class (also matches "token is expired", "token was rotated", etc.). Accepted: this is
         // PRE-AI input redaction, so the AI still sees the surrounding context (only the value is
@@ -214,8 +226,9 @@ class WikiRedactor
     }
 
     /**
-     * As long as the value it stands for, and different from it at every byte. One byte is a colon,
-     * as in the mark: with it "scheme://user" + mark + "x@host" still reads as a connection string.
+     * As long as the value it stands for, and different from it at every byte. In a value of three bytes or
+     * more, one byte is a colon where that differs from the value, as in the mark: with it
+     * "scheme://user" + mark + "x@host" still reads as a connection string.
      */
     private function filler(string $value): string
     {
