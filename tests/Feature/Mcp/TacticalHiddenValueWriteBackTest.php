@@ -8,6 +8,7 @@ use App\Models\Setting;
 use App\Models\TacticalAsset;
 use App\Models\TechnicianActionLog;
 use App\Models\User;
+use App\Services\Mcp\StaffTacticalAdminToolExecutor;
 use App\Services\Tactical\TacticalClient;
 use App\Support\McpConfig;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -18,8 +19,8 @@ use Tests\TestCase;
 
 /**
  * The read tools show a mark where a value is hidden. A write tool that is given
- * such a mark must refuse before it calls Tactical, or the mark replaces the real
- * value there.
+ * such a mark must refuse before it writes to Tactical, or the mark replaces the
+ * real value there.
  */
 class TacticalHiddenValueWriteBackTest extends TestCase
 {
@@ -70,20 +71,24 @@ class TacticalHiddenValueWriteBackTest extends TestCase
         ];
     }
 
-    /** No method of the Tactical client may be called, a read included. */
-    private function forbidTacticalCalls(): void
+    /** A script update may look the script up. No other method of the Tactical client may be called, a read included. */
+    private function forbidTacticalCallsFor(string $tool): void
     {
-        $this->app->instance(TacticalClient::class, Mockery::mock(TacticalClient::class));
+        $tactical = Mockery::mock(TacticalClient::class);
+        if ($tool === 'tactical_update_script') {
+            $tactical->shouldReceive('getScripts')->once()->andReturn([$this->script()]);
+        }
+        $this->app->instance(TacticalClient::class, $tactical);
     }
 
-    private function assertRefusedWithoutACall(string $tool, array $arguments, string $field, bool $update): void
+    private function assertRefusedWithoutAWrite(string $tool, array $arguments, string $field, bool $update): void
     {
-        $this->forbidTacticalCalls();
+        $this->forbidTacticalCallsFor($tool);
 
         $response = $this->callTool($tool, $arguments);
 
         $this->assertTrue((bool) $response->json('result.isError'), $this->text($response));
-        $this->assertStringContainsString("is in: {$field} (whole or cut short). The read tools show such a mark instead of a real value.", $this->text($response));
+        $this->assertStringContainsString("or text that looks like part of one, is in: {$field}. The read tools show such a mark instead of a real value.", $this->text($response));
         $this->assertStringContainsString($update ? 'Refused, and nothing was changed.' : 'Refused, and nothing was created.', $this->text($response));
         if ($update) {
             $this->assertStringContainsString("Writing it can overwrite the real value in Tactical. Leave out {$field} and Tactical keeps what it has", $this->text($response));
@@ -114,7 +119,11 @@ class TacticalHiddenValueWriteBackTest extends TestCase
             'update script, whole argument' => ['tactical_update_script', $update + ['args' => ['-Password', self::MARK]], 'args', true],
             'update script, part of an argument' => ['tactical_update_script', $update + ['args' => ['--token='.self::MARK]], 'args', true],
             'update script, description' => ['tactical_update_script', $update + ['description' => 'Uses '.self::MARK.' to sign in'], 'description', true],
-            'update script, mark cut short or in another case' => ['tactical_update_script', $update + ['description' => 'Uses [redacted:cred'], 'description', true],
+            'update script, start of a mark in another case' => ['tactical_update_script', $update + ['description' => 'Uses [reda to sign in'], 'description', true],
+            'update script, short start of a mark in another case' => ['tactical_update_script', $update + ['description' => 'Uses [red'], 'description', true],
+            'update script, argument with the mark in another case' => ['tactical_update_script', $update + ['args' => ['--token=[redacted:credential]']], 'args', true],
+            'update script, argument with another label' => ['tactical_update_script', $update + ['args' => ['[REDACTED:bearer-token]']], 'args', true],
+            'create script, a setting beside the mark' => ['tactical_create_script', $create + ['favorite' => true, 'env_vars' => [self::MARK]], 'env_vars', false],
             'update script, body' => ['tactical_update_script', $update + ['script_body' => '$t = "'.self::MARK.'"'], 'script_body', true],
             'update script, body shown as withheld' => ['tactical_update_script', $update + ['script_body' => '[script body withheld]'], 'script_body', true],
             'update script, field order does not matter' => ['tactical_update_script', $update + ['category' => 'Ops', 'args' => [self::MARK], 'default_timeout' => 30], 'args', true],
@@ -138,6 +147,7 @@ class TacticalHiddenValueWriteBackTest extends TestCase
             'create policy task, command' => ['tactical_create_policy_task', $task + ['policy_id' => 7, 'actions' => $cmd('[task command withheld]')], 'actions', false],
             'update task, script arguments' => ['tactical_update_task', ['task_id' => 21, 'actions' => $script([self::MARK])], 'actions', true],
             'update task, script arguments shown as withheld' => ['tactical_update_task', ['task_id' => 21, 'actions' => $script(['[task script args withheld]'])], 'actions', true],
+            'update task, script arguments as the read shows them' => ['tactical_update_task', ['task_id' => 21, 'actions' => $script('[task script args withheld]')], 'actions', true],
             'update task, command shown as withheld' => ['tactical_update_task', ['task_id' => 21, 'actions' => $cmd('[task command withheld]')], 'actions', true],
             'update task, second action' => ['tactical_update_task', ['task_id' => 21, 'actions' => [...$cmd('whoami'), ...$cmd('run '.self::MARK)]], 'actions', true],
             'create automation policy, description' => ['tactical_create_automation_policy', ['name' => 'New', 'desc' => '[policy description withheld]'], 'desc', false],
@@ -146,9 +156,9 @@ class TacticalHiddenValueWriteBackTest extends TestCase
     }
 
     #[DataProvider('markedWrites')]
-    public function test_a_write_holding_a_hidden_value_mark_is_refused_before_any_tactical_call(string $tool, array $arguments, string $field, bool $update): void
+    public function test_a_write_holding_a_hidden_value_mark_is_refused_before_any_write(string $tool, array $arguments, string $field, bool $update): void
     {
-        $this->assertRefusedWithoutACall($tool, $arguments, $field, $update);
+        $this->assertRefusedWithoutAWrite($tool, $arguments, $field, $update);
     }
 
     public function test_a_check_or_a_task_for_one_device_is_refused_the_same_way(): void
@@ -157,7 +167,7 @@ class TacticalHiddenValueWriteBackTest extends TestCase
         $asset = Asset::factory()->create(['client_id' => $client->id, 'hostname' => 'PC-01', 'name' => 'PC-01']);
         TacticalAsset::create(['asset_id' => $asset->id, 'agent_id' => 'agent-1', 'hostname' => 'PC-01', 'status' => 'online', 'synced_at' => now()]);
 
-        $this->assertRefusedWithoutACall('tactical_create_check', [
+        $this->assertRefusedWithoutAWrite('tactical_create_check', [
             'client_id' => $client->id,
             'hostname' => 'PC-01',
             'confirm_hostname' => 'PC-01',
@@ -165,7 +175,7 @@ class TacticalHiddenValueWriteBackTest extends TestCase
             'env_vars' => ['TOKEN='.self::MARK],
         ], 'env_vars', false);
 
-        $this->assertRefusedWithoutACall('tactical_create_agent_task', [
+        $this->assertRefusedWithoutAWrite('tactical_create_agent_task', [
             'client_id' => $client->id,
             'hostname' => 'PC-01',
             'name' => 'Cleanup',
@@ -186,7 +196,7 @@ class TacticalHiddenValueWriteBackTest extends TestCase
         $read = json_decode($this->text($this->callTool('tactical_get_script_detail', ['script_name' => 'Deploy App'])), true, flags: JSON_THROW_ON_ERROR);
         $this->assertStringNotContainsString('synthetic-', json_encode($read, JSON_THROW_ON_ERROR));
 
-        $this->assertRefusedWithoutACall('tactical_update_script', ['script_name' => 'Deploy App', $field => $read[$field]], $field, true);
+        $this->assertRefusedWithoutAWrite('tactical_update_script', ['script_name' => 'Deploy App', $field => $read[$field]], $field, true);
     }
 
     /** @return array<string, array{0: string}> */
@@ -197,7 +207,7 @@ class TacticalHiddenValueWriteBackTest extends TestCase
 
     public function test_the_refusal_names_every_marked_field_and_no_other(): void
     {
-        $this->forbidTacticalCalls();
+        $this->forbidTacticalCallsFor('tactical_update_script');
 
         $text = $this->text($this->callTool('tactical_update_script', [
             'script_name' => 'Deploy App',
@@ -206,7 +216,7 @@ class TacticalHiddenValueWriteBackTest extends TestCase
             'env_vars' => ['TOKEN='.self::MARK],
         ]));
 
-        $this->assertStringContainsString('is in: args, env_vars (whole or cut short). The read', $text);
+        $this->assertStringContainsString('is in: args, env_vars. The read', $text);
         $this->assertStringContainsString('Leave out args, env_vars and', $text);
         $this->assertStringNotContainsString('category', $text);
     }
@@ -244,13 +254,13 @@ class TacticalHiddenValueWriteBackTest extends TestCase
     {
         $tactical = Mockery::mock(TacticalClient::class);
         $tactical->shouldReceive('getScripts')->once()->andReturn([$this->script()]);
-        $tactical->shouldReceive('updateScript')->once()->with(102, ['args' => ['-Mode', '[install]', 'redacted: no'], 'category' => 'Ops'])->andReturn('Deploy App was edited!');
+        $tactical->shouldReceive('updateScript')->once()->with(102, ['args' => ['-Mode', '[install]', 'redacted: no', '[RED'], 'category' => 'Ops [RED'])->andReturn('Deploy App was edited!');
         $this->app->instance(TacticalClient::class, $tactical);
 
         $response = $this->callTool('tactical_update_script', [
             'script_name' => 'Deploy App',
-            'args' => ['-Mode', '[install]', 'redacted: no'],
-            'category' => 'Ops',
+            'args' => ['-Mode', '[install]', 'redacted: no', '[RED'],
+            'category' => 'Ops [RED',
             'reason' => 'env_vars left out because it reads '.self::MARK,
         ]);
 
@@ -261,7 +271,7 @@ class TacticalHiddenValueWriteBackTest extends TestCase
     public function test_a_description_cut_inside_its_mark_cannot_be_written_back(): void
     {
         foreach (range(1, strlen(self::MARK)) as $kept) {
-            $row = ['description' => str_repeat('x', 999 - $kept).' password=synthetic-one and more'] + $this->script();
+            $row = ['description' => str_repeat('é', 999 - $kept).' password=synthetic-one and more'] + $this->script();
             $tactical = Mockery::mock(TacticalClient::class);
             $tactical->shouldReceive('getScripts')->andReturn([$row]);
             $tactical->shouldReceive('getScriptDetail')->andReturn($row);
@@ -269,15 +279,64 @@ class TacticalHiddenValueWriteBackTest extends TestCase
             $read = json_decode($this->text($this->callTool('tactical_get_script_detail', ['script_name' => 'Deploy App'])), true, flags: JSON_THROW_ON_ERROR);
             $this->assertSame(' '.substr(self::MARK, 0, $kept), substr($read['description'], -$kept - 1));
 
-            TechnicianActionLog::query()->delete();
-            $this->assertRefusedWithoutACall('tactical_update_script', ['script_name' => 'Deploy App', 'description' => $read['description']], 'description', true);
+            foreach (['', '.', ' Also checked.', "\nChecked [ok]."] as $added) {
+                TechnicianActionLog::query()->delete();
+                $this->assertRefusedWithoutAWrite('tactical_update_script', ['script_name' => 'Deploy App', 'description' => $read['description'].$added], 'description', true);
+            }
             TechnicianActionLog::query()->delete();
         }
     }
 
-    public function test_a_description_with_text_added_after_a_cut_mark_is_refused(): void
+    /** Called without the HTTP layer, which trims the text before the tool sees it. */
+    public function test_a_space_after_a_short_start_of_a_mark_does_not_hide_it(): void
     {
-        $this->assertRefusedWithoutACall('tactical_update_script', ['script_name' => 'Deploy App', 'description' => 'Uses [REDACTED and more'], 'description', true);
+        $this->forbidTacticalCallsFor('tactical_update_script');
+
+        $result = app(StaffTacticalAdminToolExecutor::class)->execute('tactical_update_script', ['script_name' => 'Deploy App', 'description' => 'Uses [RED ', 'reason' => 'Synthetic test call.'], null, 'opsbot');
+
+        $this->assertStringContainsString('is in: description.', (string) ($result['error'] ?? ''));
+    }
+
+    public function test_brackets_in_an_ordinary_description_are_written(): void
+    {
+        $description = '[Red] and [Run] steps [R1], see [ref] [';
+        $description .= str_repeat('x', 990 - strlen($description)).' [Restart] when done';
+        $tactical = Mockery::mock(TacticalClient::class);
+        $tactical->shouldReceive('getScripts')->once()->andReturn([$this->script()]);
+        $tactical->shouldReceive('updateScript')->once()->with(102, ['description' => $description])->andReturn('Deploy App was edited!');
+        $this->app->instance(TacticalClient::class, $tactical);
+
+        $response = $this->callTool('tactical_update_script', ['script_name' => 'Deploy App', 'description' => $description]);
+
+        $this->assertFalse((bool) $response->json('result.isError'), $this->text($response));
+    }
+
+    /** None of these fields is written to a builtin or community script, so the sentence about overwriting would be false. */
+    #[DataProvider('protectedScripts')]
+    public function test_a_builtin_or_community_script_gets_the_usual_answer_when_a_mark_is_sent(string $type, string $field): void
+    {
+        $tactical = Mockery::mock(TacticalClient::class);
+        $tactical->shouldReceive('getScripts')->once()->andReturn([['script_type' => $type] + $this->script()]);
+        $this->app->instance(TacticalClient::class, $tactical);
+
+        $value = in_array($field, ['args', 'env_vars'], true) ? [self::MARK] : self::MARK;
+        $text = $this->text($this->callTool('tactical_update_script', ['script_name' => 'Deploy App', $field => $value]));
+
+        $this->assertStringContainsString('builtin/community scripts can only change favorite or hidden.', $text);
+        $this->assertStringNotContainsString('stands for a hidden value', $text);
+    }
+
+    /** @return array<string, array{0: string, 1: string}> */
+    public static function protectedScripts(): array
+    {
+        $cases = [];
+        foreach (['builtin', 'community'] as $type) {
+            foreach (['args', 'env_vars', 'description', 'script_body'] as $field) {
+                $cases["{$type} with {$field}"] = [$type, $field];
+            }
+        }
+
+        return $cases;
     }
 
     /** @return array<string, array{0: string, 1: string}> */
@@ -321,7 +380,7 @@ class TacticalHiddenValueWriteBackTest extends TestCase
         $response = $this->callTool('tactical_update_script', ['script_name' => 'Deploy App', $toggle => true, $field => $value]);
 
         $this->assertTrue((bool) $response->json('result.isError'));
-        $this->assertStringContainsString("is in: {$field} (whole", $this->text($response));
+        $this->assertStringContainsString("is in: {$field}. The", $this->text($response));
         $log = TechnicianActionLog::query()->where('action_type', 'tactical_update_script')->sole();
         $this->assertSame('rejected', $log->result_status);
         $this->assertStringContainsString('A mark that stands for a hidden value', $log->summary);

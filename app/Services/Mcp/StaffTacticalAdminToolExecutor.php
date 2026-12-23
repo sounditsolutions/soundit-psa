@@ -256,13 +256,15 @@ class StaffTacticalAdminToolExecutor
         'tactical_update_automation_policy' => true,
     ];
 
+    /** Where the read tools cut a script description. */
+    private const SCRIPT_DESCRIPTION_READ_LIMIT = 1000;
+
     private const SCRIPT_TEXT_FIELDS = ['name', 'description', 'category', 'syntax', 'filename', 'script_body', 'args', 'supported_platforms', 'env_vars'];
 
     private const TASK_TEXT_FIELDS = ['name', 'run_time_date', 'expire_date', 'actions'];
 
     /**
-     * The arguments of those tools whose text is written to Tactical. Every other
-     * argument picks the target, or has its own check that refuses such text.
+     * The arguments of those tools that hiddenValueError() checks.
      *
      * @var array<string, array<int, string>>
      */
@@ -4141,7 +4143,7 @@ class StaffTacticalAdminToolExecutor
             'script_id' => $localId !== null ? (int) $localId : null,
             'name' => (string) ($script['name'] ?? ''),
             'description' => isset($script['description']) && is_scalar($script['description'])
-                ? mb_substr($this->redactor->redactString((string) $script['description']), 0, 1000)
+                ? mb_substr($this->redactor->redactString((string) $script['description']), 0, self::SCRIPT_DESCRIPTION_READ_LIMIT)
                 : null,
             'script_type' => (string) ($script['script_type'] ?? ''),
             'protected' => $this->scriptIsProtected($script),
@@ -5681,11 +5683,9 @@ class StaffTacticalAdminToolExecutor
             return ['error' => 'Technician kill-switch engaged; Tactical MCP admin action refused'];
         }
 
-        // A favorite or hidden change of a builtin/community script writes nothing
-        // else, so updateScript() checks such a call once it knows the script.
-        $checkedLater = $tool === 'tactical_update_script'
-            && (array_key_exists('favorite', $arguments) || array_key_exists('hidden', $arguments));
-        if (! $checkedLater && ($message = $this->hiddenValueError($tool, $arguments))) {
+        // None of the checked fields is written to a builtin/community script, so
+        // updateScript() makes this check itself once it knows the script.
+        if ($tool !== 'tactical_update_script' && ($message = $this->hiddenValueError($tool, $arguments))) {
             $this->auditAttempt($tool, 'rejected', $clientId, $this->contentHash($tool, $clientId, 'guard', $arguments), $message, $actorLabel);
 
             return ['error' => $message];
@@ -5720,7 +5720,7 @@ class StaffTacticalAdminToolExecutor
         }
 
         $list = implode(', ', $fields);
-        $where = "A mark that stands for a hidden value, such as [REDACTED:credential], is in: {$list} (whole or cut short). The read tools show such a mark instead of a real value.";
+        $where = "A mark that stands for a hidden value, such as [REDACTED:credential], or text that looks like part of one, is in: {$list}. The read tools show such a mark instead of a real value.";
         $literal = 'Text that is meant to hold such a mark has to be entered in Tactical itself.';
 
         return self::HIDDEN_VALUE_GUARDED_TOOLS[$tool]
@@ -5747,11 +5747,20 @@ class StaffTacticalAdminToolExecutor
         return $texts;
     }
 
-    /** The read tools cut a script description at 1000 characters, which can cut a mark at its end. */
+    /**
+     * The read tools cut a script description, which can cut a mark at its end.
+     * From [REDA on, the start of a mark is found anywhere. A shorter start also
+     * begins ordinary text, so it is looked for only at the place of the cut, or
+     * at the end of a text that is shorter.
+     */
     private function holdsCutMark(mixed $value): bool
     {
-        return is_string($value)
-            && preg_match('/\[REDACTED|\[(?:R(?:E(?:D(?:A(?:C(?:T(?:E)?)?)?)?)?)?)?\s*$/i', $value) === 1;
+        if (! is_string($value)) {
+            return false;
+        }
+
+        return stripos($value, '[REDA') !== false
+            || preg_match('/\[(?:R(?:ED?)?)?\s*$/i', mb_substr($value, 0, self::SCRIPT_DESCRIPTION_READ_LIMIT)) === 1;
     }
 
     private function holdsHiddenValueMark(mixed $value): bool
