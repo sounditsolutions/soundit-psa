@@ -24,12 +24,14 @@ use Illuminate\Validation\ValidationException;
  */
 class VendorService
 {
-    // email:strict on both addresses: plain email also accepts quoted, commented and spaced
-    // spellings of an address, and assertAddressFree() compares spellings, not mailboxes.
+    // assertAddressFree() compares spellings, not mailboxes, so both address fields refuse the other
+    // spellings of an address: email:strict the quoted, commented and spaced ones, ascii and
+    // not_regex the accented, full-width and xn-- ones.
+    // No max on the addresses: email:strict refuses one over 254 characters, and the columns hold 255.
     private const VENDOR_RULES = [
         'name' => ['required', 'string', 'max:255'],
         'what_we_buy' => ['nullable', 'string', 'max:255'],
-        'support_email' => ['nullable', 'string', 'email:strict', 'max:255'],
+        'support_email' => ['bail', 'nullable', 'string', 'ascii', 'not_regex:/@(.*\.)?xn--/i', 'email:strict'],
         'support_portal_url' => ['nullable', 'string', 'url:http,https', 'max:500'],
         'account_number' => ['nullable', 'string', 'max:100'],
         'relationship_owner_id' => ['nullable', 'integer', 'regex:/^[1-9][0-9]*$/D', 'exists:users,id'],
@@ -39,11 +41,13 @@ class VendorService
 
     private const CONTACT_RULES = [
         'name' => ['required', 'string', 'max:255'],
-        'email' => ['required', 'string', 'email:strict', 'max:255'],
+        'email' => ['bail', 'required', 'string', 'ascii', 'not_regex:/@(.*\.)?xn--/i', 'email:strict'],
         'phone' => ['nullable', 'string', 'max:50'],
         'role' => ['nullable', 'string', 'max:100'],
         'is_active' => ['required', 'boolean'],
     ];
+
+    private const PLAIN_LETTERS_REFUSAL = "A vendor address must use plain English letters only: no accents, and no domain part starting with xn--. If the vendor's real address is different, do not change it to fit. Say so on the ticket, and an administrator will email the vendor directly.";
 
     /** @param array<string, mixed> $data */
     public function createVendor(array $data): Vendor
@@ -187,8 +191,8 @@ class VendorService
     }
 
     /**
-     * Normalise and validate the known fields. A new record is checked against every
-     * rule; an update only against the fields that were sent.
+     * Trim and validate the known fields, then lower-case the address. A new record is checked
+     * against every rule; an update only against the fields that were sent.
      *
      * @param  array<string, mixed>  $data
      * @param  array<string, array<int, string>>  $rules
@@ -200,7 +204,7 @@ class VendorService
         foreach ($data as $field => $value) {
             if (is_string($value)) {
                 $value = trim($value);
-                $data[$field] = $value === '' ? null : ($field === $emailField ? mb_strtolower($value) : $value);
+                $data[$field] = $value === '' ? null : $value;
             }
         }
 
@@ -210,7 +214,18 @@ class VendorService
             $data += ['is_active' => true];
         }
 
-        return Validator::make($data, $rules)->validate();
+        $valid = Validator::make($data, $rules, [
+            'ascii' => self::PLAIN_LETTERS_REFUSAL,
+            'not_regex' => self::PLAIN_LETTERS_REFUSAL,
+        ])->validate();
+
+        // After the rules, so they see the address as it was sent: lower-casing can turn a
+        // character that is not a plain letter into one, as mb_strtolower() does to the Kelvin sign.
+        if (isset($valid[$emailField])) {
+            $valid[$emailField] = strtolower($valid[$emailField]);
+        }
+
+        return $valid;
     }
 
     /** $vendorId is the vendor being saved, whose own addresses are allowed to repeat. */

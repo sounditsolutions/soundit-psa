@@ -87,7 +87,7 @@ class StaffPsaVendorToolExecutor
                 'include_inactive' => ['type' => 'boolean', 'description' => 'Include inactive vendors. Defaults to false.'],
                 'limit' => ['type' => 'integer', 'description' => 'Max rows (default 100, cap 500).'],
             ]),
-            self::tool('get_vendor', 'Get one vendor in full: its details, every contact including inactive ones, and the IDs of linked tickets, newest link first (up to 200, with the total). Tickets held for staff verification are left out. Requires an explicit token grant.', [
+            self::tool('get_vendor', 'Get one vendor in full: its details, every contact including inactive ones, and the IDs of linked tickets, newest link first (up to 200, with the total). Tickets held for staff verification and deleted tickets are left out of the list and the total. Requires an explicit token grant.', [
                 'vendor_id' => $vendorId,
             ], ['vendor_id']),
             self::tool('create_vendor', "Create a vendor immediately. {$addressRule} Writes an action audit row. Requires an explicit token grant.", $vendorFields, ['name']),

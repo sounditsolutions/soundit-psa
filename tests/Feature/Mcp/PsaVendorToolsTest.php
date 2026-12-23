@@ -178,6 +178,12 @@ class PsaVendorToolsTest extends TestCase
         }
     }
 
+    public function test_get_vendor_says_which_linked_tickets_it_leaves_out(): void
+    {
+        $tools = array_column(StaffPsaVendorToolExecutor::definitions(), null, 'name');
+        $this->assertStringContainsString('Tickets held for staff verification and deleted tickets are left out of the list and the total.', $tools['get_vendor']['description']);
+    }
+
     public function test_descriptions_do_not_offer_email_sending(): void
     {
         foreach (StaffPsaVendorToolExecutor::definitions() as $tool) {
@@ -194,6 +200,7 @@ class PsaVendorToolsTest extends TestCase
         $this->assertSame(['Example Backup Co.', 'Example Voice Ltd.'], array_column($this->ok('list_vendors')['vendors'], 'name'));
         $this->assertSame(3, $this->ok('list_vendors', ['include_inactive' => true])['total']);
         $this->assertSame(['Example Voice Ltd.'], array_column($this->ok('list_vendors', ['search' => 'phone'])['vendors'], 'name'));
+        $this->assertSame(['Example Voice Ltd.'], array_column($this->ok('list_vendors', ['search' => 'voice'])['vendors'], 'name'));
         $this->assertSame(0, $this->ok('list_vendors', ['search' => '%'])['total']);
         $this->assertSame(0, $this->ok('list_vendors', ['search' => '_'])['total']);
         $this->assertSame(0, $this->ok('list_vendors', ['search' => 'old'])['total']);
@@ -228,6 +235,15 @@ class PsaVendorToolsTest extends TestCase
         }
     }
 
+    public function test_an_over_long_search_and_a_limit_that_is_not_a_whole_number_are_refused(): void
+    {
+        $this->assertSame(0, $this->ok('list_vendors', ['search' => str_repeat('a', 255)])['total']);
+        $this->assertRefused('search', 'list_vendors', ['search' => str_repeat('a', 256)]);
+        foreach (['ten', 1.5] as $limit) {
+            $this->assertRefused('limit', 'list_vendors', ['limit' => $limit]);
+        }
+    }
+
     public function test_search_text_does_not_reach_the_audit_log(): void
     {
         $this->ok('list_vendors', ['search' => 'jordan@vendor.example']);
@@ -237,17 +253,18 @@ class PsaVendorToolsTest extends TestCase
         $this->assertStringNotContainsString('jordan', $call->toJson());
     }
 
-    public function test_get_vendor_returns_contacts_and_linked_tickets_but_not_held_tickets(): void
+    public function test_get_vendor_returns_contacts_and_linked_tickets_but_not_held_or_deleted_tickets(): void
     {
         $service = app(VendorService::class);
         $vendor = $this->vendor(self::SECRETS + ['relationship_owner_id' => $this->actor->id]);
         $contact = $service->createContact($vendor, ['name' => 'Jordan Example', 'email' => 'jordan@vendor.example']);
         $service->updateContact($contact, ['is_active' => false]);
-        [$first, $second, $held] = Ticket::factory()->count(3)->create()->all();
-        foreach ([$first, $second, $held] as $ticket) {
+        [$first, $second, $held, $deleted] = Ticket::factory()->count(4)->create()->all();
+        foreach ([$first, $second, $held, $deleted] as $ticket) {
             $service->linkTicket($ticket, $vendor);
         }
         $held->forceFill(['contact_intake_origin' => true])->save();
+        $deleted->delete();
 
         $result = $this->ok('get_vendor', ['vendor_id' => $vendor->id]);
 
@@ -324,6 +341,7 @@ class PsaVendorToolsTest extends TestCase
         }
         // Called directly: over HTTP the framework trims the string before any tool sees it.
         $this->assertSame(['error' => 'vendor_id is required'], app(StaffPsaVendorToolExecutor::class)->execute('get_vendor', ['vendor_id' => " {$vendor->id} "], 'example'));
+        $this->assertSame(['error' => 'vendor_id is required'], app(StaffPsaVendorToolExecutor::class)->execute('get_vendor', ['vendor_id' => "{$vendor->id}\n"], 'example'));
         $this->assertSame('Example Backup Co.', $vendor->fresh()->name);
 
         foreach ([(string) $vendor->id, " {$vendor->id} "] as $id) {
@@ -342,6 +360,30 @@ class PsaVendorToolsTest extends TestCase
         $this->assertRefused('not allowed', 'create_vendor', ['name' => 'Other'] + self::SECRETS, McpConfig::rotateStaffToken());
         $this->assertSame([1, 0], [Vendor::count(), VendorContact::count()]);
         $this->assertNoValuesInAudit();
+    }
+
+    public function test_the_tools_refuse_an_address_not_in_plain_letters(): void
+    {
+        $vendor = $this->vendor(['support_email' => 'support@vendor.example']);
+        $contact = app(VendorService::class)->createContact($vendor, ['name' => 'Jordan Example', 'email' => 'jordan@vendor.example']);
+        $refusal = "A vendor address must use plain English letters only: no accents, and no domain part starting with xn--. If the vendor's real address is different, do not change it to fit. Say so on the ticket, and an administrator will email the vendor directly.";
+        $before = [Vendor::all()->toArray(), VendorContact::all()->toArray()];
+
+        foreach (['josé@vendor.example', 'jordan@xn--bcher-kva.example'] as $address) {
+            foreach ([
+                'create_vendor' => ['name' => 'Other', 'support_email' => $address],
+                'update_vendor' => ['vendor_id' => $vendor->id, 'name' => 'Other', 'support_email' => $address],
+                'create_vendor_contact' => ['vendor_id' => $vendor->id, 'name' => 'Other', 'email' => $address],
+                'update_vendor_contact' => ['vendor_contact_id' => $contact->id, 'name' => 'Other', 'email' => $address],
+            ] as $name => $arguments) {
+                $result = $this->rpc($this->token, 'tools/call', ['name' => $name, 'arguments' => $arguments]);
+                $this->assertTrue($result['isError'], "{$name} was not refused");
+                $this->assertSame($refusal, json_decode($result['content'][0]['text'], true)['error'] ?? $result['content'][0]['text'], $name);
+            }
+        }
+
+        $this->assertSame($before, [Vendor::all()->toArray(), VendorContact::all()->toArray()]);
+        $this->assertSame(0, TechnicianActionLog::count());
     }
 
     public function test_a_database_error_does_not_leak_bound_values(): void
@@ -439,6 +481,9 @@ class PsaVendorToolsTest extends TestCase
         $this->assertSame([$ticket->id, $log->id], [(int) $call->ticket_id, (int) $call->action_log_id]);
 
         $this->assertTrue($this->ok('link_ticket_vendor', $arguments)['already_linked']);
+        // No action row this time, so the ticket on the audit row comes from the check of the ticket itself.
+        $call = McpAuditLog::where('tool_name', 'link_ticket_vendor')->latest('id')->firstOrFail();
+        $this->assertSame([$ticket->id, $ticket->client_id, null], [(int) $call->ticket_id, (int) $call->client_id, $call->action_log_id]);
         $this->assertSame(1, TechnicianActionLog::count());
 
         $this->ok('unlink_ticket_vendor', $arguments);
