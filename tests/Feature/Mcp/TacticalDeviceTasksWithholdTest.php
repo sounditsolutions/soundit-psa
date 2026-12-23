@@ -99,6 +99,7 @@ class TacticalDeviceTasksWithholdTest extends TestCase
             'command that is not a text' => ['actions.0.command', [self::WITHHELD_VALUE]],
             'script argument' => ['actions.1.script_args', ['-Password', self::WITHHELD_VALUE]],
             'script arguments that are not a list' => ['actions.1.script_args', self::WITHHELD_VALUE],
+            'environment values that are not a list' => ['actions.1.env_vars', self::WITHHELD_VALUE],
             'environment value' => ['actions.1.env_vars', ['API_VALUE='.self::WITHHELD_VALUE]],
             'task output' => ['task_result.stdout', 'signed in with '.self::WITHHELD_VALUE],
             'task error output' => ['task_result.stderr', 'failed for '.self::WITHHELD_VALUE],
@@ -124,12 +125,11 @@ class TacticalDeviceTasksWithholdTest extends TestCase
         $this->assertStringNotContainsString(self::WITHHELD_VALUE, json_encode($answer, JSON_THROW_ON_ERROR));
     }
 
-    public function test_the_diagnosis_withholds_the_same_values(): void
+    #[DataProvider('hiddenPlaces')]
+    public function test_the_diagnosis_withholds_the_same_values(string $place, mixed $value): void
     {
         $task = $this->task();
-        $task['actions'][0]['command'] = self::WITHHELD_VALUE;
-        $task['actions'][1]['script_args'] = [self::WITHHELD_VALUE];
-        $task['task_result']['stdout'] = self::WITHHELD_VALUE;
+        data_set($task, $place, $value);
 
         $answer = $this->read($task, 'tactical_diagnose_device');
 
@@ -189,5 +189,139 @@ class TacticalDeviceTasksWithholdTest extends TestCase
 
         $this->assertSame($there[0]['command'], $here[0]['command']);
         $this->assertSame($there[1]['script_args'], $here[1]['script_args']);
+    }
+
+    /** @return array<string, array{0: mixed, 1: bool}> */
+    public static function streams(): array
+    {
+        return [
+            'null, as before a first run' => [null, false],
+            'empty' => ['', false],
+            'some output' => ['done', true],
+        ];
+    }
+
+    #[DataProvider('streams')]
+    public function test_each_output_flag_says_whether_there_was_output(mixed $sent, bool $flag): void
+    {
+        foreach (['stdout', 'stderr'] as $stream) {
+            $task = $this->task();
+            $task['task_result'][$stream] = $sent;
+            $result = $this->read($task)['tasks'][0]['task_result'];
+
+            $this->assertArrayHasKey($stream.'_withheld', $result);
+            $this->assertSame($flag, $result[$stream.'_withheld']);
+        }
+    }
+
+    public function test_the_keys_of_an_actions_object_never_reach_the_caller(): void
+    {
+        $task = $this->task();
+        $task['actions'] = [self::WITHHELD_VALUE => $task['actions'][0]];
+
+        $answer = $this->read($task);
+
+        $this->assertSame('cmd', $answer['tasks'][0]['actions'][0]['type']);
+        $this->assertStringNotContainsString(self::WITHHELD_VALUE, json_encode($answer, JSON_THROW_ON_ERROR));
+    }
+
+    public function test_an_action_type_in_capitals_is_recognised(): void
+    {
+        $task = $this->task();
+        $task['actions'][0]['type'] = 'CMD';
+        $task['actions'][1]['type'] = 'Script';
+
+        $this->assertSame(['cmd', 'script'], array_column($this->read($task)['tasks'][0]['actions'], 'type'));
+    }
+
+    public function test_every_listed_field_is_shown(): void
+    {
+        $task = $this->task();
+        $fields = [
+            'id',
+            'name',
+            'status',
+            'agent',
+            'policy',
+            'custom_field',
+            'assigned_check',
+            'check_name',
+            'enabled',
+            'continue_on_error',
+            'collector_all_output',
+            'alert_severity',
+            'email_alert',
+            'text_alert',
+            'dashboard_alert',
+            'task_type',
+            'win_task_name',
+            'schedule',
+            'run_time_date',
+            'expire_date',
+            'daily_interval',
+            'run_time_bit_weekdays',
+            'weekly_interval',
+            'run_time_minute',
+            'monthly_days_of_month',
+            'monthly_months_of_year',
+            'monthly_weeks_of_month',
+            'task_repetition_duration',
+            'task_repetition_interval',
+            'stop_task_at_duration_end',
+            'random_task_delay',
+            'remove_if_not_scheduled',
+            'run_asap_after_missed',
+            'task_instance_policy',
+            'created_by',
+            'created_time',
+            'modified_by',
+            'modified_time',
+        ];
+        $resultFields = [
+            'id',
+            'agent',
+            'task',
+            'retcode',
+            'execution_time',
+            'last_run',
+            'status',
+            'sync_status',
+            'run_status',
+            'locked_at',
+        ];
+        foreach ($fields as $i => $field) {
+            $task[$field] = 1000 + $i;
+        }
+        foreach ($resultFields as $i => $field) {
+            $task['task_result'][$field] = 2000 + $i;
+        }
+
+        $shown = $this->read($task)['tasks'][0];
+
+        foreach ($fields as $i => $field) {
+            $this->assertSame(1000 + $i, $shown[$field] ?? null, $field);
+        }
+        foreach ($resultFields as $i => $field) {
+            $this->assertSame(2000 + $i, $shown['task_result'][$field] ?? null, $field);
+        }
+    }
+
+    /**
+     * Known and harmless: the marks do not say whether there was a value, and a
+     * null count can mean a missing field or one that is not a list.
+     */
+    public function test_a_mark_and_a_null_count_do_not_say_whether_there_was_a_value(): void
+    {
+        $task = $this->task();
+        $task['actions'][0]['command'] = '';
+        $task['actions'][1]['script_args'] = 'not a list';
+        unset($task['actions'][1]['env_vars']);
+
+        [$command, $script] = $this->read($task)['tasks'][0]['actions'];
+
+        $this->assertSame('[task command withheld]', $command['command']);
+        $this->assertSame('[task script args withheld]', $script['script_args']);
+        $this->assertNull($script['script_args_count']);
+        $this->assertNull($script['env_vars_count']);
     }
 }
