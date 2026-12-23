@@ -177,7 +177,10 @@ class ChangeOrderLocksNativeTest extends TestCase
 
     /**
      * Two people generate a change order at the same moment. One draft is made
-     * and the other caller gets the staff refusal, never a database error.
+     * and the other caller gets the staff refusal, never a database error. This
+     * does not hold the contract lock in generateChangeOrder(): without it the
+     * lock on the contract's documents still makes the second caller wait. The
+     * generate-against-apply test below holds it.
      */
     public function test_two_generates_at_once_make_one_draft_and_one_staff_refusal_native_mariadb(): void
     {
@@ -196,5 +199,32 @@ class ChangeOrderLocksNativeTest extends TestCase
         $this->assertSame(['draft v1', 'threw: change_order_open'], $results);
         $made = SignableDocument::where('kind', 'change_order')->sole();
         $this->assertSame([$agreement->id, 'draft'], [$made->parent_document_id, $made->status]);
+    }
+
+    /**
+     * Someone generates the next change order while the last one is being applied.
+     * The generate must wait at the contract, holding nothing the apply needs, and
+     * then make its draft. This is the test for the contract lock in
+     * generateChangeOrder(): without it the generate locks the documents first, the
+     * two wait for each other and the database ends one of them as a deadlock.
+     */
+    public function test_a_generate_waits_for_an_apply_and_then_makes_its_draft_native_mariadb(): void
+    {
+        $this->agreement();
+        $change = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $this->nextLines([0 => ['unit_price' => '51.00']]);
+        $pid = $this->startChild(function (callable $pause) use ($change): string {
+            $this->pauseAfterContractRead($pause);
+
+            return $this->billing()->afterFinal($change, null);
+        });
+        [$generate, $waited] = $this->timed(fn (): string => 'draft v'.app(SigningService::class)->generateChangeOrder($this->contract, $this->recipient())->version);
+        $apply = $this->childResult($pid);
+
+        $this->assertSame(['apply' => 'applied', 'generate' => 'draft v2'], ['apply' => $apply, 'generate' => $generate]);
+        $this->assertGreaterThan(1.0, $waited, 'The generate must have waited for the apply');
+        $this->assertSame('48.00', $this->profileLine(0)['unit_price']);
+        $made = SignableDocument::where('kind', 'change_order')->where('version', 2)->sole();
+        $this->assertSame([$change->id, 'draft'], [$made->parent_document_id, $made->status]);
     }
 }
