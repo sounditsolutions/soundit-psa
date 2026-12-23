@@ -481,12 +481,16 @@ class PsaVendorToolsTest extends TestCase
     public function test_a_contacts_active_flag_must_be_true_or_false(): void
     {
         $contact = app(VendorService::class)->createContact($this->vendor(), ['name' => 'Jordan Example', 'email' => 'jordan@vendor.example']);
+        $contact->update(['is_active' => false]);
 
         $this->assertRefused('The is active field must be true or false.', 'update_vendor_contact', ['vendor_contact_id' => $contact->id, 'is_active' => 'abc']);
-        $this->assertTrue($contact->fresh()->is_active);
+        $this->assertFalse($contact->fresh()->is_active);
     }
 
-    /** All-digit values, because the audit row keeps a listed key only when its value is a positive integer. */
+    /**
+     * All-digit values: the audit row keeps a record id only when it is a positive integer, so
+     * only digits would get through if account_number or phone were added to that list.
+     */
     public function test_audit_rows_keep_every_record_id_but_not_an_all_digit_account_number_or_phone(): void
     {
         $vendorId = $this->ok('create_vendor', ['name' => 'Example Backup Co.', 'account_number' => '40012345', 'relationship_owner_id' => $this->actor->id])['vendor_id'];
