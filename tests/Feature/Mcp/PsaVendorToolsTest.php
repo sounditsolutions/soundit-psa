@@ -15,9 +15,11 @@ use App\Services\Mcp\StaffPsaVendorToolExecutor;
 use App\Services\Vendors\VendorService;
 use App\Support\McpConfig;
 use App\Support\McpToolRegistry;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -172,6 +174,7 @@ class PsaVendorToolsTest extends TestCase
     {
         foreach ($this->validCalls() as $name => $arguments) {
             $this->assertRefused("client_id must be omitted for {$name}; vendors are global.", $name, $arguments + ['client_id' => 1]);
+            $this->assertRefused("client_id must be omitted for {$name}; vendors are global.", $name, $arguments + ['client_id' => null]);
         }
     }
 
@@ -200,6 +203,19 @@ class PsaVendorToolsTest extends TestCase
 
         $page = $this->ok('list_vendors', ['limit' => 1]);
         $this->assertSame([1, 2, true], [$page['count'], $page['total'], $page['truncated']]);
+    }
+
+    public function test_search_escapes_the_like_wildcards_and_the_escape_character(): void
+    {
+        // The bound pattern is checked, not the rows: sqlite's LIKE has no default escape character.
+        $bound = [];
+        DB::listen(function (QueryExecuted $query) use (&$bound): void {
+            array_push($bound, ...$query->bindings);
+        });
+
+        $this->ok('list_vendors', ['search' => 'a\\b%c_d']);
+
+        $this->assertContains('%a\\\\b\\%c\\_d%', $bound);
     }
 
     public function test_list_vendors_keeps_the_limit_between_1_and_500(): void
@@ -270,6 +286,15 @@ class PsaVendorToolsTest extends TestCase
         $this->assertNoValuesInAudit();
         $arguments = McpAuditLog::where('tool_name', 'update_vendor')->firstOrFail()->arguments;
         $this->assertEquals(['vendor_id' => $vendorId, 'is_active' => false, 'fields' => ['account_number', 'is_active']], $arguments);
+    }
+
+    public function test_a_create_audit_row_lists_only_the_fields_saved(): void
+    {
+        $vendorId = $this->ok('create_vendor', ['name' => 'Example Backup Co.', 'support_email' => null, 'notes' => '  ', 'account_number' => 'EXAMPLE-0001'])['vendor_id'];
+        $this->assertSame("[vendor#{$vendorId}] Vendor created. Fields: name, account_number.", $this->lastAction()->summary);
+
+        $contactId = $this->ok('create_vendor_contact', ['vendor_id' => $vendorId, 'name' => 'Jordan Example', 'email' => 'jordan@vendor.example', 'phone' => null, 'role' => ''])['vendor_contact_id'];
+        $this->assertSame("[vendor#{$vendorId}] Contact {$contactId} created. Fields: name, email.", $this->lastAction()->summary);
     }
 
     public function test_an_update_that_changes_nothing_says_so_and_leaves_no_action_row(): void

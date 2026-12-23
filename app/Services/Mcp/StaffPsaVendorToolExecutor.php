@@ -215,7 +215,7 @@ class StaffPsaVendorToolExecutor
     private function createVendor(array $arguments, string $actorLabel): array
     {
         $vendor = $this->vendors->createVendor($arguments);
-        $this->audit('create_vendor', $vendor->id, $actorLabel, 'Vendor created. Fields: '.$this->fieldNames($arguments).'.');
+        $this->audit('create_vendor', $vendor->id, $actorLabel, 'Vendor created. Fields: '.$this->savedFieldNames($vendor, $arguments).'.');
 
         return ['success' => true, 'vendor_id' => $vendor->id, 'name' => $vendor->name, 'message' => 'Vendor created.'];
     }
@@ -243,7 +243,7 @@ class StaffPsaVendorToolExecutor
         unset($arguments['vendor_id']);
 
         $contact = $this->vendors->createContact($vendor, $arguments);
-        $this->audit('create_vendor_contact', $vendor->id, $actorLabel, "Contact {$contact->id} created. Fields: ".$this->fieldNames($arguments).'.');
+        $this->audit('create_vendor_contact', $vendor->id, $actorLabel, "Contact {$contact->id} created. Fields: ".$this->savedFieldNames($contact, $arguments).'.');
 
         return ['success' => true, 'vendor_id' => $vendor->id, 'vendor_contact_id' => $contact->id, 'message' => 'Vendor contact created.'];
     }
@@ -349,6 +349,12 @@ class StaffPsaVendorToolExecutor
     private function fieldNames(array $fields): string
     {
         return implode(', ', array_keys($fields));
+    }
+
+    /** Names of the sent fields that hold a value after the save. A blank one is stored as null and left out. */
+    private function savedFieldNames(Vendor|VendorContact $record, array $sent): string
+    {
+        return $this->fieldNames(array_filter($record->only(array_keys($sent)), fn (mixed $value): bool => $value !== null));
     }
 
     /** Names of the fields that really changed, or null when none did. The active flag is the one value worth stating. */

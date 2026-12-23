@@ -88,6 +88,68 @@ class VendorServiceTest extends TestCase
             : $this->contact($this->vendor(), ['email' => $address]);
     }
 
+    /** @return array<string, array{0: string, 1: string}> */
+    public static function otherSpellings(): array
+    {
+        $cases = [];
+        foreach (['"jordan"@vendor.example', 'jordan(x)@vendor.example', '(x)jordan@vendor.example', 'jordan @vendor.example'] as $address) {
+            foreach (['support_email', 'email'] as $field) {
+                $cases["{$field} {$address}"] = [$field, $address];
+            }
+        }
+
+        return $cases;
+    }
+
+    #[DataProvider('otherSpellings')]
+    public function test_another_spelling_of_a_held_address_is_refused(string $field, string $address): void
+    {
+        $holders = [
+            'person' => fn () => $this->person(['email' => 'jordan@vendor.example']),
+            'staff user' => fn () => User::factory()->create(['email' => 'jordan@vendor.example']),
+            'another vendor' => fn () => $this->vendor(['support_email' => 'jordan@vendor.example']),
+            'contact of another vendor' => fn () => $this->contact($this->vendor()),
+        ];
+        $saved = [];
+        foreach ($holders as $holder => $create) {
+            DB::beginTransaction();
+            $create();
+            try {
+                $this->saveAddress($field, $address);
+                $saved[] = $holder;
+            } catch (ValidationException $e) {
+                $this->assertStringContainsString('must be a valid email address', $e->errors()[$field][0]);
+            }
+            DB::rollBack();
+        }
+
+        $this->assertSame([], $saved, 'Saved although held by these.');
+    }
+
+    #[DataProvider('addressFields')]
+    public function test_a_malformed_address_is_refused(string $field): void
+    {
+        $this->assertRefused($field, 'must be a valid email address', fn () => $this->saveAddress($field, 'not-an-address'));
+    }
+
+    #[DataProvider('addressFields')]
+    public function test_ordinary_addresses_are_accepted(string $field): void
+    {
+        foreach (['support+example@vendor.example', "o'example@vendor.example", 'josé@vendor.example', 'first.last@help.vendor.example'] as $address) {
+            $this->assertSame($address, $this->saveAddress($field, $address)->fresh()->{$field});
+        }
+    }
+
+    #[DataProvider('addressFields')]
+    public function test_an_address_held_by_an_inactive_vendor_or_contact_is_refused(string $field): void
+    {
+        $this->vendor(['support_email' => 'support@vendor.example', 'is_active' => false]);
+        $this->contact($this->vendor(), ['is_active' => false]);
+
+        $this->assertRefused($field, 'support email of another vendor', fn () => $this->saveAddress($field, 'support@vendor.example'));
+        $this->assertRefused($field, 'contact of another vendor', fn () => $this->saveAddress($field, 'jordan@vendor.example'));
+    }
+
     #[DataProvider('addressFields')]
     public function test_an_active_persons_primary_address_is_refused(string $field): void
     {

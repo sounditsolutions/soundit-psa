@@ -24,10 +24,12 @@ use Illuminate\Validation\ValidationException;
  */
 class VendorService
 {
+    // email:strict on both addresses: plain email also accepts quoted, commented and spaced
+    // spellings of an address, and assertAddressFree() compares spellings, not mailboxes.
     private const VENDOR_RULES = [
         'name' => ['required', 'string', 'max:255'],
         'what_we_buy' => ['nullable', 'string', 'max:255'],
-        'support_email' => ['nullable', 'string', 'email', 'max:255'],
+        'support_email' => ['nullable', 'string', 'email:strict', 'max:255'],
         'support_portal_url' => ['nullable', 'string', 'url:http,https', 'max:500'],
         'account_number' => ['nullable', 'string', 'max:100'],
         'relationship_owner_id' => ['nullable', 'integer', 'regex:/^[1-9][0-9]*$/D', 'exists:users,id'],
@@ -37,7 +39,7 @@ class VendorService
 
     private const CONTACT_RULES = [
         'name' => ['required', 'string', 'max:255'],
-        'email' => ['required', 'string', 'email', 'max:255'],
+        'email' => ['required', 'string', 'email:strict', 'max:255'],
         'phone' => ['nullable', 'string', 'max:50'],
         'role' => ['nullable', 'string', 'max:100'],
         'is_active' => ['required', 'boolean'],
@@ -72,8 +74,8 @@ class VendorService
     {
         try {
             return DB::transaction(function () use ($ticket, $vendor, $user, $label): bool {
-                // Locked and read again, as a ticket merge does, so a link made during a merge is either
-                // there for the merge to move or refused here. unlinkTicket() takes the same lock, so an
+                // Locked and read again, as a ticket merge does, so a link to the ticket being merged away is
+                // either there for the merge to move or refused here. unlinkTicket() takes the same lock, so an
                 // unlink cannot fall between the check for an existing link and the answer.
                 $mergedIntoId = Ticket::lockForUpdate()->findOrFail($ticket->id)->parent_ticket_id;
                 if ($mergedIntoId !== null) {
@@ -113,7 +115,8 @@ class VendorService
     }
 
     /**
-     * For a ticket merge. A vendor linked to both tickets keeps the link $to already has.
+     * For a ticket merge. The caller must already hold the lock on both ticket rows, as
+     * TicketService::mergeTickets() does; only the link rows are locked here. A vendor linked to both tickets keeps the link $to already has.
      * The other rows move whole, so who linked the vendor is kept. An inactive vendor's link moves too.
      * Only those duplicates are deleted. A link from $from to any other vendor is never removed.
      *
