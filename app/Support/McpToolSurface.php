@@ -94,6 +94,8 @@ class McpToolSurface
             // on, so publication is unconditional and the executor's only refusal
             // (the kill switch, writes only) is runtime state, not liveness.
             McpToolRegistry::taxonomyTools(),
+            // PSA-native, with no integration to gate on.
+            McpToolRegistry::vendorTools(),
             // Recurring line pricing write (card peem3qD2 PR2): PSA-native, no integration
             // to gate on. It declares its own required client_id, as get_contract does.
             McpToolRegistry::billingWriteTools(),

@@ -22,8 +22,8 @@ class HuntressConfig
      * the installer (they derive it from the client name until switched).
      *
      * A setting rather than a constant for the same reason as
-     * ControlDConfig::TACTICAL_CLIENT_ORG_FIELD_SETTING: the operator creates this
-     * field in their own Tactical, on the CLIENT model, so its id is whatever their
+     * ControlDConfig::TACTICAL_CLIENT_ORG_FIELD_SETTING: this field lives in the
+     * operator's own Tactical, on the CLIENT model, so its id is whatever their
      * instance assigned. An id is instance state, not a fact about the software, and
      * guessing one writes to some other client field. Unset FAILS CLOSED.
      *
@@ -33,6 +33,9 @@ class HuntressConfig
      * breaking a deploy.
      */
     public const TACTICAL_CLIENT_ORG_KEY_FIELD_SETTING = 'huntress_tactical_client_org_key_field_id';
+
+    /** Name of that field in Tactical. huntress:setup-tactical-org-key-field looks for it and creates it. */
+    public const TACTICAL_CLIENT_ORG_KEY_FIELD_NAME = 'huntress_org_key';
 
     public static function get(string $key): ?string
     {

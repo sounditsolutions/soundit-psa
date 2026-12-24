@@ -30,6 +30,7 @@ class SigningController extends Controller
         'signing_lines_table_missing' => 'The template does not include the {{lines_table}} rate card.',
         'signing_pdf_write_failed' => 'The PDF could not be stored.',
         'signing_send_unavailable' => 'This document cannot be sent in its current state.',
+        'change_order_send_not_built' => 'A change order cannot be sent yet: the page where the client would sign it is not built.',
         'signing_mail_failed' => 'The email send failed; the document stays a draft and its link was cancelled.',
         'signing_countersign_unavailable' => 'This document cannot be countersigned in its current state.',
         'signing_countersign_forbidden' => 'Countersigning is unavailable.',

@@ -30,6 +30,7 @@ use App\Services\Mcp\StaffPrepayInvoiceToolExecutor;
 use App\Services\Mcp\StaffPsaActionToolExecutor;
 use App\Services\Mcp\StaffPsaBillingToolExecutor;
 use App\Services\Mcp\StaffPsaTaxonomyToolExecutor;
+use App\Services\Mcp\StaffPsaVendorToolExecutor;
 use App\Services\Mcp\StaffTacticalActionToolExecutor;
 use App\Services\Mcp\StaffTacticalAdminToolExecutor;
 use App\Services\Signals\SignalNudgeNotice;
@@ -465,6 +466,10 @@ class McpStaffController extends Controller
         // mapping, so a malformed client_id collapsing to null would widen exactly as
         // above. The device reads already require client_id. Only ADDS a refusal.
         'tactical_list_clients_sites',
+        // The two reads of Tactical's own logs: omitted, client_id means the whole log,
+        // so a malformed one must not collapse to null. Only ADDS a refusal.
+        'tactical_list_audit_log',
+        'tactical_list_debug_log',
 
         // Card 3vhEBCDG: list_prepay_transactions honours client_id as an ownership
         // fence on the contract. A malformed one collapsing to null would silently
@@ -958,6 +963,11 @@ class McpStaffController extends Controller
                 ."{$name} refuses a malformed scope rather than widening the sweep fleet-wide. "
                 .'Pass a positive integer client_id to sweep one client, or OMIT client_id entirely '
                 .'to sweep the fleet on purpose.';
+            if (in_array($name, ['tactical_list_audit_log', 'tactical_list_debug_log'], true)) {
+                // These two read one device or the whole log; they refuse a client alone.
+                $message = "client_id {$this->renderRejectedArgument($rawClientIdArgument)} is not a positive integer, so {$name} did not read the log. "
+                    .'Pass a positive integer client_id together with asset_id to read one device, or omit both to read every client\'s rows.';
+            }
             $this->audit('tools/call', (string) $name, $auditArguments, 'error', $message, $start, $request);
 
             return response()->json([
@@ -1024,6 +1034,21 @@ class McpStaffController extends Controller
         // has been misled, which is worse than an error (psa-mgok).
         if ($this->isTaxonomyTool((string) $name) && $hasClientIdArgument) {
             $message = "client_id must be omitted for {$name}; the ticket taxonomy is global.";
+            $this->audit('tools/call', (string) $name, $auditArguments, 'error', $message, $start, $request);
+
+            return response()->json([
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'result' => [
+                    'content' => [['type' => 'text', 'text' => $message]],
+                    'isError' => true,
+                ],
+            ]);
+        }
+
+        // Vendors are global too, and refuse a supplied client_id for the same reason.
+        if (StaffPsaVendorToolExecutor::handles((string) $name) && $hasClientIdArgument) {
+            $message = "client_id must be omitted for {$name}; vendors are global.";
             $this->audit('tools/call', (string) $name, $auditArguments, 'error', $message, $start, $request);
 
             return response()->json([
@@ -1618,6 +1643,13 @@ class McpStaffController extends Controller
                     $arguments,
                     $this->actorLabel($request),
                 );
+            } elseif (StaffPsaVendorToolExecutor::handles((string) $name)) {
+                // Global surface; the ticket link tools derive the client from ticket_id.
+                $result = app(StaffPsaVendorToolExecutor::class)->execute(
+                    (string) $name,
+                    $arguments,
+                    $this->actorLabel($request),
+                );
             } elseif ($this->isBillingWriteTool((string) $name)) {
                 // Card peem3qD2 PR2: client_id was lifted out above; the executor
                 // fences the line to it and refuses a missing or malformed one.
@@ -2107,6 +2139,10 @@ class McpStaffController extends Controller
 
         if ($this->isTaxonomyTool((string) $tool)) {
             return $this->auditTaxonomyArguments($args);
+        }
+
+        if (StaffPsaVendorToolExecutor::handles((string) $tool)) {
+            return $this->auditVendorArguments($args);
         }
 
         if ($this->isBillingWriteTool((string) $tool)) {
@@ -2725,6 +2761,39 @@ class McpStaffController extends Controller
                 $safe['description_length'] = is_string($value) ? mb_strlen($value) : 0;
             }
         }
+
+        return $safe;
+    }
+
+    /**
+     * The vendor tools: record ids and the limit pass through when they are positive
+     * integers that PHP can hold, flags when they are booleans; any other value is dropped.
+     * `fields` names which of the fields listed below were sent, whether or not the value
+     * was kept, and never holds a value. So these arguments put no address, phone number,
+     * account number, note or search text in the audit log.
+     *
+     * @return array<string, mixed>
+     */
+    private function auditVendorArguments(array $arguments): array
+    {
+        $safe = [];
+
+        foreach (['vendor_id', 'vendor_contact_id', 'ticket_id', 'relationship_owner_id', 'limit'] as $key) {
+            $id = $this->positiveIntegerArgument($arguments[$key] ?? null);
+            // A string of digits too long for an integer is cast to another number, so it is dropped.
+            if ($id !== null && (string) $id === (string) $arguments[$key]) {
+                $safe[$key] = $id;
+            }
+        }
+        foreach (['is_active', 'include_inactive'] as $key) {
+            if (is_bool($arguments[$key] ?? null)) {
+                $safe[$key] = $arguments[$key];
+            }
+        }
+        $safe['fields'] = array_values(array_intersect(
+            ['name', 'what_we_buy', 'support_email', 'support_portal_url', 'account_number', 'relationship_owner_id', 'notes', 'email', 'phone', 'role', 'is_active', 'search', 'include_inactive', 'limit'],
+            array_keys($arguments),
+        ));
 
         return $safe;
     }
@@ -3527,6 +3596,12 @@ class McpStaffController extends Controller
         }
 
         if ($this->isTaxonomyTool($toolName)) {
+            return $token->allowedTools !== null && $token->allows($toolName);
+        }
+
+        // Vendors: explicit grant only, reads included, never inherited by the legacy
+        // full-surface token.
+        if (StaffPsaVendorToolExecutor::handles($toolName)) {
             return $token->allowedTools !== null && $token->allows($toolName);
         }
 

@@ -301,6 +301,13 @@
     var skuOptions = @json($skus->map(fn($s) => ['id' => $s->id, 'name' => $s->name]));
     var quantityTypeOptions = @json(collect($quantityTypes)->map(fn($qt) => ['value' => $qt->value, 'label' => $qt->label()]));
 
+    function esc(str) {
+        if (!str) return '';
+        var div = document.createElement('div');
+        div.textContent = str;
+        return div.innerHTML;
+    }
+
     function updateBar() {
         var displayCount = selectAllFilter ? totalFilterCount : selectedIds.size;
         countEl.textContent = displayCount + ' selected';
@@ -431,7 +438,7 @@
             title.textContent = 'Set Quantity Type on ' + count + ' Profile(s)';
             var skuOpts = '<option value="">Select SKU...</option>';
             skuOptions.forEach(function(s) {
-                skuOpts += '<option value="' + s.id + '">' + s.name + '</option>';
+                skuOpts += '<option value="' + s.id + '">' + esc(s.name) + '</option>';
             });
             var qtOpts = '';
             quantityTypeOptions.forEach(function(qt) {
