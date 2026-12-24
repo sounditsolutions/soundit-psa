@@ -5698,7 +5698,9 @@ class StaffTacticalAdminToolExecutor
      * The read tools show a mark where a value is hidden. Writing that mark back
      * would put it in Tactical in place of the real value, so the whole write is
      * refused when a checked field holds one. Of actions, only what
-     * taskActionTexts() returns is checked.
+     * taskActionTexts() returns is checked. tactical_update_script skips this
+     * check for a builtin or community script, to which none of the checked
+     * fields is written.
      */
     private function hiddenValueError(string $tool, array $arguments): ?string
     {
@@ -5730,8 +5732,9 @@ class StaffTacticalAdminToolExecutor
     }
 
     /**
-     * The texts of task actions that are written. A script_id or script_name in
-     * an action only picks the script.
+     * The command and the script_args of every action, whether or not an action
+     * of that type takes them. A script_id or script_name in an action only picks
+     * the script and is not returned.
      *
      * @return array<int, mixed>
      */
@@ -5750,9 +5753,12 @@ class StaffTacticalAdminToolExecutor
 
     /**
      * The read tools cut a script description, which can cut a mark at its end.
-     * From [REDA on, the start of a mark is found anywhere. A shorter start also
-     * begins ordinary text, so it is looked for only at the place of the cut, or
-     * at the end of a text that is shorter.
+     * From [REDA on, the start of a mark is found anywhere. A shorter start ([,
+     * [R, [RE or [RED) also begins ordinary text, so it is looked for in two
+     * places only: at the end of the first SCRIPT_DESCRIPTION_READ_LIMIT
+     * characters and at the end of the whole text. White space may follow it, and
+     * case does not matter. In the whole text \s*+ does not backtrack, so a long
+     * run of spaces cannot make the match give up.
      */
     private function holdsCutMark(mixed $value): bool
     {
@@ -5761,7 +5767,8 @@ class StaffTacticalAdminToolExecutor
         }
 
         return stripos($value, '[REDA') !== false
-            || preg_match('/\[(?:R(?:ED?)?)?\s*$/i', mb_substr($value, 0, self::SCRIPT_DESCRIPTION_READ_LIMIT)) === 1;
+            || preg_match('/\[(?:R(?:ED?)?)?\s*$/i', mb_substr($value, 0, self::SCRIPT_DESCRIPTION_READ_LIMIT)) === 1
+            || preg_match('/\[(?:R(?:ED?)?)?\s*+$/i', $value) === 1;
     }
 
     private function holdsHiddenValueMark(mixed $value): bool

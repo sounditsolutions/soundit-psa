@@ -81,6 +81,14 @@ class TacticalHiddenValueWriteBackTest extends TestCase
         $this->app->instance(TacticalClient::class, $tactical);
     }
 
+    private function assertTheRefusalIsLogged(string $tool): void
+    {
+        $logs = TechnicianActionLog::query()->where('action_type', $tool)->get();
+        $this->assertCount(1, $logs, 'The refusal is not in the action log once.');
+        $this->assertSame('rejected', $logs[0]->result_status);
+        $this->assertStringContainsString('A mark that stands for a hidden value', $logs[0]->summary);
+    }
+
     private function assertRefusedWithoutAWrite(string $tool, array $arguments, string $field, bool $update): void
     {
         $this->forbidTacticalCallsFor($tool);
@@ -98,9 +106,7 @@ class TacticalHiddenValueWriteBackTest extends TestCase
         }
         $this->assertStringContainsString('has to be entered in Tactical itself', $this->text($response));
 
-        $log = TechnicianActionLog::query()->where('action_type', $tool)->sole();
-        $this->assertSame('rejected', $log->result_status);
-        $this->assertStringContainsString('A mark that stands for a hidden value', $log->summary);
+        $this->assertTheRefusalIsLogged($tool);
     }
 
     /** @return array<string, array{0: string, 1: array<string, mixed>, 2: string, 3: bool}> */
@@ -452,9 +458,7 @@ class TacticalHiddenValueWriteBackTest extends TestCase
 
         $this->assertTrue((bool) $response->json('result.isError'));
         $this->assertStringContainsString("is in: {$field}. The", $this->text($response));
-        $log = TechnicianActionLog::query()->where('action_type', 'tactical_update_script')->sole();
-        $this->assertSame('rejected', $log->result_status);
-        $this->assertStringContainsString('A mark that stands for a hidden value', $log->summary);
+        $this->assertTheRefusalIsLogged('tactical_update_script');
     }
 
     /** @return array<string, array{0: string, 1: array<string, mixed>, 2: string}> */
