@@ -48,9 +48,9 @@ class ContactResolver
             foreach ($emails as $email) {
                 $resolution = self::tryEmailMatch($ticket, $email);
                 if ($resolution) {
-                    self::applyResolution($ticket, $resolution);
-
-                    return $resolution;
+                    if (self::applyResolution($ticket, $resolution)) {
+                        return $resolution;
+                    }
                 }
             }
         }
@@ -66,9 +66,9 @@ class ContactResolver
             foreach ($hostnames as $hostname) {
                 $resolution = self::tryHostnameMatch($ticket, $hostname);
                 if ($resolution) {
-                    self::applyResolution($ticket, $resolution);
-
-                    return $resolution;
+                    if (self::applyResolution($ticket, $resolution)) {
+                        return $resolution;
+                    }
                 }
             }
         }
@@ -92,9 +92,9 @@ class ContactResolver
                             asset: $resolution->asset,
                             method: 'allcaps_token',
                         );
-                        self::applyResolution($ticket, $resolution);
-
-                        return $resolution;
+                        if (self::applyResolution($ticket, $resolution)) {
+                            return $resolution;
+                        }
                     }
                 }
             }
@@ -104,7 +104,7 @@ class ContactResolver
         if ($ai && AiConfig::isConfigured()) {
             $aiHostname = self::aiExtractHostname($ai, $summaryText);
             if ($aiHostname && ! in_array($aiHostname, $hostnames)) {
-                Log::info('[Triage] AI extracted hostname', [
+                Log::debug('[Triage] AI extracted hostname', [
                     'ticket_id' => $ticket->id,
                     'hostname' => $aiHostname,
                 ]);
@@ -117,9 +117,9 @@ class ContactResolver
                         asset: $resolution->asset,
                         method: 'ai_extraction',
                     );
-                    self::applyResolution($ticket, $resolution);
-
-                    return $resolution;
+                    if (self::applyResolution($ticket, $resolution)) {
+                        return $resolution;
+                    }
                 }
             }
         }
@@ -136,15 +136,17 @@ class ContactResolver
      */
     private static function tryEmailMatch(Ticket $ticket, string $email): ?ContactResolution
     {
-        $person = Person::whereEmailMatch($email)
-            ->active()
-            ->first();
+        // The ticket's own client first: an address can be on file at two clients.
+        $person = ($ticket->client_id
+            ? Person::whereEmailMatch($email)->active()->where('client_id', $ticket->client_id)->first()
+            : null)
+            ?? Person::whereEmailMatch($email)->active()->first();
 
         if (! $person) {
             return null;
         }
 
-        Log::info('[Triage] Email match', [
+        Log::debug('[Triage] Email match', [
             'ticket_id' => $ticket->id,
             'email' => $email,
             'person_id' => $person->id,
@@ -163,21 +165,15 @@ class ContactResolver
      */
     private static function tryHostnameMatch(Ticket $ticket, string $hostname): ?ContactResolution
     {
-        // Search local assets by hostname (case-insensitive)
-        $asset = Asset::whereRaw('UPPER(hostname) = ?', [strtoupper($hostname)])
-            ->first();
-
-        // Also try the name field
-        if (! $asset) {
-            $asset = Asset::whereRaw('UPPER(name) = ?', [strtoupper($hostname)])
-                ->first();
-        }
+        // The ticket's own client first: two clients can have a device of one name.
+        $asset = ($ticket->client_id ? self::findAsset($hostname, (int) $ticket->client_id) : null)
+            ?? self::findAsset($hostname);
 
         if (! $asset || ! $asset->client_id) {
             return null;
         }
 
-        Log::info('[Triage] Hostname match', [
+        Log::debug('[Triage] Hostname match', [
             'ticket_id' => $ticket->id,
             'hostname' => $hostname,
             'asset_id' => $asset->id,
@@ -193,6 +189,24 @@ class ContactResolver
             asset: $asset,
             method: 'hostname',
         );
+    }
+
+    /**
+     * Find a device by hostname, then by name (case-insensitive), at one client or at all.
+     */
+    private static function findAsset(string $hostname, ?int $clientId = null): ?Asset
+    {
+        foreach (['hostname', 'name'] as $column) {
+            $asset = Asset::whereRaw("UPPER({$column}) = ?", [strtoupper($hostname)])
+                ->when($clientId, fn ($q) => $q->where('client_id', $clientId))
+                ->first();
+
+            if ($asset) {
+                return $asset;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -270,9 +284,27 @@ class ContactResolver
 
     /**
      * Apply a contact resolution to a ticket (update client_id and/or contact_id).
+     *
+     * Every strategy ends here. When the ticket has a client, a match whose person
+     * or device belongs to another client, or to none, is refused: nothing is
+     * written and false is returned, so the caller tries its next candidate.
      */
-    private static function applyResolution(Ticket $ticket, ContactResolution $resolution): void
+    private static function applyResolution(Ticket $ticket, ContactResolution $resolution): bool
     {
+        if ($ticket->client_id) {
+            foreach ([$resolution->person, $resolution->asset] as $match) {
+                if ($match && (int) $match->client_id !== (int) $ticket->client_id) {
+                    Log::info('[Triage] Contact match refused, it is not at the ticket\'s client', [
+                        'ticket_id' => $ticket->id,
+                        'client_id' => $ticket->client_id,
+                        'match_client_id' => $match->client_id,
+                    ]);
+
+                    return false;
+                }
+            }
+        }
+
         $updates = [];
 
         if ($resolution->client && ! $ticket->client_id) {
@@ -291,6 +323,8 @@ class ContactResolver
                 'updates' => $updates,
             ]);
         }
+
+        return true;
     }
 
     /**
