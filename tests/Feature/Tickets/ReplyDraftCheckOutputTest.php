@@ -281,6 +281,13 @@ TXT;
         $this->assertStringContainsString('Failing check: Backup login (rc=1): '.self::OUTPUT, ContextBuilder::buildForTicket($this->ticket()));
     }
 
+    public function test_the_triage_context_with_images_keeps_the_whole_description(): void
+    {
+        $ticket = $this->describe($this->ticket(), 'alert')->fresh();
+        $this->assertStringNotContainsString(self::OUTPUT, (string) $ticket->client_description);
+        $this->assertStringContainsString('From the ticket: '.self::OUTPUT, ContextBuilder::buildMultimodalContent($ticket)[0]['text']);
+    }
+
     public function test_a_check_that_printed_nothing_is_not_marked_withheld(): void
     {
         $context = ContextBuilder::buildForTicket($this->ticket(''), skipNotes: true, withholdCheckOutput: true);
