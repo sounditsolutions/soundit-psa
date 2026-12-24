@@ -107,7 +107,7 @@ class TacticalScriptArgumentRedactionTest extends TestCase
     }
 
     /** The audit log hid this before too. */
-    public function test_audit_log_still_hides_a_flag_and_its_value(): void
+    public function test_audit_log_still_hides_the_value_behind_a_flag(): void
     {
         $this->assertSame(['-Password', self::MARK], $this->auditedArgs(['-Password', 'Synthetic1x']));
     }

@@ -169,10 +169,13 @@ class ActionRedactor
      * in a row.
      *
      * Whatever follows a sensitive flag is hidden, also when it is another flag or
-     * a template reference. Inside one text that is everything up to its end. The
-     * argument after a text is hidden too when no ASCII letter or digit stands behind
-     * the last sensitive flag in that text, where redactArgv() would hide it, and when
-     * the pattern engine gave up on that text.
+     * a template reference. Inside one text that is everything up to its end.
+     *
+     * The argument after a text is hidden too in each of these cases:
+     * - redactArgv() would hide it;
+     * - no ASCII letter or digit stands behind the last place in that text where a
+     *   value starts, as FLAG_IN_TEXT and FLAG_BEFORE_EQUALS find it;
+     * - the pattern engine gave up on that text.
      *
      * @param  array<int, mixed>  $arguments
      * @return array<int, mixed>
