@@ -663,7 +663,7 @@ class VendorSwitchOffMeansOffTest extends TestCase
 
         return [
             'organization mapping page' => ['get', 'settings.controld-orgs.index', $orgs],
-            'organization auto-match' => ['get', 'settings.controld-orgs.auto-match', $orgs],
+            'organization auto-match' => ['post', 'settings.controld-orgs.auto-match', $orgs],
             'Sync licenses button' => ['post', 'settings.integrations.controld.sync', 'Control D is switched off.'],
             'Sync devices button' => ['post', 'settings.integrations.controld.sync-devices', 'Control D is switched off.'],
         ];
