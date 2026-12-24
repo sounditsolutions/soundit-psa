@@ -13,6 +13,7 @@ use App\Models\Ticket;
 use App\Services\AlertService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Log;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
@@ -92,12 +93,31 @@ class AlertTicketContactTest extends TestCase
         $this->assertNull($this->ticketFor($this->alert($client, $asset))->contact_id);
     }
 
+    /** @return array<string, array{int, int}> */
+    public static function otherClientIds(): array
+    {
+        return ['lower' => [40, 7], 'higher' => [7, 40], 'starts with the same digit' => [1, 12], 'the same, the other way' => [12, 1]];
+    }
+
+    #[DataProvider('otherClientIds')]
+    public function test_only_the_same_client_number_is_a_match(int $alertClient, int $personClient): void
+    {
+        $client = Client::factory()->create(['id' => $alertClient]);
+        $other = Client::factory()->create(['id' => $personClient]);
+
+        $this->assertNull($this->ticketFor($this->alert($client, $this->device($client, $this->person($other))))->contact_id);
+    }
+
     public function test_a_primary_user_at_the_alerts_client_is_the_contact(): void
     {
         $client = Client::factory()->create();
         $primary = $this->person($client);
         $asset = $this->device($client, $primary, $this->person($client));
+        $first = $this->person($client);
+        $second = $this->person($client);
+        $shared = $this->device($client, $second, $first);
 
+        $this->assertSame($second->id, $this->ticketFor($this->alert($client, $shared))->contact_id);
         $this->assertSame($primary->id, $this->ticketFor($this->alert($client, $asset))->contact_id);
     }
 
@@ -148,24 +168,36 @@ class AlertTicketContactTest extends TestCase
         $this->assertSame($primary->id, $own->fresh()->ticket->contact_id);
     }
 
-    public function test_a_refused_contact_writes_one_info_line_with_numbers_only(): void
+    /** @return array<string, array{bool, bool}> */
+    public static function refusals(): array
     {
-        $old = Client::factory()->create();
-        $new = Client::factory()->create();
-        $person = $this->person($new);
-        $alert = $this->alert($old, $this->device($new, $person));
+        return [
+            'two clients' => [true, true],
+            'an alert with no client' => [false, true],
+            'a person with no client' => [true, false],
+            'no client on either side' => [false, false],
+        ];
+    }
+
+    #[DataProvider('refusals')]
+    public function test_a_refused_contact_writes_one_info_line_with_numbers_only(bool $alertHasClient, bool $personHasClient): void
+    {
+        $alertClient = $alertHasClient ? Client::factory()->create() : null;
+        $personClient = $personHasClient ? Client::factory()->create() : null;
+        $person = $this->person($personClient);
+        $alert = $this->alert($alertClient, $this->device($personClient, $person));
         $lines = $this->captureContactLines();
 
         $this->ticketFor($alert);
 
         $this->assertSame([[
             'info',
-            '[Alert] Device primary user not used as ticket contact: not at the alert\'s client',
+            '[Alert] Device primary user not used as ticket contact',
             [
                 'alert_id' => $alert->id,
-                'alert_client_id' => $old->id,
+                'alert_client_id' => $alertClient?->id,
                 'person_id' => $person->id,
-                'person_client_id' => $new->id,
+                'person_client_id' => $personClient?->id,
             ],
         ]], $lines->getArrayCopy());
     }
@@ -175,7 +207,8 @@ class AlertTicketContactTest extends TestCase
         $client = Client::factory()->create();
         $lines = $this->captureContactLines();
 
-        $this->ticketFor($this->alert($client, $this->device($client, $this->person($client))));
+        $person = $this->person($client);
+        $this->assertSame($person->id, $this->ticketFor($this->alert($client, $this->device($client, $person)))->contact_id);
         $this->assertNull($this->ticketFor($this->alert($client, $this->device($client, null)))->contact_id);
         $this->assertNull($this->ticketFor($this->alert($client, null))->contact_id);
 

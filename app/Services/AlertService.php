@@ -198,7 +198,7 @@ class AlertService
             if ($alert->client_id !== null && (int) $primaryUser->client_id === (int) $alert->client_id) {
                 $contactId = $primaryUser->id;
             } else {
-                Log::info('[Alert] Device primary user not used as ticket contact: not at the alert\'s client', [
+                Log::info('[Alert] Device primary user not used as ticket contact', [
                     'alert_id' => $alert->id,
                     'alert_client_id' => $alert->client_id,
                     'person_id' => $primaryUser->id,
