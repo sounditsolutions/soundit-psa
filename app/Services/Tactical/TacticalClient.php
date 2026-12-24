@@ -41,6 +41,19 @@ class TacticalClient
      */
     private const CMD_TIMEOUT_CAP_S = 45.0;
 
+    /**
+     * #8354: seconds one runScript() call may take in all: the first history
+     * read, the POST and the later history reads. Under the 60s described above,
+     * so the caller still has time to write its audit row.
+     */
+    private const SCRIPT_BUDGET_S = 55.0;
+
+    /** #8354: part of the script budget the first history read leaves for the later ones. */
+    private const SCRIPT_HISTORY_RESERVE_S = 5.0;
+
+    /** #8354: a later history read is not started with less than this left of the budget. */
+    private const SCRIPT_HISTORY_MIN_S = 0.5;
+
     /** #3971: connect budget applied beside a per-request POST timeout. */
     private const CONNECT_TIMEOUT_S = 10.0;
 
@@ -56,6 +69,9 @@ class TacticalClient
      */
     private readonly ?UriInterface $baseUri;
 
+    /** #8354: seconds, monotonic; null reads hrtime(). */
+    private ?\Closure $clock = null;
+
     /**
      * @param  \GuzzleHttp\Client|null  $http  When null (the zero-arg
      *                                         AppServiceProvider singleton path), a config-driven client is built
@@ -69,9 +85,13 @@ class TacticalClient
      *                                   Defaults to gethostbynamel in production;
      *                                   injected by tests for determinism. Only
      *                                   consulted on the config-driven path.
+     * @param  callable|null  $clock  () => float seconds, for the runScript() budget
+     *                                (#8354). Defaults to hrtime(); injected by tests.
      */
-    public function __construct(?Client $http = null, ?callable $resolver = null)
+    public function __construct(?Client $http = null, ?callable $resolver = null, ?callable $clock = null)
     {
+        $this->clock = $clock !== null ? $clock(...) : null;
+
         if ($http !== null) {
             $this->http = $http;
             $base = $http->getConfig('base_uri');
@@ -184,7 +204,7 @@ class TacticalClient
      * classification lives in TacticalInsightService (the action bus depends on
      * get()/post() throwing), NOT here.
      */
-    public function get(string $endpoint, ?int $timeout = null): array
+    public function get(string $endpoint, int|float|null $timeout = null): array
     {
         $options = $timeout !== null ? ['timeout' => $timeout] : [];
 
@@ -861,13 +881,23 @@ class TacticalClient
      * stdout/stderr/retcode to AgentHistory.script_results out-of-band. Keep
      * the normal script-run route for Tactical-side audit/history semantics,
      * then read the new history row to recover the true retcode when available.
+     *
+     * #8354: the POST waits min(timeout + 15, 45) seconds, like cmd(). All the
+     * requests share SCRIPT_BUDGET_S: the first history read may use what the POST
+     * and the reserve leave, and each later read may use what is still left. A
+     * history read that fails or runs out of time never discards the POST's answer:
+     * the raw answer is returned, and it carries no return code.
      */
     public function runScript(string $agentId, int $scriptId, ?array $args = null, int $timeout = 120): mixed
     {
+        $deadline = $this->clockSeconds() + self::SCRIPT_BUDGET_S;
+        $postTimeout = min($timeout + self::CMD_TIMEOUT_MARGIN_S, self::CMD_TIMEOUT_CAP_S);
+
         $previousHistoryId = null;
         $historySnapshotAvailable = false;
         try {
-            $previousHistoryId = $this->latestScriptHistoryId($this->getAgentHistory($agentId), $scriptId);
+            $firstReadTimeout = self::SCRIPT_BUDGET_S - $postTimeout - self::SCRIPT_HISTORY_RESERVE_S;
+            $previousHistoryId = $this->latestScriptHistoryId($this->getAgentHistory($agentId, $firstReadTimeout), $scriptId);
             $historySnapshotAvailable = true;
         } catch (TacticalClientException) {
             // Older Tactical roles may lack AgentHistoryPerms. Preserve the run
@@ -887,25 +917,34 @@ class TacticalClient
             'save_all_output' => false,
         ];
 
-        $raw = $this->post("agents/{$agentId}/runscript/", $body);
+        // A host lookup is outside cURL's timeout, so the first read can overrun its
+        // share. The POST then gets what is left, never less than one second.
+        $postTimeout = min($postTimeout, max(1.0, $deadline - $this->clockSeconds()));
+
+        $raw = $this->post("agents/{$agentId}/runscript/", $body, $postTimeout);
 
         if (! $historySnapshotAvailable) {
             return $raw;
         }
 
         try {
-            return $this->waitForScriptHistoryResult($agentId, $scriptId, $previousHistoryId, $raw) ?? $raw;
+            return $this->waitForScriptHistoryResult($agentId, $scriptId, $previousHistoryId, $raw, $deadline) ?? $raw;
         } catch (TacticalClientException) {
             return $raw;
         }
     }
 
-    public function getAgentHistory(string $agentId): array
+    public function getAgentHistory(string $agentId, int|float|null $timeout = null): array
     {
-        return $this->get("agents/{$agentId}/history/");
+        return $this->get("agents/{$agentId}/history/", $timeout);
     }
 
-    private function waitForScriptHistoryResult(string $agentId, int $scriptId, ?int $previousHistoryId, mixed $legacyResponse): ?array
+    private function clockSeconds(): float
+    {
+        return $this->clock !== null ? (float) ($this->clock)() : hrtime(true) / 1e9;
+    }
+
+    private function waitForScriptHistoryResult(string $agentId, int $scriptId, ?int $previousHistoryId, mixed $legacyResponse, float $deadline): ?array
     {
         $legacyOutput = is_scalar($legacyResponse) ? (string) $legacyResponse : null;
 
@@ -914,7 +953,12 @@ class TacticalClient
                 usleep(250_000);
             }
 
-            $result = $this->scriptHistoryResult($this->getAgentHistory($agentId), $scriptId, $previousHistoryId, $legacyOutput);
+            $left = $deadline - $this->clockSeconds();
+            if ($left < self::SCRIPT_HISTORY_MIN_S) {
+                return null;
+            }
+
+            $result = $this->scriptHistoryResult($this->getAgentHistory($agentId, $left), $scriptId, $previousHistoryId, $legacyOutput);
             if ($result !== null) {
                 return $result;
             }
