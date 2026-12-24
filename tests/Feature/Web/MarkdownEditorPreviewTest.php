@@ -18,9 +18,10 @@ use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 /**
- * The Markdown editor's Preview shows cleaned HTML. The repo has no JavaScript test
- * runner, so these tests read the script on the rendered pages: which files load, in
- * which order, and that every editor renders its preview through the one shared function.
+ * The Markdown editor loads from the app's own files and its Preview shows cleaned HTML.
+ * The repo has no JavaScript test runner, so these tests read the script on the rendered
+ * pages: which files load, in which order, that every editor renders its preview through
+ * the one shared function, and that EasyMDE is checked for before it is used.
  */
 class MarkdownEditorPreviewTest extends TestCase
 {
@@ -29,6 +30,12 @@ class MarkdownEditorPreviewTest extends TestCase
     private const LIBRARY = 'js/vendor/dompurify-3.5.2/purify.min.js';
 
     private const LIBRARY_SHA384 = 'Zde7GXYEqivtf6MDEdlJYlSvFw8HvMuFNe97MxA/ZaALvsMNSB/+vUheqcIZyTlL';
+
+    private const EDITOR_DIR = 'js/vendor/easymde-2.18.0';
+
+    private const EDITOR_SCRIPT_SHA384 = 'KtB38COewxfrhJxoN2d+olxJAeT08LF8cVZ6DQ8Poqu89zIptqO6zAXoIxpGNWYE';
+
+    private const EDITOR_STYLES_SHA384 = 'uqD/OYCNfagd1EgXMgl5QedTD5K+B3e9b8GYo/41t7+Serf7CBxvl+tU1gHd+qd1';
 
     protected function setUp(): void
     {
@@ -112,17 +119,82 @@ class MarkdownEditorPreviewTest extends TestCase
         $this->assertStringContainsString('Mozilla Public License', file_get_contents(dirname($file).'/LICENSE-MPL'));
     }
 
+    public function test_the_editor_files_are_the_pinned_files_with_their_licences(): void
+    {
+        $dir = public_path(self::EDITOR_DIR);
+
+        foreach (['easymde.min.js' => self::EDITOR_SCRIPT_SHA384, 'easymde.min.css' => self::EDITOR_STYLES_SHA384] as $name => $hash) {
+            $this->assertFileExists("$dir/$name");
+            $this->assertSame($hash, base64_encode(hash_file('sha384', "$dir/$name", true)), $name);
+            $this->assertStringContainsString('* easymde v2.18.0', file_get_contents("$dir/$name"));
+        }
+
+        // EasyMDE and the libraries inside its script.
+        foreach ([
+            'LICENSE' => 'Copyright (c) 2017 Jeroen Akkerman.',
+            'LICENSE-codemirror' => 'Copyright (C) 2017 by Marijn Haverbeke',
+            'LICENSE-codemirror-spell-checker' => 'Copyright (c) 2015 Wes Cossick',
+            'LICENSE-marked.md' => 'Copyright (c) 2018+, MarkedJS',
+            'LICENSE-typo-js' => 'Copyright (c) 2011, Christopher Finke',
+        ] as $name => $copyright) {
+            $this->assertFileExists("$dir/$name");
+            $this->assertStringContainsString($copyright, file_get_contents("$dir/$name"));
+        }
+    }
+
+    public function test_no_source_names_an_editor_file_on_another_host(): void
+    {
+        $read = 0;
+        foreach ([resource_path(), public_path()] as $root) {
+            foreach (File::allFiles($root) as $file) {
+                if (str_contains($file->getPathname(), '/js/vendor/')) {
+                    continue;
+                }
+                $this->assertDoesNotMatchRegularExpression('~//[^\s"\'<>]*(?:easymde|codemirror)~i', $file->getContents(), $file->getRelativePathname());
+                $read++;
+            }
+        }
+
+        $this->assertGreaterThan(0, $read);
+    }
+
+    public function test_each_editor_code_checks_for_easymde_before_using_it(): void
+    {
+        $component = file_get_contents(resource_path('views/components/markdown-editor.blade.php'));
+        $this->assertSame(1, preg_match("~document\.addEventListener\('DOMContentLoaded', function\(\) \{(.*?)\bEasyMDE\.~s", $component, $match));
+        $this->assertMatchesRegularExpression('~^\s*if \(!window\.EasyMDE\) return;$~m', $match[1]);
+
+        // The client page's own code checks before it marks the textarea as done.
+        $clientPage = file_get_contents(resource_path('views/clients/show.blade.php'));
+        $this->assertSame(1, preg_match("~function initEditor\(textareaId\) \{(.*?)el\.dataset\.easymdeInit = 'true';~s", $clientPage, $match));
+        $this->assertStringContainsString('if (!window.EasyMDE || !el || el.dataset.easymdeInit) return null;', $match[1]);
+    }
+
     private function assertPreviewIsCleaned(string $html, int $constructorCalls): void
     {
         $tag = '~<script src="[^"]*/'.preg_quote(self::LIBRARY, '~').'"\s+integrity="sha384-'
             .preg_quote(self::LIBRARY_SHA384, '~').'" crossorigin="anonymous"></script>~';
         $this->assertSame(1, preg_match_all($tag, $html, $library, PREG_OFFSET_CAPTURE), 'The page must load the pinned cleaning library once.');
-        $editor = strpos($html, 'easymde.min.js"></script>');
-        $this->assertIsInt($editor, 'The page does not load the editor.');
-        $this->assertLessThan($editor, $library[0][0][1], 'The cleaning library must load before the editor.');
+        $this->assertLessThan($this->assertEditorFilesLoadOnce($html), $library[0][0][1], 'The cleaning library must load before the editor.');
 
         $this->assertSame($constructorCalls, $this->assertEditorsUseTheSharedPreview($html, 'the page'));
         $this->assertSharedPreviewFailsClosed($html);
+    }
+
+    /** @return int where the page loads the editor's script */
+    private function assertEditorFilesLoadOnce(string $html): int
+    {
+        $script = '~<script src="'.preg_quote(asset(self::EDITOR_DIR.'/easymde.min.js'), '~').'"\s+integrity="sha384-'
+            .preg_quote(self::EDITOR_SCRIPT_SHA384, '~').'" crossorigin="anonymous"></script>~';
+        $styles = '~<link rel="stylesheet" href="'.preg_quote(asset(self::EDITOR_DIR.'/easymde.min.css'), '~').'"\s+integrity="sha384-'
+            .preg_quote(self::EDITOR_STYLES_SHA384, '~').'" crossorigin="anonymous">~';
+        $this->assertSame(1, preg_match_all($script, $html, $match, PREG_OFFSET_CAPTURE), 'The page must load the pinned editor script once.');
+        $this->assertSame(1, preg_match_all($styles, $html), 'The page must load the pinned editor stylesheet once.');
+
+        // No second tag for either file, pinned or not.
+        $this->assertSame(2, preg_match_all('~<(?:script|link)\b[^>]*(?:easymde|codemirror)[^>]*>~i', $html), 'The page loads another editor file.');
+
+        return $match[0][0][1];
     }
 
     /** @return int how many times the source calls the EasyMDE constructor */
