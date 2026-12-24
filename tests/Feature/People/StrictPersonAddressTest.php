@@ -21,8 +21,9 @@ use Tests\TestCase;
 
 /**
  * The strict address rule on the person form, the staff user form, the agent contact tools
- * and the form that makes a contact from an email, and what happens to an address that was
- * stored in another spelling before the rule.
+ * and the form that makes a contact from an email, what happens to an address that was
+ * stored in another spelling before the rule, and how those forms and the email page print
+ * an address that holds markup.
  */
 class StrictPersonAddressTest extends TestCase
 {
@@ -33,6 +34,8 @@ class StrictPersonAddressTest extends TestCase
     private const CHARACTERS = 'An address here can use only unaccented English letters, digits and ordinary keyboard symbols, and no domain part can start with xn--. Check for an accent, a curly quote or a hidden character picked up when copying, and correct it if it is a copying mistake. If the real address is written that way, do not change it to fit: it cannot be saved here.';
 
     private const SPELLING = 'Enter one plain, complete address, such as name@company.example. Quotes, brackets, spaces and comments are not accepted here, even where mail systems allow them. An address is also refused when it is too long: at most 64 characters before the @, 63 in each domain part and 254 in all.';
+
+    private const MARKUP = '"<b>%s&co</b>"@vendor.example';
 
     /** Every form and tool field that takes an address of a person or a staff user. */
     private const FIELDS = ['person create, main', 'person create, additional', 'person edit, main', 'person edit, additional',
@@ -59,10 +62,17 @@ class StrictPersonAddressTest extends TestCase
             'ascii' => ['jordan@bücher.example', self::CHARACTERS],
             'xn--' => ['jordan@xn--bcher-kva.example', self::CHARACTERS],
             'strict' => [self::ODD, self::SPELLING],
+            'tab inside' => ["jor\tdan@vendor.example", self::SPELLING],
+            'line break inside' => ["jor\ndan@vendor.example", self::SPELLING],
+            'NUL inside' => ["jor\0dan@vendor.example", self::CHARACTERS],
         ];
         $cases = [];
         foreach (self::FIELDS as $field) {
             foreach ($rules as $rule => [$address, $sentence]) {
+                // This form's own email rule refuses these two first, with Laravel's sentence.
+                if ($field === 'contact from email' && in_array($rule, ['tab inside', 'line break inside'], true)) {
+                    $sentence = 'The email field must be a valid email address.';
+                }
                 $cases["{$field}: {$rule}"] = [$field, $address, $sentence];
             }
         }
@@ -255,6 +265,124 @@ class StrictPersonAddressTest extends TestCase
             ->assertOk()->getContent();
         $this->assertMatchesRegularExpression('/<div class="collapse mt-2\s+show\s*" id="addContactForm">/', $html);
         $this->assertStringContainsString(self::SPELLING, $html);
+    }
+
+    public function test_a_list_sent_as_the_main_address_does_not_clear_it(): void
+    {
+        $person = $this->person(['email' => 'alex@client.example']);
+        $before = $this->stored();
+
+        $this->actingAs($this->admin)->patch(route('people.update', $person), ['client_id' => $this->client->id, 'email' => ['jordan@vendor.example']])
+            ->assertSessionHasErrors('email');
+        $this->assertSame($before, $this->stored());
+
+        $this->assertStringContainsString('email field must be a string', $this->tool('update_contact', ['contact_id' => $person->id, 'email' => ['jordan@vendor.example']]));
+        $this->assertSame($before, $this->stored());
+    }
+
+    public function test_the_person_and_staff_forms_escape_a_stored_address(): void
+    {
+        $person = $this->person(['email' => $this->markup('main')]);
+        PersonEmail::create(['person_id' => $person->id, 'email' => $this->markup('additional'), 'is_primary' => false]);
+        $user = User::factory()->create(['email' => $this->markup('staff')]);
+        $this->actingAs($this->admin);
+
+        $this->assertEscaped($this->get(route('people.edit', $person))->assertOk(), ['name="email" value="%s"' => 'main', 'value="%s" placeholder="Email address"' => 'additional']);
+        $this->assertEscaped($this->get(route('settings.staff.edit', $user))->assertOk(), ['name="email" value="%s"' => 'staff']);
+    }
+
+    public function test_the_person_and_staff_forms_escape_a_typed_address(): void
+    {
+        $person = $this->person(['email' => 'alex@client.example']);
+        $typed = ['client_id' => $this->client->id, 'email' => $this->markup('main'), 'additional_emails' => [['email' => $this->markup('additional')]]];
+        $places = ['name="email" value="%s"' => 'main', 'value="%s" placeholder="Email address"' => 'additional'];
+        $this->actingAs($this->admin)->followingRedirects();
+
+        $this->assertEscaped($this->from(route('people.create'))->post(route('people.store'), $typed), $places);
+        $this->followingRedirects()->assertEscaped($this->from(route('people.edit', $person))->patch(route('people.update', $person), $typed), $places);
+
+        $typed = ['name' => 'Riley Example', 'role' => UserRole::Tech->value, 'email' => $this->markup('staff')];
+        $places = ['name="email" value="%s"' => 'staff'];
+        $this->followingRedirects()->assertEscaped($this->from(route('settings.staff.create'))->post(route('settings.staff.store'), $typed), $places);
+        $this->followingRedirects()->assertEscaped($this->from(route('settings.staff.edit', $this->admin))->patch(route('settings.staff.update', $this->admin), $typed), $places);
+    }
+
+    /** @return array<string, array{0: string, 1: array<string, string>}> what the sender is linked to, and the places that print an address */
+    public static function emailPages(): array
+    {
+        $always = ['<small class="text-muted">&lt;%s&gt;</small>' => 'from', "writeText('%s')" => 'from'];
+
+        return [
+            'nothing' => ['nothing', $always + ['<small class="text-muted d-block mb-3">%s</small>' => 'from', 'placeholder="Email" value="%s"' => 'from']],
+            'a client' => ['client', $always + ['</i>%s — not a known contact' => 'from', '(%s) </option>' => 'contact', 'Save <strong>%s</strong> on this contact' => 'from', 'placeholder="Email" value="%s"' => 'from']],
+            'a contact' => ['contact', $always + ['<small class="text-muted d-block">%s</small>' => 'contact']],
+            'a staff user' => ['staff', $always + ['<small class="text-muted d-block">%s</small>' => 'staff']],
+        ];
+    }
+
+    /** @param array<string, string> $places */
+    #[DataProvider('emailPages')]
+    public function test_the_email_page_escapes_a_stored_address(string $linkedTo, array $places): void
+    {
+        $contact = $this->person(['email' => $this->markup('contact')]);
+        $staff = User::factory()->create(['email' => $this->markup('staff')]);
+        $email = $this->email($this->markup('from'));
+        $email->forceFill(match ($linkedTo) {
+            'nothing' => [],
+            'client' => ['client_id' => $this->client->id],
+            'contact' => ['client_id' => $this->client->id, 'person_id' => $contact->id],
+            'staff' => ['user_id' => $staff->id],
+        })->save();
+
+        $this->assertEscaped($this->actingAs($this->admin)->get(route('emails.show', $email))->assertOk(), $places);
+    }
+
+    public function test_the_email_page_escapes_an_address_shown_in_place_of_a_missing_name(): void
+    {
+        $email = $this->email($this->markup('from'));
+        $email->forceFill(['from_name' => null, 'to_recipients' => [['address' => $this->markup('to')], $this->markup('to-text')],
+            'cc_recipients' => [['address' => $this->markup('cc')], $this->markup('cc-text')]])->save();
+
+        $this->assertEscaped($this->actingAs($this->admin)->get(route('emails.show', $email))->assertOk(), ['<strong>%s</strong>' => 'from', 'Replying to: %s' => 'from',
+            '<span>%s</span>' => 'to', ', <span>%s</span>' => 'to-text', '<td> <span>%s</span>' => 'cc', '<span>%s</span> ' => 'cc-text']);
+    }
+
+    public function test_the_email_page_escapes_a_typed_address(): void
+    {
+        $email = $this->email('new@client.example');
+        $typed = ['client_id' => $this->client->id, 'first_name' => 'Jordan', 'last_name' => 'Example', 'email' => $this->markup('typed')];
+        $this->actingAs($this->admin)->from(route('emails.show', $email));
+
+        $this->followingRedirects()->assertEscaped($this->post(route('emails.create-contact', $email), $typed), ['placeholder="Email" value="%s"' => 'typed']);
+        // No body, so the reply is refused before anything is sent.
+        $this->followingRedirects()->assertEscaped($this->post(route('emails.reply', $email), ['cc' => $this->markup('cc')]), ['value="%s" placeholder="user@example.com' => 'cc']);
+
+        $email->forceFill(['client_id' => $this->client->id])->save();
+        $this->followingRedirects()->assertEscaped($this->post(route('emails.create-contact', $email), $typed), ['placeholder="Email" value="%s"' => 'typed']);
+    }
+
+    private function markup(string $name): string
+    {
+        return sprintf(self::MARKUP, $name);
+    }
+
+    /**
+     * Each place holds its address escaped, and the page holds none of them as it was given.
+     *
+     * @param  TestResponse<\Symfony\Component\HttpFoundation\Response>  $page
+     * @param  array<string, string>  $places  the text around the address, with runs of space as one space => the name in the address
+     */
+    private function assertEscaped(TestResponse $page, array $places): void
+    {
+        $html = preg_replace('/\s+/', ' ', $page->assertOk()->getContent());
+        $wrong = [];
+        foreach ($places as $place => $name) {
+            if (! str_contains($html, sprintf($place, e($this->markup($name))))) {
+                $wrong[] = "{$place} ({$name}): not found escaped";
+            }
+        }
+        $this->assertSame([], $wrong);
+        $this->assertDoesNotMatchRegularExpression('/<b>[a-z-]+&co/', $html, 'an address is printed unescaped');
     }
 
     /**

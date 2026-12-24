@@ -8,6 +8,7 @@ use App\Models\Vendor;
 use App\Models\VendorContact;
 use App\Services\Vendors\VendorService;
 use Closure;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\DatabaseTruncation;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -17,10 +18,13 @@ use Tests\TestCase;
  * VendorService's address lock on real MariaDB connections. SQLite has no row locks, so
  * there these tests are skipped.
  *
- * Each test races two real service calls. The first runs in a forked child on its own
+ * All but the two lock timeout tests race two real service calls. The first runs in a forked child on its own
  * connection and pauses for two seconds, by default after its address check and before its
  * write. The second starts during that pause. Without the lock, the second passes its own
  * check and saves. With it, the second waits, sees what the first committed and answers from that.
+ *
+ * In the lock timeout tests a second connection holds only the lock row, for longer than the
+ * save may wait.
  *
  * Fixtures must be committed for the other connection to see them, so this class truncates
  * instead of wrapping a transaction, and only on mariadb.
@@ -244,6 +248,67 @@ class VendorAddressLockNativeTest extends TestCase
         $this->assertGreaterThan(1.0, $waited, 'the link must have waited for the save');
         $this->assertSame(2, DB::table('ticket_vendor')->count());
         $this->assertSame(self::ADDRESS, $vendor->fresh()->support_email);
+    }
+
+    public function test_a_vendor_save_stops_when_the_lock_times_out_native_mariadb(): void
+    {
+        $vendor = $this->vendorWithLockRow();
+        $inactive = Vendor::create(['name' => 'Inactive Example', 'is_active' => false]);
+
+        $this->assertStopsWhenTheLockTimesOut([
+            'create' => fn () => $this->service()->createVendor(['name' => 'First Example', 'support_email' => self::ADDRESS]),
+            'change' => fn () => $this->service()->updateVendor($vendor, ['support_email' => 'other@vendor.example']),
+            'reactivate' => fn () => $this->service()->updateVendor($inactive, ['is_active' => true]),
+        ]);
+    }
+
+    public function test_a_contact_save_stops_when_the_lock_times_out_native_mariadb(): void
+    {
+        $vendor = $this->vendorWithLockRow();
+        $contact = VendorContact::create(['vendor_id' => $vendor->id, 'name' => 'Jordan Example', 'email' => 'jordan@vendor.example']);
+        $inactive = VendorContact::create(['vendor_id' => $vendor->id, 'name' => 'Riley Example', 'email' => 'riley@vendor.example', 'is_active' => false]);
+
+        $this->assertStopsWhenTheLockTimesOut([
+            'create' => fn () => $this->service()->createContact($vendor, ['name' => 'Alex Example', 'email' => self::ADDRESS]),
+            'change' => fn () => $this->service()->updateContact($contact, ['email' => 'other@vendor.example']),
+            'reactivate' => fn () => $this->service()->updateContact($inactive, ['is_active' => true]),
+        ]);
+    }
+
+    /** @param array<string, Closure> $saves */
+    private function assertStopsWhenTheLockTimesOut(array $saves): void
+    {
+        $stored = fn (): array => [DB::table('vendors')->orderBy('id')->get()->all(), DB::table('vendor_contacts')->orderBy('id')->get()->all()];
+        $before = $stored();
+        config(['database.connections.lock_holder' => config('database.connections.'.DB::getDefaultConnection())]);
+        $holder = DB::connection('lock_holder');
+        $holder->beginTransaction();
+        $results = [];
+        try {
+            $holder->table('settings')->where('key', 'vendor_address_lock')->lockForUpdate()->sole();
+            DB::statement('SET SESSION innodb_lock_wait_timeout = 1');
+            foreach ($saves as $name => $save) {
+                try {
+                    $save();
+                    $results[$name] = 'saved without the lock';
+                } catch (QueryException $e) {
+                    $results[$name] = [$e->errorInfo[1], str_starts_with($e->getSql(), 'insert into `settings`')];
+                }
+            }
+        } finally {
+            $holder->rollBack();
+            DB::purge('lock_holder');
+        }
+
+        // 1205 is MariaDB's lock wait timeout.
+        $this->assertSame(array_fill_keys(array_keys($saves), [1205, true]), $results);
+        $this->assertEquals($before, $stored(), 'a stopped save must store nothing');
+
+        // Only the lock row was in the way: once it is free, the same saves go through.
+        foreach ($saves as $save) {
+            $this->assertTrue($save()->fresh()->is_active);
+        }
+        $this->assertNotEquals($before, $stored());
     }
 
     private function service(): VendorService
