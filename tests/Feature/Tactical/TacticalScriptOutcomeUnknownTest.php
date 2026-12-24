@@ -190,6 +190,14 @@ class TacticalScriptOutcomeUnknownTest extends TestCase
         $this->assertSame('offline', $this->dispatch($f['asset'])->status);
     }
 
+    public function test_a_403_whose_text_names_natsdown_stays_an_error(): void
+    {
+        $f = $this->fixture();
+        $this->bindClient([$this->noHistory(), new Response(403, [], '"natsdown"')]);
+
+        $this->assertSame('error', $this->dispatch($f['asset'])->status);
+    }
+
     // ── the hold ────────────────────────────────────────────────────────
 
     public function test_a_matching_script_is_held_for_24_hours_and_the_refusal_says_why_and_until_when(): void
@@ -330,6 +338,17 @@ class TacticalScriptOutcomeUnknownTest extends TestCase
         $this->assertStringContainsString('its outcome is unknown; it may have run', $again['error']);
         $this->assertStringEndsWith('This refusal ends Mar 3, 2026 10:01 AM UTC.', $again['error']);
         $this->assertSame(1, $this->postCount());
+    }
+
+    public function test_the_mcp_refusal_names_the_end_set_by_the_latest_unknown_run(): void
+    {
+        $f = $this->fixture();
+        $this->bindClient([$this->noHistory(), $this->answer('timeout')]);
+        $this->callTool('tactical_run_script', $f);
+        Carbon::setTestNow('2026-03-02 12:00:00');
+        TechnicianActionLog::where('result_status', 'outcome_unknown')->sole()->replicate()->save();
+
+        $this->assertStringEndsWith('This refusal ends Mar 3, 2026 12:00 PM UTC.', $this->decoded($this->callTool('tactical_run_script', $f))['error']);
     }
 
     /** @return array<string, array{string}> */

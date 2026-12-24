@@ -29,17 +29,16 @@ class TacticalClientScriptBudgetTest extends TestCase
     /** @var array<int, array{request: RequestInterface, options: array<string, mixed>}> */
     private array $history = [];
 
-    /** @param list<callable> $queue */
-    private function client(array $queue): TacticalClient
+    /** @param list<callable|Response> $queue */
+    private function client(array $queue, bool $fakeClock = true): TacticalClient
     {
         $this->history = [];
         $stack = HandlerStack::create(new MockHandler($queue));
         $stack->push(Middleware::history($this->history));
 
-        return new TacticalClient(
-            new GuzzleClient(['base_uri' => 'https://tactical.example.com/', 'handler' => $stack, 'timeout' => 30]),
-            clock: fn (): float => $this->now,
-        );
+        $http = new GuzzleClient(['base_uri' => 'https://tactical.example.com/', 'handler' => $stack, 'timeout' => 30]);
+
+        return $fakeClock ? new TacticalClient($http, clock: fn (): float => $this->now) : new TacticalClient($http);
     }
 
     /** A request that takes $seconds, or its own timeout when that is shorter. */
@@ -66,13 +65,14 @@ class TacticalClientScriptBudgetTest extends TestCase
     public function test_the_script_post_waits_the_timeout_plus_15_and_at_most_45_seconds(int $timeout, float $expected): void
     {
         $client = $this->client([
-            $this->takes(0, []),
-            $this->takes(0, 'done'),
-            $this->takes(0, [['id' => 1, 'script' => 201, 'script_results' => ['stdout' => 'done', 'retcode' => 0]]]),
-        ]);
+            new Response(200, [], '[]'),
+            new Response(200, [], '"done"'),
+            new Response(200, [], (string) json_encode([['id' => 1, 'script' => 201, 'script_results' => ['stdout' => 'done', 'retcode' => 0]]])),
+        ], fakeClock: false);
 
         $client->runScript('AGENT-1', 201, [], $timeout);
 
+        $this->assertSame(50.0 - $expected, (float) $this->history[0]['options']['timeout'], 'the first read leaves the POST its whole wait and 5 s after it');
         $this->assertSame('POST', $this->history[1]['request']->getMethod());
         $this->assertSame($expected, $this->history[1]['options']['timeout']);
         $this->assertSame(10.0, $this->history[1]['options']['connect_timeout']);
@@ -147,6 +147,21 @@ class TacticalClientScriptBudgetTest extends TestCase
         }
     }
 
+    public function test_a_first_read_that_used_the_whole_budget_still_lets_the_post_go_out(): void
+    {
+        $client = $this->client([
+            function (): Response {
+                $this->now += 70.0;
+
+                return new Response(200, [], '[]');
+            },
+            $this->takes(0, 'done'),
+        ]);
+
+        $this->assertSame('done', $client->runScript('AGENT-1', 201, [], 600));
+        $this->assertSame(1.0, $this->history[1]['options']['timeout']);
+    }
+
     // ── real cURL on loopback ───────────────────────────────────────────
 
     private function realClient(string $address): TacticalClient
@@ -219,5 +234,9 @@ class TacticalClientScriptBudgetTest extends TestCase
         $denied = $this->failureOf(fn () => $this->realClient($this->oneShotServer("HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\n\r\nno"))->post('agents/AGENT-1/runscript/', [], 5.0));
         $this->assertSame(403, $denied->statusCode());
         $this->assertFalse($denied->sentWithoutAnswer());
+
+        $brokenError = $this->failureOf(fn () => $this->realClient($this->oneShotServer("HTTP/1.1 500 Error\r\nContent-Length: 100\r\n\r\npar"))->post('agents/AGENT-1/runscript/', [], 5.0));
+        $this->assertSame(500, $brokenError->statusCode());
+        $this->assertFalse($brokenError->sentWithoutAnswer(), 'an HTTP error status is an answer');
     }
 }

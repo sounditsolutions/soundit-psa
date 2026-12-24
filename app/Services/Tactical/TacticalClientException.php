@@ -138,7 +138,7 @@ class TacticalClientException extends RuntimeException
      */
     public function sentWithoutAnswer(): bool
     {
-        return $this->answerLostAfterSend || $this->timedOutAfterSend();
+        return $this->answerLostAfterSend;
     }
 
     /**
