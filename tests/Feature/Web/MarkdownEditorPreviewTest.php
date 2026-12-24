@@ -147,6 +147,19 @@ class MarkdownEditorPreviewTest extends TestCase
         }
     }
 
+    /** Without these two options EasyMDE itself loads Font Awesome and spelling lists from other hosts. */
+    public function test_each_editor_turns_off_easymdes_own_downloads(): void
+    {
+        foreach (['components/markdown-editor.blade.php', 'clients/show.blade.php'] as $view) {
+            $source = file_get_contents(resource_path("views/$view"));
+            $this->assertSame(1, preg_match('~new EasyMDE\(\{(.*?)\n\s*\}\);~s', $source, $match), $view);
+            foreach (['spellChecker', 'autoDownloadFontAwesome'] as $option) {
+                $this->assertSame(1, preg_match_all('~\b'.$option.'\b~', $match[1]), "$option in $view");
+                $this->assertMatchesRegularExpression('~^\h*'.$option.': false,$~m', $match[1], "$option in $view");
+            }
+        }
+    }
+
     public function test_no_source_names_an_editor_file_on_another_host(): void
     {
         $read = 0;
