@@ -160,6 +160,24 @@ class QuotedSecretRedactionTest extends TestCase
 the pcs', ok", self::MARK."
 the pcs', ok"],
             'joined text, then a longer key' => ["'secret'=>'a'b_token = zq1 now", self::MARK.' now'],
+            'joined text that is no key: a word glued on' => ["{'pw':'zq1'passwordzq2 = x}", '{'.self::MARK.' = x}'],
+            'joined text that is no key: pin' => ['{"password":"zq1"pin=zq2}', '{'.self::MARK.'}'],
+            'joined text that is no key: credentials' => ['"pw":"zq1"credentials:zq2 now', self::MARK.' now'],
+            'joined text that is no key: another ending' => ['"pw":"zq1"tokenzq2=zq3 now', self::MARK.' now'],
+            'joined text, then a plain key in words' => ["'pw':'zq1'!token is zq2 now", self::MARK.'!'.self::MARK.' now'],
+            'joined text, then a pin in words' => ["'pw':'zq1'b-pin is now zq2 now", self::MARK.' now'],
+            'joined text, then a plain key and two words' => ["'pw':'a'password is 'zq1 zq2' now", self::MARK.' now'],
+            'plain key, then text and a plural' => ["password='zq1' for the users', ok", self::MARK." for the users', ok"],
+            'joined text that touches a pin in words' => ["'pw':'a'zq1pin is now zq2 now", self::MARK.' now'],
+            'joined text that touches credentials in words' => ["'pw':'a'zq1credentials are zq2 now", self::MARK.' now'],
+            'joined text, then credentials in words' => ["'pw':'zq1'b-credentials are zq2 now", self::MARK.' now'],
+            'joined key, then a longer key' => ['token=a;client_secret=db_password: zq1 now', self::MARK.' now'],
+            'joined key, then two longer keys' => ['token=a;client_secret = DB_PASSWORD = api_token = zq1 now', self::MARK.' now'],
+            'quoted key, bare value, joined key, then a longer key' => ['{"token":5,clientSecret: db_password: zq1}', '{'.self::MARK.'}'],
+            'plain key, apostrophe and spaces in a value' => ["password: 'it's zq1 zq2'", self::MARK],
+            'prefixed key, apostrophe and spaces in a value' => ["DB_PASSWORD='it's zq1 zq2'; run", self::MARK.' run'],
+            'joined key, apostrophe and spaces in a value' => ["token=a;db_password='it's zq1 zq2', ok", self::MARK.' ok'],
+            'plain key, then text and a quoted word' => ["password='zq1' and 'pcs'", self::MARK." and 'pcs'"],
             'the byte used while hiding' => ["password=zq1\x01\x01zq2 now", self::MARK.' now'],
         ];
     }
@@ -291,6 +309,8 @@ the pcs', ok"],
             '#9432 previous directory' => ['OLDPWD=/srv/app', self::MARK],
             '#9432 working directory as a quoted key' => ['{"pwd":"/srv/app"}', '{'.self::MARK.'}'],
             '#9432 count of passed tests' => ['{"pass": 12, "fail": 0}', '{'.self::MARK.', "fail": 0}'],
+            '#9450 bare value, then a key with no quotes' => ['{"token":5,host:"pc"}', '{'.self::MARK.'"}'],
+            '#9451 quote that never closes in a sentence' => ['The token is "invalid, user retried and it worked', 'The '.self::MARK],
             '#9405 quoted label with the colon inside' => ['Typed it in the "Password:" box and got "Access denied".', 'Typed it in the "'.self::MARK.' denied".'],
         ];
     }
@@ -342,6 +362,11 @@ the pcs', ok"],
             'many joined keys' => ['password=x'.str_repeat(';a_token= ', $n / 10)],
             'many joined keys, no separator' => ['password=x'.str_repeat(';a_token', $n / 8)],
             'many key words joined to a quoted value' => ['"password":"a"x'.str_repeat('pass', $n / 4)],
+            'many key names in a row after a joined key' => ['password=x;'.str_repeat('a_token= ', $n / 9).'['],
+            'many joined keys, each with a value that is left to the other rules' => ['password=x'.str_repeat(';a_token= token was x', $n / 21)],
+            'long text after a quote inside a value' => ["password='it's ".str_repeat('a ', $n / 2)],
+            'many quotes inside values' => [str_repeat("password='it's a, ", $n / 18)],
+            'many quotes inside joined values' => ['password=x'.str_repeat(";a_token='it's a", $n / 16)],
             'many quotes' => [str_repeat('"a ', $n / 3)],
             'many values never closed' => [str_repeat("password='\npassword=\"\n", $n / 22)],
         ];
@@ -363,7 +388,7 @@ the pcs', ok"],
         }
     }
 
-    public function test_an_engine_error_on_a_quoted_secret_withholds_the_whole_text(): void
+    public function test_an_engine_error_withholds_the_whole_text(): void
     {
         $jit = ini_set('pcre.jit', '0');
         $limit = ini_set('pcre.backtrack_limit', '5');

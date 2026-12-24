@@ -41,25 +41,35 @@ class WikiRedactor
         .'(?:\g{-2}\g{-1}|(?=[\r\n])(?:[^\\\\"\']|'.self::QUOTED_ESCAPES.')*+\g{-2}\g{-1}(?=[ \t]*+(?:[,;}\])\r\n]|\z))|)';
 
     /**
-     * A ; or , with a key name joined to it, as in "token=a;client_secret = b". The value in front runs on
-     * through that name, so it takes the value behind it too. A sentence such as "pin is now x" or a
-     * further key word behind the name is left to the other rules, which need its first words.
+     * What follows the closing quote where a value holds its own quote, as in 'it's x y'. It is read to the
+     * next quote of the same kind, and only where that quote ends the value (before , ; } ] ) or a line end)
+     * and no , ; : = curly or square bracket, backslash or other quote comes first.
      */
-    private const JOINED_KEY = '[;,]\w*?'.self::AFFIXED_KEY.'[ \t]*+'.self::SEPARATOR.'[ \t]*+(?!(?:password|passphrase|pin)\s+(?:to|is now|set to)\s|credentials?\s+(?:are|is)\s|'.self::PLAIN_KEY.'|\w*?'.self::QUOTED_PAIR.')(?:(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.')?+';
+    private const LATER_QUOTE = '(?!\s)[^\r\n,;:={}\[\]"\'\\\\]++\g{-2}\g{-1}(?=[ \t]*+(?:[,;}\])\r\n]|\z))';
+
+    /**
+     * A ; or , with a key name joined to it, or several in a row, as in "token=a;client_secret = b". The
+     * value in front runs on through those names, so it takes the value behind the last one too. A sentence
+     * such as "pin is now x" or "token was x" behind them is left to the other rules, which need its first
+     * words.
+     */
+    private const JOINED_KEY = '[;,](?:\w*?'.self::AFFIXED_KEY.'[ \t]*+'.self::SEPARATOR.'[ \t]*+)++(?!(?:password|passphrase|pin)\s+(?:to|is now|set to)\s|credentials?\s+(?:are|is)\s|'.self::PLAIN_KEY.'|\w*?'.self::QUOTED_PAIR.')(?:(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.'(?:'.self::LATER_QUOTE.')?+)?+';
 
     /** A bare value after a quoted key. A , ; } ] ) or quote ends it where the structure goes on. */
     private const BARE_JSON_VALUE = '(?![\[{])(?:'.self::JOINED_KEY.'|[^\s,;}\])"\']|(?!'.self::QUOTED_PAIR.')[,;}\])"\'](?![\s,;}\])"\'\\\\]|\z))++';
 
-    /** A key name the other rules still have to find, with what stands between it and its value. */
-    private const KEY_AHEAD = '(?:'.self::LONG_WORDS.'|'.self::SHORT_WORDS.'|pin|passphrase|credentials?)\w{0,20}+\\\\*+["\']?\s*+(?:[:=]|(?:is|was|are|to|set)\b)';
+    /**
+     * A key name in text joined to a closing quote, in a form that one of the other rules reads. The rules
+     * for sentences run later, when the text in front of the name is masked, so letters may touch it here.
+     */
+    private const KEY_AHEAD = '(?:'.self::AFFIXED_KEY.'(?:\\\\*+["\']\s*+|[ \t]*+)'.self::SEPARATOR.'|'.self::PLAIN_KEY.'|(?:password|passphrase|pin)\s+(?:to|is now|set to)\s|credentials?\s+(?:are|is)\s)';
 
     /**
-     * Text joined to the closing quote, as in 'x'y. Where the same quote comes again on this line and ends
-     * the value there, as in 'it's x y', the text up to it belongs to the value. Otherwise the text starts
-     * with a word character and ends at a space or where the structure goes on, and text that leads into
-     * a further key is left to the other rules.
+     * Text joined to the closing quote: to a later quote as above, or else, as in 'x'y, from a word
+     * character to a space, a quote, a backslash or one of , ; } ] ) or to a further key, which is left to
+     * the other rules.
      */
-    private const JOINED_TEXT = '(?:(?=[^\s,;}\])"\'\\\\])(?:[^\r\n,;:={}\[\]"\'\\\\]++\g{-2}\g{-1}(?=[ \t]*+(?:[,;}\])\r\n]|\z))|(?=\w)(?:(?!'.self::KEY_AHEAD.')[^\s,;}\])"\'\\\\])++))?+';
+    private const JOINED_TEXT = '(?:(?:'.self::LATER_QUOTE.'|(?=\w)(?:(?!'.self::KEY_AHEAD.')[^\s,;}\])"\'\\\\])++))?+';
 
     /** A quoted key with something behind it that is not empty, a list or an object. */
     private const QUOTED_PAIR = self::QUOTED_KEY.'\s*+'.self::NOT_EMPTY.'(?![\[{\s]|\z)';
@@ -67,7 +77,7 @@ class WikiRedactor
     /** One character on the way to the next space, but never into a quoted pair, whose value may hold spaces. */
     private const TO_SPACE = '(?:[^\s\\\\"\']|(?!'.self::QUOTED_PAIR.')[\\\\"\'])';
 
-    private const PLAIN_VALUE = '(?:(?='.self::QUOTED_PAIR.')|'.self::QUOTED_VALUE.'(?:'.self::JOINED_KEY.'|'.self::TO_SPACE.')*+|(?:'.self::JOINED_KEY.'|'.self::TO_SPACE.')++)';
+    private const PLAIN_VALUE = '(?:(?='.self::QUOTED_PAIR.')|'.self::QUOTED_VALUE.'(?:'.self::LATER_QUOTE.')?+(?:'.self::JOINED_KEY.'|'.self::TO_SPACE.')*+|(?:'.self::JOINED_KEY.'|'.self::TO_SPACE.')++)';
 
     /** The same value inside a web address: right after ? or &, the next & ends it and starts another field. */
     private const QUERY_VALUE = '(?:'.self::QUOTED_VALUE.'(?:(?!&)'.self::TO_SPACE.')*+|(?:(?!&)'.self::TO_SPACE.')++)(?=&)';
@@ -226,8 +236,8 @@ class WikiRedactor
     }
 
     /**
-     * As long as the value it stands for, and different from it at every byte. In a value of three bytes or
-     * more, one byte is a colon where that differs from the value, as in the mark: with it
+     * As long as the value it stands for, and different from it at every byte. One byte between the first
+     * and the last is a colon, as in the mark, unless every byte that could hold it is a colon already: with it
      * "scheme://user" + mark + "x@host" still reads as a connection string.
      */
     private function filler(string $value): string
