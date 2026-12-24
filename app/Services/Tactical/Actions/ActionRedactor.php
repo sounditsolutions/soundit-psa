@@ -147,12 +147,11 @@ class ActionRedactor
         return $out;
     }
 
-    /**
-     * Run a single string value through the secret-shape patterns. Callers store the result, and other code
-     * later fences or scans it, so an instruction phrase is not left with only its first word hidden.
-     */
+    /** Run a single string value through the secret-shape patterns. */
     public function redactString(string $value): string
     {
+        // Callers store the result, and other code later fences or scans it, so an
+        // instruction phrase is not left with only its first word hidden.
         return RedactedText::redact($this->wiki, $value);
     }
 
