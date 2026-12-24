@@ -274,7 +274,7 @@ class ActionRedactor
      * WikiRedactor, then the audit-output-only secret backstop (see OUTPUT_SECRET_PATTERNS). The backstop's
      * matches are also found in the text before WikiRedactor changes it: in "access_token: Bearer <tok>" it
      * hides the word Bearer as the value, and pattern A would then not find the token. An engine error on
-     * that search returns an empty string, as one in the backstop itself does.
+     * that search returns an empty string.
      */
     private function redactWithBackstop(string $text): string
     {
