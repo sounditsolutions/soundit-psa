@@ -156,6 +156,7 @@ class AssetSourceSyncRouteTest extends TestCase
 
     public function test_while_vendor_cooldown_is_set_no_request_is_sent_and_the_reply_carries_the_remaining_seconds(): void
     {
+        $this->freezeTime();
         // M0.3.
         $this->configureAllSources();
         $asset = $this->assetLinkedEverywhere();
