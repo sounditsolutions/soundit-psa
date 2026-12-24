@@ -18,7 +18,8 @@ use Tests\TestCase;
 /**
  * Stored text (an address, a name, a phone number) is copied or shown as it is
  * stored, whatever characters it holds. Three buttons keep it in a data attribute;
- * the call pop-up and two client searches set it as text.
+ * the call pop-up and two client searches set it as text; the invoice preview
+ * escapes it.
  *
  * Attributes are read through an HTML parser, so those tests see the decoded text.
  */
@@ -128,6 +129,14 @@ class StoredTextInClickCodeTest extends TestCase
 
         $this->assertStringContainsString('item.textContent = c.name;', $source);
         $this->assertSame(1, substr_count($source, 'c.name'));
+    }
+
+    public function test_the_invoice_preview_escapes_the_client_name(): void
+    {
+        $source = file_get_contents(resource_path('views/profiles/show.blade.php'));
+
+        $this->assertStringContainsString('${esc(data.client)}', $source);
+        $this->assertSame(1, substr_count($source, 'data.client'));
     }
 
     public static function mappingPages(): array
