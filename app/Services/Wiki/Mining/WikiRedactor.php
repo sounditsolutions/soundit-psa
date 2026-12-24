@@ -42,8 +42,9 @@ class WikiRedactor
 
     /**
      * What follows the closing quote where a value holds its own quote, as in 'it's x y'. It is read to the
-     * next quote of the same kind, and only where that quote ends the value (before , ; } ] ) or a line end)
-     * and no , ; : = curly or square bracket, backslash or other quote comes first.
+     * next quote of the same kind, and only where all of this holds: the text starts right behind the closing
+     * quote, with no space or line break between; it holds no line break, no , ; : = curly or square bracket,
+     * no backslash and no other quote; and the later quote ends the value (before , ; } ] ) or a line end).
      */
     private const LATER_QUOTE = '(?!\s)[^\r\n,;:={}\[\]"\'\\\\]++\g{-2}\g{-1}(?=[ \t]*+(?:[,;}\])\r\n]|\z))';
 
@@ -68,8 +69,8 @@ class WikiRedactor
 
     /**
      * Text joined to the closing quote: to a later quote as above, or else, as in 'x'y, from a word
-     * character to a space, a quote, a backslash or one of , ; } ] ) or to a key name in one of the forms
-     * above, which is left to the other rules.
+     * character to a space, a line break, a quote, a backslash or one of , ; } ] ) or to a key name in one of
+     * the forms above, which is left to the other rules.
      */
     private const JOINED_TEXT = '(?:(?:'.self::LATER_QUOTE.'|(?=\w)(?:(?!'.self::KEY_AHEAD.')[^\s,;}\])"\'\\\\])++))?+';
 
@@ -221,7 +222,7 @@ class WikiRedactor
     /**
      * The text with every hidden byte replaced, so that positions stay the same. Null on an engine error.
      *
-     * @param  array<int, string>  $patterns
+     * @param  array<int|string, string>  $patterns
      */
     private function hide(string $text, array $patterns): ?string
     {

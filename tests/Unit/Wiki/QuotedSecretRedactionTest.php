@@ -219,7 +219,10 @@ the pcs', ok"],
         }
     }
 
-    /** Each pair of key words with each pair of separators, first key plain or quoted. */
+    /**
+     * Each pair of key words, first key plain or quoted, with the separators listed below. "is" and "was" are
+     * tried only as the second separator, and not behind client_secret.
+     */
     public function test_a_value_behind_two_key_words_is_hidden(): void
     {
         $redactor = new WikiRedactor;
