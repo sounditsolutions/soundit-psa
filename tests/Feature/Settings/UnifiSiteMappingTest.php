@@ -287,7 +287,7 @@ class UnifiSiteMappingTest extends TestCase
         ]);
 
         $this->actingAs($this->user)
-            ->get(route('settings.unifi-sites.auto-match'))
+            ->post(route('settings.unifi-sites.auto-match'))
             ->assertRedirect(route('settings.unifi-sites.index'))
             ->assertSessionHas('success', fn (string $message) => str_contains($message, '1'));
 

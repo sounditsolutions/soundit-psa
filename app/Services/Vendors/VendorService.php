@@ -7,6 +7,7 @@ use App\Models\Ticket;
 use App\Models\User;
 use App\Models\Vendor;
 use App\Models\VendorContact;
+use App\Rules\StrictEmailAddress;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -26,14 +27,12 @@ use Illuminate\Validation\ValidationException;
  */
 class VendorService
 {
-    // assertAddressFree() compares spellings, not mailboxes, so both address fields refuse the other
-    // spellings of an address: email:strict the quoted, commented and spaced ones, ascii and
-    // not_regex the accented, full-width and xn-- ones.
+    // StrictEmailAddress::RULES leaves an address one spelling, which is what assertAddressFree() compares.
     // No max on the addresses: email:strict refuses one over 254 characters, and the columns hold 255.
     private const VENDOR_RULES = [
         'name' => ['required', 'string', 'max:255'],
         'what_we_buy' => ['nullable', 'string', 'max:255'],
-        'support_email' => ['bail', 'nullable', 'string', 'ascii', 'not_regex:/@(.*\.)?xn--/i', 'email:strict'],
+        'support_email' => ['bail', 'nullable', 'string', ...StrictEmailAddress::RULES],
         'support_portal_url' => ['nullable', 'string', 'url:http,https', 'max:500'],
         'account_number' => ['nullable', 'string', 'max:100'],
         'relationship_owner_id' => ['nullable', 'integer', 'regex:/^[1-9][0-9]*$/D', 'exists:users,id'],
@@ -43,11 +42,14 @@ class VendorService
 
     private const CONTACT_RULES = [
         'name' => ['required', 'string', 'max:255'],
-        'email' => ['bail', 'required', 'string', 'ascii', 'not_regex:/@(.*\.)?xn--/i', 'email:strict'],
+        'email' => ['bail', 'required', 'string', ...StrictEmailAddress::RULES],
         'phone' => ['nullable', 'string', 'max:50'],
         'role' => ['nullable', 'string', 'max:100'],
         'is_active' => ['required', 'boolean'],
     ];
+
+    /** The settings row that every vendor and contact save locks. It holds no value. */
+    private const ADDRESS_LOCK = 'vendor_address_lock';
 
     private const ADDRESS_CHARACTERS_REFUSAL = "A vendor address can use only unaccented English letters, digits and ordinary keyboard symbols, and no domain part can start with xn--. Check for an accent, a curly quote or a hidden character picked up when copying, and correct it if it is a copying mistake. If the vendor's real address is written that way, do not change it to fit. Say so on the ticket, and an administrator will email the vendor directly.";
 
@@ -147,49 +149,81 @@ class VendorService
     /** @param array<string, mixed> $data */
     private function saveVendor(Vendor $vendor, array $data): Vendor
     {
-        $vendor->fill($this->validated($vendor, $data, self::VENDOR_RULES, 'support_email'));
-        $reactivated = $vendor->exists && $vendor->isDirty('is_active') && $vendor->is_active;
+        $valid = $this->validated($vendor, $data, self::VENDOR_RULES, 'support_email');
 
-        // An address that did not change is not re-checked, so an overlap created later
-        // elsewhere never blocks an unrelated edit. Reactivating a vendor re-checks its support
-        // address and its active contacts. An inactive contact is re-checked when it is itself
-        // reactivated.
-        if ($vendor->support_email !== null && ($vendor->isDirty('support_email') || $reactivated)) {
-            $this->assertAddressFree('support_email', $vendor->support_email, $vendor->id);
-        }
-        if ($reactivated) {
-            foreach ($vendor->contacts()->where('is_active', true)->get() as $contact) {
-                $this->assertAddressFree('is_active', $contact->email, $vendor->id, "Contact {$contact->id} blocks reactivation. ");
+        return DB::transaction(function () use ($vendor, $valid): Vendor {
+            $this->lockAddresses($vendor);
+            $vendor->fill($valid);
+            $reactivated = $vendor->exists && $vendor->isDirty('is_active') && $vendor->is_active;
+
+            // An address that did not change is not re-checked, so an overlap created later
+            // elsewhere never blocks an unrelated edit. Reactivating a vendor re-checks its support
+            // address and its active contacts. An inactive contact is re-checked when it is itself
+            // reactivated.
+            if ($vendor->support_email !== null && ($vendor->isDirty('support_email') || $reactivated)) {
+                $this->assertAddressFree('support_email', $vendor->support_email, $vendor->id);
             }
-        }
+            if ($reactivated) {
+                foreach ($vendor->contacts()->where('is_active', true)->sharedLock()->get() as $contact) {
+                    $this->assertAddressFree('is_active', $contact->email, $vendor->id, "Contact {$contact->id} blocks reactivation. ");
+                }
+            }
 
-        $vendor->save();
+            $vendor->save();
 
-        return $vendor;
+            return $vendor;
+        });
     }
 
     /** @param array<string, mixed> $data */
     private function saveContact(VendorContact $contact, array $data): VendorContact
     {
-        $contact->fill($this->validated($contact, $data, self::CONTACT_RULES, 'email'));
-        $reactivated = $contact->exists && $contact->isDirty('is_active') && $contact->is_active;
+        $valid = $this->validated($contact, $data, self::CONTACT_RULES, 'email');
 
-        if ($contact->isDirty('email') || $reactivated) {
-            $this->assertAddressFree('email', $contact->email, (int) $contact->vendor_id);
-        }
-        if ($contact->isDirty('email')
-            && VendorContact::where('email', $contact->email)->whereKeyNot($contact->id ?? 0)->exists()) {
-            $this->refuseDuplicateContact();
-        }
+        return DB::transaction(function () use ($contact, $valid): VendorContact {
+            $this->lockAddresses($contact);
+            $contact->fill($valid);
+            $reactivated = $contact->exists && $contact->isDirty('is_active') && $contact->is_active;
 
-        try {
-            // Own savepoint: a caller may already be inside a transaction.
-            DB::transaction(fn () => $contact->save());
-        } catch (UniqueConstraintViolationException) {
-            $this->refuseDuplicateContact();
-        }
+            if ($contact->isDirty('email') || $reactivated) {
+                $this->assertAddressFree('email', $contact->email, (int) $contact->vendor_id);
+            }
+            if ($contact->isDirty('email')
+                && VendorContact::where('email', $contact->email)->whereKeyNot($contact->id ?? 0)->exists()) {
+                $this->refuseDuplicateContact();
+            }
 
-        return $contact;
+            try {
+                // Own savepoint, so a duplicate undoes only this insert or update.
+                DB::transaction(fn () => $contact->save());
+            } catch (UniqueConstraintViolationException) {
+                $this->refuseDuplicateContact();
+            }
+
+            return $contact;
+        });
+    }
+
+    /**
+     * Makes vendor and contact saves wait for each other until the outermost transaction ends,
+     * then reads the record again, because it may have changed since the caller loaded it.
+     *
+     * One statement both creates the settings row when it is missing and takes its exclusive
+     * lock. An INSERT IGNORE followed by SELECT ... FOR UPDATE would let two saves each hold a
+     * shared lock and deadlock.
+     *
+     * Lock order: this row, then the record being saved, then the other vendors and contacts.
+     * linkTicket(), unlinkTicket() and a ticket merge never take this row, and a save never
+     * takes a ticket. So nothing that holds a vendor or a ticket waits for a save to begin.
+     */
+    private function lockAddresses(Vendor|VendorContact $record): void
+    {
+        DB::table('settings')->upsert([['key' => self::ADDRESS_LOCK]], ['key'], ['key']);
+
+        if ($record->exists) {
+            $current = $record->newQuery()->lockForUpdate()->findOrFail($record->getKey());
+            $record->setRawAttributes($current->getAttributes(), true);
+        }
     }
 
     /**
@@ -231,7 +265,13 @@ class VendorService
         return $valid;
     }
 
-    /** $vendorId is the vendor being saved, whose own addresses are allowed to repeat. */
+    /**
+     * $vendorId is the vendor being saved, whose own addresses are allowed to repeat.
+     *
+     * Vendors and contacts are locking reads: they see what the save before this one committed,
+     * also when the caller's transaction had read before it waited. People and staff users are
+     * plain reads, and their saves do not wait for this one.
+     */
     private function assertAddressFree(string $field, string $email, ?int $vendorId, string $prefix = ''): void
     {
         if (Person::query()->active()->whereEmailMatch($email)->exists()) {
@@ -242,12 +282,12 @@ class VendorService
             $this->refuse($field, $prefix.'This address belongs to a staff user. Use an address at the vendor.');
         }
 
-        $other = Vendor::where('support_email', $email)->whereKeyNot($vendorId ?? 0)->value('id');
+        $other = Vendor::where('support_email', $email)->whereKeyNot($vendorId ?? 0)->sharedLock()->value('id');
         if ($other !== null) {
             $this->refuse($field, $prefix."This address is the support email of another vendor (vendor {$other}). Use that vendor, or change the address there first.");
         }
 
-        $other = VendorContact::where('email', $email)->where('vendor_id', '!=', $vendorId ?? 0)->value('vendor_id');
+        $other = VendorContact::where('email', $email)->where('vendor_id', '!=', $vendorId ?? 0)->sharedLock()->value('vendor_id');
         if ($other !== null) {
             $this->refuse($field, $prefix."This address belongs to a contact of another vendor (vendor {$other}). Use that vendor, or change the address there first.");
         }
