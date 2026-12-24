@@ -108,6 +108,25 @@ window.renderMarkdownPreview = function(editor, text, preview) {
             link.target = '_blank';
             link.rel = 'noopener noreferrer';
         });
+        // A picture stays only when its address, as the browser resolves it, is
+        // <this site>/attachments/<number>/<file name>. Any other becomes its address as text.
+        // The nodes are not in the page yet, so no picture has loaded at this point.
+        var address = document.createElement('a');
+        address.href = @json(url('attachments').'/');
+        var attachments = address.href;
+        content.querySelectorAll('img').forEach(function(img) {
+            var typed = img.getAttribute('src') || '';
+            address.href = typed;
+            var resolved = address.href;
+            if (resolved.startsWith(attachments) && /^[0-9]+\/(?!.*%(?:2f|5c))[^\/?#]+$/i.test(resolved.slice(attachments.length))) {
+                img.setAttribute('src', resolved);
+                return;
+            }
+            var shown = document.createElement('span');
+            shown.className = 'text-break';
+            shown.textContent = typed.trim() || (img.getAttribute('alt') || '').trim() || '[picture]';
+            img.replaceWith(shown);
+        });
     } catch (err) {
         // Without cleaned HTML the preview shows the text as typed.
         console.error('Preview shown as plain text:', err);

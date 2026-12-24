@@ -22,8 +22,9 @@ use Tests\TestCase;
  * The repo has no JavaScript test runner, so no test here runs the preview. The tests read
  * text: the script on the rendered pages, and source files. They check which files load, in
  * which order, that every editor renders its preview through the one shared function, that
- * the function is the exact text below, that nothing else in the views or public/js names the
- * cleaning library or the preview pane, and that EasyMDE is checked for before it is used.
+ * the function is the exact text below, which addresses its picture pattern accepts, that
+ * nothing else in the views or public/js names the cleaning library or the preview pane, and
+ * that EasyMDE is checked for before it is used.
  */
 class MarkdownEditorPreviewTest extends TestCase
 {
@@ -111,6 +112,38 @@ class MarkdownEditorPreviewTest extends TestCase
 
         $this->assertSame(2, $editors);
         $this->assertSame(1, $definitions, 'The shared preview must be defined once.');
+    }
+
+    /** The picture rule starts from the address the app gives its attachments, also below a folder. */
+    public function test_the_preview_compares_pictures_with_the_apps_own_attachment_address(): void
+    {
+        $client = Client::factory()->create();
+
+        foreach (['https://psa.example.com' => '', 'https://example.com/tools/psa' => '/tools/psa'] as $root => $folder) {
+            $html = $this->withServerVariables(['SCRIPT_NAME' => "$folder/index.php", 'SCRIPT_FILENAME' => public_path('index.php')])
+                ->get("$root/clients/{$client->id}")->assertOk()->getContent();
+
+            $this->assertSame("$root/attachments/", $this->attachmentsAddress($html));
+            $this->assertStringStartsWith($this->attachmentsAddress($html), route('attachments.show', [7, 'shot.png']));
+            $this->assertSharedPreviewIsTheExpectedText($html);
+        }
+    }
+
+    /** The pattern reads what follows the attachments address, after the browser has resolved the whole address. */
+    public function test_the_picture_pattern_accepts_only_a_number_and_one_file_name(): void
+    {
+        $html = $this->get(route('clients.show', Client::factory()->create()))->assertOk()->getContent();
+        $this->assertSame(1, preg_match('~ && (/\^.*\$/i)\.test\(resolved\.slice\(attachments\.length\)\)\) \{$~m', $html, $match));
+
+        foreach (['7/shot.png', '12345/screen-shot-2024.jpeg', '7/no-extension', '7/a%20b.png'] as $rest) {
+            $this->assertSame(1, preg_match($match[1], $rest), $rest);
+        }
+        foreach ([
+            '', '7', '7/', '/shot.png', 'x/shot.png', '7x/shot.png', '-7/shot.png', '7//shot.png', '7/shot.png/', '7/a/b.png', 'x/7/shot.png',
+            '7/shot.png?x=1', '7/shot.png?', '7/shot.png#x', '7/..%2f..%2fsettings', '7/..%2F..%2Fsettings', '7/..%5c..%5csettings', '7/..%5C..%5Csettings',
+        ] as $rest) {
+            $this->assertSame(0, preg_match($match[1], $rest), $rest);
+        }
     }
 
     public function test_the_cleaning_library_is_the_pinned_file_with_its_licences(): void
@@ -258,6 +291,13 @@ class MarkdownEditorPreviewTest extends TestCase
         return $definitions;
     }
 
+    private function attachmentsAddress(string $html): string
+    {
+        $this->assertSame(1, preg_match_all('~^\h*address\.href = (".*");$~m', $html, $match));
+
+        return json_decode($match[1][0], flags: JSON_THROW_ON_ERROR);
+    }
+
     /** Whole text, so that nothing can be added to the function either. Without the library it shows the text as typed. */
     private function assertSharedPreviewIsTheExpectedText(string $html): void
     {
@@ -272,6 +312,19 @@ class MarkdownEditorPreviewTest extends TestCase
             ."ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'width', 'height', 'align', 'start'], "
             .'ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, RETURN_DOM_FRAGMENT: true }); '
             ."content.querySelectorAll('a[href]').forEach(function(link) { link.target = '_blank'; link.rel = 'noopener noreferrer'; }); "
+            .'// A picture stays only when its address, as the browser resolves it, is '
+            .'// <this site>/attachments/<number>/<file name>. Any other becomes its address as text. '
+            .'// The nodes are not in the page yet, so no picture has loaded at this point. '
+            ."var address = document.createElement('a'); "
+            .'address.href = '.json_encode(url('attachments').'/', JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT).'; '
+            .'var attachments = address.href; '
+            ."content.querySelectorAll('img').forEach(function(img) { "
+            ."var typed = img.getAttribute('src') || ''; address.href = typed; var resolved = address.href; "
+            .'if (resolved.startsWith(attachments) && /^[0-9]+\/(?!.*%(?:2f|5c))[^\/?#]+$/i.test(resolved.slice(attachments.length))) { '
+            ."img.setAttribute('src', resolved); return; } "
+            ."var shown = document.createElement('span'); shown.className = 'text-break'; "
+            ."shown.textContent = typed.trim() || (img.getAttribute('alt') || '').trim() || '[picture]'; "
+            .'img.replaceWith(shown); }); '
             .'} catch (err) { // Without cleaned HTML the preview shows the text as typed. '
             ."console.error('Preview shown as plain text:', err); content = document.createElement('pre'); content.textContent = text; "
             .'} preview.replaceChildren(content); return null;',
