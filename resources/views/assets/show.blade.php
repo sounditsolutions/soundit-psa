@@ -2342,7 +2342,7 @@ function renderNetwork(data) {
             + '<td>' + esc(iface.subnetMask || '-') + '</td>'
             + '<td>' + esc(iface.gateway || iface.defaultGateway || '-') + '</td>'
             + '<td class="small">' + esc(dns) + '</td>'
-            + '<td>' + speed + '</td></tr>';
+            + '<td>' + esc(speed) + '</td></tr>';
     });
     html += '</tbody></table></div>';
     return html;
@@ -2369,7 +2369,7 @@ function renderStorage(data) {
             html += '<tr><td>' + esc(d.model || '-') + '</td><td>' + cap + '</td>'
                 + '<td>' + esc(d.mediaType || '-') + '</td>'
                 + '<td>' + esc(d.interfaceType || '-') + '</td>'
-                + '<td>' + smartBadge + '</td><td>' + temp + '</td></tr>';
+                + '<td>' + smartBadge + '</td><td>' + esc(temp) + '</td></tr>';
         });
         html += '</tbody></table></div>';
     }
