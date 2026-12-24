@@ -16,10 +16,9 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
- * Stored text (an address, a name, a phone number) is copied or shown as it is
- * stored, whatever characters it holds. Three buttons keep it in a data attribute;
- * the call pop-up and two client searches set it as text; the invoice preview
- * escapes it.
+ * Stored text (an address, a name, a phone number) is kept out of click and submit
+ * code. One button and two forms hold it in a data attribute; the call pop-up and
+ * two client searches set it as text; the invoice preview escapes it.
  *
  * Attributes are read through an HTML parser, so those tests see the decoded text.
  */
@@ -27,7 +26,7 @@ class StoredTextInClickCodeTest extends TestCase
 {
     use RefreshDatabase;
 
-    private const QUOTED = "O'Brien');go();//";
+    private const QUOTED = "O'Brien');go();//\" title=\"<b>&amp;";
 
     private function element(string $url, string $xpath): \DOMElement
     {
