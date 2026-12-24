@@ -32,6 +32,8 @@
                     @if(($billingHelp = \App\Services\Signing\BillingApplyOnSign::refusalHelpFor($document)) !== null)
                         <small class="d-block text-danger">{{ $billingHelp }}</small>
                     @endif
+                @elseif(\App\Services\Signing\BillingApplyOnSign::resultMissing($document))
+                    <small class="d-block text-danger">Signed. No billing result was recorded. Check the recurring profile against this document. An administrator can re-run billing for this document (signing:apply-billing).</small>
                 @endif
                 @if($document->kind === 'change_order' && ($leftAlone = \App\Services\Signing\BillingApplyOnSign::leftAloneFor($document)) !== null)
                     <small class="d-block">{{ $leftAlone }}</small>
