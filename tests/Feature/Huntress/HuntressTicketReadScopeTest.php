@@ -282,6 +282,78 @@ class HuntressTicketReadScopeTest extends TestCase
         $this->assertSame($missing, $other);
     }
 
+    /** @return array<string, array{string, array}> */
+    public static function readAndUpdate(): array
+    {
+        return ['read' => ['GET', []], 'update' => ['PATCH', ['status' => ['id' => 2]]]];
+    }
+
+    #[DataProvider('readAndUpdate')]
+    public function test_a_deleted_huntress_ticket_answers_like_a_missing_one(string $method, array $body): void
+    {
+        $ticket = $this->ticket();
+        $ticket->delete();
+        $row = (array) DB::table('tickets')->where('id', $ticket->id)->sole();
+        $this->travel(5)->minutes();
+
+        $deleted = $this->huntress($method, '/'.$ticket->id, $body);
+        $missing = $this->huntress($method, '/'.$this->missingId(), $body);
+
+        $missing->assertStatus(404);
+        $this->assertSame($missing->getStatusCode(), $deleted->getStatusCode());
+        $this->assertSame($missing->getContent(), $deleted->getContent());
+        $this->assertSame($row, (array) DB::table('tickets')->where('id', $ticket->id)->sole());
+    }
+
+    #[DataProvider('readAndUpdate')]
+    public function test_a_ticket_from_another_source_is_never_loaded(string $method, array $body): void
+    {
+        $other = $this->ticket(['source' => TicketSource::Manual->value]);
+        $own = $this->ticket();
+        $loaded = [];
+        Ticket::retrieved(function (Ticket $ticket) use (&$loaded) {
+            $loaded[] = $ticket->id;
+        });
+
+        $this->huntress($method, '/'.$other->id, $body)->assertStatus(404);
+        $this->assertSame([], $loaded);
+
+        $this->huntress($method, '/'.$own->id, $body)->assertOk();
+        $this->assertContains($own->id, $loaded);
+    }
+
+    // ── Which tickets count as a duplicate ──
+
+    /** @return array<string, array{string, bool}> */
+    public static function lookalikes(): array
+    {
+        return [
+            'same report link, another source' => [self::REPORT_URL, false],
+            'same report link, another client' => [self::REPORT_URL, true],
+            'same title, another source' => ['Review the activity.', false],
+            'same title, another client' => ['Review the activity.', true],
+        ];
+    }
+
+    #[DataProvider('lookalikes')]
+    public function test_a_create_never_answers_with_a_ticket_from_another_source_or_client(string $text, bool $otherClient): void
+    {
+        // The title as the link stores it, so a match on the title is possible.
+        $created = $this->huntress('POST', '', $this->payload(text: $text))->assertStatus(201)->json('id');
+        $ticket = Ticket::findOrFail($created);
+        $again = $this->huntress('POST', '', $this->payload(text: $text))->assertStatus(201);
+        $this->assertSame($ticket->id, $again->json('id'));
+
+        $ticket->forceFill($otherClient
+            ? ['client_id' => Client::factory()->create()->id]
+            : ['source' => TicketSource::Manual->value])->save();
+
+        $new = $this->huntress('POST', '', $this->payload(text: $text))->assertStatus(201);
+
+        $this->assertNotSame($ticket->id, $new->json('id'));
+        $this->assertSame(2, Ticket::count());
+    }
+
     // ── The Helpdesk Button link ──
 
     public function test_the_helpdesk_button_answers_are_unchanged(): void
