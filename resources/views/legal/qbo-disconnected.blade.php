@@ -8,8 +8,7 @@
         <i class="bi bi-cloud-slash" style="font-size: 3rem; color: var(--text-muted);"></i>
         <h3 class="mt-3">QuickBooks Online Disconnected</h3>
         <p class="text-muted mb-4">
-            The connection between {{ config('app.name') }} and QuickBooks Online has been removed.
-            Invoice sync is paused until you reconnect.
+            QuickBooks reports that the connection was ended. Invoice sync stops until an administrator reconnects it in Integrations.
         </p>
         @auth
             <a href="{{ route('settings.integrations') }}" class="btn btn-primary">
