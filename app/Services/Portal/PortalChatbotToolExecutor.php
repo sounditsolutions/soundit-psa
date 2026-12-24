@@ -143,7 +143,7 @@ class PortalChatbotToolExecutor
             ->all();
 
         return array_merge($this->ticketSummary($ticket), $ticket->categoryFields(), [
-            'description' => $this->clean($ticket->description, 3000),
+            'description' => $this->clean($ticket->client_description, 3000),
             'notes' => $notes,
         ]);
     }
