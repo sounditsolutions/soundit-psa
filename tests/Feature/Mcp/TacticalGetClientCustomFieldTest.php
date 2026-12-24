@@ -42,6 +42,8 @@ class TacticalGetClientCustomFieldTest extends TestCase
 
     private const CODE = 'made-up-enrolment-code';
 
+    private const BODY = 'upstream text';
+
     private const READS = ['GET clients/', 'GET core/customfields/', 'GET clients/7/'];
 
     /** @var array<int, mixed> */
@@ -57,13 +59,27 @@ class TacticalGetClientCustomFieldTest extends TestCase
         Http::preventStrayRequests();
 
         Log::listen(function (MessageLogged $entry): void {
-            $this->logged .= $entry->message.json_encode($entry->context);
+            $this->logged .= $entry->message.$this->flat($entry->context);
         });
 
         Setting::setValue('tactical_api_url', 'https://tactical.invalid');
         Setting::setEncrypted('tactical_api_key', 'test-key');
         Setting::setValue(HuntressConfig::TACTICAL_CLIENT_ORG_KEY_FIELD_SETTING, (string) self::FIELD);
         Setting::setValue(ControlDConfig::TACTICAL_CLIENT_ORG_FIELD_SETTING, (string) self::CONTROL_D_FIELD);
+    }
+
+    /** All text inside a value, that in an exception or another object included. */
+    private function flat(mixed $value, int $depth = 0): string
+    {
+        if ($depth > 8) {
+            return '';
+        }
+        $text = $value instanceof \Stringable || is_scalar($value) ? (string) $value : '';
+        foreach (is_array($value) || is_object($value) ? (array) $value : [] as $key => $inner) {
+            $text .= ' '.$key.' '.$this->flat($inner, $depth + 1);
+        }
+
+        return $text;
     }
 
     /** @param  array<int, mixed>  $answers  bodies, or whole responses, in the order of READS */
@@ -146,9 +162,16 @@ class TacticalGetClientCustomFieldTest extends TestCase
         $this->assertStringNotContainsString(self::KEY, (string) $response->getContent());
         // The client list may have been read by now, and it holds values.
         $this->assertStringNotContainsString('value was read', (string) $response->getContent());
+        $this->assertLogsHoldNoValue();
+    }
+
+    /** Neither field's value, nor the body of a failed answer, is in a log row or a log line. */
+    private function assertLogsHoldNoValue(): void
+    {
         $kept = TechnicianActionLog::all()->toJson().McpAuditLog::all()->toJson().$this->logged;
-        $this->assertStringNotContainsString(self::KEY, $kept);
-        $this->assertStringNotContainsString(self::CODE, $kept);
+        foreach ([self::KEY, self::CODE, self::BODY] as $text) {
+            $this->assertStringNotContainsString($text, $kept);
+        }
     }
 
     /** @return array<string, mixed> */
@@ -175,7 +198,36 @@ class TacticalGetClientCustomFieldTest extends TestCase
         $log = TechnicianActionLog::sole();
         $this->assertSame([self::TOOL, 'executed', $client->id, 'mcp-staff:opsbot'], [$log->action_type, $log->result_status, $log->client_id, $log->actor_label]);
         $this->assertStringContainsString('a value is stored', $log->summary);
-        $this->assertStringNotContainsString(self::KEY, TechnicianActionLog::all()->toJson().McpAuditLog::all()->toJson().$this->logged);
+        $this->assertLogsHoldNoValue();
+    }
+
+    public function test_the_log_check_sees_text_inside_exceptions_and_objects(): void
+    {
+        $inner = new class(self::KEY)
+        {
+            public function __construct(private string $held) {}
+        };
+        Log::debug('one', ['exception' => new \RuntimeException('outer', 0, new \RuntimeException(self::BODY))]);
+        Log::debug('two', ['deep' => ['object' => $inner]]);
+        Log::debug('three', ['answer' => new Response(200, [], self::CODE)]);
+
+        foreach ([self::BODY, self::KEY, self::CODE] as $text) {
+            $this->assertStringContainsString($text, $this->logged);
+        }
+    }
+
+    public function test_the_action_log_row_does_not_change_with_the_stored_value(): void
+    {
+        $client = $this->mappedClient();
+        foreach ([self::KEY, 'another-org-key'] as $value) {
+            $this->tactical([$this->clients('Example'), $this->definitions(), $this->record($this->row(self::FIELD, $value))]);
+            $this->assertSame($value, $this->answer($this->read($client))['value']);
+        }
+
+        $hashes = TechnicianActionLog::pluck('content_hash')->all();
+        $this->assertCount(2, $hashes);
+        $this->assertNotEmpty($hashes[0]);
+        $this->assertSame($hashes[0], $hashes[1]);
     }
 
     /** @return array<string, array{list<array{int, mixed}>}> */
@@ -194,6 +246,7 @@ class TacticalGetClientCustomFieldTest extends TestCase
         $this->assertSame('empty', $answer['result']);
         $this->assertNull($answer['value']);
         $this->assertStringContainsString(': empty', TechnicianActionLog::sole()->summary);
+        $this->assertLogsHoldNoValue();
     }
 
     public function test_the_control_d_field_cannot_be_read_by_its_key(): void
@@ -248,7 +301,7 @@ class TacticalGetClientCustomFieldTest extends TestCase
 
         $response = $this->read($this->mappedClient(), $arguments);
 
-        $this->assertTrue((bool) $response->json('result.isError'), (string) $response->getContent());
+        $this->assertRefused($response, 'Caller-supplied upstream Tactical identifiers are not accepted; provide PSA-facing selectors instead.');
         $this->assertSame([], $this->requests());
     }
 
@@ -287,7 +340,7 @@ class TacticalGetClientCustomFieldTest extends TestCase
     /** @return array<string, array{array<string, mixed>}> */
     public static function otherDefinitions(): array
     {
-        return ['name' => [['name' => 'something_else']], 'model' => [['model' => 'agent']], 'type' => [['type' => 'checkbox']], 'id' => [['id' => 45]]];
+        return ['name' => [['name' => 'something_else']], 'model' => [['model' => 'agent']], 'type' => [['type' => 'checkbox']], 'id' => [['id' => 45]], 'id as text' => [['id' => (string) self::FIELD]], 'id true' => [['id' => true]]];
     }
 
     #[DataProvider('otherDefinitions')]
@@ -302,11 +355,13 @@ class TacticalGetClientCustomFieldTest extends TestCase
 
     public function test_a_field_id_that_tactical_lists_twice_is_refused(): void
     {
-        $twice = [...$this->definitions(), ['id' => self::FIELD, 'name' => 'another_field', 'model' => 'client', 'type' => 'text']];
-        $this->tactical([$this->clients('Example'), $twice, $this->record($this->row(self::FIELD, self::KEY))]);
+        $other = ['id' => self::FIELD, 'name' => 'another_field', 'model' => 'client', 'type' => 'text'];
+        foreach ([[...$this->definitions(), $other], [$other, ...$this->definitions()]] as $twice) {
+            $this->tactical([$this->clients('Example'), $twice, $this->record($this->row(self::FIELD, self::KEY))]);
 
-        $this->assertRefused($this->read($this->mappedClient()), 'could not be confirmed');
-        $this->assertSame(['GET clients/', 'GET core/customfields/'], $this->requests());
+            $this->assertRefused($this->read($this->mappedClient()), 'could not be confirmed');
+            $this->assertSame(['GET clients/', 'GET core/customfields/'], $this->requests());
+        }
     }
 
     public function test_a_name_with_the_same_capitals_wins_over_one_without(): void
@@ -315,6 +370,7 @@ class TacticalGetClientCustomFieldTest extends TestCase
 
         $this->assertSame('Example', $this->answer($this->read($this->mappedClient()))['tactical_client_name']);
         $this->assertSame(self::READS, $this->requests());
+        $this->assertLogsHoldNoValue();
     }
 
     public function test_a_field_list_of_another_shape_is_an_error_and_blames_no_setting(): void
@@ -340,6 +396,8 @@ class TacticalGetClientCustomFieldTest extends TestCase
             'a row whose field is not a number' => [['id' => 7, 'custom_fields' => [['field' => (string) self::FIELD] + $row]]],
             'a row of another client' => [['id' => 7, 'custom_fields' => [['client' => 8] + $row]]],
             'a row without a value key' => [['id' => 7, 'custom_fields' => [['id' => 1, 'client' => 7, 'field' => self::FIELD]]]],
+            "another field's row of another client" => [['id' => 7, 'custom_fields' => [['field' => self::CONTROL_D_FIELD, 'client' => 8] + $row, $row]]],
+            "another field's row without a value key" => [['id' => 7, 'custom_fields' => [['id' => 2, 'client' => 7, 'field' => self::CONTROL_D_FIELD], $row]]],
             'the field twice' => [['id' => 7, 'custom_fields' => [$row, $row]]],
             'a value that is not text' => [['id' => 7, 'custom_fields' => [['value' => true] + $row]]],
         ];
@@ -359,13 +417,13 @@ class TacticalGetClientCustomFieldTest extends TestCase
     {
         foreach ([0 => 'no custom-field value is returned', 1 => '(HTTP 503); no custom-field value is returned.', 2 => '(HTTP 503); no custom-field value is returned.'] as $at => $says) {
             $answers = [$this->clients('Example'), $this->definitions(), $this->record()];
-            $answers[$at] = new Response(503, [], 'upstream text');
+            $answers[$at] = new Response(503, [], self::BODY);
             $this->tactical($answers);
 
             $response = $this->read($this->mappedClient());
 
             $this->assertRefused($response, $says);
-            $this->assertStringNotContainsString('upstream text', (string) $response->getContent());
+            $this->assertStringNotContainsString(self::BODY, (string) $response->getContent());
             $this->assertCount($at + 1, $this->requests());
             $this->assertSame('error', TechnicianActionLog::latest('id')->first()->result_status);
         }
@@ -406,6 +464,7 @@ class TacticalGetClientCustomFieldTest extends TestCase
         $this->assertStringContainsString('client_id', (string) $response->getContent());
         $this->assertStringNotContainsString('Client not found', (string) $response->getContent());
         $this->assertSame([], $this->requests());
+        $this->assertLogsHoldNoValue();
     }
 
     public function test_a_token_needs_the_grant_by_name(): void
@@ -419,5 +478,6 @@ class TacticalGetClientCustomFieldTest extends TestCase
         }
         $this->assertSame([], $this->requests());
         $this->assertSame(0, TechnicianActionLog::count());
+        $this->assertLogsHoldNoValue();
     }
 }
