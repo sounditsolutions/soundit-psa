@@ -35,7 +35,7 @@
             </a>
             <div class="collapse" id="fullSiteNotes">
                 <hr class="my-2">
-                <div class="small note-body">{!! $ticket->client->site_notes_html !!}</div>
+                <div class="small note-body">{!! App\Helpers\StaffPagePictures::filter($ticket->client->site_notes_html) !!}</div>
             </div>
         @endif
         @if($ticket->client->site_notes_updated_at)
