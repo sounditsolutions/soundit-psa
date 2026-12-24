@@ -121,6 +121,11 @@ h1, h2, h3, h4, h5, h6 {
     border-bottom: none;
 }
 
+/* A heading in the bar takes the bar's white, not the navy that h1-h6 get above. */
+.card-header :is(h1, h2, h3, h4, h5, h6) {
+    color: inherit;
+}
+
 .card-header i {
     color: var(--accent);
 }
