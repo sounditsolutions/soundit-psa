@@ -2,8 +2,12 @@
 
 namespace Tests\Feature\Huntress;
 
+use App\Enums\AlertSeverity;
+use App\Enums\AlertSource;
+use App\Enums\AlertStatus;
 use App\Enums\TicketSource;
 use App\Enums\TicketStatus;
+use App\Models\Alert;
 use App\Models\Client;
 use App\Models\Setting;
 use App\Models\Ticket;
@@ -131,6 +135,44 @@ class HuntressTicketReadScopeTest extends TestCase
         $this->postJson(self::HUNTRESS, $this->payload())->assertStatus(401);
         $this->patchJson(self::HUNTRESS.'/'.$ticket->id, ['status' => ['id' => 2]])->assertStatus(401);
         $this->assertSame(1, Ticket::count());
+    }
+
+    /** @return array<string, array{string}> */
+    public static function wrongKeys(): array
+    {
+        return [
+            'another text' => ['some-other-key'],
+            'the key cut short' => [substr(self::KEY, 0, -1)],
+            'the key with one more character' => [self::KEY.'x'],
+            'the key in capitals' => [strtoupper(self::KEY)],
+            'the key of the Helpdesk Button link' => [self::BUTTON_KEY],
+            'empty' => [''],
+        ];
+    }
+
+    #[DataProvider('wrongKeys')]
+    public function test_a_wrong_key_is_refused_and_no_ticket_is_read_or_written(string $key): void
+    {
+        $ticket = $this->ticket();
+        $this->ticket(['subject' => 'Another title']);
+        $rows = $this->rows();
+        $queries = 0;
+        DB::listen(function ($query) use (&$queries) {
+            $queries += preg_match('/tickets|ticket_notes|alerts|clients|people/', $query->sql);
+        });
+        $this->travel(5)->minutes();
+
+        foreach ([['GET', '/'.$ticket->id, []], ['POST', '', $this->payload()], ['PATCH', '/'.$ticket->id, ['status' => ['id' => 5]]]] as [$method, $path, $body]) {
+            $this->callWithKey(self::HUNTRESS, $key, $method, $path, $body)->assertStatus(401)
+                ->assertExactJson(['code' => 'Unauthorized', 'message' => 'Invalid API key']);
+        }
+
+        $this->assertSame(0, $queries);
+        $this->assertSame($rows, $this->rows());
+
+        // The right key does reach the ticket, so the count above can rise.
+        $this->huntress('GET', '/'.$ticket->id)->assertOk();
+        $this->assertGreaterThan(0, $queries);
     }
 
     // ── What the description holds ──
@@ -322,6 +364,67 @@ class HuntressTicketReadScopeTest extends TestCase
         $this->assertContains($own->id, $loaded);
     }
 
+    /** @return array<string, array{string, string, array}> */
+    public static function tiesToHuntress(): array
+    {
+        $cases = [];
+        foreach (['a linked Huntress alert', 'an outside reference', 'a Huntress child ticket', 'the Huntress system user as its maker'] as $tie) {
+            foreach (self::readAndUpdate() as $name => [$method, $body]) {
+                $cases[$name.', '.$tie] = [$tie, $method, $body];
+            }
+        }
+
+        return $cases;
+    }
+
+    #[DataProvider('tiesToHuntress')]
+    public function test_a_manual_ticket_tied_to_huntress_answers_like_a_missing_one(string $tie, string $method, array $body): void
+    {
+        $this->ticket();
+        $ticket = $this->ticket(['source' => TicketSource::Manual->value]);
+        match ($tie) {
+            'a linked Huntress alert' => Alert::create([
+                'client_id' => $this->client->id, 'ticket_id' => $ticket->id, 'source' => AlertSource::Huntress,
+                'source_alert_id' => self::REPORT_URL, 'severity' => AlertSeverity::Critical, 'status' => AlertStatus::Ticketed,
+                'title' => self::INCIDENT, 'fired_at' => now(),
+            ]),
+            'an outside reference' => $ticket->update(['source_ref' => 'synthetic-reference']),
+            'a Huntress child ticket' => $this->ticket(['parent_ticket_id' => $ticket->id]),
+            'the Huntress system user as its maker' => $ticket->update([
+                'created_by' => (int) Setting::getValue('huntress_system_user_id'),
+            ]),
+        };
+
+        $this->assertAnswersLikeAMissingOne($ticket->id, $method, $body);
+    }
+
+    /** @return array<string, array{string, string, array}> */
+    public static function oddSources(): array
+    {
+        $cases = [];
+        foreach (['empty' => '', 'capitals' => 'HUNTRESS', 'a space in front' => ' huntress', 'more text after it' => 'huntress_old'] as $odd => $source) {
+            foreach (self::readAndUpdate() as $name => [$method, $body]) {
+                $cases[$name.', '.$odd] = [$source, $method, $body];
+            }
+        }
+
+        return $cases;
+    }
+
+    #[DataProvider('oddSources')]
+    public function test_a_ticket_with_an_oddly_spelt_source_answers_like_a_missing_one(string $source, string $method, array $body): void
+    {
+        if ($source === 'HUNTRESS' && DB::getDriverName() !== 'sqlite') {
+            $this->markTestSkipped('Without SQLite, a plain comparison may treat capitals as the same source.');
+        }
+        $this->ticket();
+        $ticket = $this->ticket();
+        // No enum case has this value, so it cannot be written through the model.
+        DB::table('tickets')->where('id', $ticket->id)->update(['source' => $source]);
+
+        $this->assertAnswersLikeAMissingOne($ticket->id, $method, $body);
+    }
+
     // ── Which tickets count as a duplicate ──
 
     /** @return array<string, array{string, bool}> */
@@ -352,6 +455,73 @@ class HuntressTicketReadScopeTest extends TestCase
 
         $this->assertNotSame($ticket->id, $new->json('id'));
         $this->assertSame(2, Ticket::count());
+    }
+
+    /** @return array<string, array{string}> */
+    public static function waysToMatch(): array
+    {
+        return ['by report link' => ['link'], 'by title' => ['title']];
+    }
+
+    #[DataProvider('waysToMatch')]
+    public function test_a_create_does_not_match_a_deleted_huntress_ticket(string $way): void
+    {
+        $others = [$this->lookalike($way), $this->lookalike($way)];
+        foreach ($others as $other) {
+            $other->delete();
+        }
+
+        $this->assertCreateMakesItsOwnTicket($way, $others);
+    }
+
+    /** @return array<string, array{TicketSource, string}> */
+    public static function otherSourcesByWay(): array
+    {
+        $cases = [];
+        foreach (self::otherSources() as $name => [$source]) {
+            foreach (self::waysToMatch() as $how => [$way]) {
+                $cases[$name.', '.$how] = [$source, $way];
+            }
+        }
+
+        return $cases;
+    }
+
+    #[DataProvider('otherSourcesByWay')]
+    public function test_a_create_does_not_match_a_new_resolved_or_closed_ticket_from_another_source(TicketSource $source, string $way): void
+    {
+        $others = array_map(
+            fn (TicketStatus $status) => $this->lookalike($way, ['source' => $source->value, 'status' => $status->value]),
+            [TicketStatus::New, TicketStatus::Resolved, TicketStatus::Closed],
+        );
+
+        $this->assertCreateMakesItsOwnTicket($way, $others);
+    }
+
+    #[DataProvider('waysToMatch')]
+    public function test_a_create_does_not_match_a_ticket_of_the_client_in_the_call_when_the_link_names_another(string $way): void
+    {
+        $this->client->forceFill(['huntress_organization_id' => 900001])->save();
+        $inTheCall = Client::factory()->create(['is_active' => true]);
+        $others = [$this->lookalike($way, ['client_id' => $inTheCall->id])];
+
+        $this->assertCreateMakesItsOwnTicket($way, $others, $inTheCall);
+    }
+
+    #[DataProvider('waysToMatch')]
+    public function test_a_duplicate_with_a_parent_answers_with_itself_and_not_the_parent(string $way): void
+    {
+        $parent = $this->ticket(['source' => TicketSource::Manual->value, 'subject' => 'The parent']);
+        $this->ticket(['subject' => 'Another title']);
+        $ticket = $this->lookalike($way, ['parent_ticket_id' => $parent->id]);
+        $rows = $this->rows();
+        $this->travel(5)->minutes();
+
+        $this->createBy($way)->assertStatus(201)
+            ->assertJsonPath('id', $ticket->id)
+            ->assertJsonPath('summary', $ticket->subject);
+
+        $this->assertSame($rows, $this->rows());
     }
 
     // ── The Helpdesk Button link ──
@@ -412,6 +582,70 @@ class HuntressTicketReadScopeTest extends TestCase
             'client_id' => $this->client->id, 'source' => TicketSource::Huntress->value, 'subject' => self::INCIDENT,
             'description' => 'Review the activity.', 'status' => TicketStatus::New->value, 'closed_at' => null,
         ]);
+    }
+
+    /** A ticket that createBy() would match if its source, client and deleted mark allowed it. */
+    private function lookalike(string $way, array $attributes = []): Ticket
+    {
+        return $this->ticket($attributes + ($way === 'link'
+            ? ['subject' => 'An earlier title', 'description' => 'See '.self::REPORT_URL]
+            : ['subject' => self::INCIDENT, 'description' => 'Review the activity.']));
+    }
+
+    /** By link: another title. By title: a link to the same Huntress organization, but to no report. */
+    private function createBy(string $way, ?Client $inTheCall = null): TestResponse
+    {
+        $body = $way === 'link'
+            ? $this->payload('LOW - another title', 'Now see '.self::REPORT_URL)
+            : $this->payload(self::INCIDENT, 'https://synthetic.huntress.io/org/900001/dashboard');
+
+        return $this->huntress('POST', '', ['company' => ['id' => ($inTheCall ?? $this->client)->id]] + $body);
+    }
+
+    /** @param array<int, Ticket> $others tickets the create must neither answer with nor change */
+    private function assertCreateMakesItsOwnTicket(string $way, array $others, ?Client $inTheCall = null): void
+    {
+        $this->ticket(['subject' => 'A Huntress ticket with another title and no link']);
+        $rows = $this->rows();
+        $last = (int) Ticket::withTrashed()->max('id');
+        $this->travel(5)->minutes();
+
+        $response = $this->createBy($way, $inTheCall)->assertStatus(201);
+
+        $this->assertNotContains($response->json('id'), array_map(fn (Ticket $ticket) => $ticket->id, $others));
+        $new = Ticket::withTrashed()->where('id', '>', $last)->sole();
+        $response->assertJsonPath('id', $new->id)->assertJsonPath('company.id', $this->client->id);
+        $this->assertSame([TicketSource::Huntress, $this->client->id], [$new->source, $new->client_id]);
+        $this->assertSame($rows, $this->rows($last));
+
+        // The same call again finds the new ticket, so this call can match.
+        $this->createBy($way, $inTheCall)->assertStatus(201)->assertJsonPath('id', $new->id);
+        $this->assertSame($rows, $this->rows($last));
+        $this->assertSame(1, Ticket::withTrashed()->where('id', '>', $last)->count());
+    }
+
+    private function assertAnswersLikeAMissingOne(int $id, string $method, array $body): void
+    {
+        $rows = $this->rows();
+        $this->travel(5)->minutes();
+
+        $other = $this->huntress($method, '/'.$id, $body);
+        $missing = $this->huntress($method, '/'.$this->missingId(), $body);
+
+        $missing->assertStatus(404)->assertExactJson(['code' => 'NotFound', 'message' => 'Ticket not found']);
+        $this->assertSame($missing->getStatusCode(), $other->getStatusCode());
+        $this->assertSame($missing->getContent(), $other->getContent());
+        $this->assertSame($rows, $this->rows());
+    }
+
+    /** The stored tickets, with their notes and alerts; with $last, only tickets up to that id. */
+    private function rows(int $last = PHP_INT_MAX): array
+    {
+        return [
+            'tickets' => DB::table('tickets')->where('id', '<=', $last)->orderBy('id')->get()->toJson(),
+            'notes' => DB::table('ticket_notes')->where('ticket_id', '<=', $last)->orderBy('id')->get()->toJson(),
+            'alerts' => DB::table('alerts')->where('ticket_id', '<=', $last)->orderBy('id')->get()->toJson(),
+        ];
     }
 
     private function missingId(): int
