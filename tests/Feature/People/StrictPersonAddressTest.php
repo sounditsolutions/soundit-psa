@@ -310,7 +310,7 @@ class StrictPersonAddressTest extends TestCase
     /** @return array<string, array{0: string, 1: array<string, string>}> what the sender is linked to, and the places that print an address */
     public static function emailPages(): array
     {
-        $always = ['<small class="text-muted">&lt;%s&gt;</small>' => 'from', "writeText('%s')" => 'from'];
+        $always = ['<small class="text-muted">&lt;%s&gt;</small>' => 'from', ' data-address="%s" onclick="navigator.clipboard.writeText(this.dataset.address)' => 'from'];
 
         return [
             'nothing' => ['nothing', $always + ['<small class="text-muted d-block mb-3">%s</small>' => 'from', 'placeholder="Email" value="%s"' => 'from']],
