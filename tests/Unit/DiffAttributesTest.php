@@ -18,9 +18,9 @@ class DiffAttributesTest extends TestCase
         $root = dirname(__DIR__, 2);
         $files = ["$root/.gitattributes"];
 
-        // Git also reads a .gitattributes file inside any folder.
-        $folders = array_map(fn (string $folder) => "$root/$folder", ['app', 'config', 'database', 'public', 'resources', 'routes', 'tests']);
-        foreach (Finder::create()->files()->ignoreDotFiles(false)->name('.gitattributes')->in($folders) as $file) {
+        // Git also reads a .gitattributes file inside any folder. The two skipped folders hold installed packages.
+        $folders = array_diff(glob("$root/{,.}[!.]*", GLOB_BRACE | GLOB_ONLYDIR), ["$root/.git", "$root/vendor", "$root/node_modules"]);
+        foreach (Finder::create()->files()->ignoreDotFiles(false)->ignoreUnreadableDirs()->name('.gitattributes')->in($folders) as $file) {
             $files[] = $file->getPathname();
         }
 
