@@ -26,7 +26,7 @@ use Throwable;
  *
  * At signing, a final change order writes only what it changed on the document it
  * was made from (its parent), and only where the profile still holds the parent's
- * value. An admin's re-run writes every signed value: see rerun().
+ * value. An admin's re-run brings every line to its signed values: see rerun().
  *
  * Lock order: the contract first, its documents before the profile, the profile
  * before its lines. The contract's activity records and, for a change order, the
@@ -210,14 +210,18 @@ class BillingApplyOnSign
     /**
      * An admin's re-run for a final document whose billing is not applied now:
      * it was refused, or restored, or has no record at all. It pairs the profile
-     * with the document's own full lines and writes every line of them, so it
-     * overwrites hand edits. Without a code it writes nothing and returns the
-     * list of changes with the code for exactly that list; with a code it reads
-     * everything again under lock and writes only if the code still fits.
+     * with the document's own full lines and brings every line to its signed
+     * values, so it overwrites hand edits to the values ProfileValues::of() names.
+     * It writes no other column but updated_at, and lists no hand edit there; an
+     * edited product or quantity basis refuses in pair(). Without a code it writes
+     * nothing and returns the list of changes with the code for exactly that list;
+     * with a code it reads everything again under lock and writes only if the code
+     * still fits.
      *
      * How it differs from signing (afterFinal() and apply()):
-     *  - it never refuses for drift: a change order too has every signed value
-     *    written, not only what it changed, and nothing is listed as left alone;
+     *  - it never refuses for drift: a change order too has every signed value that
+     *    differs written, not only what it changed, and nothing is recorded as left
+     *    alone;
      *  - lines added, removed or counted differently are left to the pairing;
      *  - an added or changed volume card passes when the product has that card now;
      *  - a billing run since the document was sent is allowed with the code;
@@ -511,10 +515,12 @@ class BillingApplyOnSign
 
     /**
      * What a change order writes at signing: the changed fields of the changed
-     * lines, on the profile row its parent's line pairs with. A profile value that
-     * differs from the parent's refuses the whole apply when the change order
-     * changed a field of the same DRIFT_GROUPS group on that line; any other is
-     * left alone and listed.
+     * lines, on the profile row its parent's line pairs with. Only the values
+     * ProfileValues::of() names are compared. One that differs from the parent's
+     * refuses the whole apply when the change order changed a field of the same
+     * DRIFT_GROUPS group on that line; any other is left alone and listed. Any
+     * other hand edit is kept and not listed, except to the product or quantity
+     * basis, which pair() refuses.
      *
      * @param  array<int, array{0: array, 1: array}>  $pairs  the parent's lines with their profile rows
      * @return array{0: array<int, array>, 1: list<array{line: string, field: string, signed: mixed, profile: mixed}>}
@@ -663,11 +669,12 @@ class BillingApplyOnSign
 
     /**
      * Put a profile's lines back to the `before` rows of a document's newest
-     * apply record, by UPDATE on each id. Refuses (writing nothing) when
-     * any id is gone or any line no longer equals the recorded `after` (card
-     * change 3) in a column other than updated_at, and while a later document in
-     * the chain is applied. After a restore only an admin's re-run applies the
-     * document again.
+     * apply record, by UPDATE on each id. A line added since is not looked at and
+     * stays, and so do licence types stored outside the line's own columns. Refuses
+     * (writing nothing) when any id is gone or any line no longer equals the
+     * recorded `after` (card change 3) as normal() compares them, and while a later
+     * document in the chain is applied. After a restore only an admin's re-run
+     * applies the document again.
      * The service checks isAdmin() on the user it is given; it does not
      * authenticate that user (the console command takes a typed id).
      *
@@ -740,7 +747,9 @@ class BillingApplyOnSign
     }
 
     /**
-     * Compare stored rows by value: JSON round-trip, scalars as strings. Without
+     * Compare stored rows by value: JSON round-trip, scalars as strings. Whatever
+     * reads as a number is compared as one, to six decimals, in every column: a
+     * description edited from "365" to "365.0" counts as unchanged. Without
      * updated_at: restoring a later document moves it and puts every value back.
      */
     private static function normal(array $row): array
@@ -770,7 +779,7 @@ class BillingApplyOnSign
     public static function refusalHelpFor(SignableDocument $document): ?string
     {
         return match (self::refusalFor($document)) {
-            'billing_run_due' => 'Billing was not changed because a billing run was due for this profile. Once no billing run is due for it, an administrator can apply the signed values with signing:apply-billing. It lists every change before it writes anything.',
+            'billing_run_due' => 'Billing was not changed because a billing run was due for this profile. Once no billing run is due for it, an administrator can apply the signed values with signing:apply-billing. If any line on the profile is worded differently from the signed document, first give it the signed wording. The command lists every change before it writes anything.',
             'change_order_profile_drifted' => self::driftHelp(self::latest($document, [self::REFUSED])->changes),
             default => null,
         };
@@ -779,10 +788,10 @@ class BillingApplyOnSign
     private static function driftHelp(array $refusal): string
     {
         return 'The recurring profile no longer matches the signed document this change order was made from on '.($refusal['line'] ?? '').', '.ChangeOrderDiff::staffName($refusal['field'] ?? '')
-            .'. An administrator can re-run billing for this change order (signing:apply-billing). If this line was reworded, first give it the signed wording on the profile.';
+            .'. An administrator can re-run billing for this change order (signing:apply-billing). If any line on the profile is worded differently from this signed change order, first give it the signed wording.';
     }
 
-    /** The profile values an applied change order left as they were, in words for the signing card. */
+    /** The left_alone list of an applied change order (see changeOrderWrites()), in words for the signing card. */
     public static function leftAloneFor(SignableDocument $document): ?string
     {
         $latest = self::latest($document, [self::APPLIED, self::RESTORED]);

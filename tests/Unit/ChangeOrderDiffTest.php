@@ -493,6 +493,13 @@ class ChangeOrderDiffTest extends TestCase
         $this->assertSame(['quantity_type', 'fixed_quantity'], array_column($diff['not_applied'], 'field'));
     }
 
+    public function test_an_unknown_key_that_changes_is_named_as_it_is_stored(): void
+    {
+        $refusal = $this->assertRefuses('change_order_field_unsupported', [$this->line(0)], [$this->line(0, ['colour' => 'red'])], 'colour');
+        $this->assertSame('A change order cannot change the "colour" value on the line "Example line 0": there is no client wording for it.', $refusal->reason);
+        $this->assertSame('"colour" value', ChangeOrderDiff::staffName('colour'));
+    }
+
     public function test_an_unknown_value_on_an_added_line_says_the_line_cannot_be_added(): void
     {
         $refusal = $this->assertRefuses('change_order_field_unsupported', [$this->line(0)], [$this->line(0), $this->line(1, ['note' => 'x'])], 'note');

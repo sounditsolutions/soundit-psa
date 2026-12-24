@@ -8,6 +8,7 @@ use App\Models\ContractActivity;
 use App\Models\SignableDocument;
 use App\Models\Sku;
 use App\Services\Signing\BillingApplyOnSign;
+use App\Services\Signing\ProfileValues;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -73,8 +74,7 @@ class ChangeOrderApplyTest extends TestCase
     {
         $lines = $document->fresh()->rendered_lines;
         $lines[$position] = $values + $lines[$position];
-        $json = json_encode($lines);
-        $this->setDocument($document, ['rendered_lines' => $json, 'rendered_lines_sha256' => hash('sha256', $json)]);
+        $this->freeze($document, $lines);
     }
 
     private function otherContract(): Contract
@@ -417,7 +417,7 @@ class ChangeOrderApplyTest extends TestCase
         $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
         $this->editProfile(0, ['unit_price' => '46.00']);
         $this->assertRefused('change_order_profile_drifted', $document);
-        $sentence = 'The recurring profile no longer matches the signed document this change order was made from on Example care, rate. An administrator can re-run billing for this change order (signing:apply-billing). If this line was reworded, first give it the signed wording on the profile.';
+        $sentence = 'The recurring profile no longer matches the signed document this change order was made from on Example care, rate. An administrator can re-run billing for this change order (signing:apply-billing). If any line on the profile is worded differently from this signed change order, first give it the signed wording.';
         $this->assertSame($sentence, BillingApplyOnSign::refusalHelpFor($document));
         $this->card()->assertSee('<small class="d-block text-danger">'.$sentence.'</small>', false);
         $shown = BillingApplyOnSign::streamChanges(BillingApplyOnSign::REFUSED, $this->record($document, BillingApplyOnSign::REFUSED)->changes);
@@ -434,8 +434,176 @@ class ChangeOrderApplyTest extends TestCase
         $this->assertSame($first->id, $second->parent_document_id);
         $this->editProfile(1, ['pricing_tiers' => json_encode($agreement->rendered_lines[1]['pricing_tiers'])]);
         $this->assertRefused('change_order_profile_drifted', $second);
-        $sentence = 'The recurring profile no longer matches the signed document this change order was made from on Example endpoints, rate bands. An administrator can re-run billing for this change order (signing:apply-billing). If this line was reworded, first give it the signed wording on the profile.';
+        $sentence = 'The recurring profile no longer matches the signed document this change order was made from on Example endpoints, rate bands. An administrator can re-run billing for this change order (signing:apply-billing). If any line on the profile is worded differently from this signed change order, first give it the signed wording.';
         $this->assertSame($sentence, BillingApplyOnSign::refusalHelpFor($second));
         $this->card()->assertSee('<small class="d-block text-danger">'.$sentence.'</small>', false);
+    }
+
+    // ---- a value cleared by hand ----
+
+    public static function changesBesideClearedBands(): array
+    {
+        return ['new bands' => [['pricing_tiers' => self::BANDS]], 'the pricing mode alone' => [['pricing_mode' => 'volume']]];
+    }
+
+    /** Staff cleared the rate bands: that is a hand edit in the group the change order changes. */
+    #[DataProvider('changesBesideClearedBands')]
+    public function test_bands_cleared_by_hand_refuse_a_change_of_the_bands_or_of_the_mode_alone(array $change): void
+    {
+        $this->agreement();
+        $document = $this->finalChangeOrder([1 => $change]);
+        $this->editProfile(1, ['pricing_tiers' => null]);
+        $this->assertRefused('change_order_profile_drifted', $document);
+        $detail = $this->record($document, BillingApplyOnSign::REFUSED)->changes;
+        $this->assertSame(['Example endpoints', 'pricing_tiers'], [$detail['line'], $detail['field']]);
+    }
+
+    public function test_bands_cleared_by_hand_on_another_line_are_kept_and_listed_on_the_card(): void
+    {
+        $this->agreement();
+        $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $this->editProfile(1, ['pricing_tiers' => null]);
+        $this->assertSame('applied', $this->apply($document));
+        $this->assertNull($this->profileLine(1)['pricing_tiers']);
+        $this->card()->assertSee('were left as they are: Example endpoints, rate bands: signed Up to 10: 12; Up to unlimited: 9, profile none.</small>', false);
+    }
+
+    // ---- refusals that another refusal could stand in for ----
+
+    public function test_a_document_whose_contract_changed_between_the_two_reads_refuses(): void
+    {
+        $document = $this->agreementNotApplied();
+        $other = $this->otherContract()->id;
+        $moved = false;
+        DB::listen(function ($query) use (&$moved, $document, $other): void {
+            if (! $moved && str_starts_with($query->sql, 'select * from "contracts"')) {
+                $moved = true;
+                $this->setDocument($document, ['contract_id' => $other]);
+            }
+        });
+        $before = $this->profileLines();
+        $this->assertSame('refused:document_not_final', $this->apply($document));
+        $this->assertTrue($moved);
+        $this->assertSame($before, $this->profileLines());
+    }
+
+    public function test_a_document_with_no_contract_refuses(): void
+    {
+        $document = $this->agreementNotApplied();
+        $this->setDocument($document, ['contract_id' => null]);
+        $before = $this->profileLines();
+        $this->assertSame('refused:document_not_final', $this->apply($document->fresh()));
+        $this->assertSame($before, $this->profileLines());
+    }
+
+    public function test_a_sent_record_that_names_no_client_refuses(): void
+    {
+        $document = $this->agreementNotApplied();
+        ContractActivity::where('action', BillingApplyOnSign::SENT)->sole()->update(['changes' => ['document_id' => $document->id]]);
+        $this->assertRefused('client_at_send_unknown', $document);
+    }
+
+    public function test_a_document_with_no_lines_refuses_even_beside_a_profile_with_none(): void
+    {
+        $document = $this->agreementNotApplied();
+        $this->freeze($document, []);
+        $this->assertRefused('frozen_lines_unrecognised', $document);
+        DB::table('recurring_invoice_profile_lines')->delete();
+        $this->assertRefused('frozen_lines_unrecognised', $document);
+    }
+
+    public function test_a_frozen_line_without_a_description_or_without_a_rate_refuses(): void
+    {
+        $document = $this->agreementNotApplied();
+        $lines = $document->rendered_lines;
+        foreach (['description', 'unit_price'] as $key) {
+            $this->freeze($document, [array_diff_key($lines[0], [$key => 1])] + $lines);
+            $this->assertRefused('frozen_lines_unrecognised', $document);
+        }
+    }
+
+    /** A description frozen as a number means its text, and an empty taxable value means not taxable: written so, and then no longer a change. */
+    public function test_a_description_stored_as_a_number_and_an_empty_taxable_value_are_written_as_column_values(): void
+    {
+        $document = $this->agreementNotApplied();
+        $this->setFrozen($document, 0, ['description' => 42]);
+        $this->setFrozen($document, 2, ['is_taxable' => null]);
+        $this->assertSame('applied', $this->apply($document));
+        $this->assertSame(['42', 0], [$this->profileLine(0)['description'], $this->profileLine(2)['is_taxable']]);
+        $this->assertSame('restored', $this->billing()->restore($document, $this->admin));
+        $this->editProfile(0, ['description' => '42']);
+        $this->assertSame(['is_taxable'], array_column($this->billing()->rerun($document, $this->admin)['plan']['changes'], 'field'));
+    }
+
+    public function test_the_records_name_the_profile_and_not_the_contract(): void
+    {
+        $this->assertNotSame($this->contract->id, $this->profile->id);
+        $agreement = $this->agreement();
+        $this->assertSame($this->profile->id, $this->record($agreement)->changes['profile_id']);
+        $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $this->assertSame('applied', $this->apply($document));
+        $this->assertSame($this->profile->id, $this->record($document)->changes['profile_id']);
+        $this->assertSame('restored', $this->billing()->restore($document, $this->admin));
+        $this->assertSame($this->profile->id, $this->record($document, BillingApplyOnSign::RESTORED)->changes['profile_id']);
+        $this->assertSame('applied', $this->billing()->rerun($document, $this->admin, $this->billing()->rerun($document, $this->admin)['plan']['code'])['status']);
+        $this->assertSame($this->profile->id, $this->record($document)->changes['profile_id']);
+    }
+
+    // ---- the card ----
+
+    public function test_the_card_escapes_a_description_in_the_help_line_and_in_the_list(): void
+    {
+        $this->contract->lines()->where('sort_order', 0)->update(['description' => 'Example <b id="x">care</b>']);
+        $this->agreement();
+        $escaped = 'Example &lt;b id=&quot;x&quot;&gt;care&lt;/b&gt;';
+        $first = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $this->editProfile(0, ['is_taxable' => 1]);
+        $this->assertSame('applied', $this->apply($first));
+        $this->card()->assertSee('were left as they are: '.$escaped.', taxable: signed no, profile yes.', false)->assertDontSee('<b id="x">', false);
+        $second = $this->finalChangeOrder([0 => ['unit_price' => '51.00']]);
+        $this->editProfile(0, ['unit_price' => '46.00']);
+        $this->assertRefused('change_order_profile_drifted', $second);
+        $this->card()->assertSee('was made from on '.$escaped.', rate.', false)->assertDontSee('<b id="x">', false);
+    }
+
+    public function test_the_card_shows_no_refusal_for_a_document_that_is_no_longer_final(): void
+    {
+        $this->agreement();
+        $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $this->editProfile(0, ['unit_price' => '46.00']);
+        $this->assertRefused('change_order_profile_drifted', $document);
+        $this->card()->assertSee('signed, billing not applied: change_order_profile_drifted');
+        $this->setDocument($document, ['status' => 'viewed']);
+        $this->card()->assertDontSee('billing not applied')->assertDontSee('signing:apply-billing');
+    }
+
+    public function test_each_document_shows_its_own_state(): void
+    {
+        $agreement = $this->agreement();
+        $first = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $this->editProfile(1, ['is_taxable' => 1]);
+        $this->assertSame('applied', $this->apply($first));
+        $second = $this->finalChangeOrder([0 => ['unit_price' => '51.00']]);
+        $this->editProfile(0, ['unit_price' => '46.00']);
+        $this->assertRefused('change_order_profile_drifted', $second);
+        $this->assertSame([null, null, 'change_order_profile_drifted'], array_map(BillingApplyOnSign::refusalFor(...), [$agreement, $first, $second]));
+        $this->assertSame([true, false, true], array_map(fn (SignableDocument $document) => BillingApplyOnSign::leftAloneFor($document) === null, [$agreement, $first, $second]));
+        $page = $this->card()->getContent();
+        $this->assertSame([1, 1], [substr_count($page, 'signed, billing not applied'), substr_count($page, 'were left as they are')]);
+    }
+
+    /** Empty bands, bands billing cannot use, and a rate of zero, as staff read them. */
+    public function test_the_card_words_empty_bands_unusable_bands_and_a_rate_of_zero(): void
+    {
+        $this->assertSame(['none', 'none'], [ProfileValues::text('pricing_tiers', null), ProfileValues::text('pricing_tiers', [])]);
+        $this->agreement();
+        $document = $this->finalChangeOrder([2 => ['unit_price' => '85.00']]);
+        $this->editProfile(0, ['unit_price' => 0]);
+        $unusable = '[{"up_to":0,"unit_price":1},{"up_to":null,"unit_price":9}]';
+        $this->editProfile(1, ['pricing_tiers' => $unusable]);
+        $this->assertSame('applied', $this->apply($document));
+        $this->assertSame('Billing applied. These profile values already differed from what was signed and were left as they are: '
+            .'Example care, rate: signed 45.00, profile 0; '
+            .'Example endpoints, rate bands: signed Up to 10: 12; Up to unlimited: 9, profile '.$unusable.'.', BillingApplyOnSign::leftAloneFor($document));
     }
 }

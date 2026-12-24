@@ -51,8 +51,9 @@ trait BuildsChangeOrders
             'client_id' => Client::factory()->create()->id, 'name' => 'Example contract',
             'type' => 'breakfix', 'status' => 'active', 'start_date' => '2026-01-01',
         ]));
-        $this->profile = RecurringInvoiceProfile::create([
-            'contract_id' => $this->contract->id, 'name' => 'Example profile', 'is_active' => true,
+        // An id of its own, so a test fails when the contract's id is used for the profile's.
+        $this->profile = RecurringInvoiceProfile::forceCreate([
+            'id' => $this->contract->id + 40, 'contract_id' => $this->contract->id, 'name' => 'Example profile', 'is_active' => true,
             'next_run_date' => '2027-01-01', 'last_run_date' => '2026-12-01',
             'billing_period' => 'monthly', 'billing_day' => 1, 'payment_terms_days' => 30,
         ]);
@@ -113,6 +114,23 @@ trait BuildsChangeOrders
         $service->sign($token, 'Alex Example', $document->pdf_sha256, '127.0.0.1', 'Example');
 
         return $document->fresh();
+    }
+
+    /** The same, signed while the template did not apply billing: final, and with no billing record. */
+    private function agreementNotApplied(): SignableDocument
+    {
+        $this->template->update(['apply_billing_on_sign' => false]);
+        $document = $this->agreement();
+        $this->template->update(['apply_billing_on_sign' => true]);
+
+        return $document;
+    }
+
+    /** Put these lines in a document as its frozen lines, with their hash. */
+    private function freeze(SignableDocument $document, array $lines): void
+    {
+        $json = json_encode($lines, JSON_THROW_ON_ERROR);
+        DB::table('signable_documents')->where('id', $document->id)->update(['rendered_lines' => $json, 'rendered_lines_sha256' => hash('sha256', $json)]);
     }
 
     /** Copy the newest contract lines to the next version, changing those named by position. Null removes a line. */

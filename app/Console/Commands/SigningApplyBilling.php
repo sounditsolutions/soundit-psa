@@ -18,11 +18,16 @@ use Symfony\Component\Console\Formatter\OutputFormatter;
  */
 class SigningApplyBilling extends Command
 {
+    /** Which hand edits the re-run overwrites, the values ProfileValues::of() names, and which it keeps. */
+    private const OVERWRITES = 'It overwrites changes made by hand to the description, rate, rate bands, pricing mode and taxable setting of any line, and to the quantity of a fixed line. '
+        .'It keeps, and does not list, the cost override, prepaid override, position, licence types and overage settings of a line, and the quantity of a counted line.';
+
     protected $signature = 'signing:apply-billing {document : signable document id}
         {--user= : id of the admin running this, recorded as the actor (must be an admin)}
         {--apply-as-printed= : the code printed with the list. It is a check that the list was printed, not a secret}';
 
-    protected $description = 'Apply a final signed document to its recurring profile. Prints every change and writes nothing until it is run again with the printed code. Overwrites hand edits on every line.';
+    protected $description = 'Apply a final signed document to its recurring profile. Prints every change and writes nothing until it is run again with the printed code. '
+        .self::OVERWRITES;
 
     public function handle(BillingApplyOnSign $service): int
     {
@@ -62,15 +67,26 @@ class SigningApplyBilling extends Command
         if ($plan['run_since_sent']) {
             $this->line('A billing run on '.$plan['last_run_date'].' came on or after the day this document was sent ('.$plan['sent_date'].').');
         }
-        $this->line('This writes the signed values to every line of the recurring profile. It overwrites changes made by hand on any line.');
+        $this->line('This brings every line of the recurring profile to its signed values. '.self::OVERWRITES);
         if ($plan['changes'] === []) {
             $this->line('The profile already holds every signed value, so no value would change. Billing would be recorded as applied.');
         }
         foreach ($plan['changes'] as $change) {
             // Escaped, or a tag-like part of a description would be taken as console styling and not printed.
-            $this->line(OutputFormatter::escape('Line '.$change['line_id'].' "'.$change['line'].'", '.ChangeOrderDiff::staffName($change['field'])
-                .': '.ProfileValues::text($change['field'], $change['was']).' -> '.ProfileValues::text($change['field'], $change['becomes'])));
+            $this->line(OutputFormatter::escape(self::oneLine('Line '.$change['line_id'].' "'.$change['line'].'", '.ChangeOrderDiff::staffName($change['field'])
+                .': '.ProfileValues::text($change['field'], $change['was']).' -> '.ProfileValues::text($change['field'], $change['becomes']))));
         }
+    }
+
+    /**
+     * Stored text for one printed line: each run of control characters or Unicode
+     * line and paragraph separators becomes one space, so stored text can neither
+     * start a line of its own nor send the terminal a command. For printing only;
+     * the code is made from the values as they are stored.
+     */
+    private static function oneLine(string $text): string
+    {
+        return preg_replace('/[\p{Cc}\p{Zl}\p{Zp}]+/u', ' ', $text);
     }
 
     private function refused(string $reason): int
