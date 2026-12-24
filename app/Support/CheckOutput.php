@@ -10,7 +10,7 @@ namespace App\Support;
  */
 class CheckOutput
 {
-    /** The label, with any markup, emphasis or spacing between its words. */
+    /** The label, in any case. Between its words and before the colon: spaces, `*`, `_`, a no-break space or a tag. */
     private const LABEL = '~check(?:[\s*_]|\xC2\xA0|&nbsp;|<[^<>]*>)*+output(?:[\s*_]|\xC2\xA0|&nbsp;|<[^<>]*>)*+:~i';
 
     public static function isIn(?string $text): bool

@@ -5,6 +5,7 @@ namespace Tests\Feature\Tickets;
 use App\Enums\AlertSeverity;
 use App\Enums\AlertSource;
 use App\Enums\AlertStatus;
+use App\Enums\WhoType;
 use App\Models\Alert;
 use App\Models\Asset;
 use App\Models\Setting;
@@ -15,12 +16,16 @@ use App\Services\Ai\AiClient;
 use App\Services\ReplyDraftService;
 use App\Services\Tactical\TacticalClient;
 use App\Services\Tactical\TacticalContextProvider;
+use App\Services\Technician\DraftPipeline;
+use App\Services\Technician\TechnicianAssessment;
+use App\Services\Technician\TechnicianClassifier;
 use App\Services\Technician\TechnicianReplyDrafter;
 use App\Services\TicketResolutionDrafter;
 use App\Services\Triage\ContextBuilder;
 use App\Services\Triage\TriageToolExecutor;
 use App\Services\Wiki\Mining\WikiTicketContext;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -31,6 +36,12 @@ class ReplyDraftCheckOutputTest extends TestCase
     use RefreshDatabase;
 
     private const OUTPUT = 'Login svc_backup / Example-Pass-1';
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Http::preventStrayRequests();
+    }
 
     private function ticket(string $stdout = self::OUTPUT): Ticket
     {
@@ -115,6 +126,23 @@ class ReplyDraftCheckOutputTest extends TestCase
     public function test_a_client_draft_is_not_given_the_output_in_the_telemetry(string $drafter): void
     {
         $this->assertOutputWithheld($this->clientDraftPrompt($drafter, $this->ticket()));
+    }
+
+    /** The proposal is started by the pipeline itself, so the trigger it passes is held too. */
+    public function test_the_pipeline_that_proposes_a_resolution_withholds_the_output(): void
+    {
+        $ticket = $this->describe($this->ticket(), 'alert');
+        TicketNote::create([
+            'ticket_id' => $ticket->id, 'author_name' => 'Client', 'who_type' => WhoType::EndUser, 'ai_authored' => false,
+            'body' => 'Any update?', 'note_type' => 'reply', 'is_private' => false, 'noted_at' => now(),
+        ]);
+        $classifier = Mockery::mock(TechnicianClassifier::class);
+        $classifier->shouldReceive('classify')->once()->andReturn(new TechnicianAssessment(0.85, true, ['known-runbook'], 160));
+        $this->app->instance(TechnicianClassifier::class, $classifier);
+
+        $prompt = $this->promptGivenBy(fn () => app(DraftPipeline::class)->run($ticket));
+        $this->assertOutputWithheld($prompt);
+        $this->assertStringContainsString('Message: Backup login failed', $prompt);
     }
 
     private function describe(Ticket $ticket, string $source): Ticket

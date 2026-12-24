@@ -321,10 +321,10 @@ class Ticket extends Model
     }
 
     /**
-     * The search a client gets. For a monitoring-alert ticket that holds check output, only the
-     * description text before the output can match, and search_keywords, which are written from
-     * the whole description, cannot. Where SQL cannot place the output, the description is not
-     * searched at all.
+     * The search a client gets. For a monitoring-alert ticket whose text has "check" and, anywhere
+     * after it, "output", only the description before a plain "Check Output:" can match, and
+     * search_keywords, which are written from the whole description, cannot. Without that plain
+     * label the description is not searched at all, even when the ticket holds no check output.
      */
     public function scopeClientSearch(Builder $query, ?string $term): Builder
     {
@@ -390,7 +390,8 @@ class Ticket extends Model
     {
         $like = "%{$token}%";
         $label = 'check output:';
-        // Wider than CheckOutput's label, so a ticket it would cut is never searched whole.
+        // Wider than CheckOutput's label, so a ticket it would cut is never searched whole. Some
+        // that it would not cut are left out too.
         $mayHoldOutput = '%check%output%';
         // Empty when the label is not in the text.
         $before = 'substr(description, 1, instr(lower(description), ?) - 1)';

@@ -74,13 +74,22 @@ class PortalCheckOutputTest extends TestCase
 
     private function chatbot(Ticket $ticket): string
     {
-        return (new PortalChatbotToolExecutor($this->client->id, true, $this->person->id))
-            ->execute('get_ticket', ['ticket_id' => $ticket->id])['description'];
+        $result = (new PortalChatbotToolExecutor($this->client->id, true, $this->person->id))->execute('get_ticket', ['ticket_id' => $ticket->id]);
+
+        return $this->onlyInDescription($result);
     }
 
     private function mcp(Ticket $ticket): string
     {
-        return (new PortalMcpToolExecutor($this->person))->execute('get_my_ticket', ['ticket_id' => $ticket->id])['description'];
+        return $this->onlyInDescription((new PortalMcpToolExecutor($this->person))->execute('get_my_ticket', ['ticket_id' => $ticket->id]));
+    }
+
+    /** The description a tool gives, after checking that none of its other fields holds the output. */
+    private function onlyInDescription(array $result): string
+    {
+        $this->assertStringNotContainsString('Example-Pass-1', json_encode(array_diff_key($result, ['description' => 1]), JSON_THROW_ON_ERROR));
+
+        return $result['description'];
     }
 
     /** @return list<int> */
@@ -89,6 +98,7 @@ class PortalCheckOutputTest extends TestCase
         $result = (new PortalMcpToolExecutor($this->person))->execute('search_my_tickets', ['query' => $term]);
         $this->assertArrayHasKey('tickets', $result, json_encode($result));
         $this->assertSame(count($result['tickets']), $result['pagination']['total']);
+        $this->assertStringNotContainsString('Example-Pass-1', json_encode($result, JSON_THROW_ON_ERROR));
 
         return array_column($result['tickets'], 'id');
     }
