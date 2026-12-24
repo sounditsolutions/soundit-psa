@@ -18,11 +18,11 @@ use Illuminate\Support\Str;
  */
 class StrictEmailAddress implements ValidationRule
 {
-    public const RULES = ['ascii', 'not_regex:/@(.*\.)?xn--/i', 'email:strict'];
+    public const RULES = ['ascii', 'not_regex:/@([^@]*\.)?xn--[^@]*$/i', 'email:strict'];
 
     public const CHARACTERS_REFUSAL = 'An address here can use only unaccented English letters, digits and ordinary keyboard symbols, and no domain part can start with xn--. Check for an accent, a curly quote or a hidden character picked up when copying, and correct it if it is a copying mistake. If the real address is written that way, do not change it to fit: it cannot be saved here.';
 
-    public const SPELLING_REFUSAL = 'Enter one plain, complete address, such as name@company.example. Quotes, brackets, spaces and comments are not accepted here, even where mail systems allow them.';
+    public const SPELLING_REFUSAL = 'Enter one plain, complete address, such as name@company.example. Quotes, brackets, spaces and comments are not accepted here, even where mail systems allow them. An address is also refused when it is too long: at most 64 characters before the @, 63 in each domain part and 254 in all.';
 
     /** @param array<int, string|null> $stored */
     public function __construct(private readonly array $stored = []) {}

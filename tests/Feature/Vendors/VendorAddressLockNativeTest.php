@@ -119,6 +119,34 @@ class VendorAddressLockNativeTest extends TestCase
         $this->assertFalse($inactive->fresh()->is_active);
     }
 
+    public function test_a_contact_address_change_waits_native_mariadb(): void
+    {
+        $contact = VendorContact::create(['vendor_id' => $this->vendorWithLockRow()->id, 'name' => 'Jordan Example', 'email' => 'jordan@vendor.example']);
+
+        $this->assertWaitsAndIsRefused('email', self::HELD_BY_VENDOR,
+            fn () => $this->service()->createVendor(['name' => 'First Example', 'support_email' => self::ADDRESS]),
+            fn () => $this->service()->updateContact($contact, ['email' => self::ADDRESS]));
+
+        $this->assertSame('jordan@vendor.example', $contact->fresh()->email);
+    }
+
+    public function test_a_contact_reactivation_waits_native_mariadb(): void
+    {
+        $first = $this->vendorWithLockRow();
+        $other = Vendor::create(['name' => 'Second Example']);
+        // An overlap from before, as in the vendor reactivation test.
+        $inactive = VendorContact::create(['vendor_id' => $other->id, 'name' => 'Jordan Example', 'email' => self::ADDRESS, 'is_active' => false]);
+
+        $this->assertWaitsAndIsRefused('email', self::HELD_BY_VENDOR,
+            function () use ($first): void {
+                Vendor::updating(fn (Vendor $vendor) => $vendor->support_email = self::ADDRESS);
+                $this->service()->updateVendor($first, ['name' => 'First Example']);
+            },
+            fn () => $this->service()->updateContact($inactive, ['is_active' => true]));
+
+        $this->assertFalse($inactive->fresh()->is_active);
+    }
+
     public function test_a_caller_that_read_before_waiting_sees_the_vendor_native_mariadb(): void
     {
         $other = $this->vendorWithLockRow();
@@ -178,10 +206,11 @@ class VendorAddressLockNativeTest extends TestCase
 
         [$errors, $waited] = $this->race(
             fn (Closure $pause) => DB::transaction(function () use ($pause): void {
-                $this->service()->createVendor(['name' => 'First Example', 'support_email' => self::ADDRESS]);
+                // No address, so the first save does not read the other vendors and locks no row of $vendor.
+                $this->service()->createVendor(['name' => 'First Example']);
                 $pause();
             }),
-            // Touches no row of the first save, so only the lock row can make it wait.
+            // Shares no vendor row with the first save, so only the lock row can make it wait.
             fn () => $this->service()->updateVendor($vendor, ['name' => 'Renamed Example']),
             pauseBeforeWrite: false,
         );
@@ -190,7 +219,7 @@ class VendorAddressLockNativeTest extends TestCase
         $this->assertGreaterThan(1.0, $waited, 'the save must wait for the outer transaction, not only for the service call');
     }
 
-    public function test_a_save_and_a_ticket_link_wait_without_deadlock_native_mariadb(): void
+    public function test_a_save_waits_for_a_ticket_link_and_a_link_for_a_save_native_mariadb(): void
     {
         $vendor = $this->vendorWithLockRow();
         [$one, $two] = Ticket::factory()->count(2)->create(['client_id' => Client::factory()->create()->id])->all();
