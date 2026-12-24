@@ -182,7 +182,8 @@ class TacticalHiddenValueNothingSentTest extends TestCase
     public function test_spaces_after_a_short_start_at_the_end_of_a_long_description_do_not_hide_it(): void
     {
         $texts = array_map(fn (string $start): string => str_repeat('x', 1200).$start." \n ", ['[', '[R', '[RE', '[RED']);
-        $texts[] = 'x ['.str_repeat(' ', 2_000_000).'x [RED';
+        // Two million spaces after a bracket that is not the last one.
+        $texts[] = str_repeat('x', 1200).'['.str_repeat(' ', 2_000_000).'x [RED';
         foreach ($texts as $text) {
             $result = app(StaffTacticalAdminToolExecutor::class)->execute('tactical_update_script', ['script_name' => 'Deploy App', 'description' => $text, 'reason' => 'Synthetic test call.'], null, 'opsbot');
 
