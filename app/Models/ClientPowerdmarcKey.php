@@ -15,8 +15,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  *
  * verified_at records the last per-client Test that showed the key can read the
  * aggregate report (see PowerDmarcDomainController::testKey). A later test that
- * PowerDMARC refuses on that report clears it. A saved key that was never
- * verified reads as untested, not as working.
+ * PowerDMARC refuses on that report clears it. Null therefore means "not
+ * verified": never tested, or tested without that proof.
  */
 class ClientPowerdmarcKey extends Model
 {

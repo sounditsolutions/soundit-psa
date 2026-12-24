@@ -219,7 +219,7 @@
                                     @if($keyRow?->verified_at)
                                         <span class="badge bg-success" title="Last verified {{ $keyRow->verified_at->format('Y-m-d H:i') }} UTC">Verified</span>
                                     @elseif($keyRow)
-                                        <span class="badge bg-warning text-dark">Set &mdash; untested</span>
+                                        <span class="badge bg-warning text-dark">Set &mdash; not verified</span>
                                     @elseif($isMapped->has($client->id))
                                         <span class="badge bg-warning text-dark">Mapped &mdash; no key</span>
                                     @else

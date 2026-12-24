@@ -323,8 +323,8 @@ class PowerDmarcClientKeyProofTest extends TestCase
             ['Yarrow', 'Verified', $stored],
             ['Zinnia', 'Mapped — no key', 'No key stored'],
             ['Alder', 'Not set', 'No key stored'],
-            ['birch', 'Set — untested', $stored],
-            ['Offboarded', 'Set — untested', $stored],
+            ['birch', 'Set — not verified', $stored],
+            ['Offboarded', 'Set — not verified', $stored],
         ], $this->keyRows($this->page(partner: true)));
 
         $direct = 'No key — uses the account-level key';
@@ -332,6 +332,18 @@ class PowerDmarcClientKeyProofTest extends TestCase
             [$direct, $stored, $direct, $direct, $stored, $stored],
             array_column($this->keyRows($this->page(partner: false)), 2),
         );
+    }
+
+    public function test_a_key_whose_test_was_refused_is_shown_as_not_verified(): void
+    {
+        $client = $this->mappedClient();
+        $this->storeKey($client, '2026-11-01 08:00:00');
+        $this->assertSame([['Acme Co', 'Verified', '••••••••']], $this->keyRows($this->page(partner: true)));
+
+        $this->bindClientReturning([self::answer('health'), self::answer('403')]);
+        $this->assertFalse($this->runTest($client)['success']);
+
+        $this->assertSame([['Acme Co', 'Set — not verified', '••••••••']], $this->keyRows($this->page(partner: true)));
     }
 
     public function test_the_section_says_only_what_the_vendor_said(): void
