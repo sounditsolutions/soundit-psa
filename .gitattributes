@@ -9,3 +9,6 @@
 /.github export-ignore
 CHANGELOG.md export-ignore
 .styleci.yml export-ignore
+
+# A minified library, left out of diffs. DiffAttributesTest allows this one path only.
+public/js/vendor/easymde-2.18.0/easymde.min.js -diff
