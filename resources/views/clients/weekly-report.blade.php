@@ -56,6 +56,7 @@
               onsubmit="this.querySelector('button').disabled = true;">
             @csrf
             <input type="hidden" name="week" value="{{ $start->toDateString() }}">
+            <input type="hidden" name="shown" value="{{ $shownId }}">
             <button type="submit" class="btn btn-primary btn-sm">
                 <i class="bi bi-envelope me-1"></i>Email to primary contact
             </button>
