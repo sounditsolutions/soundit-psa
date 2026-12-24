@@ -1073,7 +1073,8 @@
                                             </form>
                                         @endunless
                                         <form method="POST" action="{{ route('assets.remove-user', [$asset, $user]) }}" class="d-inline"
-                                              onsubmit="return confirm('Remove {{ $user->full_name }} from this device?')">
+                                              data-confirm="Remove {{ $user->full_name }} from this device?"
+                                              onsubmit="return confirm(this.dataset.confirm)">
                                             @csrf
                                             @method('DELETE')
                                             <button type="submit" class="btn btn-outline-danger btn-sm py-0 px-1" title="Remove">

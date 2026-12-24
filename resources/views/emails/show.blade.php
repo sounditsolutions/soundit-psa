@@ -425,7 +425,7 @@
                         <i class="bi bi-envelope me-1"></i>Mark unread
                     </button>
                 </form>
-                <button class="btn btn-outline-secondary btn-sm w-100" onclick="navigator.clipboard.writeText('{{ $email->from_address }}').then(() => { this.innerHTML = '<i class=\'bi bi-check-lg me-1\'></i>Copied!'; setTimeout(() => { this.innerHTML = '<i class=\'bi bi-clipboard me-1\'></i>Copy Sender Address'; }, 2000); })">
+                <button class="btn btn-outline-secondary btn-sm w-100" data-address="{{ $email->from_address }}" onclick="navigator.clipboard.writeText(this.dataset.address).then(() => { this.innerHTML = '<i class=\'bi bi-check-lg me-1\'></i>Copied!'; setTimeout(() => { this.innerHTML = '<i class=\'bi bi-clipboard me-1\'></i>Copy Sender Address'; }, 2000); })">
                     <i class="bi bi-clipboard me-1"></i>Copy Sender Address
                 </button>
             </div>
