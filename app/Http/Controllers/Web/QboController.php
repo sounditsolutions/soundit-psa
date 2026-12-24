@@ -77,7 +77,7 @@ class QboController extends Controller
 
     /**
      * Landing page Intuit sends people to after a disconnect inside QuickBooks.
-     * It is a plain GET, so it shows a text and writes nothing.
+     * It is a plain GET, so it shows a text and leaves the stored connection as it is.
      */
     public function disconnected()
     {

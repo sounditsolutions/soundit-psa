@@ -36,7 +36,7 @@ class AutoMatchRoutesTest extends TestCase
 
     private const NAME = 'Example Client One';
 
-    private const TOKEN = 'synthetic-form-token';
+    private const FORM_VALUE = 'synthetic-form-value';
 
     /** Reads made by the vendor double. */
     private int $reads = 0;
@@ -125,17 +125,17 @@ class AutoMatchRoutesTest extends TestCase
     public function test_auto_match_saves_only_on_a_post_with_the_form_token(string $route, string $column, string $id): void
     {
         $client = $this->prepare($route);
-        $this->actingAs(User::factory()->admin()->create())->withSession(['_token' => self::TOKEN]);
+        $this->actingAs(User::factory()->admin()->create())->withSession(['_token' => self::FORM_VALUE]);
         $url = route($route.'.auto-match');
 
         $this->get($url)->assertStatus(405);
         $this->assertSame([null, 0], [$this->saved($client, $column), $this->reads]);
 
         $this->post($url)->assertStatus(419);
-        $this->post($url, ['_token' => 'another-form-token'])->assertStatus(419);
+        $this->post($url, ['_token' => 'another-form-value'])->assertStatus(419);
         $this->assertSame([null, 0], [$this->saved($client, $column), $this->reads]);
 
-        $this->post($url, ['_token' => self::TOKEN])->assertRedirect(route($route.'.index'))->assertSessionHas('success');
+        $this->post($url, ['_token' => self::FORM_VALUE])->assertRedirect(route($route.'.index'))->assertSessionHas('success');
         $this->assertSame([$id, 1], [$this->saved($client, $column), $this->reads]);
     }
 
@@ -145,7 +145,7 @@ class AutoMatchRoutesTest extends TestCase
     public function test_the_mapping_page_posts_auto_match_with_the_form_token(string $route, string $column, string $id): void
     {
         $this->prepare($route);
-        $html = $this->actingAs(User::factory()->admin()->create())->withSession(['_token' => self::TOKEN])
+        $html = $this->actingAs(User::factory()->admin()->create())->withSession(['_token' => self::FORM_VALUE])
             ->get(route($route.'.index'))->assertOk()->getContent();
 
         $url = route($route.'.auto-match');
@@ -156,7 +156,7 @@ class AutoMatchRoutesTest extends TestCase
         $form = $xpath->query("//form[@action='{$url}']");
         $this->assertSame(1, $form->length);
         $this->assertSame('POST', strtoupper($form->item(0)->getAttribute('method')));
-        $this->assertSame(self::TOKEN, $xpath->evaluate("string(.//input[@name='_token']/@value)", $form->item(0)));
+        $this->assertSame(self::FORM_VALUE, $xpath->evaluate("string(.//input[@name='_token']/@value)", $form->item(0)));
         $this->assertSame(1, $xpath->query(".//button[@type='submit' and contains(., 'Auto-Match')]", $form->item(0))->length);
         // A form inside another form would send the outer one. The parser above may close the outer form by itself, so the text is counted.
         $before = substr($html, 0, strpos($html, $url));
@@ -177,14 +177,19 @@ class AutoMatchRoutesTest extends TestCase
     }
 
     /**
-     * GET actions whose own code writes, each looked at one by one. A new one fails here, so
-     * that someone decides whether it has to be a POST. Read are the methods of our controllers
-     * and the functions written in the route files, each by its own code only: a write inside a
-     * service they call does not show.
+     * GET actions whose own code writes, each looked at one by one. A new one that uses a call
+     * named below fails here, so that someone decides whether it has to be a POST. Read are the
+     * methods of our controllers and the functions written in the route files, each by its own
+     * code only: a write inside a service they call, or by a call not named below, does not show.
      */
     public function test_a_get_action_that_writes_is_on_the_reviewed_list(): void
     {
-        $writes = '/(?:->|::)(?:save|saveQuietly|saveOrFail|update|updateQuietly|delete|forceDelete|restore|create|createMany|increment|decrement|insert|upsert|touch|sync|syncWithoutDetaching|attach|detach|updateOrCreate|updateOrInsert|firstOrCreate|setValue|setEncrypted|disconnect|dispatch|dispatchSync|dispatchAfterResponse)\(/';
+        $writes = '/(?:->|::)(?:save(?:Quietly|OrFail|Many|ManyQuietly)?|pushQuietly|update(?:Quietly|OrFail|OrCreate|OrInsert|ExistingPivot)?'
+            .'|(?:delete|forceDelete)(?:Quietly|OrFail)?|destroy|forceDestroy|truncate|restore(?:Quietly|OrCreate)?'
+            .'|(?:create|forceCreate)(?:Quietly|OrFirst|Many|ManyQuietly)?|firstOrCreate|increment(?:Quietly|Each)?|decrement(?:Quietly|Each)?'
+            .'|insert(?:GetId|OrIgnore|Using)?|upsert|touch|toggle|sync(?:WithoutDetaching|WithPivotValues)?|attach|detach'
+            .'|statement|unprepared|affectingStatement|setValue|setEncrypted|disconnect|notify|notifyNow|dispatch(?:Sync|AfterResponse|If|Unless)?)\('
+            .'|(?<![\w>:$])dispatch(?:_sync)?\(/';
         $found = [];
         foreach ($this->app['router']->getRoutes() as $route) {
             if (! in_array('GET', $route->methods(), true)) {

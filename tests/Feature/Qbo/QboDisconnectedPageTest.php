@@ -4,21 +4,32 @@ namespace Tests\Feature\Qbo;
 
 use App\Models\Setting;
 use App\Models\User;
+use App\Services\Qbo\QboClient;
+use GuzzleHttp\Client as HttpClient;
+use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
-/** Opening the page Intuit sends people to after a disconnect shows a text and writes nothing. */
+/** Opening the page Intuit sends people to after a disconnect shows a text and changes no setting. */
 class QboDisconnectedPageTest extends TestCase
 {
     use RefreshDatabase;
+
+    private int $quickBooksReads = 0;
 
     protected function setUp(): void
     {
         parent::setUp();
         Http::fake();
         Http::preventStrayRequests();
+        // Integrations reads lists from QuickBooks while connected; this client is not behind the Http facade.
+        $this->app->bind(QboClient::class, fn () => new QboClient(new HttpClient(['handler' => function () {
+            $this->quickBooksReads++;
+
+            return \GuzzleHttp\Promise\Create::promiseFor(new Response(200, [], '{"QueryResponse":{}}'));
+        }])));
         Setting::setEncrypted('qbo_access_token', 'synthetic-access');
         Setting::setEncrypted('qbo_refresh_token', 'synthetic-refresh');
         Setting::setValue('qbo_realm_id', 'synthetic-company');
@@ -52,6 +63,7 @@ class QboDisconnectedPageTest extends TestCase
 
         $this->assertSame($before, $this->settings());
         Http::assertNothingSent();
+        $this->assertSame(0, $this->quickBooksReads);
     }
 
     /** The steps the page gives are the ones Integrations offers. */
@@ -63,6 +75,7 @@ class QboDisconnectedPageTest extends TestCase
 
         $page = $this->get(route('settings.integrations'))->assertOk()->assertSee(route('settings.qbo.disconnect'));
         $this->assertDoesNotMatchRegularExpression($connect, $page->getContent());
+        $this->assertGreaterThan(0, $this->quickBooksReads, 'The page read QuickBooks through the stand-in');
 
         $this->post(route('settings.qbo.disconnect'));
         $page = $this->get(route('settings.integrations'))->assertOk()->assertDontSee(route('settings.qbo.disconnect'));
