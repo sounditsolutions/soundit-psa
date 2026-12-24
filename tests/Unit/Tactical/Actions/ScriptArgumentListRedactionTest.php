@@ -44,6 +44,32 @@ class ScriptArgumentListRedactionTest extends TestCase
             'flag at the end of a text' => [['install -Password', 'Synthetic1x'], ['install -Password', $m]],
             'flag and a space at the end of a text' => [['-Password ', 'Synthetic1x'], ['-Password ', $m]],
             'flag and an equals sign at the end' => [['-Password=', 'Synthetic1x'], ['-Password=', $m]],
+            'one text, flag and value joined by a comma' => [['install -Password,Synthetic1x', 'install'], ["install -Password,{$m}", 'install']],
+            'one text, a PowerShell list' => [["install '-a','-Password','Synthetic1x'", 'install'], ["install '-a','-Password',{$m}", 'install']],
+            'one text, a list in brackets' => [["@('-Password','Synthetic1x')", 'install'], ["@('-Password',{$m}", 'install']],
+            'one text, value in quotes joined to the flag' => [['-Password"Synthetic1x"'], ["-Password\"{$m}"]],
+            'one text, another mark behind the flag' => [['-Password|Synthetic1x'], ["-Password{$m}"]],
+            'one text, no-break space' => [["-Password\u{A0}Synthetic1x"], ["-Password{$m}"]],
+            'one text, tab' => [["-Password\tSynthetic1x"], ["-Password\t{$m}"]],
+            'one text, line break in front of the flag' => [["install\n/password Synthetic1x"], ["install\n/password {$m}"]],
+            'one text, flag in single quotes' => [["-Mode '-Password' Synthetic1x"], ["-Mode '-Password' {$m}"]],
+            'one text, slash flag in single quotes' => [["-Mode '/password' Synthetic1x"], ["-Mode '/password' {$m}"]],
+            'one text, flag behind an equals sign' => [['--extra-args=--password Synthetic1x'], ["--extra-args=--password {$m}"]],
+            'one text, flag behind a bracket' => [['(-Password Synthetic1x)'], ["(-Password {$m}"]],
+            'one text, value of marks only' => [['install -Password ;|', 'Synthetic1x'], ["install -Password {$m}", $m]],
+            'one text, value starts with a letter outside ASCII' => [["-Password \u{E9}Synthetic1x"], ["-Password {$m}"]],
+            'last flag at the end, an earlier one has a value' => [['install -User admin -Password', 'Synthetic1x', 'install'], ["install -User {$m}", $m, 'install']],
+            'last flag at the end, an earlier one with equals' => [['-User=admin -Password', 'Synthetic1x'], ["-User={$m}", $m]],
+            'last flag has a value, the next argument shows' => [['install -User admin -Password Synthetic1x', 'install'], ["install -User {$m}", 'install']],
+            'flag in a closed list at the end' => [["install @('-Password')", 'Synthetic1x'], ["install @('-Password'{$m}", $m]],
+            'flag, equals sign and a space at the end' => [['-Password= ', 'Synthetic1x'], ['-Password= ', $m]],
+            'a list behind a flag' => [['-Password', ['Synthetic1x'], 'install'], ['-Password', $m, 'install']],
+            'one text, slash flag in double quotes' => [['-Mode "/password" Synthetic1x'], ["-Mode \"/password\" {$m}"]],
+            'one text, a dash behind the word in the flag' => [['-Password-Value Synthetic1x'], ["-Password-Value {$m}"]],
+            'one text, a mark between a flag and an ordinary word' => [['install -a,key Synthetic1x'], ['install -a,key Synthetic1x']],
+            'value of digits, the next argument shows' => [['install -Password 12345', 'install'], ["install -Password {$m}", 'install']],
+            'value of small letters, the next argument shows' => [['install -Password abc', 'install'], ["install -Password {$m}", 'install']],
+            'value of capital letters, the next argument shows' => [['install -Password ABC', 'install'], ["install -Password {$m}", 'install']],
             'flag last' => [['-Mode', 'install', '-Password'], ['-Mode', 'install', '-Password']],
             'nothing' => [[], []],
         ];
@@ -61,7 +87,7 @@ class ScriptArgumentListRedactionTest extends TestCase
 
     public function test_ordinary_arguments_still_show(): void
     {
-        $arguments = ['-Mode', 'install', '--path C:\Program Files', 'C:\keys\list.txt', 'monkey business', 'log-key file', 'log-file key name=5', '-Timeout=30', '/quiet', 5, true, null, ''];
+        $arguments = ['-Mode', 'install', '--path C:\Program Files', 'C:\keys\list.txt', 'monkey business', 'log-key file', 'log-file key name=5', 'open https://token.example.test/key install', 'log--key file', 'log.-key file', 'log/-key file', 'log\\-key file', '-Timeout=30', '/quiet', 5, true, null, ''];
 
         $this->assertSame($arguments, (new ActionRedactor)->redactArgumentList($arguments));
     }
@@ -75,6 +101,22 @@ class ScriptArgumentListRedactionTest extends TestCase
             $this->assertSame(
                 [self::MARK, self::MARK],
                 (new ActionRedactor)->redactArgumentList(['-'.str_repeat('.', 5000).'key Synthetic1x', 'Synthetic2x']),
+            );
+        } finally {
+            ini_set('pcre.backtrack_limit', (string) $limit);
+            ini_set('pcre.jit', (string) $jit);
+        }
+    }
+
+    public function test_the_argument_behind_a_text_the_pattern_engine_gives_up_on_is_hidden(): void
+    {
+        $limit = ini_set('pcre.backtrack_limit', '1000');
+        $jit = ini_set('pcre.jit', '0');
+        try {
+            // This text does not start with a flag, so redactArgv() alone would show the next one.
+            $this->assertSame(
+                [self::MARK, self::MARK],
+                (new ActionRedactor)->redactArgumentList(['install -'.str_repeat('.', 5000).'key', 'Synthetic2x']),
             );
         } finally {
             ini_set('pcre.backtrack_limit', (string) $limit);

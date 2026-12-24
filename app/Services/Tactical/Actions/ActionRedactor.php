@@ -27,10 +27,14 @@ class ActionRedactor
     private const SENSITIVE_WORDS = '(?:cred|pass|pwd|secret|key|token|user)';
 
     /**
-     * For redactArgumentList(): a sensitive flag inside one text (at its start, or
-     * after a space or a quote), up to and including what separates it from its value, or up to the end of the text.
+     * For redactArgumentList(): a sensitive flag inside one text, up to where its
+     * value starts. A dash starts a flag unless it stands behind a character that a
+     * flag's name can have; a slash only at the start or behind whitespace or a
+     * quote, so a URL is not a flag. The name ends at the first character that is
+     * not an ASCII letter or digit or one of _ . / \ -, so a value joined to it by a
+     * comma or a quote is not read as part of the name.
      */
-    private const FLAG_IN_TEXT = '~(?<![^\s"\'])[-/](?=[^\s=:]*?'.self::SENSITIVE_WORDS.')[^\s=:]*+(?:\s++|[=:]|\z)~i';
+    private const FLAG_IN_TEXT = '~(?:(?<![\w./\\\\-])-|(?<![^\s"\'])/)[\w./\\\\-]*?'.self::SENSITIVE_WORDS.'[\w./\\\\-]*+["\']?(?:\s++|[=:,])?~i';
 
     /** The "-Flag=value" form as redactArgv() reads it: a sensitive word anywhere before the first "=". */
     private const FLAG_BEFORE_EQUALS = '~\A[-/](?=[^=]*?'.self::SENSITIVE_WORDS.')[^=]*+=~i';
@@ -166,7 +170,8 @@ class ActionRedactor
      *
      * Whatever follows a sensitive flag is hidden, also when it is another flag or
      * a template reference. Inside one text that is everything up to its end. The
-     * argument after such a text is hidden too where redactArgv() would hide it.
+     * argument after a text is hidden too when no ASCII letter or digit stands behind
+     * the last sensitive flag in that text, and where redactArgv() would hide it.
      *
      * @param  array<int, mixed>  $arguments
      * @return array<int, mixed>
@@ -193,15 +198,18 @@ class ActionRedactor
 
     private function redactArgument(string $argument): string
     {
+        $offsets = $this->flagValueOffsets($argument);
+        if ($offsets === null) {
+            return self::REDACTED;
+        }
         $redacted = $this->redactString($argument);
-        $value = $this->flagValueOffset($argument);
-        if ($value === null || trim(substr($argument, $value)) === '') {
+        if ($offsets === [] || trim(substr($argument, min($offsets))) === '') {
             return $redacted;
         }
 
-        // Keep only the start that neither rule hides: up to the flag's value, or
-        // up to the first place where redactString() changed the text.
-        return substr($argument, 0, min($value, strspn($argument ^ $redacted, "\0"))).self::REDACTED;
+        // Keep only the start that neither rule hides: up to the first flag's value,
+        // or up to the first place where redactString() changed the text.
+        return substr($argument, 0, min(min($offsets), strspn($argument ^ $redacted, "\0"))).self::REDACTED;
     }
 
     /** Does the value of a flag in this text stand in the next argument? */
@@ -211,29 +219,33 @@ class ActionRedactor
         if ($this->redactArgv([$argument, ''])[1] !== '') {
             return true;
         }
-        $value = $this->flagValueOffset($argument);
+        $offsets = $this->flagValueOffsets($argument);
+        if ($offsets === null) {
+            return true;
+        }
 
-        return $value !== null && trim(substr($argument, $value)) === '';
+        return $offsets !== [] && preg_match('~[a-z0-9]~i', substr($argument, max($offsets))) !== 1;
     }
 
     /**
-     * Where the value of the first sensitive flag in the text starts, or null when
-     * there is no such flag. An engine error counts as a value from the start on.
+     * Where the value of each sensitive flag in the text starts, or null when the
+     * pattern engine gave up.
+     *
+     * @return array<int, int>|null
      */
-    private function flagValueOffset(string $argument): ?int
+    private function flagValueOffsets(string $argument): ?array
     {
         $offsets = [];
         foreach ([self::FLAG_IN_TEXT, self::FLAG_BEFORE_EQUALS] as $pattern) {
-            $found = preg_match($pattern, $argument, $match, PREG_OFFSET_CAPTURE);
-            if ($found === false) {
-                return 0;
+            if (preg_match_all($pattern, $argument, $matches, PREG_OFFSET_CAPTURE) === false) {
+                return null;
             }
-            if ($found === 1) {
-                $offsets[] = $match[0][1] + strlen($match[0][0]);
+            foreach ($matches[0] as [$flag, $start]) {
+                $offsets[] = $start + strlen($flag);
             }
         }
 
-        return $offsets === [] ? null : min($offsets);
+        return $offsets;
     }
 
     /** Run a single string value through the secret-shape patterns. */
