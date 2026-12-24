@@ -5696,8 +5696,9 @@ class StaffTacticalAdminToolExecutor
 
     /**
      * The read tools show a mark where a value is hidden. Writing that mark back
-     * would put it in Tactical in place of the real value, so a write that holds
-     * one anywhere in a field is refused whole.
+     * would put it in Tactical in place of the real value, so the whole write is
+     * refused when a checked field holds one. Of actions, only what
+     * taskActionTexts() returns is checked.
      */
     private function hiddenValueError(string $tool, array $arguments): ?string
     {

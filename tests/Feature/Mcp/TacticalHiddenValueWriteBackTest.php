@@ -186,6 +186,7 @@ class TacticalHiddenValueWriteBackTest extends TestCase
             'script_name' => 'Deploy App',
             'env_vars' => ['TOKEN='.self::MARK],
         ], 'env_vars', false);
+        $this->assertSame($client->id, TechnicianActionLog::query()->where('action_type', 'tactical_create_check')->sole()->client_id);
 
         $this->assertRefusedWithoutAWrite('tactical_create_agent_task', [
             'client_id' => $client->id,
@@ -194,6 +195,7 @@ class TacticalHiddenValueWriteBackTest extends TestCase
             'task_type' => 'manual',
             'actions' => [['type' => 'cmd', 'shell' => 'powershell', 'command' => 'run --token='.self::MARK, 'timeout' => 30]],
         ], 'actions', false);
+        $this->assertSame($client->id, TechnicianActionLog::query()->where('action_type', 'tactical_create_agent_task')->sole()->client_id);
 
         foreach (['name', 'run_time_date', 'expire_date'] as $field) {
             TechnicianActionLog::query()->delete();
@@ -223,6 +225,32 @@ class TacticalHiddenValueWriteBackTest extends TestCase
     public static function scriptFieldsThatAreRead(): array
     {
         return ['arguments' => ['args'], 'environment' => ['env_vars'], 'description' => ['description'], 'body' => ['script_body']];
+    }
+
+    /** The marks are copied from the read tools' own answers, as for the script above. */
+    public function test_what_the_task_and_policy_read_tools_show_cannot_be_written_back(): void
+    {
+        $task = ['id' => 21, 'name' => 'Cleanup', 'policy' => 7, 'actions' => [
+            ['type' => 'cmd', 'shell' => 'powershell', 'command' => 'run synthetic-four', 'timeout' => 30],
+            ['type' => 'script', 'script' => 102, 'name' => 'Deploy App', 'script_args' => ['synthetic-five'], 'timeout' => 30],
+        ]];
+        $policy = ['id' => 7, 'name' => 'Workstations', 'desc' => 'Uses synthetic-six'];
+        $tactical = Mockery::mock(TacticalClient::class);
+        $tactical->shouldReceive('getTasks')->andReturn([$task]);
+        $tactical->shouldReceive('getTask')->with(21)->andReturn($task);
+        $tactical->shouldReceive('getPolicies')->andReturn([$policy]);
+        $this->app->instance(TacticalClient::class, $tactical);
+
+        $readTask = json_decode($this->text($this->callTool('tactical_get_task', ['task_id' => 21])), true, flags: JSON_THROW_ON_ERROR)['task'];
+        $readPolicy = json_decode($this->text($this->callTool('tactical_list_automation_policies', [])), true, flags: JSON_THROW_ON_ERROR)['policies'][0];
+        $this->assertStringNotContainsString('synthetic-', json_encode([$readTask, $readPolicy], JSON_THROW_ON_ERROR));
+        $this->assertCount(2, $readTask['actions']);
+
+        foreach ($readTask['actions'] as $action) {
+            TechnicianActionLog::query()->delete();
+            $this->assertRefusedWithoutAWrite('tactical_update_task', ['task_id' => 21, 'actions' => [$action]], 'actions', true);
+        }
+        $this->assertRefusedWithoutAWrite('tactical_update_automation_policy', ['policy_id' => 7, 'desc' => $readPolicy['desc']], 'desc', true);
     }
 
     public function test_the_refusal_names_every_marked_field_and_no_other(): void
@@ -268,6 +296,29 @@ class TacticalHiddenValueWriteBackTest extends TestCase
             'script' => ['tactical_update_script', 'script_id'],
             'script name' => ['tactical_update_script', 'script_name'],
         ];
+    }
+
+    /** @return array<string, array{0: array<string, mixed>}> */
+    public static function scriptsPickedWithAMark(): array
+    {
+        return [
+            'a script whose name holds a mark' => [['script_name' => self::MARK]],
+            'a script id that is a mark, beside the name' => [['script_id' => self::MARK, 'script_name' => 'Deploy App']],
+        ];
+    }
+
+    /** The script exists here, so the update reaches the check for marks. */
+    #[DataProvider('scriptsPickedWithAMark')]
+    public function test_a_mark_that_picks_an_existing_script_does_not_stop_the_update(array $picks): void
+    {
+        $tactical = Mockery::mock(TacticalClient::class);
+        $tactical->shouldReceive('getScripts')->once()->andReturn([['name' => $picks['script_name']] + $this->script()]);
+        $tactical->shouldReceive('updateScript')->once()->with(102, ['category' => 'Ops'])->andReturn('Deploy App was edited!');
+        $this->app->instance(TacticalClient::class, $tactical);
+
+        $response = $this->callTool('tactical_update_script', $picks + ['category' => 'Ops']);
+
+        $this->assertFalse((bool) $response->json('result.isError'), $this->text($response));
     }
 
     public function test_leaving_the_marked_field_out_updates_the_rest_and_the_reason_may_name_the_mark(): void
