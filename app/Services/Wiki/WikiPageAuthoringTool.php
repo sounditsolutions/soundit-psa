@@ -8,6 +8,7 @@ use App\Enums\WikiScope;
 use App\Models\Client;
 use App\Models\User;
 use App\Models\WikiPage;
+use App\Services\Wiki\Mining\RedactedText;
 use App\Services\Wiki\Mining\WikiRedactor;
 use App\Support\WikiConfig;
 use Illuminate\Support\Facades\DB;
@@ -249,7 +250,7 @@ class WikiPageAuthoringTool
                 }
                 $piece = $base['raw_body_md'];
                 $joined = $existing.$piece;
-                $redacted = $this->redactor->redact($joined);
+                $redacted = RedactedText::redact($this->redactor, $joined);
                 if ($redacted === self::REDACTION_MARK && $joined !== self::REDACTION_MARK) {
                     return ['error' => self::SCAN_WITHHELD];
                 }
@@ -433,9 +434,9 @@ class WikiPageAuthoringTool
         return [
             'actor' => $actor,
             'slug' => $slug,
-            'title' => $this->redactor->redact($title),
-            'body_md' => $this->redactor->redact($body),
-            'change_summary' => $this->redactor->redact($summary),
+            'title' => RedactedText::redact($this->redactor, $title),
+            'body_md' => RedactedText::redact($this->redactor, $body),
+            'change_summary' => RedactedText::redact($this->redactor, $summary),
             'raw_title' => $title,
             'raw_body_md' => $body,
             'raw_change_summary' => $summary,

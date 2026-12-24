@@ -24,6 +24,7 @@ use App\Services\Cipp\ResolvedIntuneDevice;
 use App\Services\Tactical\Actions\ActionRedactor;
 use App\Services\Technician\Scheduled\ExecuteAt;
 use App\Services\Technician\TechnicianApprovalResult;
+use App\Services\Wiki\Mining\RedactedText;
 use App\Support\CippConfig;
 use App\Support\TechnicianConfig;
 use Illuminate\Contracts\Encryption\DecryptException;
@@ -6778,10 +6779,35 @@ class StaffCippWriteToolExecutor
         return null;
     }
 
+    /**
+     * A reason can repeat an address or a message body that is withheld from it by an exact match. Where
+     * redaction took a part of one, that match no longer finds it, so the rest of it is hidden here.
+     *
+     * @param  array<string, mixed>  $arguments  as received
+     */
+    public static function hideCutReasonParts(string $reason, string $redacted, array $arguments): string
+    {
+        $matches = [];
+        foreach (['external_smtp', 'internal_message', 'external_message'] as $key) {
+            if (isset($arguments[$key]) && is_scalar($arguments[$key])) {
+                array_push($matches, ...RedactedText::occurrences(trim((string) $arguments[$key]), $reason));
+            }
+        }
+        if (is_scalar($arguments['mode'] ?? null) && mb_strtolower((string) $arguments['mode']) === 'external') {
+            $addresses = RedactedText::matches(\App\Support\EmailRedactor::PATTERN, $reason);
+            if ($addresses === null) {
+                return \App\Support\EmailRedactor::PLACEHOLDER;
+            }
+            array_push($matches, ...$addresses);
+        }
+
+        return RedactedText::hideCut($reason, $redacted, $matches);
+    }
+
     private function safeReason(string $tool, string $reason, array $arguments): string
     {
         $directTool = self::STAGED_TO_DIRECT[$tool] ?? $tool;
-        $safe = $this->redactor->redactString($reason);
+        $safe = self::hideCutReasonParts($reason, $this->redactor->redactString($reason), $arguments);
 
         if ($directTool === 'cipp_set_mailbox_forwarding') {
             if (isset($arguments['external_smtp']) && is_scalar($arguments['external_smtp'])) {
