@@ -21,6 +21,7 @@ use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\DataProvider;
+use ReflectionProperty;
 use Tests\TestCase;
 
 /**
@@ -61,7 +62,7 @@ class HelpdeskButtonTicketScopeTest extends TestCase
 
     private function ticket(TicketSource $source): Ticket
     {
-        // An assignee and an open status, so that an accepted note has someone to tell.
+        // An assignee, so that an accepted note has someone to tell. An open status, because the factory makes closed tickets.
         return Ticket::factory()->create([
             'source' => $source->value,
             'status' => TicketStatus::InProgress->value,
@@ -233,7 +234,7 @@ class HelpdeskButtonTicketScopeTest extends TestCase
         $this->assertAnsweredAsUnknown('PATCH', $ticket->id, '', ['priority' => ['id' => 1]]);
     }
 
-    public function test_a_refusal_writes_one_line_with_the_ticket_number_only(): void
+    public function test_the_refusals_own_log_line_holds_only_the_ticket_number(): void
     {
         $this->systemUser();
         $ticket = $this->ticket(TicketSource::Manual);
@@ -284,6 +285,7 @@ class HelpdeskButtonTicketScopeTest extends TestCase
         $this->assertSame([$private, $user->id], [$note->is_private, $note->author_id]);
         // The control for the refusals above: an accepted note does queue a message to the assignee.
         Queue::assertPushed(SendTicketNotification::class, 1);
+        Queue::assertPushed(fn (SendTicketNotification $job) => (new ReflectionProperty($job, 'recipientUserId'))->getValue($job) === $ticket->assignee_id);
 
         $this->send('PATCH', (string) $ticket->id, ['priority' => ['id' => 1]])->assertOk()->assertJson(['id' => $ticket->id]);
         $this->assertSame(TicketPriority::P1, $ticket->fresh()->priority);
