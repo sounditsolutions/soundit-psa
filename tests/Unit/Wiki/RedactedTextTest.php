@@ -25,10 +25,13 @@ class RedactedTextTest extends TestCase
             'last byte taken' => ['abcd', 'abc'.self::M, [[1, 3]], 'a'.self::M],
             'two marks in one match' => ['a1b2c d', 'a'.self::M.'b'.self::M.'c d', [[1, 4]], 'a'.self::M.' d'],
             'two matches that overlap, first one cut' => ['abcdef gh', self::M.'bcdef gh', [[0, 4], [3, 3]], self::M.' gh'],
+            'two matches that overlap, last one first' => ['abcdef gh', self::M.'bcdef gh', [[3, 3], [0, 4]], self::M.' gh'],
             'two matches that touch' => ['abcdef gh', self::M.'bcdef gh', [[0, 3], [3, 3]], self::M.'def gh'],
             'a mark that was in the text' => ['x '.self::M.' ab cd', 'x '.self::M.' '.self::M.' cd', [[24, 5]], 'x '.self::M.' '.self::M],
-            // " a" stands twice where it can come from, and one of the two is in the match.
-            'a piece with two places' => ['1 a a b', self::M.' a'.self::M.' b', [[0, 3]], self::M.' b'],
+            // " a" stands at 1 and at 3, and either can be the one that was kept.
+            'a piece with two places, match at the first' => ['1 a a 2 b', self::M.' a'.self::M.' b', [[1, 2]], self::M.' b'],
+            'a piece with two places, match at the second' => ['1 a a 2 b', self::M.' a'.self::M.' b', [[3, 3]], self::M.' b'],
+            'a piece with two places, match elsewhere' => ['1 a a 2 b', self::M.' a'.self::M.' b', [[7, 2]], self::M.' a'.self::M.' b'],
             'a text that is not from this one' => ['ab cd', self::M.' xx', [[0, 5]], self::M],
             'pieces in another order' => ['ab cd ef', self::M.'cd'.self::M.'ab'.self::M, [[0, 5]], self::M],
         ];
@@ -73,5 +76,16 @@ class RedactedTextTest extends TestCase
             // Control: a phrase that redaction does not touch is left for the caller's own rule.
             $this->assertSame($phrase.' now '.self::M, RedactedText::redact(new WikiRedactor, $phrase.' now client_secret: zq1'), $phrase);
         }
+    }
+
+    /** Each search for matches fails in turn in its own process; without the fault the same texts pass. */
+    public function test_a_failed_search_for_matches_never_passes_the_text(): void
+    {
+        $process = new \Symfony\Component\Process\Process([PHP_BINARY, dirname(__DIR__, 2).'/Fixtures/redacted-text-engine-error.php']);
+        $process->mustRun();
+        [$normal, $failed] = json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR);
+
+        $this->assertSame(['phrases' => self::M.' and words', 'output' => 'words only', 'command' => 'words only', 'reason' => 'for bob'], $normal);
+        $this->assertSame(['phrases' => self::M, 'output' => '', 'command' => '', 'reason' => '[external address withheld]'], $failed);
     }
 }

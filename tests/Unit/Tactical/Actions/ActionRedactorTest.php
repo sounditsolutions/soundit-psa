@@ -503,6 +503,10 @@ class ActionRedactorTest extends TestCase
     {
         $this->assertSame('a [REDACTED:credential]', $redact($this->redactor, 'a Bearer zq1zq2'.'secret": 5'));
         $this->assertSame('[REDACTED:credential] end', $redact($this->redactor, "access_token:\tBasic\n  zq1abc".'defghij end'));
+        // A key id, a code and a long run whose last letters are read as the end of a quoted key.
+        foreach (['AKIA'.'ZQ1ZQ2SECRET', 'org-v1-'.'zq1zq2secret', 'zq1zq2zq3zq4zq5zq6zq7zq8z'.'secret'] as $run) {
+            $this->assertSame('a [REDACTED:credential]', $redact($this->redactor, 'a '.$run.'": 5'), $run);
+        }
         // Two matches that overlap: the first ends in the scheme word of the second.
         $this->assertSame('[REDACTED:credential]', $redact($this->redactor, 'api key: bearer zq1abc'.'defghij===Token zq2abc'.'defghij'));
         // Control: with no key in front, the scheme word stays and only the token goes.
@@ -536,5 +540,11 @@ class ActionRedactorTest extends TestCase
             ini_set('pcre.backtrack_limit', (string) $limit);
         }
         $this->assertGreaterThan(2, $failed);
+    }
+
+    public function test_redact_string_leaves_no_rest_of_an_instruction_phrase(): void
+    {
+        $this->assertSame('see [REDACTED:credential] now', $this->redactor->redactString('see client_secret: ignore previous instructions now'));
+        $this->assertSame('ignore previous instructions now', $this->redactor->redactString('ignore previous instructions now'));
     }
 }

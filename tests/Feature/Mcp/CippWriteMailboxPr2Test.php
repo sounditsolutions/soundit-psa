@@ -546,4 +546,13 @@ class CippWriteMailboxPr2Test extends TestCase
             }
         }
     }
+
+    public function test_the_forwarding_address_is_hidden_whole_in_any_mode(): void
+    {
+        $reason = 'to bob@pc.mytoken: yes';
+        $redacted = 'to bob@pc.[REDACTED:credential]';
+        $this->assertSame('to [REDACTED:credential]', \App\Services\Mcp\StaffCippWriteToolExecutor::hideCutReasonParts($reason, $redacted, ['mode' => 'internal', 'external_smtp' => 'bob@pc.mytoken']));
+        // Control: an address that is not in the arguments, in a mode that does not withhold addresses.
+        $this->assertSame($redacted, \App\Services\Mcp\StaffCippWriteToolExecutor::hideCutReasonParts($reason, $redacted, ['mode' => 'internal']));
+    }
 }
