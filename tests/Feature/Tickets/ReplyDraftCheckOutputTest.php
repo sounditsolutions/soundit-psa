@@ -299,6 +299,15 @@ TXT;
         ));
     }
 
+    #[DataProvider('internalDrafts')]
+    public function test_an_internal_resolution_draft_keeps_the_whole_description(string $trigger): void
+    {
+        $ticket = $this->describe($this->ticket(), 'alert')->fresh();
+        $this->assertStringContainsString('From the ticket: '.self::OUTPUT, $this->promptGivenBy(
+            fn () => app(TicketResolutionDrafter::class)->draft($ticket, $trigger)
+        ));
+    }
+
     public static function internalDrafts(): array
     {
         return ['manual' => ['manual'], 'auto' => ['auto']];
