@@ -158,8 +158,9 @@ class AutoMatchRoutesTest extends TestCase
         $this->assertSame('POST', strtoupper($form->item(0)->getAttribute('method')));
         $this->assertSame(self::TOKEN, $xpath->evaluate("string(.//input[@name='_token']/@value)", $form->item(0)));
         $this->assertSame(1, $xpath->query(".//button[@type='submit' and contains(., 'Auto-Match')]", $form->item(0))->length);
-        // A form inside another form would send the outer one.
-        $this->assertSame(0, $xpath->query('ancestor::form', $form->item(0))->length);
+        // A form inside another form would send the outer one. The parser above may close the outer form by itself, so the text is counted.
+        $before = substr($html, 0, strpos($html, $url));
+        $this->assertSame(1, preg_match_all('/<form\b/i', $before) - preg_match_all('/<\/form>/i', $before));
     }
 
     public function test_no_get_route_leads_to_an_auto_match_action(): void
@@ -177,26 +178,39 @@ class AutoMatchRoutesTest extends TestCase
 
     /**
      * GET actions whose own code writes, each looked at one by one. A new one fails here, so
-     * that someone decides whether it has to be a POST. Only the action's own method is read:
-     * a write inside a service it calls does not show.
+     * that someone decides whether it has to be a POST. Read are the methods of our controllers
+     * and the functions written in the route files, each by its own code only: a write inside a
+     * service they call does not show.
      */
     public function test_a_get_action_that_writes_is_on_the_reviewed_list(): void
     {
         $writes = '/(?:->|::)(?:save|saveQuietly|saveOrFail|update|updateQuietly|delete|forceDelete|restore|create|createMany|increment|decrement|insert|upsert|touch|sync|syncWithoutDetaching|attach|detach|updateOrCreate|updateOrInsert|firstOrCreate|setValue|setEncrypted|disconnect|dispatch|dispatchSync|dispatchAfterResponse)\(/';
         $found = [];
         foreach ($this->app['router']->getRoutes() as $route) {
-            [$class, $method] = array_pad(explode('@', $route->getActionName()), 2, '__invoke');
-            if (! in_array('GET', $route->methods(), true) || ! str_starts_with($class, 'App\\')) {
+            if (! in_array('GET', $route->methods(), true)) {
                 continue;
             }
-            $action = new \ReflectionMethod($class, $method);
+            if ($route->getAction('uses') instanceof \Closure) {
+                $action = new \ReflectionFunction($route->getAction('uses'));
+                if (! str_starts_with($action->getFileName(), base_path('routes'))) {
+                    continue;
+                }
+                $name = $route->uri();
+            } else {
+                [$class, $method] = array_pad(explode('@', $route->getActionName()), 2, '__invoke');
+                if (! str_starts_with($class, 'App\\')) {
+                    continue;
+                }
+                $action = new \ReflectionMethod($class, $method);
+                $name = class_basename($class).'@'.$method;
+            }
             $lines = array_slice(file($action->getFileName()), $action->getStartLine() - 1, $action->getEndLine() - $action->getStartLine() + 1);
             $code = '';
             foreach (token_get_all('<?php '.implode('', $lines)) as $token) {
                 $code .= is_array($token) ? (in_array($token[0], [T_COMMENT, T_DOC_COMMENT], true) ? '' : $token[1]) : $token;
             }
             if (preg_match($writes, $code)) {
-                $found[] = class_basename($class).'@'.$method;
+                $found[] = $name;
             }
         }
 

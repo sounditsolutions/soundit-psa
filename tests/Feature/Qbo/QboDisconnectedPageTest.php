@@ -47,11 +47,26 @@ class QboDisconnectedPageTest extends TestCase
         $this->assertCount(4, array_filter($before, fn (array $row) => str_starts_with($row['key'], 'qbo_')));
 
         $this->get(route('auth.qbo.disconnected'))->assertOk()
-            ->assertSee('QuickBooks reports that the connection was ended. Invoice sync stops until an administrator reconnects it in Integrations.')
+            ->assertSee('If you ended the connection in QuickBooks, invoice sync stops. To connect again, open Integrations. If QuickBooks still shows as connected there, press Disconnect first, then Connect to QuickBooks.')
             ->assertDontSee('has been removed');
 
         $this->assertSame($before, $this->settings());
         Http::assertNothingSent();
+    }
+
+    /** The steps the page gives are the ones Integrations offers. */
+    public function test_integrations_offers_disconnect_and_then_connect(): void
+    {
+        Setting::setEncrypted('qbo_client_id', 'synthetic-client');
+        $this->actingAs(User::factory()->admin()->create());
+        $connect = '~<a href="'.preg_quote(route('auth.qbo'), '~').'"[^>]*>\s*<i[^>]*></i>Connect to QuickBooks\s*</a>~';
+
+        $page = $this->get(route('settings.integrations'))->assertOk()->assertSee(route('settings.qbo.disconnect'));
+        $this->assertDoesNotMatchRegularExpression($connect, $page->getContent());
+
+        $this->post(route('settings.qbo.disconnect'));
+        $page = $this->get(route('settings.integrations'))->assertOk()->assertDontSee(route('settings.qbo.disconnect'));
+        $this->assertMatchesRegularExpression($connect, $page->getContent());
     }
 
     public function test_the_disconnect_button_still_removes_the_connection(): void
