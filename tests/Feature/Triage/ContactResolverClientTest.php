@@ -195,6 +195,31 @@ class ContactResolverClientTest extends TestCase
         $this->assertSame($person->id, $ticket->fresh()->contact_id);
     }
 
+    #[DataProvider('refusedThenGood')]
+    public function test_a_refused_first_match_and_a_good_second_one_gives_the_good_one(string $text): void
+    {
+        $this->person($this->other);
+        $this->device($this->other, 'hostname');
+        $this->device($this->other, 'allcaps');
+        $person = $this->person($this->own, 'lee@example.test');
+        $this->device($this->own, 'hostname', ['hostname' => 'DESKTOP-XYZ789']);
+        $this->device($this->own, 'allcaps', ['hostname' => 'TROUTMAN']);
+        $ticket = $this->ticket($this->own, $text);
+
+        ContactResolver::resolve($ticket);
+
+        $this->assertSame($person->id, $ticket->fresh()->contact_id);
+    }
+
+    public static function refusedThenGood(): array
+    {
+        return [
+            'two addresses' => ['dana@example.test then lee@example.test'],
+            'two computer names' => ['DESKTOP-ABC123 then DESKTOP-XYZ789'],
+            'two all-caps words' => ['someone wrote about BASSMAN and later about TROUTMAN'],
+        ];
+    }
+
     public function test_a_device_at_another_client_without_people_is_refused_too(): void
     {
         $this->device($this->other, 'hostname');
