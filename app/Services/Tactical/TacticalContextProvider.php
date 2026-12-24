@@ -14,7 +14,11 @@ final class TacticalContextProvider
         private WikiRedactor $redactor,
     ) {}
 
-    public function forAsset(Asset $asset, int $maxTokens = self::DEFAULT_TOKEN_BUDGET): ?PromptBlock
+    /**
+     * @param  bool  $withholdCheckOutput  For a draft that can be sent to a client: a failing check's
+     *                                     output can hold a secret in a form no pattern knows.
+     */
+    public function forAsset(Asset $asset, int $maxTokens = self::DEFAULT_TOKEN_BUDGET, bool $withholdCheckOutput = false): ?PromptBlock
     {
         if (! \App\Services\Triage\TriageToolDefinitions::isTacticalAvailable()) {
             return null;
@@ -28,7 +32,7 @@ final class TacticalContextProvider
 
         // G1: compose deterministic flag/summary lines around raw free-text (stdout clipped to 200),
         // then neutralize + redact + apply token budget at line boundaries + fence.
-        $plain = $this->neutralizeInjection($this->compose($insight));
+        $plain = $this->neutralizeInjection($this->compose($insight, $withholdCheckOutput));
         $redacted = $this->redactor->redact($plain);
         $budgeted = $this->budget($redacted, $maxTokens);
         $fenced = $this->fence($budgeted, $insight->freshAsOf);
@@ -50,7 +54,7 @@ final class TacticalContextProvider
      * Does NOT mutate EndpointInsight::toPlainText() — that is the redaction-input
      * contract; compose() wraps it. Token budget/clipping is Task 4.
      */
-    private function compose(EndpointInsight $i): string
+    private function compose(EndpointInsight $i, bool $withholdCheckOutput): string
     {
         $lines = [];
         $lines[] = 'Endpoint: '.($i->hostname ?? 'unknown')." (status: {$this->signal($i->statusState, $i->status)})";
@@ -93,6 +97,11 @@ final class TacticalContextProvider
         }
         foreach ($i->failingChecks as $check) {
             $retcode = $check->retcode !== null ? " (rc={$check->retcode})" : '';
+            if ($withholdCheckOutput) {
+                $rawLines[] = "Failing check: {$check->name}{$retcode}".($check->stdout !== '' ? ' (output withheld)' : '');
+
+                continue;
+            }
             $clippedStdout = mb_substr($check->stdout, 0, 200);
             $rawLines[] = "Failing check: {$check->name}{$retcode}: {$clippedStdout}";
         }
