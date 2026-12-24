@@ -30,9 +30,9 @@ class ActionRedactor
      * For redactArgumentList(): a sensitive flag inside one text, up to where its
      * value starts. A dash starts a flag unless it stands behind a character that a
      * flag's name can have; a slash only at the start or behind whitespace or a
-     * quote, so a URL is not a flag. The name ends at the first character that is
-     * not an ASCII letter or digit or one of _ . / \ -, so a value joined to it by a
-     * comma or a quote is not read as part of the name.
+     * quote, so no slash in https://host/path starts one. The name ends at the first
+     * character that is not an ASCII letter or digit or one of _ . / \ -, so a value
+     * joined to it by a comma or a quote is not read as part of the name.
      */
     private const FLAG_IN_TEXT = '~(?:(?<![\w./\\\\-])-|(?<![^\s"\'])/)[\w./\\\\-]*?'.self::SENSITIVE_WORDS.'[\w./\\\\-]*+["\']?(?:\s++|[=:,])?~i';
 
@@ -171,7 +171,8 @@ class ActionRedactor
      * Whatever follows a sensitive flag is hidden, also when it is another flag or
      * a template reference. Inside one text that is everything up to its end. The
      * argument after a text is hidden too when no ASCII letter or digit stands behind
-     * the last sensitive flag in that text, and where redactArgv() would hide it.
+     * the last sensitive flag in that text, where redactArgv() would hide it, and when
+     * the pattern engine gave up on that text.
      *
      * @param  array<int, mixed>  $arguments
      * @return array<int, mixed>
@@ -203,7 +204,7 @@ class ActionRedactor
             return self::REDACTED;
         }
         $redacted = $this->redactString($argument);
-        if ($offsets === [] || trim(substr($argument, min($offsets))) === '') {
+        if ($offsets === [] || min($offsets) === strlen($argument)) {
             return $redacted;
         }
 

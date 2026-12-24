@@ -115,23 +115,29 @@ class TacticalScriptArgumentRedactionTest extends TestCase
     /** Arguments that are not a list are refused, and logged as before. */
     public function test_audit_log_of_arguments_that_are_not_a_list(): void
     {
-        $this->assertSame(['a' => self::MARK, 'b' => 'install'], $this->auditedArgs(['a' => 'password=Synthetic1x', 'b' => 'install']));
-        $this->assertSame([], $this->auditedArgs('-Password Synthetic1x'));
+        $this->assertSame(['a' => self::MARK, 'b' => 'install'], $this->auditedArgs(['a' => 'password=Synthetic1x', 'b' => 'install'], refused: true));
+        $this->assertSame([], $this->auditedArgs('-Password Synthetic1x', refused: true));
     }
 
-    private function auditedArgs(mixed $arguments): mixed
+    private function auditedArgs(mixed $arguments, bool $refused = false): mixed
     {
         $tactical = Mockery::mock(TacticalClient::class);
-        $tactical->shouldReceive('createScript')->andReturn('Deploy App was added!');
+        $create = $tactical->shouldReceive('createScript')->andReturn('Deploy App was added!');
+        if ($refused) {
+            $create->never();
+        }
         $this->app->instance(TacticalClient::class, $tactical);
 
-        $this->callTool('tactical_create_script', [
+        $response = $this->callTool('tactical_create_script', [
             'name' => 'Deploy App',
             'shell' => 'powershell',
             'script_body' => 'Write-Host ok',
             'args' => $arguments,
             'reason' => 'Add the script.',
         ])->assertOk();
+        if ($refused) {
+            $response->assertJsonPath('result.isError', true);
+        }
 
         return McpAuditLog::query()->where('tool_name', 'tactical_create_script')->latest('id')->firstOrFail()->arguments['args'];
     }

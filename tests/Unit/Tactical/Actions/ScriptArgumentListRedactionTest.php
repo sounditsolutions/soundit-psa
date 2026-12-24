@@ -62,7 +62,14 @@ class ScriptArgumentListRedactionTest extends TestCase
             'last flag at the end, an earlier one with equals' => [['-User=admin -Password', 'Synthetic1x'], ["-User={$m}", $m]],
             'last flag has a value, the next argument shows' => [['install -User admin -Password Synthetic1x', 'install'], ["install -User {$m}", 'install']],
             'flag in a closed list at the end' => [["install @('-Password')", 'Synthetic1x'], ["install @('-Password'{$m}", $m]],
-            'flag, equals sign and a space at the end' => [['-Password= ', 'Synthetic1x'], ['-Password= ', $m]],
+            'flag, equals sign and a space at the end' => [['-Password= ', 'Synthetic1x'], ["-Password={$m}", $m]],
+            'flag, equals sign and a tab' => [["-Password=\t", 'Synthetic1x'], ["-Password={$m}", $m]],
+            'a template reference behind a flag' => [['-Password', '{{client.word}}', 'install'], ['-Password', $m, 'install']],
+            'one text, a template reference behind a flag' => [['install -Password {{client.word}}', 'install'], ["install -Password {$m}", 'install']],
+            'one text, a dot in the flag in front of the word' => [['-app.password Synthetic1x'], ["-app.password {$m}"]],
+            'one text, a slash in the flag in front of the word' => [['-app/password Synthetic1x'], ["-app/password {$m}"]],
+            'one text, a backslash in the flag in front of the word' => [['-app\\password Synthetic1x'], ["-app\\password {$m}"]],
+            'one text, a value without an ASCII letter or digit' => [["-Password \u{E9}\u{E9}", 'install'], ["-Password {$m}", $m]],
             'a list behind a flag' => [['-Password', ['Synthetic1x'], 'install'], ['-Password', $m, 'install']],
             'one text, slash flag in double quotes' => [['-Mode "/password" Synthetic1x'], ["-Mode \"/password\" {$m}"]],
             'one text, a dash behind the word in the flag' => [['-Password-Value Synthetic1x'], ["-Password-Value {$m}"]],
@@ -83,6 +90,19 @@ class ScriptArgumentListRedactionTest extends TestCase
     public function test_a_list_is_redacted(array $arguments, array $expected): void
     {
         $this->assertSame($expected, (new ActionRedactor)->redactArgumentList($arguments));
+    }
+
+    public function test_any_ascii_mark_that_a_flag_name_cannot_have_ends_the_name_and_can_stand_in_front_of_a_dash(): void
+    {
+        $marks = array_filter(array_map(chr(...), range(33, 126)), fn (string $mark): bool => preg_match('~[\w./\\\\-]~', $mark) !== 1);
+        $this->assertCount(27, $marks);
+
+        foreach ($marks as $mark) {
+            [$behind] = (new ActionRedactor)->redactArgumentList(["-Password{$mark}Synthetic1x"]);
+            [$inFront] = (new ActionRedactor)->redactArgumentList(["install{$mark}-Password Synthetic1x"]);
+            $this->assertStringNotContainsString('Synthetic1x', $behind, "{$mark} behind the flag");
+            $this->assertSame("install{$mark}-Password ".self::MARK, $inFront, "{$mark} in front of the flag");
+        }
     }
 
     public function test_ordinary_arguments_still_show(): void
@@ -126,7 +146,7 @@ class ScriptArgumentListRedactionTest extends TestCase
 
     /**
      * Old against new over many made-up lists: a value that the earlier rule hid must
-     * not show now. The control is a plain swap to redactArgv(), which must fail this.
+     * not show now, and a text that it changed must not be left as it was. The control is a plain swap to redactArgv(), which must fail this.
      */
     public function test_nothing_the_earlier_rule_hid_shows_now(): void
     {
@@ -149,15 +169,21 @@ class ScriptArgumentListRedactionTest extends TestCase
 
     /**
      * @param  array<int, array{array<int, string>, array<int, string>}>  $lists
-     * @return array{int, array<int, string>} how many values $old hides, and those of them that $new shows
+     * @return array{int, array<int, string>} how many values $old hides, and what $new shows of what $old hid
      */
     private function compare(array $lists, callable $old, callable $new): array
     {
         $hidden = 0;
         $shown = [];
         foreach ($lists as [$list, $values]) {
-            $before = implode("\n", $old($list));
-            $after = implode("\n", $new($list));
+            [$oldList, $newList] = [$old($list), $new($list)];
+            foreach ($list as $i => $text) {
+                if ($oldList[$i] !== $text && $newList[$i] === $text) {
+                    $shown[] = 'text '.$i.' of '.json_encode($list);
+                }
+            }
+            $before = implode("\n", $oldList);
+            $after = implode("\n", $newList);
             foreach ($values as $value) {
                 if (! str_contains($before, $value)) {
                     $hidden++;
