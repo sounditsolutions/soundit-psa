@@ -38,6 +38,8 @@ class TacticalGetClientCustomFieldTest extends TestCase
 
     private const CONTROL_D_FIELD = 18;
 
+    private const OTHER_FIELD = 55;
+
     private const KEY = 'example-org-key';
 
     private const CODE = 'made-up-enrolment-code';
@@ -59,7 +61,7 @@ class TacticalGetClientCustomFieldTest extends TestCase
         Http::preventStrayRequests();
 
         Log::listen(function (MessageLogged $entry): void {
-            $this->logged .= $entry->message.$this->flat($entry->context);
+            $this->logged .= $entry->message.json_encode($entry->context).$this->flat($entry->context);
         });
 
         Setting::setValue('tactical_api_url', 'https://tactical.invalid');
@@ -68,7 +70,7 @@ class TacticalGetClientCustomFieldTest extends TestCase
         Setting::setValue(ControlDConfig::TACTICAL_CLIENT_ORG_FIELD_SETTING, (string) self::CONTROL_D_FIELD);
     }
 
-    /** All text inside a value, that in an exception or another object included. */
+    /** Text and numbers in a value and in the arrays, exceptions and objects it holds, up to eight levels down. */
     private function flat(mixed $value, int $depth = 0): string
     {
         if ($depth > 8) {
@@ -207,27 +209,41 @@ class TacticalGetClientCustomFieldTest extends TestCase
         {
             public function __construct(private string $held) {}
         };
+        $failure = new class('failed') extends \RuntimeException
+        {
+            private string $held = 'held by an exception';
+        };
+        $json = new class implements \JsonSerializable
+        {
+            public function jsonSerialize(): string
+            {
+                return 'made for json';
+            }
+        };
         Log::debug('one', ['exception' => new \RuntimeException('outer', 0, new \RuntimeException(self::BODY))]);
         Log::debug('two', ['deep' => ['object' => $inner]]);
         Log::debug('three', ['answer' => new Response(200, [], self::CODE)]);
+        Log::debug('four', ['exception' => $failure, 'json' => $json]);
+        Log::debug('five', [[[[[[[new ($inner::class)('eight levels down')]]]]]]]);
 
-        foreach ([self::BODY, self::KEY, self::CODE] as $text) {
+        foreach ([self::BODY, self::KEY, self::CODE, 'held by an exception', 'made for json', 'eight levels down'] as $text) {
             $this->assertStringContainsString($text, $this->logged);
         }
     }
 
-    public function test_the_action_log_row_does_not_change_with_the_stored_value(): void
+    public function test_the_action_log_row_does_not_change_with_the_stored_values(): void
     {
         $client = $this->mappedClient();
-        foreach ([self::KEY, 'another-org-key'] as $value) {
-            $this->tactical([$this->clients('Example'), $this->definitions(), $this->record($this->row(self::FIELD, $value))]);
-            $this->assertSame($value, $this->answer($this->read($client))['value']);
+        foreach ([[self::KEY, self::CODE], ['a second made-up value', 'code-1']] as [$key, $code]) {
+            $record = ['id' => 7, 'name' => 'Example', 'custom_fields' => [$this->row(self::CONTROL_D_FIELD, $code), $this->row(self::FIELD, $key)]];
+            $this->tactical([[$record], $this->definitions(), $record]);
+            $this->assertSame($key, $this->answer($this->read($client))['value']);
         }
 
-        $hashes = TechnicianActionLog::pluck('content_hash')->all();
-        $this->assertCount(2, $hashes);
-        $this->assertNotEmpty($hashes[0]);
-        $this->assertSame($hashes[0], $hashes[1]);
+        $rows = TechnicianActionLog::orderBy('id')->get()->map(fn (TechnicianActionLog $row): array => $row->makeHidden(['id', 'correlation_id', 'created_at'])->toArray())->all();
+        $this->assertCount(2, $rows);
+        $this->assertNotEmpty($rows[0]['content_hash']);
+        $this->assertSame($rows[0], $rows[1]);
     }
 
     /** @return array<string, array{list<array{int, mixed}>}> */
@@ -356,7 +372,7 @@ class TacticalGetClientCustomFieldTest extends TestCase
     public function test_a_field_id_that_tactical_lists_twice_is_refused(): void
     {
         $other = ['id' => self::FIELD, 'name' => 'another_field', 'model' => 'client', 'type' => 'text'];
-        foreach ([[...$this->definitions(), $other], [$other, ...$this->definitions()]] as $twice) {
+        foreach ([[...$this->definitions(), $other], [$other, ...$this->definitions()], [...$this->definitions(), $this->definitions()[1]]] as $twice) {
             $this->tactical([$this->clients('Example'), $twice, $this->record($this->row(self::FIELD, self::KEY))]);
 
             $this->assertRefused($this->read($this->mappedClient()), 'could not be confirmed');
@@ -396,8 +412,8 @@ class TacticalGetClientCustomFieldTest extends TestCase
             'a row whose field is not a number' => [['id' => 7, 'custom_fields' => [['field' => (string) self::FIELD] + $row]]],
             'a row of another client' => [['id' => 7, 'custom_fields' => [['client' => 8] + $row]]],
             'a row without a value key' => [['id' => 7, 'custom_fields' => [['id' => 1, 'client' => 7, 'field' => self::FIELD]]]],
-            "another field's row of another client" => [['id' => 7, 'custom_fields' => [['field' => self::CONTROL_D_FIELD, 'client' => 8] + $row, $row]]],
-            "another field's row without a value key" => [['id' => 7, 'custom_fields' => [['id' => 2, 'client' => 7, 'field' => self::CONTROL_D_FIELD], $row]]],
+            "another field's row of another client" => [['id' => 7, 'custom_fields' => [['id' => 2, 'field' => self::OTHER_FIELD, 'client' => 8] + $row, $row]]],
+            "another field's row without a value key" => [['id' => 7, 'custom_fields' => [['id' => 2, 'client' => 7, 'field' => self::OTHER_FIELD], $row]]],
             'the field twice' => [['id' => 7, 'custom_fields' => [$row, $row]]],
             'a value that is not text' => [['id' => 7, 'custom_fields' => [['value' => true] + $row]]],
         ];
