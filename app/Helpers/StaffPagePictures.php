@@ -4,15 +4,16 @@ namespace App\Helpers;
 
 /**
  * Prepares stored or rendered HTML for a staff page: a picture stays only when its address is an
- * attachment of this site. Any other picture becomes its alt text, or "[picture]", with a link
- * when the address is http or https on another host.
+ * attachment of this site. Any other picture becomes its alt text, or "[picture]". placeholder()
+ * decides whether that text gets a link.
  *
  * Called in the staff views, where the text is printed. Stored texts, outgoing mail and the
  * portal do not use it.
  *
- * The HTML is read tag by tag and copied as it is. Only these parts change: pictures, attributes
- * that load something, tags outside TAGS (the tag goes, its text stays), and style and script
- * elements (they go with their text).
+ * The HTML is read tag by tag. Pictures are replaced as above, attributes that load something are
+ * left out, a tag outside TAGS goes and its text stays, and style and script elements go with their
+ * text. Some comments and all declarations are left out, and a tag or comment without an end is
+ * shown as text.
  */
 class StaffPagePictures
 {
@@ -28,15 +29,15 @@ class StaffPagePictures
     ];
 
     /**
-     * Attributes that are left out of every copied tag. The src of a kept picture is the exception.
+     * Attributes that are left out of every copied start tag. The src of a kept picture is the exception.
      * A name that starts with "=" goes too: it could become the value of the attribute before it.
      */
-    private const LOADING_ATTRIBUTES = '/^(?:=.*|src|srcset|srcdoc|lowsrc|dynsrc|poster|background|data|data-bs-.*|xlink:href|on.*)$/s';
+    private const LOADING_ATTRIBUTES = '/^(?:=.*|src|srcset|srcdoc|lowsrc|dynsrc|poster|background|data|data-bs-.*|xlink:href|attributionsrc|on.*)$/s';
 
     /** A style value with one of these is left out. "&#" is a character reference that was not decoded. */
     private const LOADING_STYLE = '/\\\\|&#|(?:url|src|image|image-set|cross-fade)\s*\(/i';
 
-    /** One file name: no slash, query, fragment, ampersand or backslash, plain or percent-encoded. */
+    /** One file name in the signs listed here. A percent-encoded slash, backslash, percent or control character is refused. */
     private const FILE_NAME = '(?!(?:\.|%2e)+$)(?:[a-z0-9._\~!$()*+,;=:@-]|%(?!2f|5c|25|7f|[01])[0-9a-f]{2})++';
 
     private const SPACE = '\t\n\f\r ';
@@ -48,7 +49,7 @@ class StaffPagePictures
         try {
             return self::rewrite($html);
         } catch (\Throwable) {
-            // Not readable as HTML: the text without any tag.
+            // The search failed, for example at a limit of the regex engine: the text without any tag.
             return nl2br(e(strip_tags($html), false));
         }
     }

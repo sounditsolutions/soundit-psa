@@ -27,6 +27,7 @@ class StaffPagePicturesTest extends TestCase
             'full' => 'https://psa.example.test/attachments/12/printer.png',
             'without host' => '/attachments/12/printer.png',
             'encoded space' => '/attachments/12/front%20desk.png',
+            'encoded ampersand' => '/attachments/12/a%26b.png',
             'encoded letter' => '/attachments/12/caf%C3%A9.png',
             'two dots in the name' => '/attachments/12/a..b.png',
             'other signs' => '/attachments/12/a~b(1).png',
@@ -55,6 +56,7 @@ class StaffPagePicturesTest extends TestCase
             'outside attachment path' => ['https://pictures.example.com/attachments/1/a.png', 'https://pictures.example.com/attachments/1/a.png'],
             'own host as the start of another' => ['https://psa.example.test.example.com/attachments/1/a.png', 'https://psa.example.test.example.com/attachments/1/a.png'],
             'own host as the end of another' => ['https://xpsa.example.test/attachments/1/a.png', 'https://xpsa.example.test/attachments/1/a.png'],
+            'own host with another sign for a dot' => ['https://psaxexample.test/attachments/1/a.png', 'https://psaxexample.test/attachments/1/a.png'],
             'spaces around an outside address' => [' '.self::OUTSIDE.' ', self::OUTSIDE],
             'outside IPv4' => ['http://192.0.2.7/a.png', 'http://192.0.2.7/a.png'],
 
@@ -71,6 +73,7 @@ class StaffPagePicturesTest extends TestCase
             'query' => ['/attachments/1/a.png?x=1', null],
             'empty query' => ['/attachments/1/a.png?', null],
             'fragment' => ['/attachments/1/a.png#x', null],
+            'ampersand in the name' => ['/attachments/1/a.p&g', null],
             'encoded slash' => ['/attachments/1/a%2fb.png', null],
             'encoded slash, upper case' => ['/attachments/1/a%2Fb.png', null],
             'encoded backslash' => ['/attachments/1/a%5cb.png', null],
@@ -185,6 +188,9 @@ class StaffPagePicturesTest extends TestCase
             'slash for a space' => ["<img/src=\"$o\"/alt=\"Logo\"/>", $logo],
             'no space between attributes' => ["<img src=\"$o\"alt=\"Logo\">", $logo],
             'line feeds' => ["<img\nsrc\n=\n\"$o\"\nalt=\"Logo\"\n>", $logo],
+            'tab' => ["<img\tsrc=\"$o\"\talt=\"Logo\">", $logo],
+            'form feed' => ["<img\fsrc=\"$o\"\falt=\"Logo\">", $logo],
+            'carriage return' => ["<img\rsrc=\"$o\"\ralt=\"Logo\">", $logo],
             'entities' => ['<img src="&#104;ttps&colon;//pictures.example.com&sol;logo.png" alt="Logo">', $logo],
             'greater-than in alt' => ["<img alt=\"a > b\" src=\"$o\">", self::LINK.'a &gt; b</a>'],
             'first src counts' => ["<img src=\"$o\" src=\"$own\" alt=\"Logo\">", $logo],
@@ -219,6 +225,8 @@ class StaffPagePicturesTest extends TestCase
             'script element' => ["<script>new Image().src='$o'</script >y", 'y'],
             'event attribute' => ["<p onclick=\"this.innerHTML='<img src=$o>'\">x</p>", '<p >x</p>'],
             'event attribute on a kept picture' => ["<img src=\"$own\" onerror=\"this.src='$o'\">", "<img src=\"$own\" >"],
+            'second address on a kept picture' => ["<img src=\"$own\" AttributionSrc=\"$o\" alt=\"Logo\">", "<img src=\"$own\"  alt=\"Logo\">"],
+            'second address on a link' => ["<a href=\"$o\" attributionsrc=\"$o\">x</a>", "<a href=\"$o\" >x</a>"],
             'page script attribute' => ['<p data-bs-toggle="tooltip" title="t">x</p>', '<p  title="t">x</p>'],
             'title and textarea' => ["<title><img src=\"$o\"></title><textarea><img src=\"$o\"></textarea>", $none.$none],
             'comment with a picture' => ["a<!-- <img src=\"$o\"> -->b", 'ab'],
@@ -230,6 +238,14 @@ class StaffPagePicturesTest extends TestCase
             'quote without end' => ["a <img src=\"$o>", 'a &lt;img src=&quot;'.$o.'&gt;'],
             'comment without end' => ["a <!-- <img src=$o>", "a &lt;!-- &lt;img src=$o&gt;"],
         ];
+    }
+
+    /** A browser reads the text of these elements in another way than this class does. */
+    public function test_a_tag_that_changes_how_its_text_is_read_is_left_out(): void
+    {
+        foreach (['noscript', 'xmp', 'noembed', 'noframes', 'plaintext', 'template', 'math', 'svg', 'title', 'textarea', 'iframe'] as $tag) {
+            $this->assertSame('<p title="t">x</p>', StaffPagePictures::filter("<$tag><p title=\"t\">x</p></$tag>"), $tag);
+        }
     }
 
     #[DataProvider('writtenForms')]
