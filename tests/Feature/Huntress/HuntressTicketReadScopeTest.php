@@ -425,6 +425,55 @@ class HuntressTicketReadScopeTest extends TestCase
         $this->assertAnswersLikeAMissingOne($ticket->id, $method, $body);
     }
 
+    /** @return array<string, array{TicketSource, bool, string, array}> */
+    public static function refusedTickets(): array
+    {
+        $tickets = ['deleted huntress' => [TicketSource::Huntress, true], 'deleted alert' => [TicketSource::Alert, true]];
+        foreach (self::otherSources() as $name => [$source]) {
+            $tickets['live '.$name] = [$source, false];
+        }
+        $cases = [];
+        foreach ($tickets as $ticket => [$source, $deleted]) {
+            foreach (self::readAndUpdate() as $name => [$method, $body]) {
+                $cases[$name.', '.$ticket] = [$source, $deleted, $method, $body];
+            }
+        }
+
+        return $cases;
+    }
+
+    #[DataProvider('refusedTickets')]
+    public function test_a_refused_ticket_gives_the_same_headers_and_log_lines_as_a_missing_number(TicketSource $source, bool $deleted, string $method, array $body): void
+    {
+        // An id that no other logged number equals, so it can be taken out of the log lines.
+        $ticket = $this->ticket(['id' => 700123, 'source' => $source->value]);
+        if ($deleted) {
+            $ticket->delete();
+        }
+        $rows = $this->rows();
+        $this->travel(5)->minutes();
+
+        $missing = $this->headersAndLogs($this->missingId(), $method, $body);
+        $refused = $this->headersAndLogs($ticket->id, $method, $body);
+        $alsoMissing = $this->headersAndLogs($this->missingId() + 1, $method, $body);
+
+        // The date, and any header that differs between two missing numbers (a request id would), is compared by name only.
+        foreach ($missing['headers'] as $name => $value) {
+            if ($name === 'date' || $value !== ($alsoMissing['headers'][$name] ?? null)) {
+                $missing['headers'][$name] = 'differs';
+                if (isset($refused['headers'][$name])) {
+                    $refused['headers'][$name] = 'differs';
+                }
+            }
+        }
+
+        $this->assertArrayHasKey('content-type', $missing['headers']);
+        $this->assertStringContainsString($method.' /service/tickets/ID', implode("\n", $missing['logs']));
+        $this->assertSame($missing['headers'], $refused['headers']);
+        $this->assertSame($missing['logs'], $refused['logs']);
+        $this->assertSame($rows, $this->rows());
+    }
+
     // ── Which tickets count as a duplicate ──
 
     /** @return array<string, array{string, bool}> */
@@ -679,8 +728,20 @@ class HuntressTicketReadScopeTest extends TestCase
         ]);
     }
 
+    /** The headers and log lines of one refused call, with the asked id taken out. */
+    private function headersAndLogs(int $id, string $method, array $body): array
+    {
+        $logs = $this->trace($id, $method, $body, $response)['logs'];
+        $response->assertStatus(404);
+
+        return [
+            'headers' => array_map(fn (array $values) => preg_replace('/\b'.$id.'\b/', 'ID', $values), $response->headers->all()),
+            'logs' => $logs,
+        ];
+    }
+
     /** The queries and log lines of one call, with the asked id taken out. */
-    private function trace(int $id, string $method = 'GET', array $body = []): array
+    private function trace(int $id, string $method = 'GET', array $body = [], ?TestResponse &$response = null): array
     {
         $trace = ['queries' => [], 'logs' => []];
         $on = true;
@@ -695,7 +756,7 @@ class HuntressTicketReadScopeTest extends TestCase
                 $trace['logs'][] = $strip([$log->level, $log->message, $log->context]);
             }
         });
-        $this->huntress($method, '/'.$id, $body);
+        $response = $this->huntress($method, '/'.$id, $body);
         $on = false;
 
         return $trace;
