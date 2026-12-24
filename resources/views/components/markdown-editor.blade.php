@@ -31,7 +31,8 @@
 
 @once
 @push('styles')
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/easymde@2.18.0/dist/easymde.min.css">
+<link rel="stylesheet" href="{{ asset('js/vendor/easymde-2.18.0/easymde.min.css') }}"
+      integrity="sha384-uqD/OYCNfagd1EgXMgl5QedTD5K+B3e9b8GYo/41t7+Serf7CBxvl+tU1gHd+qd1" crossorigin="anonymous">
 <style>
 .EasyMDEContainer .CodeMirror {
     border: 1px solid #d1d5db;
@@ -84,7 +85,8 @@
 @push('scripts')
 <script src="{{ asset('js/vendor/dompurify-3.5.2/purify.min.js') }}"
         integrity="sha384-Zde7GXYEqivtf6MDEdlJYlSvFw8HvMuFNe97MxA/ZaALvsMNSB/+vUheqcIZyTlL" crossorigin="anonymous"></script>
-<script src="https://cdn.jsdelivr.net/npm/easymde@2.18.0/dist/easymde.min.js"></script>
+<script src="{{ asset('js/vendor/easymde-2.18.0/easymde.min.js') }}"
+        integrity="sha384-KtB38COewxfrhJxoN2d+olxJAeT08LF8cVZ6DQ8Poqu89zIptqO6zAXoIxpGNWYE" crossorigin="anonymous"></script>
 <script>
 // Renders every EasyMDE preview, full and side by side. EasyMDE edits the HTML
 // after its own sanitizerFunction, so the cleaning is done here, on the final HTML.
@@ -117,6 +119,9 @@ window.renderMarkdownPreview = function(editor, text, preview) {
 };
 
 document.addEventListener('DOMContentLoaded', function() {
+    // Without EasyMDE the plain textareas stay as they are.
+    if (!window.EasyMDE) return;
+
     // Custom toolbar buttons using Bootstrap Icons (already loaded in layout)
     var btn = function(name, action, icon, title) {
         return { name: name, action: action, className: 'bi bi-' + icon, title: title };
