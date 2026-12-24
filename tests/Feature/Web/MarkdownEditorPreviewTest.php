@@ -34,6 +34,9 @@ class MarkdownEditorPreviewTest extends TestCase
 
     private const LIBRARY_SHA384 = 'Zde7GXYEqivtf6MDEdlJYlSvFw8HvMuFNe97MxA/ZaALvsMNSB/+vUheqcIZyTlL';
 
+    /** The shared preview: from a line that starts with it to the first line that is only its end. */
+    private const SHARED_PREVIEW = '~^window\.renderMarkdownPreview = function\(editor, text, preview\) \{\n(.*?)\n\};$~ms';
+
     private const EDITOR_DIR = 'js/vendor/easymde-2.18.0';
 
     private const EDITOR_SCRIPT_SHA384 = 'KtB38COewxfrhJxoN2d+olxJAeT08LF8cVZ6DQ8Poqu89zIptqO6zAXoIxpGNWYE';
@@ -101,20 +104,23 @@ class MarkdownEditorPreviewTest extends TestCase
         $editors = 0;
         $definitions = 0;
         $libraryTags = 0;
+        $libraryTag = $this->libraryTag("{{ asset('".self::LIBRARY."') }}");
         foreach ([resource_path('views'), public_path('js')] as $root) {
             foreach (File::allFiles($root) as $file) {
                 if (str_contains($file->getPathname(), '/js/vendor/')) {
                     continue;
                 }
                 $editors += $this->assertEditorsUseTheSharedPreview($file->getContents(), $file->getRelativePathname());
-                $definitions += $this->assertNoOtherPreviewCode($file->getContents(), $file->getRelativePathname());
-                $libraryTags += preg_match_all($this->libraryTag(), $file->getContents());
+                $definitions += $this->assertNoOtherPreviewCode($file->getContents(), $file->getRelativePathname(), $libraryTag);
+                $libraryTags += preg_match_all($libraryTag, $file->getContents());
             }
         }
 
         $this->assertSame(2, $editors);
         $this->assertSame(1, $definitions, 'The shared preview must be defined once.');
-        $this->assertSame(1, $libraryTags, 'One view must load the pinned cleaning library.');
+        $this->assertSame(1, $libraryTags, 'The source must load the pinned cleaning library once.');
+        // The source too, not only the pages: a Blade condition in the function may be false on the pages read here.
+        $this->assertSharedPreviewIsTheExpectedText(file_get_contents(resource_path('views/components/markdown-editor.blade.php')), "@json(url('attachments').'/')");
     }
 
     /** The picture rule starts from the address the app gives its attachments, also below a folder. */
@@ -128,7 +134,7 @@ class MarkdownEditorPreviewTest extends TestCase
 
             $this->assertSame("$root/attachments/", $this->attachmentsAddress($html));
             $this->assertStringStartsWith($this->attachmentsAddress($html), route('attachments.show', [7, 'shot.png']));
-            $this->assertSharedPreviewIsTheExpectedText($html);
+            $this->assertSharedPreviewIsTheExpectedText($html, json_encode(url('attachments').'/', JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT));
         }
     }
 
@@ -226,12 +232,13 @@ class MarkdownEditorPreviewTest extends TestCase
 
     private function assertPageUsesTheSharedPreview(string $html, int $constructorCalls): void
     {
-        $this->assertSame(1, preg_match_all($this->libraryTag(), $html, $library, PREG_OFFSET_CAPTURE), 'The page must load the pinned cleaning library once.');
+        $libraryTag = $this->libraryTag(asset(self::LIBRARY));
+        $this->assertSame(1, preg_match_all($libraryTag, $html, $library, PREG_OFFSET_CAPTURE), 'The page must load the pinned cleaning library once.');
         $this->assertLessThan($this->assertEditorFilesLoadOnce($html), $library[0][0][1], 'The cleaning library must load before the editor.');
 
         $this->assertSame($constructorCalls, $this->assertEditorsUseTheSharedPreview($html, 'the page'));
-        $this->assertSame(1, $this->assertNoOtherPreviewCode($html, 'the page'), 'The page must define the shared preview once.');
-        $this->assertSharedPreviewIsTheExpectedText($html);
+        $this->assertSame(1, $this->assertNoOtherPreviewCode($html, 'the page', $libraryTag), 'The page must define the shared preview once.');
+        $this->assertSharedPreviewIsTheExpectedText($html, json_encode(url('attachments').'/', JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT));
     }
 
     /** @return int where the page loads the editor's script */
@@ -273,18 +280,18 @@ class MarkdownEditorPreviewTest extends TestCase
     }
 
     /**
-     * Takes out the shared function, each line that calls it the way the editors do, and the full
-     * tag that loads the pinned library with its hash. Then refuses what is left of their names,
-     * and two of the ways to the preview pane: EasyMDE's gui property and, after a quote on the
-     * same line, the editor-preview class.
+     * Takes out the shared function, the statement the editors call it with, and the full tag that
+     * loads the pinned library with its hash. Then refuses what is left of their names, a call to
+     * .markdown(, and two of the ways to the preview pane: EasyMDE's gui property and, after a
+     * quote on the same line, the editor-preview class.
      *
-     * @return int how many times the source defines the shared preview
+     * @return int how many shared functions it took out
      */
-    private function assertNoOtherPreviewCode(string $source, string $where): int
+    private function assertNoOtherPreviewCode(string $source, string $where, string $libraryTag): int
     {
-        $rest = preg_replace('~^window\.renderMarkdownPreview = function\(editor, text, preview\) \{.*?\n\};$~ms', '', $source, -1, $definitions);
+        $rest = preg_replace(self::SHARED_PREVIEW, '', $source, -1, $definitions);
         $rest = str_replace('return window.renderMarkdownPreview(this.parent, text, preview);', '', $rest);
-        $rest = preg_replace($this->libraryTag(), '', $rest);
+        $rest = preg_replace($libraryTag, '', $rest);
 
         $this->assertDoesNotMatchRegularExpression('~renderMarkdownPreview~', $rest, "Other code in $where uses or replaces the shared preview.");
         $this->assertDoesNotMatchRegularExpression('~purify~i', $rest, "Other code in $where loads, uses or replaces the cleaning library.");
@@ -300,20 +307,20 @@ class MarkdownEditorPreviewTest extends TestCase
         return json_decode($match[1][0], flags: JSON_THROW_ON_ERROR);
     }
 
-    /** The full tag for the pinned library with its hash, in a view or on a page. */
-    private function libraryTag(): string
+    /** The full tag for the pinned library with its hash. A page has the address; a view has the Blade code for it. */
+    private function libraryTag(string $address): string
     {
-        return '~<script src="[^"]*'.preg_quote(self::LIBRARY, '~').'(?:\'\) }})?"\s+integrity="sha384-'
+        return '~<script src="'.preg_quote($address, '~').'"\s+integrity="sha384-'
             .preg_quote(self::LIBRARY_SHA384, '~').'" crossorigin="anonymous"></script>~';
     }
 
     /**
-     * Compared line by line, without the indentation. The line breaks count: they decide where a
-     * line comment ends. Without the library the function shows the text as typed.
+     * Compared line by line, without the spaces at the start and end of a line. The line breaks
+     * count: they decide where a line comment ends. Without the library the function shows the text as typed.
      */
-    private function assertSharedPreviewIsTheExpectedText(string $html): void
+    private function assertSharedPreviewIsTheExpectedText(string $source, string $attachments): void
     {
-        $this->assertSame(1, preg_match('~^window\.renderMarkdownPreview = function\(editor, text, preview\) \{\n(.*?)\n\};$~ms', $html, $match));
+        $this->assertSame(1, preg_match_all(self::SHARED_PREVIEW, $source, $match));
 
         $expected = <<<'JS'
             var content;
@@ -361,8 +368,6 @@ class MarkdownEditorPreviewTest extends TestCase
             return null;
             JS;
 
-        $expected = str_replace('ATTACHMENTS', json_encode(url('attachments').'/', JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT), $expected);
-
-        $this->assertSame($expected, preg_replace('~^\h+|\h+$~m', '', $match[1]));
+        $this->assertSame(str_replace('ATTACHMENTS', $attachments, $expected), preg_replace('~^\h+|\h+$~m', '', $match[1][0]));
     }
 }
