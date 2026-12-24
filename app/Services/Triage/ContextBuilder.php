@@ -277,7 +277,7 @@ class ContextBuilder
         $attachmentService = app(AttachmentService::class);
 
         // Ticket description + client context as text
-        $descText = self::buildTicketSection($ticket);
+        $descText = self::buildTicketSection($ticket, withholdCheckOutput: false);
         if ($ticket->client) {
             $descText .= "\n\n".self::buildClientSection($ticket);
         }
