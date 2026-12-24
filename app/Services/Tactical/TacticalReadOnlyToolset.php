@@ -499,7 +499,7 @@ class TacticalReadOnlyToolset
             ],
             [
                 'name' => 'tactical_diagnose_device',
-                'description' => 'Compose read-only Tactical diagnostics for one client-scoped device: endpoint insight, patches, tasks, and recent local actions. Does not run scripts or commands. For each failing check, name, status and retcode are shown. Its text is withheld: stdout_withheld says whether it wrote anything to standard output, and its error output and other details are neither shown nor flagged. The text of an action\'s message and output is withheld: message_withheld and output_withheld say whether there was any. insight.checks_coverage says whether anything actually monitors this device: "none" = unmonitored (zero checks); "unverified" = coverage cannot currently be demonstrated (nothing passing — inspect the checks); only "verified" means monitoring demonstrably works, regardless of how clean the device looks.',
+                'description' => 'Compose read-only Tactical diagnostics for one client-scoped device: endpoint insight, patches, tasks, and recent local actions. Does not run scripts or commands. For each failing check, name, status and retcode are shown. Its text is withheld: stdout_withheld says whether it wrote anything to standard output, and its error output and other details are neither shown nor flagged. In recent_actions.actions, the text of a row\'s message and output is withheld: message_withheld and output_withheld say whether there was any. insight.checks_coverage says whether anything actually monitors this device: "none" = unmonitored (zero checks); "unverified" = coverage cannot currently be demonstrated (nothing passing — inspect the checks); only "verified" means monitoring demonstrably works, regardless of how clean the device looks.',
                 'input_schema' => [
                     'type' => 'object',
                     'properties' => [
@@ -1995,10 +1995,6 @@ class TacticalReadOnlyToolset
         ];
     }
 
-    /**
-     * The text of a check or an action is not returned. The caller learns only
-     * whether there was any.
-     */
     private function hasText(mixed $value): bool
     {
         return ! in_array($value, [null, ''], true);

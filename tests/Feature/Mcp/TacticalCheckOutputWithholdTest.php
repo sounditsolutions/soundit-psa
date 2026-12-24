@@ -58,7 +58,7 @@ class TacticalCheckOutputWithholdTest extends TestCase
             'check_type' => 'script',
             'check_result' => $checkResult + ['status' => 'failing', 'retcode' => 7, 'last_run' => '2026-01-05T02:00:03Z'],
         ]]);
-        $tactical->shouldReceive('getAgentPatches', 'getAgentTasks')->andReturn([]);
+        $tactical->shouldReceive('getPatches', 'getAgentTasks')->andReturn([]);
         $tactical->shouldReceive('getAgent')->andReturn(['hostname' => 'PC-01', 'status' => 'online']);
         $this->app->instance(TacticalClient::class, $tactical);
 
@@ -118,6 +118,26 @@ class TacticalCheckOutputWithholdTest extends TestCase
         $this->assertSame($expected, data_get($answer, $row.'.'.$field.'_withheld'));
     }
 
+    /** @return iterable<string, array{0: string, 1: string, 2: array<string, string>}> */
+    public static function textElsewhere(): iterable
+    {
+        foreach (self::withheldPlaces() as $place => [$tool, $field, $row]) {
+            if ($field === 'stdout') {
+                yield $place.', standard output empty' => [$tool, $row, ['stdout' => '']];
+                yield $place.', standard output missing' => [$tool, $row, []];
+            }
+        }
+    }
+
+    #[DataProvider('textElsewhere')]
+    public function test_error_output_and_other_details_are_neither_shown_nor_flagged(string $tool, string $row, array $stdout): void
+    {
+        $answer = $this->read($tool, $stdout + ['stderr' => self::PRINTED, 'more_info' => self::PRINTED, 'extra_details' => ['note' => self::PRINTED]]);
+
+        $this->assertFalse(data_get($answer, $row.'.stdout_withheld'));
+        $this->assertStringNotContainsString('Example-Pass-1', json_encode($answer, JSON_THROW_ON_ERROR));
+    }
+
     public function test_a_check_that_never_reported_has_no_output(): void
     {
         $this->assertFalse($this->read(self::CHECKS)['checks'][0]['stdout_withheld']);
@@ -164,6 +184,10 @@ class TacticalCheckOutputWithholdTest extends TestCase
             $answer['insight']['failing_checks'][0],
         );
         $this->assertSame('failed', $answer['recent_actions']['actions'][0]['result_status']);
+        foreach (['insight', 'patches', 'tasks', 'recent_actions'] as $part) {
+            $this->assertArrayHasKey($part, $answer);
+            $this->assertArrayNotHasKey('error', $answer[$part], $part);
+        }
     }
 
     public function test_the_actions_in_the_endpoint_insight_hold_no_text(): void
@@ -189,6 +213,19 @@ class TacticalCheckOutputWithholdTest extends TestCase
         }
     }
 
+    public function test_only_the_three_check_tools_speak_of_the_flag(): void
+    {
+        $text = array_column(TacticalReadOnlyToolset::definitions(), 'description', 'name');
+        $this->assertGreaterThan(4, count($text));
+
+        foreach (['stdout_withheld', 'neither shown nor flagged'] as $words) {
+            $this->assertEqualsCanonicalizing(
+                [self::CHECKS, self::INSIGHT, self::DIAGNOSIS],
+                array_keys(array_filter($text, fn (string $one): bool => str_contains($one, $words))),
+            );
+        }
+    }
+
     public function test_the_triage_loop_keeps_its_own_description(): void
     {
         $text = array_column(TriageToolDefinitions::tacticalTools(), 'description', 'name')[self::CHECKS];
@@ -205,6 +242,6 @@ class TacticalCheckOutputWithholdTest extends TestCase
         $this->assertStringNotContainsString('and output, plus', $text[self::CHECKS]);
         $this->assertStringContainsString('stdout_withheld', $text[self::INSIGHT]);
         $this->assertStringContainsString('The text of a row\'s message and output is withheld: message_withheld and output_withheld say whether there was any.', $text[self::ACTIONS]);
-        $this->assertStringContainsString('The text of an action\'s message and output is withheld: message_withheld and output_withheld say whether there was any.', $text[self::DIAGNOSIS]);
+        $this->assertStringContainsString('In recent_actions.actions, the text of a row\'s message and output is withheld: message_withheld and output_withheld say whether there was any.', $text[self::DIAGNOSIS]);
     }
 }
