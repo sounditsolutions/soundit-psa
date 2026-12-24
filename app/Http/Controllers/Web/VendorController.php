@@ -2,15 +2,14 @@
 
 namespace App\Http\Controllers\Web;
 
+use App\Http\Controllers\Concerns\SendsVendorSavesBack;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Models\Vendor;
 use App\Services\Vendors\VendorService;
-use Closure;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
-use Illuminate\Validation\ValidationException;
 
 /**
  * Vendor list, page and form. All staff read; the routes that change a vendor are in the
@@ -20,6 +19,8 @@ use Illuminate\Validation\ValidationException;
  */
 class VendorController extends Controller
 {
+    use SendsVendorSavesBack;
+
     private const FIELDS = ['name', 'what_we_buy', 'support_email', 'support_portal_url', 'account_number', 'relationship_owner_id', 'notes'];
 
     public function __construct(private readonly VendorService $vendors) {}
@@ -115,16 +116,6 @@ class VendorController extends Controller
         }
 
         return $input;
-    }
-
-    /** Send a refusal to the page the form or button is on, whatever the Referer says. */
-    private function orBackTo(string $url, Closure $save): mixed
-    {
-        try {
-            return $save();
-        } catch (ValidationException $e) {
-            throw $e->redirectTo($url);
-        }
     }
 
     /** Active staff, plus the current owner: leaving an inactive one out would clear it on the next save. */
