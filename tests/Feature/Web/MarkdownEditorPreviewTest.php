@@ -77,7 +77,7 @@ class MarkdownEditorPreviewTest extends TestCase
         $this->assertPreviewIsCleaned($html, 1);
     }
 
-    public function test_the_client_page_cleans_the_preview_in_both_of_its_editors(): void
+    public function test_the_client_page_cleans_the_preview_in_the_shared_and_its_own_editor_code(): void
     {
         $client = Client::factory()->create(['site_notes' => 'Rack in **room 2**.']);
 
@@ -112,23 +112,23 @@ class MarkdownEditorPreviewTest extends TestCase
         $this->assertStringContainsString('Mozilla Public License', file_get_contents(dirname($file).'/LICENSE-MPL'));
     }
 
-    private function assertPreviewIsCleaned(string $html, int $editors): void
+    private function assertPreviewIsCleaned(string $html, int $constructorCalls): void
     {
         $tag = '~<script src="[^"]*/'.preg_quote(self::LIBRARY, '~').'"\s+integrity="sha384-'
             .preg_quote(self::LIBRARY_SHA384, '~').'" crossorigin="anonymous"></script>~';
-        $this->assertSame(1, preg_match($tag, $html, $library, PREG_OFFSET_CAPTURE), 'The page does not load the pinned cleaning library.');
+        $this->assertSame(1, preg_match_all($tag, $html, $library, PREG_OFFSET_CAPTURE), 'The page must load the pinned cleaning library once.');
         $editor = strpos($html, 'easymde.min.js"></script>');
         $this->assertIsInt($editor, 'The page does not load the editor.');
-        $this->assertLessThan($editor, $library[0][1], 'The cleaning library must load before the editor.');
+        $this->assertLessThan($editor, $library[0][0][1], 'The cleaning library must load before the editor.');
 
-        $this->assertSame($editors, $this->assertEditorsUseTheSharedPreview($html, 'the page'));
+        $this->assertSame($constructorCalls, $this->assertEditorsUseTheSharedPreview($html, 'the page'));
         $this->assertSharedPreviewFailsClosed($html);
     }
 
-    /** @return int how many editors the source creates */
+    /** @return int how many times the source calls the EasyMDE constructor */
     private function assertEditorsUseTheSharedPreview(string $source, string $where): int
     {
-        $count = substr_count($source, 'new EasyMDE(');
+        $count = preg_match_all('~new\s+(?:window\.)?EasyMDE\b~', $source);
         preg_match_all('~new EasyMDE\(\{.*?\n\s*\}\);~s', $source, $editors);
         $this->assertCount($count, $editors[0], "An editor in $where could not be read.");
         foreach ($editors[0] as $editor) {
@@ -138,6 +138,10 @@ class MarkdownEditorPreviewTest extends TestCase
                 "An editor in $where does not use the shared preview."
             );
         }
+
+        // A second previewRender would win over the shared one, and a hook or a page-wide config would change the cleaning.
+        $this->assertSame($count, substr_count($source, 'previewRender'), "previewRender is set more than once per editor in $where.");
+        $this->assertDoesNotMatchRegularExpression('~\b(?:addHook|setConfig)\b~', $source, "The cleaning is changed in $where.");
 
         return $count;
     }
@@ -149,14 +153,14 @@ class MarkdownEditorPreviewTest extends TestCase
 
         // Cleaning is the only use of the rendered HTML.
         $this->assertSame(1, substr_count($script, 'editor.markdown('));
-        $this->assertStringContainsString('content = window.DOMPurify.sanitize(editor.markdown(text), {', $script);
-        $this->assertStringContainsString("ALLOWED_TAGS: ['p', 'br', 'hr', 'strong', 'b', 'em', 'i', 'u', 'del', 's', 'a', 'img', 'ul', 'ol', 'li', "
-            ."'table', 'thead', 'tbody', 'tr', 'th', 'td', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'pre', 'code', 'span', 'div'],", $script);
-        $this->assertStringContainsString("ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'width', 'height', 'align', 'start'],", $script);
-        $this->assertStringContainsString('ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, RETURN_DOM_FRAGMENT: true });', $script);
+        $this->assertStringContainsString('content = window.DOMPurify.sanitize(editor.markdown(text), { '
+            ."ALLOWED_TAGS: ['p', 'br', 'hr', 'strong', 'b', 'em', 'i', 'u', 'del', 's', 'a', 'img', 'ul', 'ol', 'li', "
+            ."'table', 'thead', 'tbody', 'tr', 'th', 'td', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'pre', 'code', 'span', 'div'], "
+            ."ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'width', 'height', 'align', 'start'], "
+            .'ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, RETURN_DOM_FRAGMENT: true });', $script);
 
-        // Web links open in a new tab.
-        $this->assertStringContainsString("if (/^https?:/i.test(link.getAttribute('href'))) { link.target = '_blank'; link.rel = 'noopener'; }", $script);
+        // Every link opens in a new tab.
+        $this->assertStringContainsString("content.querySelectorAll('a[href]').forEach(function(link) { link.target = '_blank'; link.rel = 'noopener noreferrer'; });", $script);
 
         // Without the library the text is shown as typed.
         $this->assertStringContainsString("try { if (!window.DOMPurify || !window.DOMPurify.isSupported) throw new Error('DOMPurify is not available');", $script);

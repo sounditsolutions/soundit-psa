@@ -103,10 +103,8 @@ window.renderMarkdownPreview = function(editor, text, preview) {
             RETURN_DOM_FRAGMENT: true
         });
         content.querySelectorAll('a[href]').forEach(function(link) {
-            if (/^https?:/i.test(link.getAttribute('href'))) {
-                link.target = '_blank';
-                link.rel = 'noopener';
-            }
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
         });
     } catch (err) {
         // Without cleaned HTML the preview shows the text as typed.
