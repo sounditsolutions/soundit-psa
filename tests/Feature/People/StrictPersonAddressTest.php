@@ -211,6 +211,52 @@ class StrictPersonAddressTest extends TestCase
         }
     }
 
+    public function test_an_odd_address_in_other_capitals_is_a_changed_address(): void
+    {
+        $sent = '"JORDAN"@Vendor.example';
+        $person = $this->person(['email' => '"jordan"@vendor.example']);
+        $user = User::factory()->create(['email' => '"jordan"@vendor.example']);
+
+        $this->actingAs($this->admin)->patch(route('people.update', $person), ['client_id' => $this->client->id, 'email' => $sent])
+            ->assertSessionHasErrors(['email' => self::SPELLING]);
+        $this->patch(route('settings.staff.update', $user), ['name' => 'Riley Example', 'email' => $sent, 'role' => UserRole::Tech->value])
+            ->assertSessionHasErrors(['email' => self::SPELLING]);
+        $this->assertStringContainsString(self::SPELLING, $this->tool('update_contact', ['contact_id' => $person->id, 'email' => $sent]));
+
+        $this->assertSame('"jordan"@vendor.example', $person->fresh()->email);
+        $this->assertSame('"jordan"@vendor.example', $user->fresh()->email);
+    }
+
+    #[DataProvider('storedOdd')]
+    public function test_the_update_tool_keeps_a_stored_odd_additional_address(string $address): void
+    {
+        $person = $this->person(['email' => 'alex@client.example']);
+        // As PersonEmail stores it: lower-cased, plain outer spaces removed.
+        DB::table('person_emails')->insert(['person_id' => $person->id, 'email' => mb_strtolower(trim($address)), 'is_primary' => false, 'source' => 'manual']);
+        $stored = $this->stored()[1];
+
+        $this->assertStringContainsString('Contact updated', $this->tool('update_contact', ['contact_id' => $person->id, 'job_title' => 'Changed',
+            'additional_emails' => [['email' => $address]]]));
+
+        $this->assertSame($stored, $this->stored()[1]);
+        $this->assertSame('Changed', $person->fresh()->job_title);
+    }
+
+    public function test_a_refused_address_opens_the_closed_contact_form_of_an_email(): void
+    {
+        $email = $this->email('new@client.example');
+        $email->forceFill(['client_id' => $this->client->id])->save();
+        $this->actingAs($this->admin);
+
+        $this->assertMatchesRegularExpression('/<div class="collapse mt-2\s*" id="addContactForm">/', $this->get(route('emails.show', $email))->assertOk()->getContent());
+
+        $html = $this->from(route('emails.show', $email))->followingRedirects()
+            ->post(route('emails.create-contact', $email), ['client_id' => $this->client->id, 'first_name' => 'Jordan', 'last_name' => 'Example', 'email' => self::ODD])
+            ->assertOk()->getContent();
+        $this->assertMatchesRegularExpression('/<div class="collapse mt-2\s+show\s*" id="addContactForm">/', $html);
+        $this->assertStringContainsString(self::SPELLING, $html);
+    }
+
     /**
      * Sends $address through one form or tool. $before is set to what was stored just before.
      *
