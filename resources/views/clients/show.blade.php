@@ -1773,6 +1773,9 @@
             minHeight: (rows * 24) + 'px',
             autoDownloadFontAwesome: false,
             forceSync: true,
+            previewRender: function(text, preview) {
+                return window.renderMarkdownPreview(this.parent, text, preview);
+            },
             renderingConfig: { codeSyntaxHighlighting: false }
         });
 

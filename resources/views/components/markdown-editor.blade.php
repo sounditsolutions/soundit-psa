@@ -82,8 +82,40 @@
 @endpush
 
 @push('scripts')
+<script src="{{ asset('js/vendor/dompurify-3.5.2/purify.min.js') }}"
+        integrity="sha384-Zde7GXYEqivtf6MDEdlJYlSvFw8HvMuFNe97MxA/ZaALvsMNSB/+vUheqcIZyTlL" crossorigin="anonymous"></script>
 <script src="https://cdn.jsdelivr.net/npm/easymde@2.18.0/dist/easymde.min.js"></script>
 <script>
+// Renders every EasyMDE preview, full and side by side. EasyMDE edits the HTML
+// after its own sanitizerFunction, so the cleaning is done here, on the final HTML.
+// The result goes in as nodes; null tells EasyMDE to write nothing itself.
+window.renderMarkdownPreview = function(editor, text, preview) {
+    var content;
+    try {
+        if (!window.DOMPurify || !window.DOMPurify.isSupported) throw new Error('DOMPurify is not available');
+        content = window.DOMPurify.sanitize(editor.markdown(text), {
+            ALLOWED_TAGS: ['p', 'br', 'hr', 'strong', 'b', 'em', 'i', 'u', 'del', 's', 'a', 'img', 'ul', 'ol', 'li',
+                'table', 'thead', 'tbody', 'tr', 'th', 'td', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+                'blockquote', 'pre', 'code', 'span', 'div'],
+            ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'width', 'height', 'align', 'start'],
+            ALLOW_DATA_ATTR: false,
+            ALLOW_ARIA_ATTR: false,
+            RETURN_DOM_FRAGMENT: true
+        });
+        content.querySelectorAll('a[href]').forEach(function(link) {
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+        });
+    } catch (err) {
+        // Without cleaned HTML the preview shows the text as typed.
+        console.error('Preview shown as plain text:', err);
+        content = document.createElement('pre');
+        content.textContent = text;
+    }
+    preview.replaceChildren(content);
+    return null;
+};
+
 document.addEventListener('DOMContentLoaded', function() {
     // Custom toolbar buttons using Bootstrap Icons (already loaded in layout)
     var btn = function(name, action, icon, title) {
@@ -128,6 +160,9 @@ document.addEventListener('DOMContentLoaded', function() {
             minHeight: (rows * 24) + 'px',
             autoDownloadFontAwesome: false,
             forceSync: true,
+            previewRender: function(text, preview) {
+                return window.renderMarkdownPreview(this.parent, text, preview);
+            },
             renderingConfig: {
                 codeSyntaxHighlighting: false
             }
