@@ -210,7 +210,7 @@
         }
 
         var viewLink = popUrl
-            ? '<a href="' + popUrl + '" target="_blank" class="btn btn-sm btn-light ms-2">View</a>'
+            ? '<a target="_blank" class="btn btn-sm btn-light ms-2">View</a>'
             : '<div class="spinner-border spinner-border-sm ms-2" role="status"></div>';
 
         callToastEl = document.createElement('div');
@@ -219,11 +219,14 @@
         callToastEl.innerHTML =
             '<div class="d-flex align-items-center">' +
                 '<div class="toast-body">' +
-                    '<i class="bi bi-telephone-inbound me-2"></i>' + message +
+                    '<i class="bi bi-telephone-inbound me-2"></i><span class="call-toast-text"></span>' +
                 '</div>' +
                 viewLink +
                 '<button type="button" class="btn-close btn-close-white me-2 ms-1" data-bs-dismiss="toast"></button>' +
             '</div>';
+
+        callToastEl.querySelector('.call-toast-text').textContent = message;
+        if (popUrl) callToastEl.querySelector('a').href = popUrl;
 
         container.appendChild(callToastEl);
         var bsToast = new bootstrap.Toast(callToastEl, { autohide: false });
@@ -255,9 +258,11 @@
         toast.setAttribute('role', 'alert');
         toast.innerHTML =
             '<div class="d-flex">' +
-                '<div class="toast-body">' + message + '</div>' +
+                '<div class="toast-body"></div>' +
                 '<button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button>' +
             '</div>';
+
+        toast.querySelector('.toast-body').textContent = message;
 
         container.appendChild(toast);
         var bsToast = new bootstrap.Toast(toast, { delay: 5000 });

@@ -105,9 +105,14 @@ document.querySelectorAll('.client-search').forEach(input => {
                     if (clients.length === 0) {
                         resultsDiv.innerHTML = '<div class="dropdown-item text-muted">No results</div>';
                     } else {
-                        resultsDiv.innerHTML = clients.map(c =>
-                            '<button type="button" class="dropdown-item" data-id="' + c.id + '">' + c.name + '</button>'
-                        ).join('');
+                        resultsDiv.replaceChildren(...clients.map(c => {
+                            const item = document.createElement('button');
+                            item.type = 'button';
+                            item.className = 'dropdown-item';
+                            item.dataset.id = c.id;
+                            item.textContent = c.name;
+                            return item;
+                        }));
                     }
                     resultsDiv.style.display = 'block';
                 });
