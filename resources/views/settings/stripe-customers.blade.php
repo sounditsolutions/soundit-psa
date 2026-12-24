@@ -8,9 +8,12 @@
         <div class="d-flex align-items-center justify-content-between mb-3">
             <h2 class="section-title mb-0">Stripe Customer Matching</h2>
             <div class="d-flex gap-2">
-                <a href="{{ route('settings.stripe-customers.auto-match') }}" class="btn btn-outline-success btn-sm">
-                    <i class="bi bi-lightning me-1"></i>Auto-Match
-                </a>
+                <form method="POST" action="{{ route('settings.stripe-customers.auto-match') }}" class="d-inline">
+                    @csrf
+                    <button type="submit" class="btn btn-outline-success btn-sm">
+                        <i class="bi bi-lightning me-1"></i>Auto-Match
+                    </button>
+                </form>
                 <a href="{{ route('settings.integrations') }}" class="btn btn-outline-secondary btn-sm">
                     <i class="bi bi-arrow-left me-1"></i>Back to Integrations
                 </a>
