@@ -46,7 +46,7 @@
                 break;
 
             case 'callerIdentified':
-                pendingCallUrl = data.call_url || null;
+                pendingCallUrl = ownPageUrl(data.call_url);
                 var label = (data.person_name || data.caller || 'Unknown') +
                     (data.client_name ? ' — ' + data.client_name : '');
                 showCallToast(label, pendingCallUrl);
@@ -74,6 +74,18 @@
                 break;
         }
     });
+
+    // Returns the full address when the value is an http(s) page of our own origin, else null.
+    function ownPageUrl(value) {
+        if (typeof value !== 'string' || value.trim() === '') return null;
+        try {
+            var url = new URL(value, window.location.origin);
+            var isHttp = url.protocol === 'http:' || url.protocol === 'https:';
+            return isHttp && url.origin === window.location.origin ? url.href : null;
+        } catch (e) {
+            return null;
+        }
+    }
 
     // ── Open softphone popup ──
     function openSoftphone() {
