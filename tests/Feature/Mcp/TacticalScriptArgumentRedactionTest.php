@@ -112,14 +112,20 @@ class TacticalScriptArgumentRedactionTest extends TestCase
         $this->assertSame(['-Password', self::MARK], $this->auditedArgs(['-Password', 'Synthetic1x']));
     }
 
-    /** Arguments that are not a list are refused, and logged as before. */
+    /** Arguments that are not a list are refused. An object is logged as its count, a text not at all. */
     public function test_audit_log_of_arguments_that_are_not_a_list(): void
     {
-        $this->assertSame(['a' => self::MARK, 'b' => 'install'], $this->auditedArgs(['a' => 'password=Synthetic1x', 'b' => 'install'], refused: true));
+        $this->assertSame(['count' => 2, 'note' => '[an object sent as script arguments is not logged]'], $this->auditedArgs(['a' => 'password=Synthetic1x', 'b' => 'install'], refused: true));
         $this->assertSame([], $this->auditedArgs('-Password Synthetic1x', refused: true));
     }
 
-    private function auditedArgs(mixed $arguments, bool $refused = false): mixed
+    /** The audit log keeps the field under its small-letter name, whatever the case it was sent in. */
+    public function test_audit_log_of_a_list_sent_under_a_name_in_capitals(): void
+    {
+        $this->assertSame(['-UserPrompt', self::MARK, self::MARK], $this->auditedArgs(['-UserPrompt', '-Password', 'Synthetic1x'], field: 'ARGS'));
+    }
+
+    private function auditedArgs(mixed $arguments, bool $refused = false, string $field = 'args'): mixed
     {
         $tactical = Mockery::mock(TacticalClient::class);
         $create = $tactical->shouldReceive('createScript')->andReturn('Deploy App was added!');
@@ -132,7 +138,7 @@ class TacticalScriptArgumentRedactionTest extends TestCase
             'name' => 'Deploy App',
             'shell' => 'powershell',
             'script_body' => 'Write-Host ok',
-            'args' => $arguments,
+            $field => $arguments,
             'reason' => 'Add the script.',
         ])->assertOk();
         if ($refused) {
