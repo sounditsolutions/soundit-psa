@@ -111,7 +111,7 @@ class WikiOverviewInjectionTest extends TestCase
             $this->assertStringNotContainsString('zq1', $ctx, $secret);
             $this->assertStringContainsString('Legacy notes', $ctx, $secret);
         }
-        // Key words inside longer words, with nothing to hide, do not withhold the page.
+        // "tokenization" holds a key word but is not one, so it does not withhold the page.
         $client = Client::factory()->create(['site_notes' => 'Legacy notes: gateway 10.0.0.1.']);
         $this->overview($client, $prose.'Card tokenization: handled by the payment vendor.');
         $this->assertStringContainsString('Card tokenization: handled', ContextBuilder::buildForTicket($this->ticketFor($client)));

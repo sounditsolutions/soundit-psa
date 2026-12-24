@@ -49,9 +49,10 @@ class WikiRedactor
 
     /**
      * A ; or , with a key name joined to it, or several in a row, as in "token=a;client_secret = b". The
-     * value in front runs on through those names, so it takes the value behind the last one too. A sentence
-     * such as "pin is now x" or "token was x" behind them is left to the other rules, which need its first
-     * words.
+     * value in front runs on through those names, so it takes the value behind the last one too. It does not
+     * take in a sentence behind them, such as "pin is now x" or "token was x". With a space in front of the
+     * sentence the other rules read it. Without one, as in "token=a;secret=pin is now x", its first word is
+     * read as the value and the x stays.
      */
     private const JOINED_KEY = '[;,](?:\w*?'.self::AFFIXED_KEY.'[ \t]*+'.self::SEPARATOR.'[ \t]*+)++(?!(?:password|passphrase|pin)\s+(?:to|is now|set to)\s|credentials?\s+(?:are|is)\s|'.self::PLAIN_KEY.'|\w*?'.self::QUOTED_PAIR.')(?:(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.'(?:'.self::LATER_QUOTE.')?+)?+';
 
@@ -61,20 +62,25 @@ class WikiRedactor
     /**
      * A key name in text joined to a closing quote, in a form that one of the other rules reads. The rules
      * for sentences run later, when the text in front of the name is masked, so letters may touch it here.
+     * A plain key with "is" or "was" counts only at the start of a word: in "'pw':'a'btoken is x" the x stays.
      */
     private const KEY_AHEAD = '(?:'.self::AFFIXED_KEY.'(?:\\\\*+["\']\s*+|[ \t]*+)'.self::SEPARATOR.'|'.self::PLAIN_KEY.'|(?:password|passphrase|pin)\s+(?:to|is now|set to)\s|credentials?\s+(?:are|is)\s)';
 
     /**
      * Text joined to the closing quote: to a later quote as above, or else, as in 'x'y, from a word
-     * character to a space, a quote, a backslash or one of , ; } ] ) or to a further key, which is left to
-     * the other rules.
+     * character to a space, a quote, a backslash or one of , ; } ] ) or to a key name in one of the forms
+     * above, which is left to the other rules.
      */
     private const JOINED_TEXT = '(?:(?:'.self::LATER_QUOTE.'|(?=\w)(?:(?!'.self::KEY_AHEAD.')[^\s,;}\])"\'\\\\])++))?+';
 
     /** A quoted key with something behind it that is not empty, a list or an object. */
     private const QUOTED_PAIR = self::QUOTED_KEY.'\s*+'.self::NOT_EMPTY.'(?![\[{\s]|\z)';
 
-    /** One character on the way to the next space, but never into a quoted pair, whose value may hold spaces. */
+    /**
+     * One character on the way to the next space. It stops at the opening quote of a quoted pair, whose value
+     * may hold spaces. A pair that QUOTED_KEY reads only from a letter on is not seen here, so its value can be
+     * hidden to its first space only: 'token=a,"wifi/password":"x y"' and 'token=a,secret":"x y"' keep the y.
+     */
     private const TO_SPACE = '(?:[^\s\\\\"\']|(?!'.self::QUOTED_PAIR.')[\\\\"\'])';
 
     private const PLAIN_VALUE = '(?:(?='.self::QUOTED_PAIR.')|'.self::QUOTED_VALUE.'(?:'.self::LATER_QUOTE.')?+(?:'.self::JOINED_KEY.'|'.self::TO_SPACE.')*+|(?:'.self::JOINED_KEY.'|'.self::TO_SPACE.')++)';
@@ -318,12 +324,12 @@ class WikiRedactor
      * The injection and marker half of scan(), for one caller only: an inbound
      * Teams message from a sender on the operator allowlist, which is stored and
      * delivered as typed (card Hr8VvKkQ). It runs INJECTION_PATTERNS and
-     * MARKER_PATTERN and nothing else: SECRET_PATTERNS and the CANDIDATE check
-     * are the credential rule, and that rule is exactly what such a message is
-     * no longer subject to. Every engine error is still a violation (class
+     * MARKER_PATTERN and nothing else: SECRET_PATTERNS, EARLIER_PATTERNS and the
+     * CANDIDATE check are the credential rule, and that rule is exactly what such
+     * a message is no longer subject to. Every engine error is still a violation (class
      * engine_error), because inability to assess is never a clean result.
      *
-     * scan() and redact() are untouched; every other caller keeps them.
+     * Every other caller uses scan() or redact().
      *
      * @return array<int, array{class: string, pattern: string}>
      */

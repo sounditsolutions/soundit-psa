@@ -15,7 +15,9 @@ use Tests\TestCase;
  * byte-for-byte what they got before it. The expected table
  * (tests/Fixtures/operator-text-parity.json) was GENERATED ON BASE 4bd6886f by
  * running this test with HR8_WRITE_PARITY_FIXTURE=1, and is committed
- * unchanged; this test then checks the tip against it. It uses only APIs that
+ * unchanged; this test then checks the tip against it. One part is not compared
+ * exactly: the list of rules that scan() names (wiki_scan) may be longer than in
+ * the table, but must hold every hit in it and no other class of hit. It uses only APIs that
  * exist on base, so it can be run there. Every input is synthetic.
  */
 class NonAllowlistedOperatorTextParityTest extends TestCase
