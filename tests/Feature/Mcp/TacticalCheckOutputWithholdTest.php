@@ -17,8 +17,8 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
- * What a check or an action printed is never shown by these four reads, only
- * whether there was any. All values here are made up.
+ * The text of a check or an action is never shown by these four reads. A flag
+ * says whether there was any, for a check on its standard output only. All values here are made up.
  */
 class TacticalCheckOutputWithholdTest extends TestCase
 {
@@ -178,10 +178,14 @@ class TacticalCheckOutputWithholdTest extends TestCase
     {
         $text = array_column(TacticalReadOnlyToolset::definitions(), 'description', 'name');
 
+        $this->assertStringContainsString('stdout_withheld (whether the check wrote anything to standard output; the text is withheld)', $text[self::CHECKS]);
+        $this->assertStringContainsString(' Error output and other check details are neither shown nor flagged.', $text[self::CHECKS]);
+        foreach ([self::INSIGHT, self::DIAGNOSIS] as $tool) {
+            $this->assertStringContainsString('For each failing check, name, status and retcode are shown. Its text is withheld: stdout_withheld says whether it wrote anything to standard output, and its error output and other details are neither shown nor flagged.', $text[$tool], $tool);
+        }
+        // Said once in each, so no second sentence can say something else about the flag.
         foreach ([self::CHECKS, self::INSIGHT, self::DIAGNOSIS] as $tool) {
-            $this->assertStringContainsString('wrote anything to standard output', $text[$tool], $tool);
-            $this->assertStringContainsString('Error output and other check details are neither shown nor flagged.', $text[$tool], $tool);
-            $this->assertStringNotContainsString('printed anything', $text[$tool], $tool);
+            $this->assertSame(1, substr_count($text[$tool], 'stdout_withheld'), $tool);
         }
     }
 
@@ -200,7 +204,7 @@ class TacticalCheckOutputWithholdTest extends TestCase
         $this->assertStringContainsString('stdout_withheld', $text[self::CHECKS]);
         $this->assertStringNotContainsString('and output, plus', $text[self::CHECKS]);
         $this->assertStringContainsString('stdout_withheld', $text[self::INSIGHT]);
-        $this->assertStringContainsString('message_withheld and output_withheld', $text[self::ACTIONS]);
-        $this->assertStringContainsString('stdout_withheld, message_withheld and output_withheld', $text[self::DIAGNOSIS]);
+        $this->assertStringContainsString('The text of a row\'s message and output is withheld: message_withheld and output_withheld say whether there was any.', $text[self::ACTIONS]);
+        $this->assertStringContainsString('The text of an action\'s message and output is withheld: message_withheld and output_withheld say whether there was any.', $text[self::DIAGNOSIS]);
     }
 }
