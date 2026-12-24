@@ -12,13 +12,15 @@ use App\Models\Person;
 use App\Models\PhoneCall;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
- * Three buttons use stored text: an address, a name and a phone number. Each keeps
- * it in a data attribute, so text with quotes is copied or shown as it is stored.
+ * Stored text (an address, a name, a phone number) is copied or shown as it is
+ * stored, whatever characters it holds. Three buttons keep it in a data attribute;
+ * the call pop-up and two client searches set it as text.
  *
- * Attributes are read through an HTML parser, so each test sees the decoded text.
+ * Attributes are read through an HTML parser, so those tests see the decoded text.
  */
 class StoredTextInClickCodeTest extends TestCase
 {
@@ -107,5 +109,32 @@ class StoredTextInClickCodeTest extends TestCase
             'Block '.self::QUOTED.' from calling our number?',
             $form->getAttribute('data-confirm'),
         );
+    }
+
+    public function test_the_call_pop_up_sets_its_text_and_link_without_building_html_from_them(): void
+    {
+        $js = file_get_contents(public_path('js/softphone-parent.js'));
+
+        $this->assertStringContainsString("callToastEl.querySelector('.call-toast-text').textContent = message;", $js);
+        $this->assertStringContainsString("callToastEl.querySelector('a').href = popUrl;", $js);
+        $this->assertStringContainsString("toast.querySelector('.toast-body').textContent = message;", $js);
+        $this->assertDoesNotMatchRegularExpression('/\+\s*(message|popUrl)\b|\b(message|popUrl)\s*\+/', $js);
+    }
+
+    #[DataProvider('mappingPages')]
+    public function test_the_client_search_on_a_mapping_page_sets_each_name_as_text(string $view): void
+    {
+        $source = file_get_contents(resource_path("views/settings/{$view}.blade.php"));
+
+        $this->assertStringContainsString('item.textContent = c.name;', $source);
+        $this->assertSame(1, substr_count($source, 'c.name'));
+    }
+
+    public static function mappingPages(): array
+    {
+        return [
+            'Ninja' => ['ninja-orgs'],
+            'Level' => ['level-groups'],
+        ];
     }
 }
