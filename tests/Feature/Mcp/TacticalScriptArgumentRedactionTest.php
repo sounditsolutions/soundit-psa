@@ -125,6 +125,34 @@ class TacticalScriptArgumentRedactionTest extends TestCase
         $this->assertSame(['-UserPrompt', self::MARK, self::MARK], $this->auditedArgs(['-UserPrompt', '-Password', 'Synthetic1x'], field: 'ARGS'));
     }
 
+    /** @return array<string, array{mixed, int}> */
+    public static function checkArguments(): array
+    {
+        return [
+            'an object' => [['a' => '-Password', 'b' => 'Synthetic1x', 'c' => 'install'], 3],
+            'a list' => [['-Password', 'Synthetic1x', 'install'], 3],
+            'a text' => ['-Password Synthetic1x', 0],
+        ];
+    }
+
+    /** The audit log of a script check keeps the number of arguments as sent, and none of them. */
+    #[DataProvider('checkArguments')]
+    public function test_audit_log_of_a_script_check_counts_the_arguments(mixed $arguments, int $count): void
+    {
+        // No policy and no device is named, so the call is refused before anything is sent.
+        $tactical = Mockery::mock(TacticalClient::class);
+        $tactical->shouldNotReceive('createCheck');
+        $this->app->instance(TacticalClient::class, $tactical);
+
+        $this->callTool('tactical_create_check', ['script_args' => $arguments, 'reason' => 'Add the check.'])
+            ->assertOk()->assertJsonPath('result.isError', true);
+
+        $logged = McpAuditLog::query()->where('tool_name', 'tactical_create_check')->sole()->arguments;
+        $this->assertSame($count, $logged['script_args_count']);
+        $this->assertArrayNotHasKey('script_args', $logged);
+        $this->assertStringNotContainsString('Synthetic1x', json_encode($logged, JSON_THROW_ON_ERROR));
+    }
+
     private function auditedArgs(mixed $arguments, bool $refused = false, string $field = 'args'): mixed
     {
         $tactical = Mockery::mock(TacticalClient::class);

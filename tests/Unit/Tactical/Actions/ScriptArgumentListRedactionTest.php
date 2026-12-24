@@ -233,6 +233,8 @@ class ScriptArgumentListRedactionTest extends TestCase
         $this->assertSame($object(1), $logged(['a' => ['b' => 'Synthetic1x', 'c' => 'Synthetic2x']]));
         $this->assertSame([[$object(2), 'install'], $object(1)], $logged([[['a' => 1, 'b' => 2], 'install'], ['a' => 'Synthetic1x']]));
         $this->assertSame(['-Password', self::MARK, 'install'], $logged(['-Password', ['a' => 'Synthetic1x'], 'install']));
+        // A list inside the list is read as received: read again after redaction, the mark would hide "install" too.
+        $this->assertSame([['-'.self::MARK, 'install']], $logged([['-Password=Synthetic1x', 'install']]));
         $this->assertSame([], $logged([]));
         $this->assertSame([null, 5, true], [$logged(null), $logged(5), $logged(true)]);
         $this->assertSame(['x' => ['args' => $object(1)]], (new ActionRedactor)->redactParams(['x' => ['args' => ['a' => 'Synthetic1x']]]));
