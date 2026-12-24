@@ -185,7 +185,7 @@ class HuntressService
                 'ticket_id' => $duplicate->id,
             ]);
 
-            return T2TFieldMapper::ticketToCwFormat($duplicate);
+            return HuntressFieldMapper::ticketToCwFormat($duplicate);
         }
 
         // source_alert_id for the unified Alert — use incident report URL if extracted, else synthesize
@@ -258,7 +258,7 @@ class HuntressService
                 'source' => 'huntress',
             ]);
 
-            return T2TFieldMapper::ticketToCwFormat($ticket);
+            return HuntressFieldMapper::ticketToCwFormat($ticket);
         }
 
         // Create unified Alert in Ticketed status — CW compat requires ticket, alert provides monitoring visibility
@@ -303,7 +303,7 @@ class HuntressService
             'source' => 'huntress',
         ]);
 
-        return T2TFieldMapper::ticketToCwFormat($ticket);
+        return HuntressFieldMapper::ticketToCwFormat($ticket);
     }
 
     /**
@@ -371,7 +371,7 @@ class HuntressService
             }
         }
 
-        return T2TFieldMapper::ticketToCwFormat($ticket);
+        return HuntressFieldMapper::ticketToCwFormat($ticket);
     }
 
     /**

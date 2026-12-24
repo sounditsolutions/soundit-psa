@@ -70,14 +70,14 @@
         <h6 class="mb-0">Conversation</h6>
     </div>
     <div class="card-body">
-        @if($notes->isEmpty() && $ticket->description)
+        @if($notes->isEmpty() && $ticket->client_description)
             <div class="portal-note note-client mb-3">
                 <div class="fw-semibold small mb-1 d-flex align-items-center gap-1">
                     <x-avatar :avatarUrl="$ticket->contact?->avatar_url" :name="$ticket->contact?->fullName ?? 'You'" :size="24" />
                     {{ $ticket->contact?->full_name ?? 'You' }}
                     <span class="text-muted fw-normal">&middot; {{ ($ticket->opened_at ?? $ticket->created_at)->toAppTz()->format('M j, Y g:i A') }}</span>
                 </div>
-                <div class="note-body">{!! $ticket->rendered_description !!}</div>
+                <div class="note-body">{!! $ticket->client_rendered_description !!}</div>
                 @if($ticket->attachments->where('is_inline', false)->isNotEmpty())
                     <div class="mt-2">
                         @foreach($ticket->attachments->where('is_inline', false) as $att)
