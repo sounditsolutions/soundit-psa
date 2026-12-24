@@ -575,7 +575,8 @@
                     @else
                         <div class="d-grid gap-2">
                             <form method="POST" action="{{ route('calls.block-caller', $call) }}"
-                                  onsubmit="return confirm('Block {{ \App\Support\PhoneNumber::format($call->from_number) }} from calling our number?')">
+                                  data-confirm="Block {{ \App\Support\PhoneNumber::format($call->from_number) }} from calling our number?"
+                                  onsubmit="return confirm(this.dataset.confirm)">
                                 @csrf
                                 <button type="submit" class="btn btn-sm btn-outline-danger">
                                     <i class="bi bi-shield-x me-1"></i>Block this caller

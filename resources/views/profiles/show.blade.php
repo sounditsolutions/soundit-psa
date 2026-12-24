@@ -843,7 +843,7 @@ function previewInvoice() {
 
             body.innerHTML = `
                 <div class="mb-3">
-                    <strong>Client:</strong> ${data.client}<br>
+                    <strong>Client:</strong> ${esc(data.client)}<br>
                     <strong>Invoice Date:</strong> ${data.invoice_date}<br>
                     <strong>Due Date:</strong> ${data.due_date}
                 </div>
