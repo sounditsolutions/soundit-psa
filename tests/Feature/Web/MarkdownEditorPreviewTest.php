@@ -155,6 +155,9 @@ class MarkdownEditorPreviewTest extends TestCase
         $this->assertStringContainsString("ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'width', 'height', 'align', 'start'],", $script);
         $this->assertStringContainsString('ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, RETURN_DOM_FRAGMENT: true });', $script);
 
+        // Web links open in a new tab.
+        $this->assertStringContainsString("if (/^https?:/i.test(link.getAttribute('href'))) { link.target = '_blank'; link.rel = 'noopener'; }", $script);
+
         // Without the library the text is shown as typed.
         $this->assertStringContainsString("try { if (!window.DOMPurify || !window.DOMPurify.isSupported) throw new Error('DOMPurify is not available');", $script);
         $this->assertMatchesRegularExpression("~catch \(err\) \{.*content = document\.createElement\('pre'\); content\.textContent = text; \} preview\.replaceChildren\(content\); return null;$~", $script);
