@@ -192,6 +192,18 @@ class TacticalHiddenValueNothingSentTest extends TestCase
         }
     }
 
+    /** Text follows here, so only the look at the first 1000 characters can find the start. */
+    public function test_a_short_start_at_the_1000th_character_is_found_in_any_case_and_before_spaces(): void
+    {
+        foreach (['[', '[R', '[r', '[RE', '[re', '[RED', '[red'] as $start) {
+            foreach (['', ' ', " \n  "] as $space) {
+                $description = str_repeat('é', 1000 - strlen($start.$space)).$start.$space.'more text';
+
+                $this->assertRefusedAndNothingSent('tactical_update_script', ['script_name' => 'Deploy App', 'description' => $description], 'description');
+            }
+        }
+    }
+
     public function test_a_long_description_that_ends_in_ordinary_brackets_is_written(): void
     {
         $description = str_repeat('x', 1200).' then press [Restart]';
