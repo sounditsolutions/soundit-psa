@@ -25,6 +25,7 @@ use App\Services\Tactical\TacticalClient;
 use App\Services\Tactical\TacticalFieldMap;
 use App\Services\Tactical\TacticalPlatform;
 use App\Services\Wiki\HandlesWikiTools;
+use App\Services\Wiki\Mining\WikiRedactor;
 use App\Support\ControlDConfig;
 use App\Support\PaginatesTicketLists;
 use Carbon\Carbon;
@@ -1072,7 +1073,7 @@ class TriageToolExecutor
                 'last_run' => isset($c['check_result']['last_run']) && is_scalar($c['check_result']['last_run'])
                     ? (string) $c['check_result']['last_run']
                     : null,
-                'stdout' => mb_substr($c['check_result']['stdout'] ?? '', 0, 500),
+                'stdout' => mb_substr(app(WikiRedactor::class)->redact((string) ($c['check_result']['stdout'] ?? '')), 0, 500),
                 'platform_mismatch' => $mismatch['mismatch'],
                 'platform_mismatch_reason' => $mismatch['reason'],
             ];

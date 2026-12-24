@@ -34,7 +34,9 @@
 
 <div class="mb-3">
     <label for="email" class="form-label">Primary Email</label>
-    <input type="email" class="form-control @error('email') is-invalid @enderror"
+    {{-- The address fields are type="text": type="email" refuses to send some stored addresses back,
+         and can rewrite an accented domain before it is sent. --}}
+    <input type="text" inputmode="email" class="form-control @error('email') is-invalid @enderror"
            id="email" name="email" value="{{ old('email', $person->email ?? '') }}">
     @error('email')
         <div class="invalid-feedback">{{ $message }}</div>
@@ -52,7 +54,7 @@
         @endphp
         @foreach($additionalEmails as $i => $entry)
             <div class="input-group mb-2" data-email-row>
-                <input type="email" class="form-control" name="additional_emails[{{ $i }}][email]"
+                <input type="text" inputmode="email" class="form-control @error("additional_emails.{$i}.email") is-invalid @enderror" name="additional_emails[{{ $i }}][email]"
                        value="{{ $entry['email'] ?? '' }}" placeholder="Email address" required>
                 <input type="text" class="form-control" style="max-width: 140px;"
                        name="additional_emails[{{ $i }}][label]"
@@ -79,7 +81,7 @@ document.getElementById('add-email-btn').addEventListener('click', function() {
     row.className = 'input-group mb-2';
     row.setAttribute('data-email-row', '');
     row.innerHTML = `
-        <input type="email" class="form-control" name="additional_emails[${index}][email]"
+        <input type="text" inputmode="email" class="form-control" name="additional_emails[${index}][email]"
                placeholder="Email address" required>
         <input type="text" class="form-control" style="max-width: 140px;"
                name="additional_emails[${index}][label]" placeholder="Label">

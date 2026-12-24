@@ -3,6 +3,7 @@
 namespace App\Http\Requests;
 
 use App\Enums\PersonType;
+use App\Support\PersonAddressRules;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
@@ -19,7 +20,6 @@ class PersonStoreRequest extends FormRequest
             'client_id' => ['required', 'exists:clients,id'],
             'first_name' => ['nullable', 'string', 'max:100'],
             'last_name' => ['nullable', 'string', 'max:100'],
-            'email' => ['nullable', 'email', 'max:255'],
             'phone' => ['nullable', 'string', 'max:20'],
             'mobile' => ['nullable', 'string', 'max:20'],
             'job_title' => ['nullable', 'string', 'max:255'],
@@ -28,8 +28,8 @@ class PersonStoreRequest extends FormRequest
             'is_primary' => ['boolean'],
             'is_active' => ['boolean'],
             'additional_emails' => ['nullable', 'array', 'max:10'],
-            'additional_emails.*.email' => ['required', 'email', 'max:255'],
             'additional_emails.*.label' => ['nullable', 'string', 'max:50'],
+            ...PersonAddressRules::rules(),
         ];
     }
 }
