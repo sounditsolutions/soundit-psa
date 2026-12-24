@@ -66,8 +66,8 @@ class ScriptArgumentListRedactionTest extends TestCase
             'last flag at the end, an earlier one with equals' => [['-User=admin -Password', 'Synthetic1x'], ["-User={$m}", $m]],
             'last flag has a value, the next argument shows' => [['install -User admin -Password Synthetic1x', 'install'], ["install -User {$m}", 'install']],
             'flag in a closed list at the end' => [["install @('-Password')", 'Synthetic1x'], ["install @('-Password'{$m}", $m]],
-            'flag, equals sign and a space at the end' => [['-Password= ', 'Synthetic1x'], ["-Password={$m}", $m]],
-            'flag, equals sign and a tab' => [["-Password=\t", 'Synthetic1x'], ["-Password={$m}", $m]],
+            'flag, equals sign and a space at the end' => [['-Password= ', 'Synthetic1x'], ["-{$m}", $m]],
+            'flag, equals sign and a tab' => [["-Password=\t", 'Synthetic1x'], ["-{$m}", $m]],
             'a template reference behind a flag' => [['-Password', '{{client.word}}', 'install'], ['-Password', $m, 'install']],
             'one text, a template reference behind a flag' => [['install -Password {{client.word}}', 'install'], ["install -Password {$m}", 'install']],
             'one text, a dot in the flag in front of the word' => [['-app.password Synthetic1x'], ["-app.password {$m}"]],
@@ -80,10 +80,22 @@ class ScriptArgumentListRedactionTest extends TestCase
             'one text, marks behind an equals sign in the value' => [['-Password ab=;', 'install'], ["-Password {$m}", $m]],
             'one text, slash flag in double quotes' => [['-Mode "/password" Synthetic1x'], ["-Mode \"/password\" {$m}"]],
             'one text, a dash behind the word in the flag' => [['-Password-Value Synthetic1x'], ["-Password-Value {$m}"]],
-            'one text, a mark between a flag and an ordinary word' => [['install -a,key Synthetic1x'], ['install -a,key Synthetic1x']],
+            'one text, a known word behind another flag and a mark is not a flag' => [['install -a,key Synthetic1x'], ['install -a,key Synthetic1x']],
             'value of digits, the next argument shows' => [['install -Password 12345', 'install'], ["install -Password {$m}", 'install']],
             'value of small letters, the next argument shows' => [['install -Password abc', 'install'], ["install -Password {$m}", 'install']],
             'value of capital letters, the next argument shows' => [['install -Password ABC', 'install'], ["install -Password {$m}", 'install']],
+            'one text, tab in front of a dash flag' => [["install\t-Password Synthetic1x"], ["install\t-Password {$m}"]],
+            'one text, line break in front of a dash flag' => [["install\n-Password Synthetic1x"], ["install\n-Password {$m}"]],
+            'one text, carriage return in front of a dash flag' => [["install\r-Password Synthetic1x"], ["install\r-Password {$m}"]],
+            'one text, pwd' => [['install -pwd Synthetic1x'], ["install -pwd {$m}"]],
+            'one text, secret' => [['install -Secret Synthetic1x'], ["install -Secret {$m}"]],
+            'one text, token and a space' => [['install --token Synthetic1x'], ["install --token {$m}"]],
+            'one text, hidden whole by a second pass' => [['https://'.str_repeat('QUJDREVG', 6).'==@host.example/path'], [$m]],
+            'one text, a flag behind what a second pass hides' => [['https://'.str_repeat('QUJDREVG', 6).'==@host.example/path -Password Synthetic1x'], [$m]],
+            'one text, a long flag name in front of an equals sign' => [['-key'.str_repeat('QUJDREVG', 4).'=Synthetic1x'], ["-{$m}"]],
+            'one text, an equals sign inside an address with a password' => [['-https://user:Synthetic1x=Synthetic2x@host.example/key'], ["-{$m}"]],
+            'slash, sensitive word after a colon, only a mark behind the equals sign' => [['/x:key=;', 'Synthetic1x'], ["/x:key={$m}", $m]],
+            'one text, flag further on, equals sign and a space at the end' => [['install -Cred= ', 'Synthetic1x'], ["install -Cred={$m}", $m]],
             'flag last' => [['-Mode', 'install', '-Password'], ['-Mode', 'install', '-Password']],
             'nothing' => [[], []],
         ];
@@ -109,6 +121,17 @@ class ScriptArgumentListRedactionTest extends TestCase
             [$inFront] = (new ActionRedactor)->redactArgumentList(["install{$mark}-Password Synthetic1x"]);
             $this->assertStringNotContainsString('Synthetic1x', $behind, "{$mark} behind the flag");
             $this->assertSame("install{$mark}-Password ".self::MARK, $inFront, "{$mark} in front of the flag");
+        }
+    }
+
+    public function test_the_next_argument_is_hidden_behind_a_value_that_is_any_single_ascii_mark(): void
+    {
+        $marks = array_filter(array_map(chr(...), range(33, 126)), fn (string $mark): bool => ! ctype_alnum($mark));
+        $this->assertCount(32, $marks);
+
+        foreach ($marks as $mark) {
+            [, $next] = (new ActionRedactor)->redactArgumentList(["install -Password {$mark}", 'Synthetic1x']);
+            $this->assertSame(self::MARK, $next, "behind {$mark}");
         }
     }
 
@@ -153,7 +176,9 @@ class ScriptArgumentListRedactionTest extends TestCase
 
     /**
      * Old against new over many made-up lists: a value that the earlier rule hid must
-     * not show now, and a text that it changed must not be left as it was. The control is a plain swap to redactArgv(), which must fail this.
+     * not show now, and a text that it changed must not be left as it was. Two controls
+     * must fail this: a plain swap to redactArgv() against the script reads, and the
+     * script reads against the audit log.
      */
     public function test_nothing_the_earlier_rule_hid_shows_now(): void
     {
@@ -172,6 +197,7 @@ class ScriptArgumentListRedactionTest extends TestCase
         }
 
         $this->assertGreaterThan(500, count($this->compare($lists, $read, $plainSwap)[1]), 'control: the plain swap must show values that are hidden today');
+        $this->assertGreaterThan(500, count($this->compare($lists, $auditLog, $read)[1]), 'control: the script reads show values that the audit log hides today');
     }
 
     /**
