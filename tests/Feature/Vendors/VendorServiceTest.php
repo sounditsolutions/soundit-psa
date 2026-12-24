@@ -14,6 +14,7 @@ use App\Services\TicketService;
 use App\Services\Vendors\VendorService;
 use Closure;
 use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -181,6 +182,32 @@ class VendorServiceTest extends TestCase
         $this->assertSame('jordan@vendor.example', $record->fresh()->{$field});
     }
 
+    /** @return array<string, array{0: string, 1: string}> */
+    public static function controlCharacters(): array
+    {
+        $cases = [];
+        foreach (['tab' => "\t", 'line break' => "\n", 'NUL' => "\0"] as $name => $character) {
+            foreach (['support_email', 'email'] as $field) {
+                $cases["{$field}: {$name}"] = [$field, "jor{$character}dan@vendor.example"];
+            }
+        }
+
+        return $cases;
+    }
+
+    #[DataProvider('controlCharacters')]
+    public function test_a_control_character_inside_an_address_is_refused_on_create_and_update(string $field, string $address): void
+    {
+        $refusal = str_contains($address, "\0") ? self::ADDRESS_CHARACTERS_REFUSAL : 'must be a valid email address';
+        $this->assertRefused($field, $refusal, fn () => $this->saveAddress($field, $address));
+
+        $record = $this->saveAddress($field, 'jordan@vendor.example');
+        $this->assertRefused($field, $refusal, fn () => $record instanceof Vendor
+            ? $this->service()->updateVendor($record, [$field => $address])
+            : $this->service()->updateContact($record, [$field => $address]));
+        $this->assertSame(['jordan@vendor.example'], DB::table($record->getTable())->whereNotNull($field)->pluck($field)->all());
+    }
+
     #[DataProvider('addressFields')]
     public function test_xn_dashes_that_do_not_start_a_domain_label_are_accepted(string $field): void
     {
@@ -286,6 +313,13 @@ class VendorServiceTest extends TestCase
     public function test_a_staff_address_is_refused(string $field): void
     {
         User::factory()->create(['email' => 'Sam@Staff.test']);
+        $this->assertRefused($field, 'staff user', fn () => $this->saveAddress($field, 'sam@staff.test'));
+    }
+
+    #[DataProvider('addressFields')]
+    public function test_an_inactive_staff_users_address_is_refused(string $field): void
+    {
+        User::factory()->create(['email' => 'sam@staff.test', 'is_active' => false]);
         $this->assertRefused($field, 'staff user', fn () => $this->saveAddress($field, 'sam@staff.test'));
     }
 
@@ -693,6 +727,35 @@ class VendorServiceTest extends TestCase
             $table = $record === 'vendor' ? 'vendors' : 'vendor_contacts';
             $this->assertStringStartsWith('select * from "'.$table.'"', $queries[1][0], 'the record must be read again before the check');
         }
+    }
+
+    /** A real database error on the lock's own statement. The other tables still take writes. */
+    #[DataProvider('lockedSaves')]
+    public function test_a_save_stops_and_stores_nothing_when_the_lock_fails(string $record, string $act): void
+    {
+        $vendor = $this->vendor(['support_email' => 'old@vendor.example']);
+        $subject = $record === 'vendor' ? $vendor : $this->contact($vendor);
+        if ($act === 'reactivate') {
+            $subject->update(['is_active' => false]);
+        }
+        $data = $act === 'reactivate' ? ['is_active' => true] : [$record === 'vendor' ? 'support_email' : 'email' => 'new@vendor.example'];
+        $stored = fn (): array => [DB::table('vendors')->orderBy('id')->get()->all(), DB::table('vendor_contacts')->orderBy('id')->get()->all()];
+        $before = $stored();
+        DB::statement("CREATE TRIGGER refuse_the_lock BEFORE INSERT ON settings BEGIN SELECT RAISE(ABORT, 'lock refused'); END");
+
+        $error = 'the save went on without the lock';
+        try {
+            match (true) {
+                $act === 'create' => $record === 'vendor' ? $this->vendor($data) : $this->contact($vendor, $data),
+                $record === 'vendor' => $this->service()->updateVendor($subject, $data),
+                default => $this->service()->updateContact($subject, $data),
+            };
+        } catch (QueryException $e) {
+            $error = $e->getMessage();
+        }
+
+        $this->assertStringContainsString('lock refused', $error);
+        $this->assertEquals($before, $stored());
     }
 
     public function test_a_save_creates_the_lock_row_when_it_is_missing_and_changes_no_other_setting(): void
