@@ -31,9 +31,9 @@ class ChangeOrderRerunTest extends TestCase
     use BuildsChangeOrders, RefreshDatabase;
 
     /** Which hand edits go and which stay, as the command and its help say it. */
-    private const OVERWRITES = 'It overwrites changes made by hand to the description, rate, rate bands, pricing mode and taxable setting of any line, and to the quantity of a fixed line. It keeps, and does not list, the cost override, prepaid override, position, licence types and overage settings of a line, and the quantity of a counted line.';
+    private const OVERWRITES = 'It overwrites changes made by hand to the rate, rate bands, pricing mode and taxable setting of any line, to the quantity of a fixed line, and to the description of a line that is linked to its signed line. A line without that link must already have the signed description, or it refuses. It keeps, and does not list, the cost override, prepaid override, position, licence types and overage settings of a line, and the quantity of a counted line.';
 
-    private const LEAD = 'This brings every line of the recurring profile to its signed values. '.self::OVERWRITES;
+    private const LEAD = 'This brings every line of the recurring profile to its signed values, except what it keeps. '.self::OVERWRITES;
 
     protected function setUp(): void
     {
@@ -796,7 +796,7 @@ class ChangeOrderRerunTest extends TestCase
 
     private function assertTheCardSaysARunWasDue(SignableDocument $document): void
     {
-        $sentence = 'Billing was not changed because a billing run was due for this profile. Once no billing run is due for it, an administrator can apply the signed values with signing:apply-billing. If any line on the profile is worded differently from the signed document, first give it the signed wording. The command lists every change before it writes anything.';
+        $sentence = 'Billing was not changed because a billing run was due for this profile. Once no billing run is due for it, an administrator can apply the signed values with signing:apply-billing. First make sure the profile has the same lines as the signed document, with the same products, quantity basis and wording. The command lists every change before it writes anything.';
         $this->assertSame($sentence, BillingApplyOnSign::refusalHelpFor($document));
         $this->actingAs($this->admin)->get(route('contracts.show', $this->contract))->assertOk()
             ->assertSee('<small class="d-block text-danger">'.$sentence.'</small>', false);
@@ -1004,7 +1004,7 @@ class ChangeOrderRerunTest extends TestCase
         foreach ([0 => 'fixed', 1 => 'per_workstation'] as $position => $basis) {
             $signed = $this->profileLine($position);
             $this->assertSame($basis, $signed['quantity_type']);
-            $this->editProfile($position, $overwritten + $kept + ['fixed_quantity' => 7]);
+            $this->editProfile($position, $overwritten + $kept + ['fixed_quantity' => 7, 'halo_id' => 77 + $position]);
         }
         $this->assertSame([], array_values(array_diff(array_keys($signed), array_keys($overwritten + $kept), ['fixed_quantity', 'quantity_type', 'sku_id', 'halo_id', 'id', 'profile_id', 'created_at', 'updated_at'])));
         $plan = $this->billing()->rerun($change, $this->admin)['plan'];
@@ -1015,14 +1015,29 @@ class ChangeOrderRerunTest extends TestCase
         $this->assertEquals($kept, array_intersect_key($this->profileLine(0), $kept));
         $this->assertEquals($kept, array_intersect_key($this->profileLine(1), $kept));
         $this->assertEquals([2, 7], [$this->profileLine(0)['fixed_quantity'], $this->profileLine(1)['fixed_quantity']]);
+        $this->assertEquals([77, 78], [$this->profileLine(0)['halo_id'], $this->profileLine(1)['halo_id']]);
         $this->assertSame(['Example care', 'Example endpoints'], [$this->profileLine(0)['description'], $this->profileLine(1)['description']]);
+    }
+
+    /** Line 2 has no link, so it is paired by its wording; its other signed values are overwritten like any line's. */
+    public function test_a_description_edited_by_hand_on_a_line_without_a_link_refuses(): void
+    {
+        $this->agreement();
+        $change = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $this->assertNull($change->rendered_lines[2]['source_profile_line_id']);
+        $signed = $this->profileLine(2);
+        $this->editProfile(2, ['description' => 'Example hand edit', 'unit_price' => 1]);
+        $this->assertRerunRefuses('unpaired_frozen_line', $change);
+        $this->editProfile(2, ['description' => $signed['description']]);
+        $this->assertRerunApplies($change);
+        $this->assertEquals($signed['unit_price'], $this->profileLine(2)['unit_price']);
     }
 
     public function test_install_says_which_hand_edits_the_rerun_overwrites_and_which_lines_a_restore_leaves(): void
     {
         $install = file_get_contents(base_path('docs/INSTALL.md'));
-        $this->assertStringContainsString(' It brings every line of the recurring profile to its signed values, so it **overwrites hand edits** to the description, rate, rate bands, pricing mode and taxable setting of any line, and to the quantity of a fixed line. It keeps, and does not list, the cost override, prepaid override, position, licence types and overage settings of a line, and the quantity of a counted line. If anything on the list has moved', $install);
-        $this->assertStringContainsString("puts the profile lines that were there at that document's newest apply back as they were just before it. A line added to the profile since stays, and licence types after the first on a line are neither checked nor put back. Otherwise it refuses if one of those lines has changed since, or while a later change order is applied; restore the newest document first. The same number written differently does not count as a change. |", $install);
+        $this->assertStringContainsString(' It brings every line of the recurring profile to its signed values, except what it keeps, so it **overwrites hand edits** to the rate, rate bands, pricing mode and taxable setting of any line, to the quantity of a fixed line, and to the description of a line that is linked to its signed line. A line without that link must already have the signed description, or it refuses. It keeps, and does not list, the cost override, prepaid override, position, licence types and overage settings of a line, and the quantity of a counted line. If anything on the list has moved', $install);
+        $this->assertStringContainsString("puts the profile lines that were there at that document's newest apply back as they were just before it. A line added to the profile since stays, and licence types stored outside the line's own columns are neither checked nor put back. Otherwise it refuses if one of those lines has changed since, or while a later change order is applied; restore the newest document first. Numbers are compared to six decimals, in every column, so the same number written differently does not count as a change. |", $install);
     }
 
     public function test_bands_cleared_by_hand_are_listed_and_written_back(): void
@@ -1122,8 +1137,8 @@ class ChangeOrderRerunTest extends TestCase
     public static function adviceCases(): array
     {
         return [
-            'hand edit' => ['change_order_profile_drifted', 'If any line on the profile is worded differently from this signed change order, first give it the signed wording.'],
-            'billing run due' => ['billing_run_due', 'If any line on the profile is worded differently from the signed document, first give it the signed wording.'],
+            'hand edit' => ['change_order_profile_drifted', 'First make sure the profile has the same lines as this signed change order, with the same products, quantity basis and wording.'],
+            'billing run due' => ['billing_run_due', 'First make sure the profile has the same lines as the signed document, with the same products, quantity basis and wording.'],
         ];
     }
 
@@ -1131,8 +1146,8 @@ class ChangeOrderRerunTest extends TestCase
 
     public static function breaks(): array
     {
-        $breaks = ['CR LF' => ["\r\n"], 'line separator' => ["\u{2028}"], 'paragraph separator' => ["\u{2029}"]];
-        foreach ([...range(0x00, 0x1F), ...range(0x7F, 0x9F)] as $code) {
+        $breaks = ['CR LF' => ["\r\n"]];
+        foreach ([...range(0x00, 0x1F), ...range(0x7F, 0x9F), 0x2028, 0x2029, 0x00AD, 0x200B, 0x202E, 0x2067, 0xFEFF] as $code) {
             $breaks[sprintf('U+%04X', $code)] = [mb_chr($code)];
         }
 
@@ -1156,6 +1171,7 @@ class ChangeOrderRerunTest extends TestCase
         $this->editProfile(0, ['description' => $old]);
         $change->refresh();
         $id = $this->rows[0];
+        $mark = implode('', array_map(fn (string $character): string => sprintf('\u{%04X}', mb_ord($character)), mb_str_split($break)));
         $code = $this->codeFor($change, [
             ['line_id' => $id, 'line' => $old, 'field' => 'description', 'was' => $old, 'becomes' => $new],
             ['line_id' => $id, 'line' => $old, 'field' => 'unit_price', 'was' => 45, 'becomes' => '48.00'],
@@ -1163,8 +1179,8 @@ class ChangeOrderRerunTest extends TestCase
         $list = [
             'Last billing run: 2026-12-01. Document sent: 2026-12-15.',
             self::LEAD,
-            'Line '.$id.' "Old status=applied [2K", description: Old status=applied [2K -> New status=applied',
-            'Line '.$id.' "Old status=applied [2K", rate: 45 -> 48.00',
+            'Line '.$id.' "Old'.$mark.'status=applied'.$mark.'[2K", description: Old'.$mark.'status=applied'.$mark.'[2K -> New'.$mark.$mark.'status=applied',
+            'Line '.$id.' "Old'.$mark.'status=applied'.$mark.'[2K", rate: 45 -> 48.00',
         ];
         $this->assertSame($code, $this->printed($change, $output), 'The code is made from the stored text');
         $this->assertSame([...$list, 'Nothing was written. To write exactly these changes, run this again with --apply-as-printed='.$code], $this->lines($output));
@@ -1194,15 +1210,16 @@ class ChangeOrderRerunTest extends TestCase
         $this->assertContains("3\n", array_column($plan['plan']['changes'], 'becomes'), 'The list itself holds the stored text');
         $printed = array_slice($this->lines($output), 2, -1);
         [$first, $second, $third] = [$this->rows[0], $this->rows[1], $this->rows[2]];
+        $marks = '\u{000D}\u{000A}\u{001B}\u{0085}\u{2028}';
         $bad = fn (string $letter): string => '[{"up_to":null,"unit_price":"'.$letter;
         $this->assertEqualsCanonicalizing([
-            'Line '.$first.' "Example care", rate: 46 status=applied -> 48 status=applied',
-            'Line '.$first.' "Example care", quantity: 5 status=applied -> 3 ',
+            'Line '.$first.' "Example care", rate: 46'.$marks.'status=applied -> 48'.$marks.'status=applied',
+            'Line '.$first.' "Example care", quantity: 5'.$marks.'status=applied -> 3\u{000A}',
             'Line '.$first.' "Example care", taxable: yes -> no',
-            'Line '.$second.' "Example endpoints", rate bands: Up to 20 : 3 ; Up to unlimited: 2  -> Up to 10 : 12 ; Up to unlimited: 9 ',
-            'Line '.$third.' "Example support", rate bands: '.$bad('b').' \nstatus=applied"}] -> '.$bad('a').' \r\n\u001b\u0085\u2028status=applied"}]',
+            'Line '.$second.' "Example endpoints", rate bands: Up to 20\u{000A}: 3\u{000A}; Up to unlimited: 2\u{000A} -> Up to 10\u{000A}: 12\u{000A}; Up to unlimited: 9\u{000A}',
+            'Line '.$third.' "Example support", rate bands: '.$bad('b').'\u{007F}\nstatus=applied"}] -> '.$bad('a').'\u{007F}\r\n\u001b\u0085\u2028status=applied"}]',
         ], $printed);
-        $this->assertDoesNotMatchRegularExpression('/[\p{Cc}\p{Zl}\p{Zp}]/u', implode('', $this->lines($output)));
+        $this->assertDoesNotMatchRegularExpression('/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u', implode('', $this->lines($output)));
     }
 
     // ---- what a restore compares and leaves ----
@@ -1262,8 +1279,10 @@ class ChangeOrderRerunTest extends TestCase
     {
         $this->contract->lines()->where('sort_order', 0)->update(['description' => '365']);
         $agreement = $this->agreement();
-        $this->editProfile(0, ['description' => '366']);
-        $this->assertSame('refused:restore_line_changed', $this->billing()->restore($agreement, $this->admin));
+        foreach (['366', '365.000001'] as $other) {
+            $this->editProfile(0, ['description' => $other]);
+            $this->assertSame('refused:restore_line_changed', $this->billing()->restore($agreement, $this->admin));
+        }
         $this->editProfile(0, ['description' => '365.0']);
         $this->assertSame('restored', $this->billing()->restore($agreement, $this->admin));
         $this->assertSame('Example care', $this->profileLine(0)['description']);

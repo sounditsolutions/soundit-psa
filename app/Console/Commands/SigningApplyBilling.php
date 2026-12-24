@@ -19,7 +19,7 @@ use Symfony\Component\Console\Formatter\OutputFormatter;
 class SigningApplyBilling extends Command
 {
     /** Which hand edits the re-run overwrites, the values ProfileValues::of() names, and which it keeps. */
-    private const OVERWRITES = 'It overwrites changes made by hand to the description, rate, rate bands, pricing mode and taxable setting of any line, and to the quantity of a fixed line. '
+    private const OVERWRITES = 'It overwrites changes made by hand to the rate, rate bands, pricing mode and taxable setting of any line, to the quantity of a fixed line, and to the description of a line that is linked to its signed line. A line without that link must already have the signed description, or it refuses. '
         .'It keeps, and does not list, the cost override, prepaid override, position, licence types and overage settings of a line, and the quantity of a counted line.';
 
     protected $signature = 'signing:apply-billing {document : signable document id}
@@ -67,7 +67,7 @@ class SigningApplyBilling extends Command
         if ($plan['run_since_sent']) {
             $this->line('A billing run on '.$plan['last_run_date'].' came on or after the day this document was sent ('.$plan['sent_date'].').');
         }
-        $this->line('This brings every line of the recurring profile to its signed values. '.self::OVERWRITES);
+        $this->line('This brings every line of the recurring profile to its signed values, except what it keeps. '.self::OVERWRITES);
         if ($plan['changes'] === []) {
             $this->line('The profile already holds every signed value, so no value would change. Billing would be recorded as applied.');
         }
@@ -79,14 +79,15 @@ class SigningApplyBilling extends Command
     }
 
     /**
-     * Stored text for one printed line: each run of control characters or Unicode
-     * line and paragraph separators becomes one space, so stored text can neither
-     * start a line of its own nor send the terminal a command. For printing only;
-     * the code is made from the values as they are stored.
+     * Stored text for one printed line: each control character, Unicode format
+     * character, and line or paragraph separator is printed as its code, such as
+     * \u{000A}. So stored text can neither start a line of its own nor send the
+     * terminal a command, and a change of only such a character can be seen. For
+     * printing only; the code is made from the values as they are stored.
      */
     private static function oneLine(string $text): string
     {
-        return preg_replace('/[\p{Cc}\p{Zl}\p{Zp}]+/u', ' ', $text);
+        return preg_replace_callback('/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u', fn (array $found): string => sprintf('\u{%04X}', mb_ord($found[0], 'UTF-8')), $text);
     }
 
     private function refused(string $reason): int

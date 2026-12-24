@@ -417,7 +417,7 @@ class ChangeOrderApplyTest extends TestCase
         $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
         $this->editProfile(0, ['unit_price' => '46.00']);
         $this->assertRefused('change_order_profile_drifted', $document);
-        $sentence = 'The recurring profile no longer matches the signed document this change order was made from on Example care, rate. An administrator can re-run billing for this change order (signing:apply-billing). If any line on the profile is worded differently from this signed change order, first give it the signed wording.';
+        $sentence = 'The recurring profile no longer matches the signed document this change order was made from on Example care, rate. An administrator can re-run billing for this change order (signing:apply-billing). First make sure the profile has the same lines as this signed change order, with the same products, quantity basis and wording.';
         $this->assertSame($sentence, BillingApplyOnSign::refusalHelpFor($document));
         $this->card()->assertSee('<small class="d-block text-danger">'.$sentence.'</small>', false);
         $shown = BillingApplyOnSign::streamChanges(BillingApplyOnSign::REFUSED, $this->record($document, BillingApplyOnSign::REFUSED)->changes);
@@ -434,7 +434,7 @@ class ChangeOrderApplyTest extends TestCase
         $this->assertSame($first->id, $second->parent_document_id);
         $this->editProfile(1, ['pricing_tiers' => json_encode($agreement->rendered_lines[1]['pricing_tiers'])]);
         $this->assertRefused('change_order_profile_drifted', $second);
-        $sentence = 'The recurring profile no longer matches the signed document this change order was made from on Example endpoints, rate bands. An administrator can re-run billing for this change order (signing:apply-billing). If any line on the profile is worded differently from this signed change order, first give it the signed wording.';
+        $sentence = 'The recurring profile no longer matches the signed document this change order was made from on Example endpoints, rate bands. An administrator can re-run billing for this change order (signing:apply-billing). First make sure the profile has the same lines as this signed change order, with the same products, quantity basis and wording.';
         $this->assertSame($sentence, BillingApplyOnSign::refusalHelpFor($second));
         $this->card()->assertSee('<small class="d-block text-danger">'.$sentence.'</small>', false);
     }

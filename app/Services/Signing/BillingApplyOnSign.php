@@ -212,8 +212,9 @@ class BillingApplyOnSign
      * it was refused, or restored, or has no record at all. It pairs the profile
      * with the document's own full lines and brings every line to its signed
      * values, so it overwrites hand edits to the values ProfileValues::of() names.
-     * It writes no other column but updated_at, and lists no hand edit there; an
-     * edited product or quantity basis refuses in pair(). Without a code it writes
+     * It writes no other column but updated_at, and lists no hand edit there. An
+     * edited product or quantity basis refuses in pair(), and so does an edited
+     * description on a line that source_profile_line_id does not link. Without a code it writes
      * nothing and returns the list of changes with the code for exactly that list;
      * with a code it reads everything again under lock and writes only if the code
      * still fits.
@@ -519,8 +520,9 @@ class BillingApplyOnSign
      * ProfileValues::of() names are compared. One that differs from the parent's
      * refuses the whole apply when the change order changed a field of the same
      * DRIFT_GROUPS group on that line; any other is left alone and listed. Any
-     * other hand edit is kept and not listed, except to the product or quantity
-     * basis, which pair() refuses.
+     * other hand edit is kept and not listed. An edited product or quantity basis
+     * refuses in pair(), and so does an edited description on a line that
+     * source_profile_line_id does not link.
      *
      * @param  array<int, array{0: array, 1: array}>  $pairs  the parent's lines with their profile rows
      * @return array{0: array<int, array>, 1: list<array{line: string, field: string, signed: mixed, profile: mixed}>}
@@ -779,7 +781,7 @@ class BillingApplyOnSign
     public static function refusalHelpFor(SignableDocument $document): ?string
     {
         return match (self::refusalFor($document)) {
-            'billing_run_due' => 'Billing was not changed because a billing run was due for this profile. Once no billing run is due for it, an administrator can apply the signed values with signing:apply-billing. If any line on the profile is worded differently from the signed document, first give it the signed wording. The command lists every change before it writes anything.',
+            'billing_run_due' => 'Billing was not changed because a billing run was due for this profile. Once no billing run is due for it, an administrator can apply the signed values with signing:apply-billing. First make sure the profile has the same lines as the signed document, with the same products, quantity basis and wording. The command lists every change before it writes anything.',
             'change_order_profile_drifted' => self::driftHelp(self::latest($document, [self::REFUSED])->changes),
             default => null,
         };
@@ -788,7 +790,7 @@ class BillingApplyOnSign
     private static function driftHelp(array $refusal): string
     {
         return 'The recurring profile no longer matches the signed document this change order was made from on '.($refusal['line'] ?? '').', '.ChangeOrderDiff::staffName($refusal['field'] ?? '')
-            .'. An administrator can re-run billing for this change order (signing:apply-billing). If any line on the profile is worded differently from this signed change order, first give it the signed wording.';
+            .'. An administrator can re-run billing for this change order (signing:apply-billing). First make sure the profile has the same lines as this signed change order, with the same products, quantity basis and wording.';
     }
 
     /** The left_alone list of an applied change order (see changeOrderWrites()), in words for the signing card. */
