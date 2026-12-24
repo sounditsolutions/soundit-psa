@@ -29,7 +29,7 @@ class CheckOutput
         preg_match(self::LABEL, $text, $match, PREG_OFFSET_CAPTURE);
         $lines = explode("\n", substr($text, 0, $match[0][1] ?? 0));
 
-        // What is left of the label's own line is dropped when it is only markup.
+        // What is left of the label's own line is dropped when, tags aside, it has no letter a-z and no digit.
         $last = array_pop($lines);
         if (preg_match('/[^\W_]/', strip_tags($last)) === 1) {
             $lines[] = $last;

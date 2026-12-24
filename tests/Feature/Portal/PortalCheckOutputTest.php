@@ -251,6 +251,34 @@ class PortalCheckOutputTest extends TestCase
         $this->assertCount(2, $this->found('Backup alert'));
     }
 
+    /** The keywords are written from the whole description. */
+    public function test_a_space_before_the_colon_does_not_open_the_keywords_to_search(): void
+    {
+        $ticket = $this->ticket(['description' => "Message: offline\n\nCheck Output :\n".self::OUTPUT, 'search_keywords' => 'svc_backup lexmark']);
+        $this->assertSame([], $this->found('svc_backup'));
+        $this->assertSame([], $this->found('lexmark'));
+        $this->assertSame([$ticket->id], $this->found('Backup alert'));
+    }
+
+    public function test_no_portal_tool_hands_out_the_search_keywords(): void
+    {
+        $ticket = $this->ticket(['search_keywords' => 'lexmark']);
+        $mcp = new PortalMcpToolExecutor($this->person);
+        $chatbot = new PortalChatbotToolExecutor($this->client->id, true, $this->person->id);
+        $answers = [
+            'mcp list' => $mcp->execute('list_my_open_tickets', []),
+            'mcp search' => $mcp->execute('search_my_tickets', ['query' => 'Backup']),
+            'mcp ticket' => $mcp->execute('get_my_ticket', ['ticket_id' => $ticket->id]),
+            'chatbot list' => $chatbot->execute('list_tickets', []),
+            'chatbot ticket' => $chatbot->execute('get_ticket', ['ticket_id' => $ticket->id]),
+        ];
+        foreach ($answers as $where => $answer) {
+            $json = json_encode($answer, JSON_THROW_ON_ERROR);
+            $this->assertStringContainsString('Backup alert', $json, $where);
+            $this->assertStringNotContainsString('lexmark', $json, $where);
+        }
+    }
+
     public function test_portal_search_still_uses_the_keywords_of_other_tickets(): void
     {
         $mine = $this->ticket(['source' => 'portal', 'description' => 'The printed output is blank', 'search_keywords' => 'lexmark']);
