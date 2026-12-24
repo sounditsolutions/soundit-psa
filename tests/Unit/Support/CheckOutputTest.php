@@ -34,6 +34,13 @@ class CheckOutputTest extends TestCase
             'a line break in each gap' => ["Host: a\nCheck\nOutput\n: secret", 'Host: a'],
             'a tag before the colon' => ["<p>Host: a</p>\n<p><strong>Check Output</strong>: secret</p>", '<p>Host: a</p>'],
             'an encoded space before the colon' => ["<p>Host: a</p>\n<p>Check Output&nbsp;: secret</p>", '<p>Host: a</p>'],
+            'no gap between the words' => ["Host: a\nCheckOutput: secret", 'Host: a'],
+            'a tag with an attribute between the words' => ["Host: a\nCheck<span class=\"b\"> </span>Output: secret", 'Host: a'],
+            'a tag with an attribute before the colon' => ["Host: a\nCheck Output<span class=\"b\"></span>: secret", 'Host: a'],
+            'label straight after a sign' => ['Host: a (Check Output: secret', 'Host: a ('],
+            'only a non-Latin word before the label' => ["Host: a\nПроверка Check Output: secret", 'Host: a'],
+            'a long text' => [str_repeat("Host: a\n", 7500)."Check Output:\nsecret", rtrim(str_repeat("Host: a\n", 7500))],
+            'a broken character' => ["Host: \xC3\x28\nCheck Output:\nsecret", "Host: \xC3\x28"],
             'label in markup' => ["<p>Host: a</p>\n<p><strong>Check</strong>&nbsp;Output :</p>secret", '<p>Host: a</p>'],
             'label with a no-break space' => ["Host: a\nCheck\u{A0}Output\u{A0}: secret", 'Host: a'],
             'label in underscores' => ["Host: a\n__Check__ Output__: secret", 'Host: a'],
@@ -66,7 +73,7 @@ class CheckOutputTest extends TestCase
     #[RunInSeparateProcess]
     public function test_text_the_pattern_cannot_read_is_withheld_whole(): void
     {
-        $text = str_repeat('check output ', 50).': secret';
+        $text = "Host: a\n".str_repeat('check output ', 50).": secret\nmore of it";
         $old = [ini_set('pcre.jit', '0'), ini_set('pcre.backtrack_limit', '1')];
         try {
             $isIn = CheckOutput::isIn($text);

@@ -128,6 +128,19 @@ class ReplyDraftCheckOutputTest extends TestCase
         $this->assertOutputWithheld($this->clientDraftPrompt($drafter, $this->ticket()));
     }
 
+    public function test_the_short_text_used_when_the_context_fails_holds_only_the_subject(): void
+    {
+        $ticket = $this->describe($this->ticket(), 'alert');
+        $ticket->update(['subject' => 'Backup alert']);
+        $this->app->bind(TacticalContextProvider::class, fn () => throw new \RuntimeException('made to fail'));
+
+        $prompt = $this->clientDraftPrompt('technician reply', $ticket->fresh());
+        $this->assertStringContainsString('Ticket subject: Backup alert', $prompt);
+        foreach (['From the ticket', 'Example-Pass-1', 'Severity: Critical'] as $gone) {
+            $this->assertStringNotContainsString($gone, $prompt);
+        }
+    }
+
     /** The proposal is started by the pipeline itself, so the trigger it passes is held too. */
     public function test_the_pipeline_that_proposes_a_resolution_withholds_the_output(): void
     {
