@@ -10,6 +10,7 @@ use App\Models\Setting;
 use App\Models\Ticket;
 use App\Models\TicketNote;
 use App\Models\User;
+use App\Services\TicketService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Mail\Events\MessageSending;
 use Illuminate\Support\Facades\DB;
@@ -23,8 +24,9 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
- * The Helpdesk Button link writes only to tickets it made. For any other ticket the two
- * write routes answer as they do for a number that does not exist, and write nothing.
+ * The Helpdesk Button link's note route and update route write only to a ticket whose own
+ * source is the Helpdesk Button. For any other ticket they answer as they do for a number
+ * that does not exist, and write nothing.
  */
 class HelpdeskButtonTicketScopeTest extends TestCase
 {
@@ -87,6 +89,20 @@ class HelpdeskButtonTicketScopeTest extends TestCase
         return $rows;
     }
 
+    /** Every header; only the values that change with each request are left out. */
+    private function headers(TestResponse $answer): array
+    {
+        $headers = $answer->headers->all();
+        foreach (['date', 'x-ratelimit-remaining'] as $name) {
+            if (isset($headers[$name])) {
+                $headers[$name] = 'changes';
+            }
+        }
+        ksort($headers);
+
+        return $headers;
+    }
+
     private function assertAnsweredAsUnknown(string $method, int $id, string $suffix, array $data): void
     {
         $unknown = $this->send($method, self::UNKNOWN.$suffix, $data);
@@ -102,7 +118,7 @@ class HelpdeskButtonTicketScopeTest extends TestCase
 
         $this->assertSame($unknown->getStatusCode(), $answer->getStatusCode());
         $this->assertSame($unknown->getContent(), $answer->getContent());
-        $this->assertSame($unknown->headers->get('Content-Type'), $answer->headers->get('Content-Type'));
+        $this->assertSame($this->headers($unknown), $this->headers($answer));
         $this->assertSame($before, $this->database());
         Notification::assertNothingSent();
         Queue::assertNothingPushed();
@@ -185,6 +201,28 @@ class HelpdeskButtonTicketScopeTest extends TestCase
         $this->assertAnsweredAsUnknown('PATCH', $ticket->id, '', ['status' => ['id' => 5]]);
     }
 
+    public function test_a_staff_ticket_stays_unknown_when_it_is_merged_with_a_helpdesk_button_ticket(): void
+    {
+        $user = $this->systemUser();
+        $into = $this->ticket(TicketSource::Manual);
+        $button = $this->ticket(TicketSource::HelpdeskButton);
+        $into->forceFill(['client_id' => $button->client_id])->save();
+        app(TicketService::class)->mergeTickets($button, $into, $user->id);
+        $this->assertSame($button->id, $into->fresh()->parent_ticket_id);
+
+        $holds = $this->ticket(TicketSource::Manual);
+        $child = $this->ticket(TicketSource::HelpdeskButton);
+        $holds->forceFill(['client_id' => $child->client_id])->save();
+        app(TicketService::class)->mergeTickets($holds, $child, $user->id);
+        $this->assertSame($holds->id, $child->fresh()->parent_ticket_id);
+
+        foreach ([$into, $holds] as $ticket) {
+            $this->assertAnsweredAsUnknown('POST', $ticket->id, '/notes', ['text' => 'Synthetic note', 'internalAnalysisFlag' => false]);
+            $this->assertAnsweredAsUnknown('PATCH', $ticket->id, '', ['status' => ['id' => 5]]);
+            $this->assertAnsweredAsUnknown('PATCH', $ticket->id, '', ['priority' => ['id' => 1]]);
+        }
+    }
+
     public function test_a_deleted_helpdesk_button_ticket_is_answered_as_an_unknown_number(): void
     {
         $this->systemUser();
@@ -231,7 +269,10 @@ class HelpdeskButtonTicketScopeTest extends TestCase
         $user = $this->systemUser();
         $ticket = $this->ticket(TicketSource::HelpdeskButton);
         if ($merged) {
-            $ticket->forceFill(['parent_ticket_id' => $this->ticket(TicketSource::Manual)->id])->save();
+            $primary = $this->ticket(TicketSource::Manual);
+            $primary->forceFill(['client_id' => $ticket->client_id])->save();
+            app(TicketService::class)->mergeTickets($primary, $ticket, $user->id);
+            $this->assertSame([TicketStatus::Closed, $primary->id], [$ticket->fresh()->status, $ticket->fresh()->parent_ticket_id]);
         }
 
         Queue::fake();
@@ -254,6 +295,11 @@ class HelpdeskButtonTicketScopeTest extends TestCase
         $this->systemUser();
         $this->send('POST', $ticket->id.'/notes', ['text' => ''])
             ->assertStatus(400)->assertExactJson(['code' => 'InvalidArgument', 'message' => 'Note text required']);
+
+        $ticket->forceFill(['status' => TicketStatus::Closed->value])->save();
+        $this->send('PATCH', (string) $ticket->id, ['status' => ['id' => 5]])
+            ->assertStatus(400)->assertJson(['code' => 'InvalidArgument']);
+        $this->assertSame(TicketStatus::Closed, $ticket->fresh()->status);
 
         $ticket->forceFill(['assignee_id' => null])->save();
         User::query()->forceDelete();

@@ -272,7 +272,7 @@ class T2TController extends Controller
 
     /**
      * The ticket a write names, or null when there is none or when it did not come from
-     * the Helpdesk Button. Callers give both the same answer, before any other check.
+     * the Helpdesk Button. Both write routes answer 404 to null, before their own checks.
      */
     private function findButtonTicket(int $id): ?Ticket
     {
