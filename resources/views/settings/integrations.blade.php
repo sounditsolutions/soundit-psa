@@ -4269,6 +4269,7 @@
                     Deterministic stages (junk filter, contact resolution, asset matching) work without AI.
                 </p>
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.triage.update') }}">
                     @csrf
 
@@ -4451,6 +4452,9 @@
                         <i class="bi bi-check-lg me-1"></i>Save Triage Settings
                     </button>
                 </form>
+                @else
+                <p class="text-muted small mb-0" id="triage-admin-only">An administrator sets this.</p>
+                @endif
             </div>
         </div>
 
