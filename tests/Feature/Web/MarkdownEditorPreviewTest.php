@@ -22,8 +22,9 @@ use Tests\TestCase;
  * The repo has no JavaScript test runner, so no test here runs the preview. The tests read
  * text: the script on the rendered pages, and source files. They check which files load, in
  * which order, that every editor renders its preview through the one shared function, that
- * the function is the exact text below, that nothing else in the views or public/js names the
- * cleaning library or the preview pane, and that EasyMDE is checked for before it is used.
+ * the function is the text below, line by line, that nothing else in the views or in
+ * public/js outside its vendor folder names the cleaning library, and that EasyMDE is
+ * checked for before it is used.
  */
 class MarkdownEditorPreviewTest extends TestCase
 {
@@ -99,6 +100,7 @@ class MarkdownEditorPreviewTest extends TestCase
     {
         $editors = 0;
         $definitions = 0;
+        $libraryTags = 0;
         foreach ([resource_path('views'), public_path('js')] as $root) {
             foreach (File::allFiles($root) as $file) {
                 if (str_contains($file->getPathname(), '/js/vendor/')) {
@@ -106,11 +108,13 @@ class MarkdownEditorPreviewTest extends TestCase
                 }
                 $editors += $this->assertEditorsUseTheSharedPreview($file->getContents(), $file->getRelativePathname());
                 $definitions += $this->assertNoOtherPreviewCode($file->getContents(), $file->getRelativePathname());
+                $libraryTags += preg_match_all($this->libraryTag(), $file->getContents());
             }
         }
 
         $this->assertSame(2, $editors);
         $this->assertSame(1, $definitions, 'The shared preview must be defined once.');
+        $this->assertSame(1, $libraryTags, 'One view must load the pinned cleaning library.');
     }
 
     public function test_the_cleaning_library_is_the_pinned_file_with_its_licences(): void
@@ -190,9 +194,7 @@ class MarkdownEditorPreviewTest extends TestCase
 
     private function assertPageUsesTheSharedPreview(string $html, int $constructorCalls): void
     {
-        $tag = '~<script src="[^"]*/'.preg_quote(self::LIBRARY, '~').'"\s+integrity="sha384-'
-            .preg_quote(self::LIBRARY_SHA384, '~').'" crossorigin="anonymous"></script>~';
-        $this->assertSame(1, preg_match_all($tag, $html, $library, PREG_OFFSET_CAPTURE), 'The page must load the pinned cleaning library once.');
+        $this->assertSame(1, preg_match_all($this->libraryTag(), $html, $library, PREG_OFFSET_CAPTURE), 'The page must load the pinned cleaning library once.');
         $this->assertLessThan($this->assertEditorFilesLoadOnce($html), $library[0][0][1], 'The cleaning library must load before the editor.');
 
         $this->assertSame($constructorCalls, $this->assertEditorsUseTheSharedPreview($html, 'the page'));
@@ -224,7 +226,7 @@ class MarkdownEditorPreviewTest extends TestCase
         $this->assertCount($count, $editors[0], "An editor in $where could not be read.");
         foreach ($editors[0] as $editor) {
             $this->assertMatchesRegularExpression(
-                '~^\h*previewRender: function\(text, preview\) \{\s*return window\.renderMarkdownPreview\(this\.parent, text, preview\);\s*\}~m',
+                '~^new EasyMDE\(\{\n(\h+)element: el,\n(?:.*\n)*?\1previewRender: function\(text, preview\) \{\n\h+return window\.renderMarkdownPreview\(this\.parent, text, preview\);\n\1\},?\n~',
                 $editor,
                 "An editor in $where does not use the shared preview."
             );
@@ -239,17 +241,18 @@ class MarkdownEditorPreviewTest extends TestCase
     }
 
     /**
-     * Takes out the shared function, the editors' calls to it and one tag for the pinned library,
-     * then refuses what is left of their names. The preview pane is reached through EasyMDE's gui
-     * property or its editor-preview class; the stylesheet rules for that class are not in quotes.
+     * Takes out the shared function, each line that calls it the way the editors do, and the full
+     * tag that loads the pinned library with its hash. Then refuses what is left of their names,
+     * and two of the ways to the preview pane: EasyMDE's gui property and, after a quote on the
+     * same line, the editor-preview class.
      *
      * @return int how many times the source defines the shared preview
      */
     private function assertNoOtherPreviewCode(string $source, string $where): int
     {
-        $rest = preg_replace('~window\.renderMarkdownPreview = function\(editor, text, preview\) \{.*?\n\};~s', '', $source, -1, $definitions);
+        $rest = preg_replace('~^window\.renderMarkdownPreview = function\(editor, text, preview\) \{.*?\n\};$~ms', '', $source, -1, $definitions);
         $rest = str_replace('return window.renderMarkdownPreview(this.parent, text, preview);', '', $rest);
-        $rest = preg_replace('~'.preg_quote(self::LIBRARY, '~').'~', '', $rest, 1);
+        $rest = preg_replace($this->libraryTag(), '', $rest);
 
         $this->assertDoesNotMatchRegularExpression('~renderMarkdownPreview~', $rest, "Other code in $where uses or replaces the shared preview.");
         $this->assertDoesNotMatchRegularExpression('~purify~i', $rest, "Other code in $where loads, uses or replaces the cleaning library.");
@@ -258,24 +261,48 @@ class MarkdownEditorPreviewTest extends TestCase
         return $definitions;
     }
 
-    /** Whole text, so that nothing can be added to the function either. Without the library it shows the text as typed. */
+    /** The full tag for the pinned library with its hash, in a view or on a page. */
+    private function libraryTag(): string
+    {
+        return '~<script src="[^"]*'.preg_quote(self::LIBRARY, '~').'(?:\'\) }})?"\s+integrity="sha384-'
+            .preg_quote(self::LIBRARY_SHA384, '~').'" crossorigin="anonymous"></script>~';
+    }
+
+    /**
+     * Compared line by line, without the indentation. The line breaks count: they decide where a
+     * line comment ends. Without the library the function shows the text as typed.
+     */
     private function assertSharedPreviewIsTheExpectedText(string $html): void
     {
-        $this->assertSame(1, preg_match('~window\.renderMarkdownPreview = function\(editor, text, preview\) \{(.*?)\n\};~s', $html, $match));
+        $this->assertSame(1, preg_match('~^window\.renderMarkdownPreview = function\(editor, text, preview\) \{\n(.*?)\n\};$~ms', $html, $match));
 
-        $this->assertSame(
-            'var content; try { '
-            ."if (!window.DOMPurify || !window.DOMPurify.isSupported) throw new Error('DOMPurify is not available'); "
-            .'content = window.DOMPurify.sanitize(editor.markdown(text), { '
-            ."ALLOWED_TAGS: ['p', 'br', 'hr', 'strong', 'b', 'em', 'i', 'u', 'del', 's', 'a', 'img', 'ul', 'ol', 'li', "
-            ."'table', 'thead', 'tbody', 'tr', 'th', 'td', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'pre', 'code', 'span', 'div'], "
-            ."ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'width', 'height', 'align', 'start'], "
-            .'ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, RETURN_DOM_FRAGMENT: true }); '
-            ."content.querySelectorAll('a[href]').forEach(function(link) { link.target = '_blank'; link.rel = 'noopener noreferrer'; }); "
-            .'} catch (err) { // Without cleaned HTML the preview shows the text as typed. '
-            ."console.error('Preview shown as plain text:', err); content = document.createElement('pre'); content.textContent = text; "
-            .'} preview.replaceChildren(content); return null;',
-            trim(preg_replace('~\s+~', ' ', $match[1]))
-        );
+        $expected = <<<'JS'
+            var content;
+            try {
+            if (!window.DOMPurify || !window.DOMPurify.isSupported) throw new Error('DOMPurify is not available');
+            content = window.DOMPurify.sanitize(editor.markdown(text), {
+            ALLOWED_TAGS: ['p', 'br', 'hr', 'strong', 'b', 'em', 'i', 'u', 'del', 's', 'a', 'img', 'ul', 'ol', 'li',
+            'table', 'thead', 'tbody', 'tr', 'th', 'td', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+            'blockquote', 'pre', 'code', 'span', 'div'],
+            ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'width', 'height', 'align', 'start'],
+            ALLOW_DATA_ATTR: false,
+            ALLOW_ARIA_ATTR: false,
+            RETURN_DOM_FRAGMENT: true
+            });
+            content.querySelectorAll('a[href]').forEach(function(link) {
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            });
+            } catch (err) {
+            // Without cleaned HTML the preview shows the text as typed.
+            console.error('Preview shown as plain text:', err);
+            content = document.createElement('pre');
+            content.textContent = text;
+            }
+            preview.replaceChildren(content);
+            return null;
+            JS;
+
+        $this->assertSame($expected, preg_replace('~^\h+|\h+$~m', '', $match[1]));
     }
 }
