@@ -1747,7 +1747,7 @@
     // Lazy EasyMDE initializer — only creates editor on first Edit click
     function initEditor(textareaId) {
         var el = document.getElementById(textareaId);
-        if (!el || el.dataset.easymdeInit) return null;
+        if (!window.EasyMDE || !el || el.dataset.easymdeInit) return null;
         el.dataset.easymdeInit = 'true';
 
         var rows = parseInt(el.rows) || 4;
