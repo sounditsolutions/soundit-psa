@@ -22,7 +22,18 @@ use App\Services\Wiki\Mining\WikiRedactor;
 class ActionRedactor
 {
     /** A preceding argv flag whose VALUE token must be redacted. */
-    private const SENSITIVE_FLAG = '/(?:cred|pass|pwd|secret|key|token|user)/i';
+    private const SENSITIVE_FLAG = '/'.self::SENSITIVE_WORDS.'/i';
+
+    private const SENSITIVE_WORDS = '(?:cred|pass|pwd|secret|key|token|user)';
+
+    /**
+     * For redactArgumentList(): a sensitive flag inside one text (at its start, or
+     * after a space or a quote), up to and including what separates it from its value, or up to the end of the text.
+     */
+    private const FLAG_IN_TEXT = '~(?<![^\s"\'])[-/](?=[^\s=:]*?'.self::SENSITIVE_WORDS.')[^\s=:]*+(?:\s++|[=:]|\z)~i';
+
+    /** The "-Flag=value" form as redactArgv() reads it: a sensitive word anywhere before the first "=". */
+    private const FLAG_BEFORE_EQUALS = '~\A[-/](?=[^=]*?'.self::SENSITIVE_WORDS.')[^=]*+=~i';
 
     private const REDACTED = '[REDACTED:credential]';
 
@@ -144,6 +155,85 @@ class ActionRedactor
         }
 
         return $out;
+    }
+
+    /**
+     * Redact a script's argument list for the script reads and the staff audit
+     * log. It hides what redactArgv() hides and what redactString() hides in each
+     * text, and also: the value in the same text as its flag ("--api-key value"),
+     * a value that is not a string, and the value behind several sensitive flags
+     * in a row.
+     *
+     * Whatever follows a sensitive flag is hidden, also when it is another flag or
+     * a template reference. Inside one text that is everything up to its end. The
+     * argument after such a text is hidden too where redactArgv() would hide it.
+     *
+     * @param  array<int, mixed>  $arguments
+     * @return array<int, mixed>
+     */
+    public function redactArgumentList(array $arguments): array
+    {
+        $out = [];
+        $hideNext = false;
+
+        foreach ($arguments as $argument) {
+            $out[] = match (true) {
+                $hideNext => self::REDACTED,
+                is_string($argument) => $this->redactArgument($argument),
+                is_array($argument) => array_is_list($argument)
+                    ? $this->redactArgumentList($argument)
+                    : $this->redactParams($argument),
+                default => $argument,
+            };
+            $hideNext = is_string($argument) && $this->hidesNextArgument($argument);
+        }
+
+        return $out;
+    }
+
+    private function redactArgument(string $argument): string
+    {
+        $redacted = $this->redactString($argument);
+        $value = $this->flagValueOffset($argument);
+        if ($value === null || trim(substr($argument, $value)) === '') {
+            return $redacted;
+        }
+
+        // Keep only the start that neither rule hides: up to the flag's value, or
+        // up to the first place where redactString() changed the text.
+        return substr($argument, 0, min($value, strspn($argument ^ $redacted, "\0"))).self::REDACTED;
+    }
+
+    /** Does the value of a flag in this text stand in the next argument? */
+    private function hidesNextArgument(string $argument): bool
+    {
+        // redactArgv() itself says whether it would hide the next one.
+        if ($this->redactArgv([$argument, ''])[1] !== '') {
+            return true;
+        }
+        $value = $this->flagValueOffset($argument);
+
+        return $value !== null && trim(substr($argument, $value)) === '';
+    }
+
+    /**
+     * Where the value of the first sensitive flag in the text starts, or null when
+     * there is no such flag. An engine error counts as a value from the start on.
+     */
+    private function flagValueOffset(string $argument): ?int
+    {
+        $offsets = [];
+        foreach ([self::FLAG_IN_TEXT, self::FLAG_BEFORE_EQUALS] as $pattern) {
+            $found = preg_match($pattern, $argument, $match, PREG_OFFSET_CAPTURE);
+            if ($found === false) {
+                return 0;
+            }
+            if ($found === 1) {
+                $offsets[] = $match[0][1] + strlen($match[0][0]);
+            }
+        }
+
+        return $offsets === [] ? null : min($offsets);
     }
 
     /** Run a single string value through the secret-shape patterns. */

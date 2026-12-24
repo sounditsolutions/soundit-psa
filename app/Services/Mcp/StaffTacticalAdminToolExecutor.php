@@ -4245,7 +4245,7 @@ class StaffTacticalAdminToolExecutor
             'script_type' => (string) ($script['script_type'] ?? ''),
             'protected' => $this->scriptIsProtected($script),
             'shell' => (string) ($script['shell'] ?? ''),
-            'args' => $this->redactor->redactParams($this->listOfStringsValue($script['args'] ?? [])),
+            'args' => $this->redactor->redactArgumentList($this->listOfStringsValue($script['args'] ?? [])),
             'category' => $script['category'] ?? null,
             'favorite' => (bool) ($script['favorite'] ?? false),
             'default_timeout' => $script['default_timeout'] ?? null,
