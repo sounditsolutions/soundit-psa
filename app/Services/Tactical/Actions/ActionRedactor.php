@@ -22,7 +22,22 @@ use App\Services\Wiki\Mining\WikiRedactor;
 class ActionRedactor
 {
     /** A preceding argv flag whose VALUE token must be redacted. */
-    private const SENSITIVE_FLAG = '/(?:cred|pass|pwd|secret|key|token|user)/i';
+    private const SENSITIVE_FLAG = '/'.self::SENSITIVE_WORDS.'/i';
+
+    private const SENSITIVE_WORDS = '(?:cred|pass|pwd|secret|key|token|user)';
+
+    /**
+     * For redactArgumentList(): a sensitive flag inside one text, up to where its
+     * value starts. A dash starts a flag unless it stands behind a character that a
+     * flag's name can have; a slash only at the start or behind ASCII whitespace or a
+     * straight quote, so no slash in https://host/path starts one. The name ends at
+     * the first character that is not an ASCII letter or digit or one of _ . / \ -,
+     * so a value joined to it by a comma or a quote is not read as part of the name.
+     */
+    private const FLAG_IN_TEXT = '~(?:(?<![\w./\\\\-])-|(?<![^\s"\'])/)[\w./\\\\-]*?'.self::SENSITIVE_WORDS.'[\w./\\\\-]*+["\']?(?:\s++|[=:,])?~i';
+
+    /** The "-Flag=value" form as redactArgv() reads it: a sensitive word anywhere before the first "=". */
+    private const FLAG_BEFORE_EQUALS = '~\A[-/](?=[^=]*?'.self::SENSITIVE_WORDS.')[^=]*+=~i';
 
     private const REDACTED = '[REDACTED:credential]';
 
@@ -144,6 +159,103 @@ class ActionRedactor
         }
 
         return $out;
+    }
+
+    /**
+     * Redact a script's argument list for the script reads and the staff audit
+     * log. It hides what redactArgv() hides and what redactString() hides in each
+     * text, and also: the value in the same text as its flag ("--api-key value"),
+     * a value that is not a string, and the value behind several sensitive flags
+     * in a row.
+     *
+     * Whatever follows a sensitive flag is hidden, also when it is another flag or
+     * a template reference. Inside one text that is everything up to its end.
+     *
+     * The argument after a text is hidden too in each of these cases:
+     * - redactArgv() would hide it;
+     * - no ASCII letter or digit stands behind the last place in that text where a
+     *   value starts, as FLAG_IN_TEXT and FLAG_BEFORE_EQUALS find it;
+     * - the pattern engine gave up on the search for a flag in that text.
+     *
+     * @param  array<int, mixed>  $arguments
+     * @return array<int, mixed>
+     */
+    public function redactArgumentList(array $arguments): array
+    {
+        $out = [];
+        $hideNext = false;
+
+        foreach ($arguments as $argument) {
+            $out[] = match (true) {
+                $hideNext => self::REDACTED,
+                is_string($argument) => $this->redactArgument($argument),
+                is_array($argument) => array_is_list($argument)
+                    ? $this->redactArgumentList($argument)
+                    : $this->redactParams($argument),
+                default => $argument,
+            };
+            $hideNext = is_string($argument) && $this->hidesNextArgument($argument);
+        }
+
+        return $out;
+    }
+
+    private function redactArgument(string $argument): string
+    {
+        $offsets = $this->flagValueOffsets($argument);
+        if ($offsets === null) {
+            return self::REDACTED;
+        }
+        $redacted = $this->redactString($argument);
+        // A second pass can hide more: it may read a mark of the first one as part of a secret.
+        $twice = $this->redactString($this->redactArgv([$argument])[0]);
+        if ($offsets === [] || min($offsets) === strlen($argument)) {
+            return $twice;
+        }
+
+        // Keep only the start that none of them hides: up to the first flag's value,
+        // or up to the first place where one of the two results differs from the text.
+        return substr($argument, 0, min(
+            min($offsets),
+            strspn($argument ^ $redacted, "\0"),
+            strspn($argument ^ $twice, "\0"),
+        )).self::REDACTED;
+    }
+
+    /** Does the value of a flag in this text stand in the next argument? */
+    private function hidesNextArgument(string $argument): bool
+    {
+        // redactArgv() itself says whether it would hide the next one.
+        if ($this->redactArgv([$argument, ''])[1] !== '') {
+            return true;
+        }
+        $offsets = $this->flagValueOffsets($argument);
+        if ($offsets === null) {
+            return true;
+        }
+
+        return $offsets !== [] && preg_match('~[a-z0-9]~i', substr($argument, max($offsets))) !== 1;
+    }
+
+    /**
+     * Where the value of each sensitive flag in the text starts, or null when the
+     * pattern engine gave up.
+     *
+     * @return array<int, int>|null
+     */
+    private function flagValueOffsets(string $argument): ?array
+    {
+        $offsets = [];
+        foreach ([self::FLAG_IN_TEXT, self::FLAG_BEFORE_EQUALS] as $pattern) {
+            if (preg_match_all($pattern, $argument, $matches, PREG_OFFSET_CAPTURE) === false) {
+                return null;
+            }
+            foreach ($matches[0] as [$flag, $start]) {
+                $offsets[] = $start + strlen($flag);
+            }
+        }
+
+        return $offsets;
     }
 
     /** Run a single string value through the secret-shape patterns. */
