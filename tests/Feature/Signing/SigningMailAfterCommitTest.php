@@ -142,7 +142,9 @@ class SigningMailAfterCommitTest extends TestCase
         }
         $sets['401 twice'] = [fn () => [new Response(401), new Response(200, [], '{"access_token":"synthetic-second-token","expires_in":3600}'), new Response(401)], 3];
         $sets['401 and no new token'] = [fn () => [new Response(401), new Response(400)], 2];
-        $sets['429 to the end'] = [fn () => array_fill(0, 4, new Response(429)), 4];
+        $sets['429'] = [fn () => [new Response(429), new Response(202)], 1];
+        $sets['429 with a Retry-After'] = [fn () => [new Response(429, ['Retry-After' => '7']), new Response(202)], 1];
+        $sets['401, a new token, then 429'] = [fn () => [new Response(401), new Response(200, [], '{"access_token":"synthetic-second-token","expires_in":3600}'), new Response(429), new Response(202)], 3];
 
         return $sets;
     }
@@ -153,8 +155,17 @@ class SigningMailAfterCommitTest extends TestCase
         $this->graph($answers());
         $this->post(route('signing.action', [$this->contract, $this->document, 'send']))->assertStatus(409)
             ->assertSee('The email send failed; the document stays a draft and its link was cancelled.');
-        $this->assertCount($calls, $this->history, 'No try beyond those of the mail client');
+        $this->assertCount($calls, $this->history, 'Only a 401 is tried again, once');
+        Sleep::assertNeverSlept();
         $this->assertDraftAgain();
+    }
+
+    public function test_any_other_mail_still_waits_on_a_429_and_tries_again(): void
+    {
+        $this->graph([new Response(429), new Response(429, ['Retry-After' => '7']), new Response(202)]);
+        app(EmailService::class)->sendNew('other@example.test', 'Synthetic subject', 'Synthetic body');
+        $this->assertCount(3, $this->history);
+        Sleep::assertSequence([Sleep::for(10)->seconds(), Sleep::for(7)->seconds()]);
     }
 
     public function test_a_mail_that_was_never_asked_for_puts_the_document_back_to_draft(): void

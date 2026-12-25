@@ -77,6 +77,8 @@ class SigningService
             return [$document, $sent, fn () => $email->sendNew(
                 $document->recipient_email, $subject, $body, $document->recipient_name,
                 redact: [$url, htmlspecialchars($url, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')],
+                // A 429 is a refusal, so the document goes back to draft at once and staff send again.
+                waitOnRateLimit: false,
             )];
         });
         try {
