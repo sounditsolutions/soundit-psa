@@ -23,8 +23,9 @@ class ClientReportController extends Controller
      * Render the weekly report page for a client. An optional `?week=YYYY-MM-DD`
      * query param selects any day within the target week (defaults to the
      * current week). The report is kept on the server under an id, so that
-     * {@see email()} can send this text. Straight after an email attempt the page
-     * shows the kept report again instead of building a new one.
+     * {@see email()} can send this text. After an email attempt with a kept
+     * report the page shows that report again. If it is no longer kept by then,
+     * a new one is built and the page says so.
      */
     public function show(Request $request, Client $client)
     {
@@ -33,6 +34,7 @@ class ClientReportController extends Controller
 
         $shownId = $request->session()->get('weekly_report_shown');
         $report = $this->reportService->shownReport($client, $userId, $week, $shownId);
+        $replacesAttempted = $report === null && $shownId !== null;
 
         if ($report === null) {
             $report = $this->reportService->weeklyReport($client, $week);
@@ -43,6 +45,7 @@ class ClientReportController extends Controller
             'client' => $client,
             'report' => $report,
             'shownId' => $shownId,
+            'replacesAttempted' => $replacesAttempted,
         ]);
     }
 
@@ -62,7 +65,7 @@ class ClientReportController extends Controller
                 'client' => $client,
                 'week' => ($week ?? Carbon::now())->copy()->startOfWeek()->toDateString(),
             ])->with('error', 'Nothing was sent: no report kept for you matches this request. A shown report can be emailed for up to '
-                .ClientReportService::SHOWN_REPORT_MINUTES.' minutes. Look at the report below again, then email it.');
+                .ClientReportService::SHOWN_REPORT_MINUTES.' minutes. The report below was built just now and can differ from the one you saw. Read it, then email it.');
         }
 
         $result = $this->reportService->emailReport(

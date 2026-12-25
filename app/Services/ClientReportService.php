@@ -82,8 +82,10 @@ PROMPT;
      * Keep a report that is about to be shown, so that the same text can be
      * emailed later. Each call adds a copy under a new id: two open pages of the
      * same week do not replace each other. All copies of one user share one cache
-     * entry, and old ones are dropped on each write, because the file cache does
-     * not remove an expired entry that is never read again.
+     * entry, written without a lock: when two pages are opened at the same moment,
+     * one copy can be lost, and that page's text then cannot be emailed. Old
+     * copies are dropped on each write, because the file cache does not remove an
+     * expired entry that is never read again.
      *
      * @param  array{week_start: CarbonInterface, data: array<string, mixed>, markdown: string}  $report
      */
@@ -97,7 +99,8 @@ PROMPT;
             'client_id' => $client->id,
             'week' => $report['week_start']->toDateString(),
             'expires' => $expires->getTimestamp(),
-            // The page prints totals only, so the ticket rows are not kept.
+            // The page reads only the totals from `data`. The markdown holds its
+            // own ticket table, so the rows are not kept a second time here.
             'data' => Arr::except($report['data'], ['tickets']),
             'markdown' => $report['markdown'],
         ];

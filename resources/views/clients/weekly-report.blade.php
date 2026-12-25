@@ -30,6 +30,11 @@
         <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
     </div>
 @endif
+@if ($replacesAttempted)
+    <div class="alert alert-warning" role="alert">
+        <i class="bi bi-exclamation-triangle me-1"></i>The report below was built just now. It is not the one from the email attempt.
+    </div>
+@endif
 
 <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-4">
     <div>

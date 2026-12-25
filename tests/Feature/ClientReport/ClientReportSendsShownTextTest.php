@@ -26,6 +26,8 @@ class ClientReportSendsShownTextTest extends TestCase
 
     private const WEEK = '2026-03-02';
 
+    private const REPLACED = 'The report below was built just now. It is not the one from the email attempt.';
+
     private int $aiCalls = 0;
 
     /** @var list<array{to: string, subject: string, body: string}> */
@@ -140,6 +142,7 @@ class ClientReportSendsShownTextTest extends TestCase
         $after = $this->get($response->headers->get('Location'))->assertOk()->assertSee('Weekly report emailed to pat@example.test.');
         $this->assertSame(1, $this->aiCalls, 'The page after the send asked the AI.');
         $this->assertSame($this->sent[0]['body'], $this->pageText($after));
+        $after->assertDontSee(self::REPLACED);
 
         // A later visit is an ordinary one and builds a new report.
         $this->assertStringContainsString('AI answer number 2', $this->pageText($this->open()));
@@ -179,7 +182,8 @@ class ClientReportSendsShownTextTest extends TestCase
         $response = $this->press($this->form($page));
 
         $this->assertNothingSent($response, 1);
-        $this->get($response->headers->get('Location'))->assertOk()->assertSee('Look at the report below again, then email it.');
+        $this->get($response->headers->get('Location'))->assertOk()->assertSee('The report below was built just now and can differ from the one you saw. Read it, then email it.')
+            ->assertDontSee(self::REPLACED);
     }
 
     public function test_the_shown_text_can_be_sent_for_thirty_minutes(): void
@@ -191,8 +195,68 @@ class ClientReportSendsShownTextTest extends TestCase
         $this->assertCount(1, $this->sent);
         $this->sent = [];
 
-        $this->travel(2)->minutes();
+        $this->travel(59)->seconds();
+        $this->press($this->form($page))->assertSessionHas('success');
+        $this->sent = [];
+
+        $this->travel(1)->seconds();
         $this->assertNothingSent($this->press($this->form($page)), 1);
+    }
+
+    public function test_the_page_after_a_send_does_not_make_the_text_last_longer(): void
+    {
+        $this->freezeTime();
+        $page = $this->open();
+        $this->travel(29)->minutes();
+        $after = $this->get($this->press($this->form($page))->headers->get('Location'))->assertOk();
+        $this->assertSame($this->form($page), $this->form($after));
+        $this->sent = [];
+
+        $this->travel(1)->minutes();
+        $this->assertNothingSent($this->press($this->form($after)), 1);
+    }
+
+    public function test_the_page_says_so_when_the_sent_text_is_gone_by_then(): void
+    {
+        $this->freezeTime();
+        $page = $this->open();
+        $this->travel(30 * 60 - 1)->seconds();
+        $response = $this->press($this->form($page))->assertSessionHas('success');
+        $this->travel(1)->seconds();
+
+        $after = $this->get($response->headers->get('Location'))->assertOk()
+            ->assertSee('Weekly report emailed to pat@example.test.')
+            ->assertSee(self::REPLACED);
+
+        $this->assertNotSame($this->sent[0]['body'], $this->pageText($after));
+        $this->press($this->form($after))->assertSessionHas('success');
+        $this->assertSame($this->pageText($after), $this->sent[1]['body']);
+    }
+
+    public function test_the_page_shows_a_kept_text_only_for_its_own_client_and_week(): void
+    {
+        $id = $this->form($this->open())['shown'];
+        $other = $this->clientWithContact('Other Corp', 'other@example.test');
+
+        $page = $this->withSession(['weekly_report_shown' => $id])->open($other);
+        $this->assertStringContainsString('AI answer number 2 ', $this->pageText($page));
+
+        $page = $this->withSession(['weekly_report_shown' => $id])->open(week: '2026-03-09');
+        $this->assertStringContainsString('AI answer number 3 ', $this->pageText($page));
+
+        $page = $this->withSession(['weekly_report_shown' => $id])->open();
+        $this->assertStringContainsString('AI answer number 1 ', $this->pageText($page));
+    }
+
+    public function test_the_cache_drops_the_kept_texts_after_thirty_minutes(): void
+    {
+        $this->freezeTime();
+        $this->open();
+        $key = 'client-weekly-reports-shown:'.$this->user->id;
+        $this->assertCount(1, Cache::get($key));
+
+        $this->travel(31)->minutes();
+        $this->assertNull(Cache::get($key));
     }
 
     public function test_a_later_page_does_not_make_an_older_one_last_longer(): void
@@ -201,7 +265,7 @@ class ClientReportSendsShownTextTest extends TestCase
         $page = $this->open();
         $this->travel(20)->minutes();
         $this->open();
-        $this->travel(11)->minutes();
+        $this->travel(10)->minutes();
 
         $this->assertNothingSent($this->press($this->form($page)), 2);
     }
@@ -240,6 +304,7 @@ class ClientReportSendsShownTextTest extends TestCase
         $form = $this->form($this->open());
 
         $this->assertNothingSent($this->press(['week' => '2026-03-09'] + $form), 1);
+        $this->assertNothingSent($this->press(['week' => '2026-02-23'] + $form), 1);
     }
 
     public function test_a_missing_week_is_not_read_as_the_current_one(): void
