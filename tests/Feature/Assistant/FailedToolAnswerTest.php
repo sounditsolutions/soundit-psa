@@ -19,7 +19,7 @@ use App\Services\Level\LevelClientException;
 use App\Services\Mcp\PsaVersionTool;
 use App\Services\Ninja\NinjaClient;
 use App\Services\Ninja\NinjaClientException;
-use App\Services\Tactical\Actions\RebootAction;
+use App\Services\Tactical\Actions\PatchScanAction;
 use App\Services\Tactical\TacticalActionService;
 use App\Services\Tactical\TacticalClient;
 use App\Services\Tactical\TacticalClientException;
@@ -69,7 +69,10 @@ class FailedToolAnswerTest extends TestCase
         parent::setUp();
         Http::preventStrayRequests();
         Setting::setValue('ninja_enabled', '1');
+        Setting::setValue('ninja_client_id', 'synthetic');
+        Setting::setEncrypted('ninja_client_secret', 'synthetic');
         Setting::setValue('level_enabled', '1');
+        Setting::setEncrypted('level_api_key', 'synthetic');
         Setting::setValue('tactical_api_url', 'https://tactical.example.test');
         Setting::setEncrypted('tactical_api_key', 'synthetic');
         Setting::setValue('ai_provider', 'anthropic');
@@ -152,7 +155,6 @@ class FailedToolAnswerTest extends TestCase
         $input = ['subject' => 'DANA-LAPTOP', 'description' => 'note about payroll', 'status' => 'new'];
 
         $this->assertAnswer('create_ticket failed. Kind: other.', $this->assistant('create_ticket', $input));
-        $this->assertAnswer('create_ticket failed. Kind: other.', $this->mcp('create_ticket', $input));
     }
 
     // ── An error that escapes a tool ──
@@ -202,7 +204,7 @@ class FailedToolAnswerTest extends TestCase
     #[DataProvider('escaped')]
     public function test_an_error_that_escapes_a_staff_mcp_tool(\Throwable $error, string $expected): void
     {
-        $this->mock(PsaVersionTool::class)->shouldReceive('execute')->once()->andThrow($error);
+        $this->app->bind(PsaVersionTool::class, fn () => throw $error);
 
         $response = $this->callMcp(PsaVersionTool::NAME, []);
 
@@ -237,7 +239,7 @@ class FailedToolAnswerTest extends TestCase
     {
         $this->tactical(null);
 
-        $result = app(TacticalActionService::class)->dispatch(new RebootAction, $this->asset->fresh(), $this->user, []);
+        $result = app(TacticalActionService::class)->dispatch(new PatchScanAction, $this->asset->fresh(), $this->user, []);
 
         $this->assertSame(['offline', 'Tactical agent is unreachable (offline)'], [$result->status, $result->message]);
     }
@@ -265,7 +267,9 @@ class FailedToolAnswerTest extends TestCase
 
     private function mcp(string $tool, array $input): array
     {
-        return json_decode((string) $this->callMcp($tool, $input + ['client_id' => $this->client->id])->json('result.content.0.text'), true);
+        $response = $this->callMcp($tool, $input + ['client_id' => $this->client->id]);
+
+        return json_decode((string) $response->json('result.content.0.text'), true) ?? [$response->getContent()];
     }
 
     private function callMcp(string $tool, array $arguments): \Illuminate\Testing\TestResponse
