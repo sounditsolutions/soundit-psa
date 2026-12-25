@@ -23,7 +23,8 @@ FAIL=0
 [ -f "$DEPLOY_SH" ] || { echo "FATAL: $DEPLOY_SH not found"; exit 1; }
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
-unset DEPLOY_QUEUE_SERVICE PSA_DEPLOY_GATE_OVERRIDE
+unset DEPLOY_QUEUE_SERVICE PSA_DEPLOY_GATE_OVERRIDE LC_ALL
+export TZ=ABC-9                  # the server is not on UTC
 REAL_DATE="$(command -v date)"
 export REAL_DATE
 ASKED=1800000000                 # what `date +%s` answers in every case
@@ -64,6 +65,7 @@ S
 cat >"$STUB/systemctl" <<'S'
 #!/bin/bash
 echo "systemctl $*" >>"$CASE/log"
+echo "arguments $#" >>"$CASE/log"
 [ -f "$CASE/reads" ] || exit 1
 n="$(cat "$CASE/n" 2>/dev/null || echo 0)"
 case "$*" in *ActiveState*) n=$((n + 1)); echo "$n" >"$CASE/n" ;; esac
@@ -75,6 +77,8 @@ case "$*" in
     # A server on another zone prints a zone name that date(1) may not know.
     text="${line#*|}"
     [ "${TZ:-}" = UTC ] || text="${text/%UTC/XQZ}"
+    # And on another locale it may print a day name that date(1) does not know.
+    [ "${LC_ALL:-}" = C ] || [ -z "$text" ] || text="Xyz ${text#* }"
     echo "$text" ;;
 esac
 S
@@ -161,7 +165,7 @@ count log 'sleep 2' 45
 has log "$OWN"
 has err "no new start of q.service was seen. Last start read: $(stamp $((ASKED - 900))), state: active."
 has out '=== Deploy complete ==='
-last err "$LIVE and the deploy is finished; do not deploy again or roll back for this. Only the background worker was not seen to restart"
+last err "$LIVE and the deploy is finished; do not deploy again or roll back for this. Only the background worker was not seen to restart and run"
 
 # A start in the same second as the request is not proof.
 new_case same-second "$NAMED"
@@ -174,7 +178,23 @@ new_case not-active "$NAMED"
 echo "failed|$(stamp $((ASKED + 7)))" >"$CASE/reads"
 run
 is_rc 75
-has err 'state: failed.'
+has err "q.service started again ($(stamp $((ASKED + 7)))) but was not active when it was read. Last state read: failed."
+hasnt err 'no new start'
+last err 'was not seen to restart and run'
+
+# The same while it is still starting.
+new_case still-starting "$NAMED"
+echo "activating|$(stamp $((ASKED + 7)))" >"$CASE/reads"
+run
+is_rc 75
+has err 'Last state read: activating.'
+
+# A start text that date(1) cannot read is skipped, and the wait goes on.
+new_case odd-text "$NAMED"
+{ echo 'active|not a date'; echo "active|$(stamp $((ASKED + 7)))"; } >"$CASE/reads"
+run
+is_rc 0
+count log 'sleep 2' 1
 
 # No start time at all (an unknown service name). An empty text is midnight today
 # to date(1), so the clock here is long past: midnight today would be a later start.
@@ -217,6 +237,8 @@ new_case no-name-ask-fails
 PHP_FAILS_ON=queue:restart run
 is_rc 75
 has log "$OWN"
+has err "'php artisan queue:restart' failed"
+hasnt out 'NOT CHECKED'
 
 # A real failure keeps its own code and is never told as "live".
 new_case migrate-fails "$NAMED"
@@ -233,11 +255,12 @@ is_rc 1
 hasnt err "$LIVE"
 
 # The name reaches the server as one word and is not run by the server's shell.
-new_case odd-name "DEPLOY_QUEUE_SERVICE='q w; touch ran-as-code'"
+new_case odd-name 'DEPLOY_QUEUE_SERVICE="q w'"'"'; touch ran-as-code #"'
 echo "active|$(stamp $((ASKED + 7)))" >"$CASE/reads"
 run
 is_rc 0
-has log 'systemctl show -p ActiveState --value -- q w; touch ran-as-code'
+has log 'systemctl show -p ActiveState --value -- q w'"'"'; touch ran-as-code #'
+count log 'arguments 6' 2
 if [ -z "$(find "$CASE" -name ran-as-code)" ]; then ok; else bad 'the service name ran as code'; fi
 
 echo

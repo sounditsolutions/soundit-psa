@@ -280,13 +280,13 @@ else
 fi
 
 # Exit 75 means one thing only: the new code IS live, and the queue worker was not
-# seen to restart. It is not a failed deploy. The remote part below keeps 75 for
-# that case, also when a command it runs happens to exit 75 itself.
+# seen to restart and run. It is not a failed deploy. The remote part below keeps
+# 75 for that case, also when a command it runs happens to exit 75 itself.
 QUEUE_NOT_RESTARTED_RC=75
 
 # Deploy on VPS (deploy path, PINNED reviewed sha and queue service name passed as
-# $1/$2/$3 into the remote shell; %q because ssh hands them to a shell, and an
-# empty name has to stay an argument)
+# $1/$2/$3 into the remote shell; the service name goes through %q, because ssh
+# hands the whole command to a shell)
 echo "Deploying on VPS..."
 REMOTE_RC=0
 ssh "$DEPLOY_HOST" bash -s "$DEPLOY_PATH" "$TARGET_SHA" "$(printf '%q' "${DEPLOY_QUEUE_SERVICE:-}")" << 'REMOTE' || REMOTE_RC=$?
@@ -493,9 +493,10 @@ php artisan view:cache
 
 # A queue worker keeps the code it started with. queue:restart asks every worker to
 # stop after the job it is on; its service then starts it again on the new code.
-# This runs before the ownership fix, because the restart mark is a cache file and
-# this shell may be root. From here on the new code is live, so nothing about the
-# worker may end the deploy early: the result is kept and decided at the very end.
+# This runs before the ownership fix, because with CACHE_STORE=file the restart
+# mark is a file in storage and this shell may be root. From here on the new code is
+# live, so nothing about the worker may end the deploy early: the result is kept and
+# decided at the very end.
 echo "  Asking the queue worker to restart after its current job..."
 QUEUE_ASKED_AT="$(date +%s)"
 if ! php artisan queue:restart; then
@@ -515,6 +516,7 @@ elif [ -z "$QUEUE_SERVICE" ]; then
 else
   echo "  Waiting up to 90 seconds for $QUEUE_SERVICE to start again..."
   QUEUE_NOT_RESTARTED=1
+  QUEUE_NEW_START=""
   for _try in $(seq 0 45); do
     [ "$_try" = 0 ] || sleep 2
     QUEUE_STATE="$(systemctl show -p ActiveState --value -- "$QUEUE_SERVICE" 2>/dev/null)" || QUEUE_STATE=""
@@ -522,13 +524,17 @@ else
     # An empty text would read as midnight today, so it is refused before date sees it.
     [ -n "$QUEUE_START" ] || continue
     QUEUE_START_S="$(date -d "$QUEUE_START" +%s 2>/dev/null)" || continue
-    if [ "$QUEUE_STATE" = active ] && [ "$QUEUE_START_S" -gt "$QUEUE_ASKED_AT" ]; then
+    [ "$QUEUE_START_S" -gt "$QUEUE_ASKED_AT" ] || continue
+    QUEUE_NEW_START="$QUEUE_START"
+    if [ "$QUEUE_STATE" = active ]; then
       QUEUE_NOT_RESTARTED=0
       echo "  Queue worker started again at $(date -u -d "@$QUEUE_START_S" +%Y-%m-%dT%H:%M:%SZ) (restart asked at $(date -u -d "@$QUEUE_ASKED_AT" +%Y-%m-%dT%H:%M:%SZ))."
       break
     fi
   done
-  if [ "$QUEUE_NOT_RESTARTED" = 1 ]; then
+  if [ "$QUEUE_NOT_RESTARTED" = 1 ] && [ -n "$QUEUE_NEW_START" ]; then
+    echo "  WARNING: $QUEUE_SERVICE started again ($QUEUE_NEW_START) but was not active when it was read. Last state read: ${QUEUE_STATE:-unknown}." >&2
+  elif [ "$QUEUE_NOT_RESTARTED" = 1 ]; then
     echo "  WARNING: no new start of $QUEUE_SERVICE was seen. Last start read: ${QUEUE_START:-none}, state: ${QUEUE_STATE:-unknown}." >&2
   fi
 fi
@@ -548,7 +554,7 @@ echo ""
 echo "=== Deploy complete ==="
 echo "Live at: https://$DEPLOY_DOMAIN"
 if [ "$REMOTE_RC" -eq "$QUEUE_NOT_RESTARTED_RC" ]; then
-  echo "The new code IS live and the deploy is finished; do not deploy again or roll back for this. Only the background worker was not seen to restart, so background jobs may still run the old code: check the queue worker (exit $QUEUE_NOT_RESTARTED_RC)." >&2
+  echo "The new code IS live and the deploy is finished; do not deploy again or roll back for this. Only the background worker was not seen to restart and run, so background jobs may run the old code or not run at all: check the queue worker (exit $QUEUE_NOT_RESTARTED_RC)." >&2
   exit "$QUEUE_NOT_RESTARTED_RC"
 fi
 if [ -z "${DEPLOY_QUEUE_SERVICE:-}" ]; then
