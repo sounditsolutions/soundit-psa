@@ -173,6 +173,27 @@ class ChangeOrderApplyTest extends TestCase
         ], $this->record($document)->changes['left_alone']);
     }
 
+    /** Quantity, description and taxable setting are three groups: a hand edit in one does not stop a change of another. */
+    #[DataProvider('singleFieldChanges')]
+    public function test_a_change_of_one_single_field_keeps_a_hand_edit_of_the_other_two(string $field, mixed $signed): void
+    {
+        $this->agreement();
+        $document = $this->finalChangeOrder([0 => [$field => $signed]]);
+        $edits = array_diff_key(['fixed_quantity' => '5.00', 'description' => 'Example hand edit', 'is_taxable' => 1], [$field => true]);
+        $this->editProfile(0, $edits);
+        $this->assertSame('applied', $this->apply($document));
+        $line = $this->profileLine(0);
+        foreach ([$field => $signed] + $edits as $name => $value) {
+            $this->assertEquals($value, $line[$name], $name);
+        }
+        $this->assertEqualsCanonicalizing(array_keys($edits), array_column($this->record($document)->changes['left_alone'], 'field'));
+    }
+
+    public static function singleFieldChanges(): array
+    {
+        return [['fixed_quantity', '3.00'], ['description', 'Example care, reworded'], ['is_taxable', true]];
+    }
+
     public function test_a_reworded_line_with_no_link_applies_to_its_own_row(): void
     {
         $this->agreement();

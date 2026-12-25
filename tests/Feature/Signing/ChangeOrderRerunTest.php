@@ -23,6 +23,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
+use Symfony\Component\Console\Output\BufferedOutput;
+use Symfony\Component\Console\Output\OutputInterface;
 use Tests\TestCase;
 
 /** Restoring in chain order, and the admin's re-run (signing:apply-billing). Synthetic data only. */
@@ -354,13 +356,39 @@ class ChangeOrderRerunTest extends TestCase
         $this->assertSame($change->id, $this->newestRecord()->changes['document_id']);
     }
 
-    public function test_a_description_that_looks_like_console_styling_is_printed_whole(): void
+    /** Terminal colours are on here: with them off, a tag would only vanish and no command would be sent. */
+    #[DataProvider('tagLikeTexts')]
+    public function test_text_that_looks_like_console_styling_is_printed_as_it_is_stored(string $was, string $becomes): void
     {
         $this->agreement();
-        $change = $this->finalChangeOrder([0 => ['description' => 'Example <info>new</info> care']]);
-        $this->editProfile(0, ['description' => 'Example <error>old</error> care']);
+        $change = $this->finalChangeOrder([0 => ['description' => $becomes]]);
+        $this->editProfile(0, ['description' => $was]);
+        $buffer = new BufferedOutput(OutputInterface::VERBOSITY_NORMAL, true);
+        $this->assertSame(0, Artisan::call('signing:apply-billing', ['document' => $change->id, '--user' => $this->admin->id], $buffer));
+        $line = collect(explode("\n", $buffer->fetch()))->sole(fn (string $line) => str_contains($line, 'description: '));
+        $this->assertSame('Line '.$this->profileLine(0)['id'].' "'.$was.'", description: '.$was.' -> '.$becomes, $line);
+    }
+
+    public static function tagLikeTexts(): array
+    {
+        return [
+            'tags' => ['Example <error>old</error> care', 'Example <info>new</info> care'],
+            'doubled brackets, a colour' => ['Example <<fg=red>> care', 'Example <<fg=red;>> care'],
+            'doubled brackets, hidden text' => ['Example <<options=conceal>> care', 'Example new care'],
+            'doubled brackets, a link' => ['Example <<href=https://example.com>> care', 'Example new care'],
+            'doubled brackets, no such colour' => ['Example <<fg=example>> care', 'Example new care'],
+            'only a backslash before a bracket' => ['Example \\<b> care', 'Example <b> care'],
+            'a backslash at the end' => ['Example care\\', 'Example new care'],
+        ];
+    }
+
+    public function test_text_that_spells_a_code_does_not_print_like_the_character(): void
+    {
+        $this->agreement();
+        $change = $this->finalChangeOrder([0 => ['description' => "Example care\n"]]);
+        $this->editProfile(0, ['description' => 'Example care\u{000A}']);
         $this->printed($change, $output);
-        $this->assertStringContainsString('description: Example <error>old</error> care -> Example <info>new</info> care', $output);
+        $this->assertStringContainsString('description: Example care\u{005C}u{000A} -> Example care\u{000A}', $output);
     }
 
     // ---- the code ----

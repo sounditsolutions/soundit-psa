@@ -8,13 +8,13 @@ use App\Services\Signing\BillingApplyOnSign;
 use App\Services\Signing\ChangeOrderDiff;
 use App\Services\Signing\ProfileValues;
 use Illuminate\Console\Command;
-use Symfony\Component\Console\Formatter\OutputFormatter;
+use Symfony\Component\Console\Output\OutputInterface;
 
 /**
  * An admin's re-run of billing for a final agreement or change order whose
- * billing is not applied. It always prints the full list of changes first and
- * writes only with the code that list was printed with. --user is typed, not
- * authenticated; shell access is the gate, and the person named runs it.
+ * billing is not applied. Before it writes anything it prints the full list of
+ * changes, and it writes only with the code that list was printed with. --user is
+ * typed, not authenticated; shell access is the gate, and the person named runs it.
  */
 class SigningApplyBilling extends Command
 {
@@ -72,9 +72,9 @@ class SigningApplyBilling extends Command
             $this->line('The profile already holds every signed value, so no value would change. Billing would be recorded as applied.');
         }
         foreach ($plan['changes'] as $change) {
-            // Escaped, or a tag-like part of a description would be taken as console styling and not printed.
-            $this->line(OutputFormatter::escape(self::oneLine('Line '.$change['line_id'].' "'.$change['line'].'", '.ChangeOrderDiff::staffName($change['field'])
-                .': '.ProfileValues::text($change['field'], $change['was']).' -> '.ProfileValues::text($change['field'], $change['becomes']))));
+            // Raw, so no part of a description is read as console styling. OutputFormatter::escape() misses doubled brackets.
+            $this->output->writeln(self::oneLine('Line '.$change['line_id'].' "'.$change['line'].'", '.ChangeOrderDiff::staffName($change['field'])
+                .': '.ProfileValues::text($change['field'], $change['was']).' -> '.ProfileValues::text($change['field'], $change['becomes'])), OutputInterface::OUTPUT_RAW);
         }
     }
 
@@ -82,12 +82,14 @@ class SigningApplyBilling extends Command
      * Stored text for one printed line: each control character, Unicode format
      * character, and line or paragraph separator is printed as its code, such as
      * \u{000A}. So stored text can neither start a line of its own nor send the
-     * terminal a command, and a change of only such a character can be seen. For
-     * printing only; the code is made from the values as they are stored.
+     * terminal a command, and a change of only such a character can be seen. A
+     * backslash in front of u{ is printed as a code too, so stored text that
+     * spells a code does not print like the character. For printing only; the
+     * code an admin types is not made from the printed text.
      */
     private static function oneLine(string $text): string
     {
-        return preg_replace_callback('/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u', fn (array $found): string => sprintf('\u{%04X}', mb_ord($found[0], 'UTF-8')), $text);
+        return preg_replace_callback('/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|\\\\(?=u\{)/u', fn (array $found): string => sprintf('\u{%04X}', mb_ord($found[0], 'UTF-8')), $text);
     }
 
     private function refused(string $reason): int
