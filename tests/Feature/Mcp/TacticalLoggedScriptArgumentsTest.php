@@ -28,7 +28,7 @@ class TacticalLoggedScriptArgumentsTest extends TestCase
 
     private const CODE = 'org-v1-Ab3dEf6hJk9mNp2q';
 
-    private const OBJECT = ['count' => 2, 'note' => '[an object sent as script arguments is not logged]'];
+    private const OBJECT = ['count' => 3, 'note' => '[only the number of entries is kept]'];
 
     protected function setUp(): void
     {
@@ -107,17 +107,17 @@ class TacticalLoggedScriptArgumentsTest extends TestCase
     {
         $this->clientThatMayBeCalled();
 
-        $this->callTool($tool, [$field => ['a' => '-Password', 'b' => 'Synthetic1x']]);
+        $this->callTool($tool, [$field => ['a' => '-Password', 'b' => 'Synthetic1x', 'c' => 'install']]);
 
         $this->assertSame(self::OBJECT, $this->audited($tool)[$field]);
     }
 
     #[DataProvider('toolsAndFields')]
-    public function test_a_list_is_logged_without_its_values(string $tool, string $field): void
+    public function test_a_list_is_logged_without_the_value_behind_a_flag_and_without_an_object(string $tool, string $field): void
     {
         $this->clientThatMayBeCalled();
 
-        $this->callTool($tool, [$field => ['-Mode', 'install', '-ControlDOrgCode', self::CODE, ['a' => '-Password', 'b' => 'Synthetic1x']]]);
+        $this->callTool($tool, [$field => ['-Mode', 'install', '-ControlDOrgCode', self::CODE, ['a' => '-Password', 'b' => 'Synthetic1x', 'c' => 'install']]]);
 
         $this->assertSame(['-Mode', 'install', '-ControlDOrgCode', self::MARK, self::OBJECT], $this->audited($tool)[$field]);
     }

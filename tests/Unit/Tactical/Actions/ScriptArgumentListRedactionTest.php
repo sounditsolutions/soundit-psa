@@ -101,6 +101,8 @@ class ScriptArgumentListRedactionTest extends TestCase
             'org code with a dash or an underscore' => [['--org-code', 'Synthetic1x', '--org_code', 'Synthetic2x'], ['--org-code', $m, '--org_code', $m]],
             'short flags, two arguments' => [['-p', 'Synthetic1x', '/p', 'Synthetic2x', '-pw', 'Synthetic3x', '--p', 'Synthetic4x'], ['-p', $m, '/p', $m, '-pw', $m, '--p', $m]],
             'short flag, one text' => [['/p:Synthetic1x', 'install /pw Synthetic2x', '-P=Synthetic3x', '"-p" Synthetic4x'], ["/p:{$m}", "install /pw {$m}", "-P={$m}", "\"-p\" {$m}"]],
+            'short flag, a slash behind a quote, one text' => [['install "/p" Synthetic1x', "@('/pw','Synthetic2x')"], ["install \"/p\" {$m}", "@('/pw',{$m}"]],
+            'short flag and a comma, one text' => [['-p,Synthetic1x', 'install'], ["-p,{$m}", 'install']],
             'flag last' => [['-Mode', 'install', '-Password'], ['-Mode', 'install', '-Password']],
             'nothing' => [[], []],
         ];
@@ -228,11 +230,12 @@ class ScriptArgumentListRedactionTest extends TestCase
     public function test_objects_in_logged_arguments_are_kept_as_a_count_only(): void
     {
         $logged = fn (mixed $arguments): mixed => (new ActionRedactor)->redactParams(['args' => $arguments])['args'];
-        $object = fn (int $count): array => ['count' => $count, 'note' => '[an object sent as script arguments is not logged]'];
+        $object = fn (int $count): array => ['count' => $count, 'note' => '[only the number of entries is kept]'];
 
         $this->assertSame($object(1), $logged(['a' => ['b' => 'Synthetic1x', 'c' => 'Synthetic2x']]));
         $this->assertSame([[$object(2), 'install'], $object(1)], $logged([[['a' => 1, 'b' => 2], 'install'], ['a' => 'Synthetic1x']]));
         $this->assertSame(['-Password', self::MARK, 'install'], $logged(['-Password', ['a' => 'Synthetic1x'], 'install']));
+        $this->assertSame(['-Password', self::MARK, 'install'], $logged(['-Password', ['Synthetic1x'], 'install']));
         // A list inside the list is read as received: read again after redaction, the mark would hide "install" too.
         $this->assertSame([['-'.self::MARK, 'install']], $logged([['-Password=Synthetic1x', 'install']]));
         $this->assertSame([], $logged([]));

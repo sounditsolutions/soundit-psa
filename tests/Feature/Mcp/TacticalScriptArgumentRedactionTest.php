@@ -112,10 +112,10 @@ class TacticalScriptArgumentRedactionTest extends TestCase
         $this->assertSame(['-Password', self::MARK], $this->auditedArgs(['-Password', 'Synthetic1x']));
     }
 
-    /** Arguments that are not a list are refused. An object is logged as its count, a text not at all. */
+    /** Arguments that are not a list are refused. An object is logged as its count, a text as an empty list. */
     public function test_audit_log_of_arguments_that_are_not_a_list(): void
     {
-        $this->assertSame(['count' => 2, 'note' => '[an object sent as script arguments is not logged]'], $this->auditedArgs(['a' => 'password=Synthetic1x', 'b' => 'install'], refused: true));
+        $this->assertSame(['count' => 3, 'note' => '[only the number of entries is kept]'], $this->auditedArgs(['a' => 'password=Synthetic1x', 'b' => 'install', 'c' => 'x'], refused: true));
         $this->assertSame([], $this->auditedArgs('-Password Synthetic1x', refused: true));
     }
 
@@ -125,31 +125,32 @@ class TacticalScriptArgumentRedactionTest extends TestCase
         $this->assertSame(['-UserPrompt', self::MARK, self::MARK], $this->auditedArgs(['-UserPrompt', '-Password', 'Synthetic1x'], field: 'ARGS'));
     }
 
-    /** @return array<string, array{mixed, int}> */
+    /** @return array<string, array{0: mixed, 1: int, 2?: string}> */
     public static function checkArguments(): array
     {
         return [
             'an object' => [['a' => '-Password', 'b' => 'Synthetic1x', 'c' => 'install'], 3],
             'a list' => [['-Password', 'Synthetic1x', 'install'], 3],
             'a text' => ['-Password Synthetic1x', 0],
+            'a name in capitals' => [['-Password', 'Synthetic1x', 'install'], 3, 'SCRIPT_ARGS'],
         ];
     }
 
-    /** The audit log of a script check keeps the number of arguments as sent, and none of them. */
+    /** The audit log of a script check keeps the number of entries of a list or an object, 0 for a text, and no argument. */
     #[DataProvider('checkArguments')]
-    public function test_audit_log_of_a_script_check_counts_the_arguments(mixed $arguments, int $count): void
+    public function test_audit_log_of_a_script_check_counts_the_arguments(mixed $arguments, int $count, string $field = 'script_args'): void
     {
         // No policy and no device is named, so the call is refused before anything is sent.
         $tactical = Mockery::mock(TacticalClient::class);
         $tactical->shouldNotReceive('createCheck');
         $this->app->instance(TacticalClient::class, $tactical);
 
-        $this->callTool('tactical_create_check', ['script_args' => $arguments, 'reason' => 'Add the check.'])
+        $this->callTool('tactical_create_check', [$field => $arguments, 'reason' => 'Add the check.'])
             ->assertOk()->assertJsonPath('result.isError', true);
 
         $logged = McpAuditLog::query()->where('tool_name', 'tactical_create_check')->sole()->arguments;
         $this->assertSame($count, $logged['script_args_count']);
-        $this->assertArrayNotHasKey('script_args', $logged);
+        $this->assertArrayNotHasKey($field, $logged);
         $this->assertStringNotContainsString('Synthetic1x', json_encode($logged, JSON_THROW_ON_ERROR));
     }
 

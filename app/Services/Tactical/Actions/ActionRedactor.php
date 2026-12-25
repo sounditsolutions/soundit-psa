@@ -37,7 +37,7 @@ class ActionRedactor
      */
     private const FLAG_IN_TEXT = '~(?:(?<![\w./\\\\-])-|(?<![^\s"\'])/)[\w./\\\\-]*?'.self::SENSITIVE_WORDS.'[\w./\\\\-]*+["\']?(?:\s++|[=:,])?~i';
 
-    /** For redactArgumentList(): the short password flags -p, /p, -pw and /pw, which hold no sensitive word. */
+    /** For redactArgumentList(): the short password flags p and pw behind -, -- or /, in any case, which hold no sensitive word. */
     private const SHORT_FLAG_IN_TEXT = '~(?:(?<![\w./\\\\-])--?|(?<![^\s"\'])/)pw?(?![\w./\\\\-])["\']?(?:\s++|[=:,])?~i';
 
     /** The "-Flag=value" form as redactArgv() reads it: a sensitive word anywhere before the first "=". */
@@ -45,7 +45,7 @@ class ActionRedactor
 
     private const REDACTED = '[REDACTED:credential]';
 
-    private const OBJECT_NOT_LOGGED = '[an object sent as script arguments is not logged]';
+    private const OBJECT_NOT_LOGGED = '[only the number of entries is kept]';
 
     /** Cap stored output at a sane bound (the column is TEXT ~64KB). */
     public const OUTPUT_MAX = 8000;
@@ -97,10 +97,11 @@ class ActionRedactor
      * arrays. A `cmd` in an array that sits inside a list (for example
      * `['steps' => [['cmd' => …]]]`) is NOT redacted at all: the list goes to
      * redactArgv(), which keeps an array element as it is, so nothing in that
-     * `cmd` is redacted, not even the `-Flag <secret>` form. redactArgv() and
+     * `cmd` is redacted, not even the `-Flag <secret>` form. An `args` or
+     * `script_args` list is the exception: redactScriptArguments() reads it. redactArgv() and
      * redactString(), and so every other params value including a script's
      * arguments, do not apply them: a code passed as a script argument is not
-     * covered by P or C, only by the flag in front of it (SENSITIVE_WORDS).
+     * covered by P or C.
      */
     private const OUTPUT_SECRET_PATTERNS = [
         '/\b(bearer|token|basic|negotiate)\s+[A-Za-z0-9+\/=_.\-]{12,}/i' => '$1 '.self::REDACTED,
@@ -209,7 +210,8 @@ class ActionRedactor
     /**
      * Script arguments as a log keeps them. A text or a list goes by the rules of
      * redactArgumentList(). An object has no order of flag and value to go by, so
-     * only its number of entries is kept, also for an object inside a list.
+     * only its number of entries is kept. Inside a list, an object or list that
+     * redactArgumentList() hides because of the argument in front of it stays hidden.
      */
     private function redactScriptArguments(mixed $arguments): mixed
     {
