@@ -180,7 +180,9 @@ class ClientService
             ] as $key => $table) {
                 $counts[$key] = DB::table($table)
                     ->where('client_id', $duplicate->id)
-                    ->update(['client_id' => $survivor->id]);
+                    ->update(['client_id' => $survivor->id]
+                        // No observer runs here: mark the stored health score out of date.
+                        + ($table === 'assets' ? ['health_computed_at' => null] : []));
             }
 
             // Licenses carry a unique index on (license_type_id, client_id,

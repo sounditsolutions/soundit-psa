@@ -195,8 +195,10 @@ class AssetHealthService
         // Reuse an existing AI narrative when nothing that would change the story
         // has changed. This bounds AI spend to assets whose health actually moved,
         // and keeps on-view (deterministic) refreshes from clobbering a good AI
-        // paragraph.
+        // paragraph. A result marked out of date (the device changed client) is not
+        // reused: its text can name the old client.
         $unchanged = $asset->health_summary
+            && $asset->health_computed_at !== null
             && $asset->health_summary_is_ai
             && $storedGrade === $result->grade->value
             && $this->storedNotableKeys($asset) === $result->notableFactorKeys();

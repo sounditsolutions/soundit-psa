@@ -19,6 +19,8 @@ use App\Models\TacticalWebhook;
 use App\Models\Ticket;
 use App\Models\User;
 use App\Services\AssetHealthService;
+use App\Services\AssetService;
+use App\Services\ClientService;
 use App\Services\Level\LevelClient;
 use App\Services\Level\LevelSyncService;
 use App\Services\Ninja\NinjaClient;
@@ -637,5 +639,105 @@ class MovedDeviceAlertTest extends TestCase
         $this->assertSame([[$own->id, $free->id], [$theirs->id]], $loaded->map(fn ($a) => $a->activeAlerts->pluck('id')->sort()->values()->all())->all());
         $this->assertSame([2, 1], Asset::withCount('activeAlerts')->orderBy('id')->pluck('active_alerts_count')->all());
         $this->assertSame([$device->id, $stayed->id], Asset::whereHas('activeAlerts')->orderBy('id')->pluck('id')->all());
+    }
+
+    // -- the stored health score (PSA-606) ----------------------------------------
+
+    private const STORED = ['health_score' => 35, 'health_grade' => 'poor', 'health_summary_is_ai' => true];
+
+    /** A poor stored score, computed a moment ago. */
+    private function scored(array $overrides = []): Asset
+    {
+        $device = $this->device($this->old, $overrides + ['ninja_id' => 501, 'level_id' => 'level-501', 'is_active' => true]);
+        $device->forceFill(self::STORED + [
+            'health_summary' => 'Written for the old client.',
+            'health_breakdown' => [],
+            'health_computed_at' => now(),
+        ])->saveQuietly();
+
+        return $device->fresh();
+    }
+
+    private function assertMarkedOnly(Asset $device): void
+    {
+        $device = Asset::withTrashed()->findOrFail($device->id);
+        $this->assertNull($device->health_computed_at);
+        $this->assertSame([35, 'poor'], [$device->health_score, $device->health_grade->value]);
+    }
+
+    #[DataProvider('movers')]
+    public function test_every_move_marks_the_score_out_of_date_and_keeps_it(string $mover, bool $toClient): void
+    {
+        $device = $this->scored();
+        $this->{$mover}($device);
+
+        $this->assertSame($toClient ? $this->new->id : null, $device->fresh()->client_id);
+        $this->assertMarkedOnly($device);
+    }
+
+    public function test_a_client_merge_marks_every_device_of_the_removed_client(): void
+    {
+        $device = $this->scored();
+        $retired = $this->scored(['ninja_id' => 502, 'level_id' => 'level-502']);
+        $retired->delete();
+        $own = $this->scored(['client_id' => $this->new->id, 'ninja_id' => 503, 'level_id' => 'level-503']);
+
+        app(ClientService::class)->mergeClients($this->new, $this->old, $this->user->id);
+
+        $this->assertSame($this->new->id, $device->fresh()->client_id);
+        $this->assertMarkedOnly($device);
+        $this->assertMarkedOnly($retired);
+        $this->assertNotNull($own->fresh()->health_computed_at);
+    }
+
+    public function test_a_change_that_leaves_the_client_leaves_the_score_current(): void
+    {
+        $device = $this->scored(['name' => 'Name before']);
+        $this->submitForm($device, $this->old->id);
+        $this->assertSame('MOVED-01', $device->fresh()->name);
+        $this->assertNotNull($device->fresh()->health_computed_at);
+    }
+
+    public function test_the_list_and_its_health_filter_keep_a_marked_device(): void
+    {
+        $device = $this->scored();
+        $list = fn (): array => collect(app(AssetService::class)->getAssetList(['health' => 'unhealthy'])->items())->pluck('id')->all();
+        $this->assertSame([$device->id], $list());
+
+        $this->form($device);
+
+        $this->assertMarkedOnly($device);
+        $this->assertSame([$device->id], $list());
+        $this->assertStringContainsString('Health score: 35/100 (Poor)', $this->actingAs($this->user)->get(route('assets.index', ['health' => 'unhealthy']))->assertOk()->getContent());
+    }
+
+    public function test_opening_the_device_page_computes_the_score_and_text_again(): void
+    {
+        $device = $this->scored();
+        $this->form($device);
+        $this->devicePage($device);
+
+        $device->refresh();
+        $this->assertNotNull($device->health_computed_at);
+        $this->assertNotSame(35, $device->health_score);
+        $this->assertStringNotContainsString('old client', $device->health_summary);
+    }
+
+    public function test_the_old_text_is_not_reused_when_the_result_is_the_same(): void
+    {
+        $device = $this->scored();
+        $service = app(AssetHealthService::class);
+        $result = $service->refresh($device);
+        // An AI text for exactly this result.
+        $device->forceFill(['health_summary' => 'Written for the old client.', 'health_summary_is_ai' => true])->saveQuietly();
+        $service->refresh($device->fresh());
+        $this->assertSame('Written for the old client.', $device->fresh()->health_summary);
+
+        $this->form($device->fresh());
+        $again = $service->refresh($device->fresh());
+
+        $this->assertSame([$result->grade, $result->notableFactorKeys()], [$again->grade, $again->notableFactorKeys()]);
+        $this->assertStringNotContainsString('old client', $device->fresh()->health_summary);
+        $this->assertFalse($device->fresh()->health_summary_is_ai);
     }
 }
