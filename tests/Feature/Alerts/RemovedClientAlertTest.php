@@ -12,6 +12,9 @@ use App\Models\Client;
 use App\Models\Setting;
 use App\Models\Ticket;
 use App\Models\User;
+use App\Services\AlertService;
+use App\Services\ClientService;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -137,6 +140,42 @@ class RemovedClientAlertTest extends TestCase
         $this->assertSame('500 error', $this->raise(AlertSource::Comet));
 
         $this->assertSame($before, $this->table('alerts'));
+    }
+
+    /** The resolved alert has no client and would get the device's. Comet does not give a stored alert a client. */
+    #[DataProvider('queuedSources')]
+    public function test_a_resolved_alert_with_no_client_is_not_reopened_for_a_deleted_client(AlertSource $source): void
+    {
+        $this->storedAlert($source, null, $this->device($this->client), AlertStatus::Resolved);
+        $this->client->delete();
+        $before = $this->table('alerts');
+
+        $this->assertSame('failed, attempts 1', $this->raise($source));
+
+        $this->assertSame($before, $this->table('alerts'));
+    }
+
+    /** @return array<string, array{AlertSource}> */
+    public static function queuedSources(): array
+    {
+        return array_diff_key(self::sources(), ['comet' => null]);
+    }
+
+    /** The database has ended the outer transaction too, so only its owner may start again. */
+    public function test_a_deadlock_inside_an_outer_transaction_is_not_run_again(): void
+    {
+        $runs = 0;
+        try {
+            DB::transaction(function () use (&$runs): void {
+                app(AlertService::class)->transaction(function () use (&$runs): void {
+                    $runs++;
+                    throw new QueryException('test', 'insert', [], new \PDOException('Deadlock found when trying to get lock'));
+                });
+            });
+            $this->fail('The deadlock must reach the caller');
+        } catch (\PDOException) {
+            $this->assertSame(1, $runs);
+        }
     }
 
     /** @return array<string, array{AlertSource, bool}> */
@@ -296,13 +335,27 @@ class RemovedClientAlertTest extends TestCase
         $this->assertNull(Alert::sole()->client_id);
     }
 
+    /** Staff make the ticket after the alert was written and before the automatic one. */
+    #[DataProvider('recentTickets')]
+    public function test_no_automatic_ticket_is_made_when_the_alert_got_one_meanwhile(int $recent): void
+    {
+        $this->autoTickets($recent);
+        $this->device($this->client);
+        $this->onLog['Alert upserted'] = fn () => app(AlertService::class)->createTicket(Alert::sole(), $this->user->id);
+
+        $this->raise(AlertSource::Tactical);
+
+        $this->assertSame($recent + 1, Ticket::count());
+        $this->assertNotContains('[Tactical Alert] Auto-ticket created', array_column($this->logged, 'message'));
+    }
+
     #[DataProvider('recentTickets')]
     public function test_the_automatic_ticket_goes_to_the_survivor_of_a_merge(int $recent): void
     {
         $survivor = Client::factory()->create();
         $this->autoTickets($recent, $survivor);
         $this->device($this->client);
-        $this->onLog['Alert upserted'] = fn () => app(\App\Services\ClientService::class)->mergeClients($survivor, $this->client, $this->user->id);
+        $this->onLog['Alert upserted'] = fn () => app(ClientService::class)->mergeClients($survivor, $this->client, $this->user->id);
 
         $this->raise(AlertSource::Tactical);
 

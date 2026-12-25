@@ -262,6 +262,9 @@ class TacticalAlertService
     {
         // A merge may have moved the alert since it was written.
         $this->alertService->refuseTicketForRemovedClient($alert);
+        if ($alert->ticket_id) {
+            return;
+        }
         $clientId = $alert->client_id ?? $clientId;
 
         // Burst guard: count recent auto-created alert-tickets for this client.
