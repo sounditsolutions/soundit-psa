@@ -227,7 +227,7 @@ class CippV11RestReadFailoverTest extends TestCase
 
         $text = (string) $response->json('result.content.0.text');
         $this->assertTrue((bool) $response->json('result.isError'), $text);
-        $this->assertStringContainsString('HTTP 500', $text);
+        $this->assertStringContainsString('cipp_list_users failed. Kind: other. HTTP status: 500. This is not an empty result.', $text);
         $this->assertSame([], $this->restRequests());
     }
 
