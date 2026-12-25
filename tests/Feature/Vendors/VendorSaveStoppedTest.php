@@ -82,12 +82,14 @@ class VendorSaveStoppedTest extends TestCase
     {
         $tooLong = self::databaseError('22001', 1406, "Data too long for column 'support_email' at row 1");
         $changed = self::databaseError('HY000', 1020, "Record has changed since last read in table 'vendors'");
+        $tableFull = self::databaseError('HY000', 1206, 'The total number of locks exceeds the lock table size');
         $duplicate = self::databaseError('23000', 1062, "Duplicate entry 'typed@v.example' for key 'vendors_example_unique'");
         $lost = self::databaseError('HY000', 2006, 'MySQL server has gone away');
 
         return [
             'refused value' => [$tooLong, 'code 22001, driver code 1406'],
             'record changed, the same SQLSTATE as a timeout' => [$changed, 'code HY000, driver code 1020'],
+            'lock table full, a code between the two' => [$tableFull, 'code HY000, driver code 1206'],
             'duplicate key' => [$duplicate, 'code 23000, driver code 1062'],
             'lost connection, the same SQLSTATE as a timeout' => [$lost, 'code HY000, driver code 2006'],
             'wrapped with no cause' => [new DeadlockException('typed@v.example'), 'code , driver code '],
