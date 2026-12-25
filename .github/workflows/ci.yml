@@ -73,7 +73,7 @@ jobs:
       # the address lock on a second connection until a vendor or contact save times out,
       # and prove that the save stops and stores nothing. The last four are about the
       # triage contact step: it waits for a staff change on a second connection, and it
-      # tries once more, from fresh reads, after a lock wait or a deadlock.
+      # tries once more, from fresh reads, after a lock wait timeout or a deadlock.
       - name: Run lock-order tests in both move directions, the asset-merge trigger leg, the line-pricing row lock, the change-order document and contract locks, the vendor-link ticket lock, the vendor address lock, and the triage contact step's ticket lock
         run: >-
           php -d memory_limit=1024M vendor/bin/phpunit --fail-on-warning --fail-on-skipped
