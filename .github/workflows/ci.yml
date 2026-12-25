@@ -56,7 +56,7 @@ jobs:
       # The filter has its own delimiters, so PHPUnit uses it as written:
       # anchored to Class::method and case-sensitive (#7195). A leg that skips,
       # makes no assertion, or is not selected at all fails the job (#7192,
-      # #7193); the next step checks that exactly these twenty-two tests ran. The
+      # #7193); the next step checks that exactly these twenty-six tests ran. The
       # third is the asset-merge leg against the append-only trigger on
       # tactical_action_logs (#8646), which SQLite cannot exercise. The fourth
       # holds a recurring line FOR UPDATE on a second connection and proves the

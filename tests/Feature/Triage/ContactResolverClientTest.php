@@ -100,7 +100,7 @@ class ContactResolverClientTest extends TestCase
         return $resolution;
     }
 
-    /** Every name, address and computer name that the test has stored, whoever it belongs to. */
+    /** The names and email address of every person, and the names on every device and client, in the test's database. */
     private function assertNoPrivateTextAboveDebug(): void
     {
         $private = Person::withTrashed()->get(['first_name', 'last_name', 'email'])->map->getAttributes()
@@ -371,7 +371,7 @@ class ContactResolverClientTest extends TestCase
         $this->assertSame(['dana@example.test'], array_keys($looked));
     }
 
-    /** What staff do while the step runs, with and without a match before the AI step. */
+    /** What staff do after the pipeline has loaded the ticket, with and without a match before the AI step. */
     #[DataProvider('staffChanges')]
     public function test_a_staff_change_ends_the_step_without_an_ai_call(string $change, bool $emailMatches): void
     {

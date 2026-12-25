@@ -15,7 +15,7 @@ class ContactResolution
         public readonly string $method = 'unknown',
     ) {}
 
-    /** Stored with the triage run: ids only, no names. */
+    /** Stored with the triage run: the ids and the method, no names. */
     public function toArray(): array
     {
         return [

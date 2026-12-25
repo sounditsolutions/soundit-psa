@@ -114,10 +114,11 @@ class ContactResolverLockNativeTest extends TestCase
         pcntl_waitpid($child[0], $status);
     }
 
+    /** The change is to the match's own client, so only the comparison with the start stops the write. */
     public function test_the_step_waits_for_a_staff_change_and_then_leaves_the_ticket_alone_native_mariadb(): void
     {
         DB::statement('SET SESSION innodb_lock_wait_timeout = 15');
-        $child = $this->holdTheTicketThen(2_000_000, 'update tickets set client_id = ? where id = ?', [$this->own->id, $this->ticket->id]);
+        $child = $this->holdTheTicketThen(2_000_000, 'update tickets set client_id = ? where id = ?', [$this->other->id, $this->ticket->id]);
 
         $started = microtime(true);
         $resolution = ContactResolver::resolve($this->ticket);
@@ -125,15 +126,15 @@ class ContactResolverLockNativeTest extends TestCase
 
         $this->assertCommitted($child);
         $this->assertNull($resolution);
-        $this->assertSame([$this->own->id, null], [$this->ticket->fresh()->client_id, $this->ticket->fresh()->contact_id]);
+        $this->assertSame([$this->other->id, null], [$this->ticket->fresh()->client_id, $this->ticket->fresh()->contact_id]);
         $this->assertGreaterThan(1.0, $waited, 'the step must have waited on the held ticket');
     }
 
-    /** The first try times out after a second; the ticket is free during the second one. */
+    /** The first try times out after two seconds; the ticket is released a second later, while the second try waits. */
     public function test_a_lock_wait_gets_a_second_try_native_mariadb(): void
     {
-        DB::statement('SET SESSION innodb_lock_wait_timeout = 1');
-        $child = $this->holdTheTicketThen(1_500_000, 'update people set client_id = ? where id = ?', [$this->own->id, $this->person->id]);
+        DB::statement('SET SESSION innodb_lock_wait_timeout = 2');
+        $child = $this->holdTheTicketThen(3_000_000, 'update people set client_id = ? where id = ?', [$this->own->id, $this->person->id]);
         $tries = $this->countRollbacks();
 
         $this->assertNotNull(ContactResolver::resolve($this->ticket));
@@ -143,7 +144,7 @@ class ContactResolverLockNativeTest extends TestCase
         $this->assertSame([$this->own->id, $this->person->id], [$this->ticket->fresh()->client_id, $this->ticket->fresh()->contact_id]);
     }
 
-    /** The first try has read ticket, person and client when it ends in a deadlock; meanwhile one of them changes. */
+    /** The first try has read ticket, person and client when it ends in a deadlock; the person changes before the second try. */
     public function test_the_second_try_uses_no_value_of_the_first_native_mariadb(): void
     {
         $this->deadlockAtTheUpdate(1);
