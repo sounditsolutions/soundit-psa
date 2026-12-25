@@ -205,7 +205,7 @@ class TacticalCheckOutputWithholdTest extends TestCase
         $this->assertStringContainsString('stdout_withheld (whether the check wrote anything to standard output; the text is withheld)', $text[self::CHECKS]);
         $this->assertStringContainsString(' Error output and other check details are neither shown nor flagged.', $text[self::CHECKS]);
         foreach ([self::INSIGHT, self::DIAGNOSIS] as $tool) {
-            $this->assertStringContainsString('For each failing check, name, status and retcode are shown. Its text is withheld: stdout_withheld says whether it wrote anything to standard output, and its error output and other details are neither shown nor flagged.', $text[$tool], $tool);
+            $this->assertStringContainsString('insight.failing_checks shows name, status and retcode of each failing check, but only when the live checks read succeeded (insight.checks_state "live"). When it failed, that list is empty, and insight.checks_failing is the count from the last sync ("snapshot"), or null when none is stored ("unavailable"): an empty list then does not mean that no check is failing. The text of a failing check is withheld: stdout_withheld says whether it wrote anything to standard output, and its error output and other details are neither shown nor flagged.', $text[$tool], $tool);
         }
         // Said once in each, so no second sentence can say something else about the flag.
         foreach ([self::CHECKS, self::INSIGHT, self::DIAGNOSIS] as $tool) {

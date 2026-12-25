@@ -16,11 +16,17 @@ use App\Models\TacticalScript;
 use App\Models\Ticket;
 use App\Services\Ai\AiClient;
 use App\Services\Ai\AiResponse;
+use App\Services\Assistant\AssistantToolDefinitions;
+use App\Services\Assistant\AssistantToolExecutor;
+use App\Services\Mcp\PortalMcpToolDefinitions;
+use App\Services\Mcp\PortalMcpToolExecutor;
 use App\Services\Portal\PortalChatbotService;
 use App\Services\Tactical\TacticalClient;
 use App\Services\Triage\TechnicalTriager;
 use App\Support\McpConfig;
 use GuzzleHttp\Client as GuzzleClient;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Exception\RequestException;
 use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -261,8 +267,12 @@ class TacticalWithheldTextEveryRowTest extends TestCase
         }
     }
 
-    /** The real client, on a transport that answers from the rows above and keeps the path of each request. */
-    private function answerAsTactical(): void
+    /**
+     * The real client, on a transport that answers from the rows above and keeps the path of each request.
+     *
+     * @param  ?callable(RequestInterface): \Throwable  $checksFailure  how the read of the checks fails, if it does
+     */
+    private function answerAsTactical(?callable $checksFailure = null): void
     {
         $answers = [
             '/agents/agent-1/' => $this->agent,
@@ -272,10 +282,13 @@ class TacticalWithheldTextEveryRowTest extends TestCase
         ];
         $this->app->instance(TacticalClient::class, new TacticalClient(new GuzzleClient([
             'base_uri' => 'https://tactical.example.test/',
-            'handler' => function (RequestInterface $request) use ($answers) {
+            'handler' => function (RequestInterface $request) use ($answers, $checksFailure) {
                 $path = $request->getUri()->getPath();
                 $this->requests[] = $path;
                 $this->assertArrayHasKey($path, $answers);
+                if ($checksFailure !== null && str_ends_with($path, '/checks/')) {
+                    return Create::rejectionFor($checksFailure($request));
+                }
 
                 return Create::promiseFor(new Response(200, [], json_encode($answers[$path], JSON_THROW_ON_ERROR)));
             },
@@ -364,6 +377,43 @@ class TacticalWithheldTextEveryRowTest extends TestCase
 
         $this->assertCount(2, $answer['checks']);
         $this->assertSame([], $this->textIn($response));
+    }
+
+    /** @return iterable<string, array{0: string, 1: string, 2: ?int, 3: string}> tool, how the read fails, the stored count, the state shown */
+    public static function failedChecksReads(): iterable
+    {
+        foreach ([self::INSIGHT, self::DIAGNOSIS] as $tool) {
+            foreach (['an error answer', 'no answer'] as $how) {
+                yield "{$tool}, {$how}, a stored count" => [$tool, $how, 2, 'snapshot'];
+                yield "{$tool}, {$how}, no stored count" => [$tool, $how, null, 'unavailable'];
+            }
+        }
+    }
+
+    #[DataProvider('failedChecksReads')]
+    public function test_a_failed_live_read_gives_the_stored_count_an_empty_list_and_no_text(string $tool, string $how, ?int $stored, string $state): void
+    {
+        TacticalAsset::where('agent_id', 'agent-1')->sole()->forceFill(['checks_failing' => $stored, 'checks_total' => $stored === null ? null : 5])->save();
+        $error = $this->text('the error');
+        // The error answer holds the rows and the text of every check.
+        $this->answerAsTactical(fn (RequestInterface $request): \Throwable => $how === 'no answer'
+            ? new ConnectException($error, $request)
+            : new RequestException($error, $request, new Response(503, [], json_encode($this->checks, JSON_THROW_ON_ERROR))));
+        $lines = '';
+        Event::listen(MessageLogged::class, function (MessageLogged $line) use (&$lines): void {
+            $lines .= $line->message.' '.json_encode((new NormalizerFormatter)->normalizeValue($line->context), JSON_THROW_ON_ERROR);
+        });
+
+        [$response, $answer] = $this->read($tool);
+
+        $this->assertContains('/agents/agent-1/checks/', $this->requests);
+        $this->assertSame(
+            ['checks_state' => $state, 'checks_failing' => $stored, 'failing_checks' => []],
+            Arr::only($answer['insight'], ['checks_state', 'checks_failing', 'failing_checks']),
+        );
+        $this->assertSame([], $this->textIn($response));
+        $this->assertStringContainsString('bounded read degraded', $lines);
+        $this->assertSame([], $this->textIn($lines));
     }
 
     /**
@@ -538,6 +588,35 @@ class TacticalWithheldTextEveryRowTest extends TestCase
         $this->assertContains('list_devices', $names);
         $this->assertSame([], array_values(array_intersect($names, array_keys(self::tools()))));
         $this->assertArrayHasKey('open_tickets', $executor('get_account_summary', []));
+        $this->assertRefusedAsUnknown($executor, array_keys(self::tools()));
+    }
+
+    public function test_the_client_portal_mcp_neither_lists_nor_answers_the_four_tools(): void
+    {
+        $person = Person::create([
+            'client_id' => $this->client->id, 'person_type' => PersonType::User, 'first_name' => 'Pat', 'last_name' => 'Portal',
+            'email' => 'pat@example.test', 'is_active' => true, 'portal_enabled' => true, 'company_wide_access' => true,
+        ]);
+        $executor = (new PortalMcpToolExecutor($person))->execute(...);
+
+        $names = array_column(PortalMcpToolDefinitions::tools(), 'name');
+        $this->assertContains('list_my_assets', $names);
+        $this->assertSame([], array_values(array_intersect($names, array_keys(self::tools()))));
+        $this->assertArrayNotHasKey('error', $executor('list_my_assets', []));
+        $this->assertRefusedAsUnknown($executor, array_keys(self::tools()));
+    }
+
+    /** The list is read where the assistant takes it from; no conversation is held here. */
+    public function test_the_staff_assistant_is_neither_offered_nor_answered_the_four_tools(): void
+    {
+        foreach ([true, false] as $hasClient) {
+            $names = array_column(AssistantToolDefinitions::getTools($hasClient), 'name');
+            $this->assertContains($hasClient ? 'create_ticket' : 'search_all_tickets', $names);
+            $this->assertSame([], array_values(array_intersect($names, array_keys(self::tools()))));
+        }
+
+        $executor = (new AssistantToolExecutor(clientId: $this->client->id))->execute(...);
+        $this->assertArrayNotHasKey('error', $executor('get_queue_stats', []));
         $this->assertRefusedAsUnknown($executor, array_keys(self::tools()));
     }
 
