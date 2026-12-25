@@ -33,6 +33,8 @@ class AlertService
             ->first();
 
         if ($existing) {
+            $this->refuseOtherClient($existing, $source, $data, 'update');
+
             // Re-fired — update existing
             $existing->update([
                 'message' => $data['message'] ?? $existing->message,
@@ -64,41 +66,7 @@ class AlertService
             ->first();
 
         if ($resolved) {
-            // Reviving in place would otherwise update client_id to whatever
-            // the incoming payload claims, which is how an alert could move
-            // between clients without anyone noticing. Tactical's fallback key
-            // (md5("{hostname}:{checkLabel}") in
-            // TacticalAlertService::handleAlertFailure) is not client-scoped,
-            // so two clients can each have a "SERVER01" with the same check and
-            // collide on one source_alert_id. Refusing here, before any write,
-            // keeps that collision loud instead of reassigning the alert (and
-            // its history) to the wrong client.
-            // Compared as integers: Laravel's `integer` validation rule accepts
-            // a numeric string without casting it, so a caller may pass "5"
-            // while $resolved->client_id is the model's native int.
-            //
-            // An occurrence that names NO client is refused too when the row
-            // has one (Jeeves's RULED (B) term 3, run 01a0fb29). Tactical and
-            // Ninja pass a null client_id for an agent/device with no PSA
-            // asset, and Tactical's fallback key is not client-scoped, so an
-            // unmapped host can share a key with a client's resolved alert.
-            // Reviving would put an occurrence of unknown ownership into that
-            // client's alert and history. A fresh row is not an option: the
-            // unique (source, source_alert_id) index forbids a second row
-            // under the key, which is the failure this branch replaced.
-            $incomingClientId = $data['client_id'] ?? null;
-            if ($resolved->client_id !== null && $incomingClientId === null) {
-                throw new AlertClientConflictException(
-                    $resolved->id,
-                    "Refusing to revive alert {$resolved->id}: it belongs to a client and this {$source->value} alert names none.",
-                );
-            }
-            if ($resolved->client_id !== null && $incomingClientId !== null && (int) $resolved->client_id !== (int) $incomingClientId) {
-                throw new AlertClientConflictException(
-                    $resolved->id,
-                    "Refusing to revive alert {$resolved->id}: it belongs to a different client than this {$source->value} alert claims.",
-                );
-            }
+            $this->refuseOtherClient($resolved, $source, $data, 'revive');
 
             $metadata = array_merge($resolved->metadata ?? [], $data['metadata'] ?? []);
             if ($resolved->ticket_id !== null) {
@@ -159,6 +127,64 @@ class AlertService
         ]);
 
         return $alert;
+    }
+
+    /**
+     * Whether an occurrence for $clientId may not touch $alert: the alert has a
+     * client, and the occurrence names another one or none. An alert with no
+     * client conflicts with nothing, because a device can alert first and be
+     * matched to a client later.
+     *
+     * Compared as integers: Laravel's `integer` validation rule accepts a
+     * numeric string without casting it, so a caller may pass "5" while the
+     * model's own attribute is a native int.
+     */
+    public static function belongsToOtherClient(Alert $alert, int|string|null $clientId): bool
+    {
+        if ($alert->client_id === null) {
+            return false;
+        }
+
+        return $clientId === null || (int) $alert->client_id !== (int) $clientId;
+    }
+
+    /**
+     * The one client check for an open and for a resolved alert, made before
+     * any write.
+     *
+     * A key does not prove the client. Tactical's fallback key
+     * (md5("{hostname}:{checkLabel}") in TacticalAlertService::handleAlertFailure)
+     * is not client-scoped, so two clients can each have a "SERVER01" with the
+     * same check and share one source_alert_id. Without this check an open alert
+     * would take the other client's message and details, and a resolved one would
+     * move to the other client with its history.
+     *
+     * An occurrence that names NO client is refused too when the alert has one
+     * (Jeeves's RULED (B) term 3, run 01a0fb29, for a resolved alert; PSA-569 for
+     * an open one). Tactical and Ninja pass a null client_id for a device with no
+     * PSA asset. A second row is not an option: the unique (source,
+     * source_alert_id) index forbids it.
+     *
+     * @throws AlertClientConflictException
+     */
+    private function refuseOtherClient(Alert $alert, AlertSource $source, array $data, string $verb): void
+    {
+        $clientId = $data['client_id'] ?? null;
+        if (! self::belongsToOtherClient($alert, $clientId)) {
+            return;
+        }
+
+        $why = $clientId === null
+            ? "it belongs to a client and this {$source->value} alert names none."
+            : "it belongs to a different client than this {$source->value} alert claims.";
+
+        throw new AlertClientConflictException(
+            $alert->id,
+            "Refusing to {$verb} alert {$alert->id}: {$why}",
+            $source,
+            (int) $alert->client_id,
+            $clientId === null ? null : (int) $clientId,
+        );
     }
 
     /**

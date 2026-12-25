@@ -641,6 +641,17 @@
 
                 <div id="test-result-ninja" class="mt-3" style="display: none;"></div>
 
+                @if($ninjaWebhookFailed > 0)
+                <div class="mt-3 pt-3 border-top d-flex align-items-center flex-wrap gap-3 small">
+                    <span class="text-muted">
+                        <i class="bi bi-activity me-1"></i>Webhook health
+                    </span>
+                    <span class="badge bg-danger" title="Webhooks marked failed, for example an alert refused because its client is not the client of the alert under the same key. See the logs.">
+                        <i class="bi bi-exclamation-triangle me-1"></i>{{ $ninjaWebhookFailed }} failed
+                    </span>
+                </div>
+                @endif
+
                 @if($ninjaConnected)
                 <div class="mt-3 pt-3 border-top d-flex gap-2 flex-wrap">
                     <a href="{{ route('settings.ninja-orgs.index') }}" class="btn btn-outline-primary btn-sm">
@@ -1187,7 +1198,7 @@
                             <i class="bi bi-check-circle text-success me-1"></i>{{ $tacticalWebhookProcessed24h }} processed (24h)
                         </span>
                         @if($tacticalWebhookFailed > 0)
-                            <span class="badge bg-danger" title="Webhooks that exhausted retries — investigate the queue worker / logs">
+                            <span class="badge bg-danger" title="Webhooks that used up their retries, or were refused because their client is not the client of the alert under the same key. See the logs.">
                                 <i class="bi bi-exclamation-triangle me-1"></i>{{ $tacticalWebhookFailed }} failed
                             </span>
                         @endif

@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Models\Asset;
 use App\Models\NinjaWebhook;
+use App\Services\AlertClientConflictException;
 use App\Services\Ninja\NinjaAlertService;
 use App\Services\Ninja\NinjaClientException;
 use App\Services\Ninja\NinjaSyncService;
@@ -109,7 +110,15 @@ class ProcessNinjaWebhook implements ShouldQueue
                 $alertService = app(NinjaAlertService::class);
 
                 if ($type === 'TRIGGERED') {
-                    $alertService->handleTriggered($webhook->payload);
+                    try {
+                        $alertService->handleTriggered($webhook->payload);
+                    } catch (AlertClientConflictException $e) {
+                        // A retry would be refused again, so the row is failed now. Its payload stays.
+                        $webhook->markRefused($e->getMessage());
+                        Log::warning('[Ninja Webhook] Alert refused: its client is not the client of the alert under this key', $e->logContext());
+
+                        return;
+                    }
                 } else {
                     $alertService->handleReset($webhook->payload);
                 }
