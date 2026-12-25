@@ -7,6 +7,7 @@ use App\Models\Person;
 use App\Models\Ticket;
 use App\Services\Ai\AiClient;
 use App\Support\AiConfig;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -73,7 +74,7 @@ class ContactResolver
             }
         }
 
-        // === Strategy 3: All-caps tokens (off by default) ===
+        // === Strategy 3: All-caps tokens (on unless its setting is off) ===
         if (\App\Support\TriageConfig::stageEnabled('contact_allcaps')) {
             $alreadyTried = array_flip($hostnames);
             $capsTokens = HostnameExtractor::extractAllCapsTokens($summaryText, $hostnames);
@@ -124,7 +125,7 @@ class ContactResolver
             }
         }
 
-        Log::info('[Triage] Contact resolution: no match found', ['ticket_id' => $ticket->id]);
+        Log::info('[Triage] Contact resolution: nothing applied', ['ticket_id' => $ticket->id]);
 
         return null;
     }
@@ -287,14 +288,30 @@ class ContactResolver
      *
      * Every strategy ends here. When the ticket has a client, a match whose person
      * or device belongs to another client, or to none, is refused: nothing is
-     * written and false is returned, so the caller tries its next candidate.
+     * written and false is returned. The client and contact are read from the stored
+     * ticket under a lock, because staff can set them while the strategies run. A
+     * ticket that has been deleted, or that has both by then, is left as it is.
      */
     private static function applyResolution(Ticket $ticket, ContactResolution $resolution): bool
     {
+        return DB::transaction(fn () => self::applyToStoredTicket($ticket, $resolution));
+    }
+
+    private static function applyToStoredTicket(Ticket $ticket, ContactResolution $resolution): bool
+    {
+        $stored = Ticket::whereKey($ticket->getKey())->lockForUpdate()->first();
+        if (! $stored) {
+            return false;
+        }
+        $ticket->setRawAttributes($stored->getAttributes(), true)->unsetRelations();
+        if ($ticket->client_id && $ticket->contact_id) {
+            return false;
+        }
+
         if ($ticket->client_id) {
             foreach ([$resolution->person, $resolution->asset] as $match) {
                 if ($match && (int) $match->client_id !== (int) $ticket->client_id) {
-                    Log::info('[Triage] Contact match refused, it is not at the ticket\'s client', [
+                    Log::info('[Triage] Contact match refused', [
                         'ticket_id' => $ticket->id,
                         'client_id' => $ticket->client_id,
                         'match_client_id' => $match->client_id,
