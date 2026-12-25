@@ -109,8 +109,9 @@ window.renderMarkdownPreview = function(editor, text, preview) {
             link.rel = 'noopener noreferrer';
         });
         // A picture stays only when its address, as the browser resolves it, is
-        // <this site>/attachments/<number>/<file name>. Any other becomes its address as text.
-        // The nodes are not in the page yet, so no picture has loaded at this point.
+        // <this site>/attachments/<number>/<file name>. Any other becomes text: its address,
+        // or its alt text when it has no address, or [picture] when it has neither.
+        // The nodes still belong to the document DOMPurify parsed them in, so no picture has loaded yet.
         var address = document.createElement('a');
         address.href = @json(url('attachments').'/');
         var attachments = address.href;
