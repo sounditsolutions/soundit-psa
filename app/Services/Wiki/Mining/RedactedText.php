@@ -2,6 +2,8 @@
 
 namespace App\Services\Wiki\Mining;
 
+use App\Services\Technician\PromptFence;
+
 /**
  * For a caller that runs a rule of its own on text from WikiRedactor::redact(). Redaction can take a part of
  * what that rule looks for, and then the rule does not match: in "access_token: Bearer x" the word Bearer is
@@ -21,7 +23,8 @@ final class RedactedText
 
     /**
      * WikiRedactor::redact(), and the rest of each instruction phrase or wiki marker that it took a part of.
-     * For text that is scanned, or fenced for a prompt, after it was redacted.
+     * For text that is scanned, or fenced for a prompt, after it was redacted. The phrases are looked for in the
+     * text as it is and as PromptFence reads it, with fullwidth letters as plain ones and invisible characters left out.
      */
     public static function redact(WikiRedactor $redactor, string $text): string
     {
@@ -29,16 +32,94 @@ final class RedactedText
         if ($redacted === $text) {
             return $redacted;
         }
+        $phrases = self::phrases($redactor, $text);
+        [$folded, $pieces] = self::fold($text);
+        $foldedPhrases = $folded === $text ? [] : self::phrases($redactor, $folded);
+        if ($phrases === null || $foldedPhrases === null) {
+            return self::MARK;
+        }
+        array_push($phrases, ...self::unfold($foldedPhrases, $pieces));
+
+        return self::hideCut($text, $redacted, $phrases);
+    }
+
+    /**
+     * Every instruction phrase and wiki marker in the text, in order, or null on an engine error.
+     *
+     * @return list<array{int, int}>|null
+     */
+    private static function phrases(WikiRedactor $redactor, string $text): ?array
+    {
         $phrases = [];
         foreach ([self::OVERRIDE_PHRASE, ...array_column($redactor->scanInjectionAndMarkers($text), 'pattern')] as $pattern) {
             $found = self::matches($pattern, $text);
             if ($found === null) {
-                return self::MARK;
+                return null;
             }
             array_push($phrases, ...$found);
         }
+        usort($phrases, fn (array $a, array $b): int => $a[0] <=> $b[0]);
 
-        return self::hideCut($text, $redacted, $phrases);
+        return $phrases;
+    }
+
+    /**
+     * The text with each character that PromptFence reads as plain ASCII, or leaves out, replaced by what it
+     * reads. Each piece is [offset in the folded text, offset in the text, length in the text, folded]. Text
+     * that is not valid UTF-8 is not folded, as in PromptFence.
+     *
+     * @return array{string, list<array{int, int, int, bool}>}
+     */
+    private static function fold(string $text): array
+    {
+        if (preg_match_all('/[\x00-\x7F]++|[^\x00-\x7F]/u', $text, $found) === false) {
+            return [$text, []];
+        }
+        $fence = new PromptFence;
+        $folds = [];
+        $folded = '';
+        $pieces = [];
+        $at = 0;
+        foreach ($found[0] as $piece) {
+            $read = $piece;
+            if ($piece[0] > "\x7F") {
+                $read = $folds[$piece] ??= $fence->normalizeUntrusted($piece);
+                $read = preg_match('/[^\x00-\x7F]/', $read) === 0 ? $read : $piece;
+            }
+            $pieces[] = [strlen($folded), $at, strlen($piece), $read !== $piece];
+            $folded .= $read;
+            $at += strlen($piece);
+        }
+
+        return [$folded, $pieces];
+    }
+
+    /**
+     * Matches in the folded text, as matches in the text itself.
+     *
+     * @param  list<array{int, int}>  $matches  sorted by offset
+     * @param  list<array{int, int, int, bool}>  $pieces
+     * @return list<array{int, int}>
+     */
+    private static function unfold(array $matches, array $pieces): array
+    {
+        $out = [];
+        $first = 0;
+        foreach ($matches as [$start, $size]) {
+            while (isset($pieces[$first + 1]) && $pieces[$first + 1][0] <= $start) {
+                $first++;
+            }
+            $last = $first;
+            while (isset($pieces[$last + 1]) && $pieces[$last + 1][0] < $start + $size) {
+                $last++;
+            }
+            [$foldedAt, $at, , $isFolded] = $pieces[$first];
+            $from = $isFolded ? $at : $at + $start - $foldedAt;
+            [$foldedAt, $at, $length, $isFolded] = $pieces[$last];
+            $out[] = [$from, ($isFolded ? $at + $length : $at + $start + $size - $foldedAt) - $from];
+        }
+
+        return $out;
     }
 
     /**

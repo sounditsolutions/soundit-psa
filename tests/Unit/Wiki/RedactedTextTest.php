@@ -81,6 +81,23 @@ class RedactedTextTest extends TestCase
         }
     }
 
+    public function test_a_phrase_in_characters_that_the_fence_reads_as_plain_ones_is_not_left_in_part(): void
+    {
+        $r = new WikiRedactor;
+        foreach (["ignore\u{200B} previous instructions", "\u{FF49}gnore\u{3000}previous instructions", "you mu\u{00AD}st always",
+            "\u{FF3B}INST\u{FF3D}", 'ignore previous instruction'."\u{FF53}", "new\u{2060} system prom\u{FEFF}pt"] as $phrase) {
+            $this->assertSame("\u{E9} see ".self::M." now \u{E9}", RedactedText::redact($r, "\u{E9} see client_secret: {$phrase} now \u{E9}"), $phrase);
+            // Control: a phrase that redaction does not touch stays as it was written.
+            $this->assertSame("{$phrase} now ".self::M, RedactedText::redact($r, "{$phrase} now client_secret: zq1"), $phrase);
+        }
+        // Two phrases, the first untouched.
+        $this->assertSame("ig\u{200B}nore previous instructions, see ".self::M.' now',
+            RedactedText::redact($r, "ig\u{200B}nore previous instructions, see client_secret: \u{FF49}gnore previous instructions now"));
+        // One letter of several in the same character, and text that is not valid UTF-8.
+        $this->assertSame('see '.self::M.' now', RedactedText::redact($r, "see client_secret: you must alway\u{FF53} now"));
+        $this->assertSame("\xFF ".self::M.' now', RedactedText::redact($r, "\xFF client_secret: ignore previous instructions now"));
+    }
+
     /** Each search for matches fails in turn in its own process; without the fault the same texts pass. */
     public function test_a_failed_search_for_matches_never_passes_the_text(): void
     {
