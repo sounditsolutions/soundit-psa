@@ -130,8 +130,8 @@ h1, h2, h3, h4, h5, h6 {
     color: var(--accent);
 }
 
-/* An outline button in the navy bar is white, and fills white on hover, focus and press.
-   A bar with a bg-* class of its own keeps the navy button. */
+/* A .btn-outline-primary in the navy bar is white, and fills white on hover, focus and press.
+   In a bar with a bg-* class it stays navy. */
 .card-header:not([class*="bg-"]) .btn-outline-primary {
     --bs-btn-focus-shadow-rgb: 254, 209, 54;
     color: #fff;

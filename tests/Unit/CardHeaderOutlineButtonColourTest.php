@@ -5,8 +5,10 @@ namespace Tests\Unit;
 use PHPUnit\Framework\TestCase;
 
 /**
- * An outline button is navy and so is the bar of a card header, so a button in the bar
- * is white. A bar with a bg-* class of its own keeps the navy button.
+ * .btn-outline-primary is navy and so is the bar of a card header, so that button is
+ * white in the bar. In a bar with a bg-* class it stays navy.
+ *
+ * This reads the declarations in app.css, not what a browser draws.
  */
 class CardHeaderOutlineButtonColourTest extends TestCase
 {
@@ -25,7 +27,7 @@ class CardHeaderOutlineButtonColourTest extends TestCase
         $this->assertFilled(':hover');
     }
 
-    public function test_focus_fills_the_button_white_with_navy_text_and_a_gold_ring(): void
+    public function test_focus_fills_the_button_white_with_navy_text_and_the_ring_colour_is_gold(): void
     {
         $this->assertFilled(':focus');
         $this->assertSame('254, 209, 54', $this->value(self::BUTTON, '--bs-btn-focus-shadow-rgb'));
@@ -41,7 +43,7 @@ class CardHeaderOutlineButtonColourTest extends TestCase
         $this->assertSame('inherit', $this->value(self::BUTTON.':is(:hover, :focus, :active) i', 'color'));
     }
 
-    public function test_a_bar_with_its_own_background_keeps_the_navy_button(): void
+    public function test_every_rule_for_this_button_in_a_bar_leaves_out_bars_with_a_bg_class(): void
     {
         $this->assertSame('var(--primary)', $this->value('.btn-outline-primary', 'color'));
         $this->assertSame('var(--primary)', $this->value('.btn-outline-primary', 'border-color'));
@@ -53,6 +55,18 @@ class CardHeaderOutlineButtonColourTest extends TestCase
         $this->assertNotEmpty($inBar);
         foreach ($inBar as $selector) {
             $this->assertStringStartsWith(self::BUTTON, $selector);
+        }
+    }
+
+    public function test_no_shorthand_or_important_overrides_the_colours_checked_here(): void
+    {
+        foreach ($this->rules() as $selector => $declarations) {
+            if (! str_starts_with($selector, self::BUTTON)) {
+                continue;
+            }
+            $this->assertArrayNotHasKey('background', $declarations, $selector);
+            $this->assertArrayNotHasKey('border', $declarations, $selector);
+            $this->assertStringNotContainsString('!important', implode(' ', $declarations), $selector);
         }
     }
 
@@ -68,15 +82,16 @@ class CardHeaderOutlineButtonColourTest extends TestCase
         return $this->rules()[$selector][$property] ?? null;
     }
 
-    /** @return array<string, array<string, string>> declarations by single selector, a later rule winning */
+    /** @return array<string, array<string, string>> declarations by single selector, a later rule winning; rules inside an at-rule block are left out */
     private function rules(): array
     {
         $css = (string) preg_replace('~/\*.*?\*/~s', '', (string) file_get_contents(dirname(__DIR__, 2).'/public/css/app.css'));
+        $css = (string) preg_replace('~@[^{};]+\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}~', '', $css);
         preg_match_all('~([^{}]+)\{([^{}]*)\}~', $css, $blocks, PREG_SET_ORDER);
 
         $rules = [];
         foreach ($blocks as [, $selectors, $body]) {
-            preg_match_all('~([\w-]+)\s*:\s*([^;]+);~', $body, $declarations, PREG_SET_ORDER);
+            preg_match_all('~([\w-]+)\s*:\s*([^;]+)(?:;|$)~', $body, $declarations, PREG_SET_ORDER);
             // Split on the commas between selectors, not those inside :is(...).
             foreach (preg_split('~,(?![^(]*\))~', $selectors) ?: [] as $selector) {
                 foreach ($declarations as [, $property, $value]) {
