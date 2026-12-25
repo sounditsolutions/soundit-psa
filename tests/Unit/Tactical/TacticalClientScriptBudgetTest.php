@@ -16,7 +16,8 @@ use Tests\TestCase;
 
 /**
  * #8354: one runScript() call is a history read, the POST and up to four more
- * history reads. The budget tests run on a fake clock: a request that hangs moves
+ * history reads. When the paged address answers 404, the old address is read too
+ * before the POST. The budget tests run on a fake clock: a request that hangs moves
  * it by exactly the timeout the handler was given. The last tests use real cURL
  * against loopback sockets.
  */
@@ -274,6 +275,55 @@ class TacticalClientScriptBudgetTest extends TestCase
 
         $this->assertSame('done', $this->run201([$refused, $this->takes(1, 'done')]));
         $this->assertCount(2, $this->history);
+    }
+
+    /** @return array<string, array{int}> */
+    public static function laterErrors(): array
+    {
+        return ['404' => [404], ...self::otherErrors()];
+    }
+
+    #[DataProvider('laterErrors')]
+    public function test_a_paged_read_that_fails_after_the_send_does_not_read_the_whole_history(int $status): void
+    {
+        $this->assertSame('done', $this->run201([$this->page([$this->row(10)]), $this->takes(1, 'done'), new Response($status, [], '')]));
+        $this->assertCount(3, $this->history);
+        $this->assertSame('/agents/v2/AGENT-1/history/?page_size=25', $this->path(2));
+    }
+
+    public function test_two_new_rows_from_the_old_address_give_no_return_code(): void
+    {
+        $rows = fn (int ...$ids): Response => new Response(200, [], (string) json_encode(array_map(fn (int $id): array => $this->row($id), $ids)));
+
+        $this->assertSame('done', $this->run201([new Response(404, [], ''), $rows(10), $this->takes(1, 'done'), $rows(10, 11, 12)]));
+        $this->assertCount(4, $this->history);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function bodiesThatAreNotAList(): array
+    {
+        return ['a string' => ['"ok"'], 'a number' => ['5'], 'true' => ['true'], 'null' => ['null'], 'nothing' => ['']];
+    }
+
+    #[DataProvider('bodiesThatAreNotAList')]
+    public function test_a_history_answer_that_is_not_a_list_keeps_the_answer_to_the_send(string $body): void
+    {
+        $bad = new Response(200, [], $body);
+
+        $this->assertSame('done', $this->run201([$bad, $this->takes(1, 'done')]), 'paged address, before the send');
+        $this->assertCount(2, $this->history);
+        $this->assertSame('done', $this->run201([$this->page([$this->row(10)]), $this->takes(1, 'done'), $bad]), 'paged address, after the send');
+        $this->assertCount(3, $this->history);
+        $this->assertSame('done', $this->run201([new Response(404, [], ''), $bad, $this->takes(1, 'done')]), 'old address, before the send');
+        $this->assertCount(3, $this->history);
+        $this->assertSame('done', $this->run201([new Response(404, [], ''), new Response(200, [], '[]'), $this->takes(1, 'done'), $bad]), 'old address, after the send');
+        $this->assertCount(4, $this->history);
+    }
+
+    public function test_other_reads_still_get_an_empty_list_for_an_empty_answer(): void
+    {
+        $this->assertSame([], $this->client([new Response(200, [], '')])->get('agents/'));
+        $this->assertSame([], $this->client([new Response(200, [], 'null')])->get('agents/'));
     }
 
     /** @return array<string, array{list<array{int, int}>, list<array{int, int}>, int}> rows as [id, script], and the later count */

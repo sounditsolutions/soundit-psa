@@ -51,7 +51,10 @@ class TacticalClient
     /** #8354: part of the script budget the first history read leaves for the later ones. */
     private const SCRIPT_HISTORY_RESERVE_S = 5.0;
 
-    /** #8354: a later history read is not started with less than this left of the budget. */
+    /**
+     * #8354: a later history read is not started with less than this left of the budget,
+     * nor the old address before the POST with less than this left of the first read's time.
+     */
     private const SCRIPT_HISTORY_MIN_S = 0.5;
 
     /** Rows asked for on a page of the paged history address (#8354). */
@@ -209,6 +212,12 @@ class TacticalClient
      */
     public function get(string $endpoint, int|float|null $timeout = null): array
     {
+        return $this->getDecoded($endpoint, $timeout) ?? [];
+    }
+
+    /** get() without its return type: a JSON body can also be a string, a number or true. */
+    private function getDecoded(string $endpoint, int|float|null $timeout): mixed
+    {
         $options = $timeout !== null ? ['timeout' => $timeout] : [];
 
         try {
@@ -222,7 +231,7 @@ class TacticalClient
             throw TacticalClientException::fromGuzzle("Tactical API error (HTTP GET {$endpoint})", $e);
         }
 
-        return json_decode((string) $response->getBody(), true) ?? [];
+        return json_decode((string) $response->getBody(), true);
     }
 
     /**
@@ -949,31 +958,27 @@ class TacticalClient
         }
     }
 
-    public function getAgentHistory(string $agentId, int|float|null $timeout = null): array
-    {
-        return $this->get("agents/{$agentId}/history/", $timeout);
-    }
-
     /**
      * History rows with their ids: the newest page (`complete` is false when older rows
      * exist beyond it), or the whole history from the unpaged address. Null when the
-     * answer is not a list of rows that each have an id, or when a page that is not the
-     * whole history does not start with a newer row than it ends with.
+     * answer is not a list of rows that each have an id, when a page has no whole number
+     * as its count, or when a page that is not the whole history does not start with a
+     * higher id than it ends with.
      *
      * @return array{rows: list<array<string, mixed>>, ids: list<int>, complete: bool}|null
      */
     private function newestHistoryRows(string $agentId, bool $paged, float $timeout): ?array
     {
         if ($paged) {
-            $page = $this->get("agents/v2/{$agentId}/history/?page_size=".self::SCRIPT_HISTORY_PAGE_SIZE, $timeout);
+            $page = $this->getDecoded("agents/v2/{$agentId}/history/?page_size=".self::SCRIPT_HISTORY_PAGE_SIZE, $timeout);
             $rows = $page['results'] ?? null;
             $total = $page['count'] ?? null;
             if (! is_int($total)) {
                 return null;
             }
         } else {
-            $rows = $this->getAgentHistory($agentId, $timeout);
-            $total = count($rows);
+            $rows = $this->getDecoded("agents/{$agentId}/history/", $timeout);
+            $total = is_array($rows) ? count($rows) : 0;
         }
 
         if (! is_array($rows) || ! array_is_list($rows)) {
