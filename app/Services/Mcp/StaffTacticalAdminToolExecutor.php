@@ -263,6 +263,7 @@ class StaffTacticalAdminToolExecutor
         'tactical_create_script' => false,
         'tactical_update_script' => true,
         'tactical_create_check' => false,
+        'tactical_update_check' => true,
         'tactical_create_agent_task' => false,
         'tactical_create_policy_task' => false,
         'tactical_update_task' => true,
@@ -286,6 +287,7 @@ class StaffTacticalAdminToolExecutor
         'tactical_create_script' => self::SCRIPT_TEXT_FIELDS,
         'tactical_update_script' => self::SCRIPT_TEXT_FIELDS,
         'tactical_create_check' => ['name', 'script_args', 'env_vars'],
+        'tactical_update_check' => ['script_args'],
         'tactical_create_agent_task' => self::TASK_TEXT_FIELDS,
         'tactical_create_policy_task' => self::TASK_TEXT_FIELDS,
         'tactical_update_task' => self::TASK_TEXT_FIELDS,
@@ -300,6 +302,17 @@ class StaffTacticalAdminToolExecutor
 
     /** @var array<int, string> */
     private const TASK_ALERT_SEVERITIES = ['info', 'warning', 'error'];
+
+    /** The arguments that pick and confirm a check in tactical_update_check and tactical_delete_check. */
+    private const CHECK_SELECTOR_FIELDS = ['reason', 'check_id', 'client_id', 'policy_id', 'asset_id', 'hostname', 'confirm_policy_name', 'confirm_hostname'];
+
+    private const CHECK_EDITABLE_FIELDS = ['script_args', 'run_interval', 'alert_severity', 'email_alert', 'text_alert', 'dashboard_alert'];
+
+    /** The check types whose own alert_severity Tactical reads; for the others it reads the severity of the result. */
+    private const CHECK_TYPES_WITH_SEVERITY = ['ping', 'winsvc', 'eventlog'];
+
+    /** The severities TacticalAlertService knows; info and informational are one level there. */
+    private const ALERT_LEVEL_NAMES = ['error' => 'error', 'warning' => 'warning', 'info' => 'info', 'informational' => 'info'];
 
     /** @var array<int, string> */
     private const TASK_SUPPORTED_PLATFORMS = ['windows', 'linux', 'darwin'];
@@ -341,6 +354,9 @@ class StaffTacticalAdminToolExecutor
             self::getAutomationPolicyRelatedTool(),
             self::assignAutomationPolicyTool(),
             self::createCheckTool(),
+            self::updateCheckTool(),
+            self::deleteCheckTool(),
+            self::getAlertSettingsTool(),
             self::listTasksTool(),
             self::listAgentTasksTool(),
             self::listPolicyTasksTool(),
@@ -439,6 +455,9 @@ class StaffTacticalAdminToolExecutor
             'tactical_get_automation_policy_related' => $this->getAutomationPolicyRelated($arguments, $actorLabel),
             'tactical_assign_automation_policy' => $this->assignAutomationPolicy($arguments, (int) $clientId, $actorLabel),
             'tactical_create_check' => $this->createCheck($arguments, $clientId, $actorLabel),
+            'tactical_update_check' => $this->updateCheck($arguments, $clientId, $actorLabel),
+            'tactical_delete_check' => $this->deleteCheck($arguments, $clientId, $actorLabel),
+            'tactical_get_alert_settings' => $this->getAlertSettings($arguments, $actorLabel),
             'tactical_list_tasks' => $this->listTasks($arguments, $actorLabel),
             'tactical_list_agent_tasks' => $this->listAgentTasks($arguments, (int) $clientId, $actorLabel),
             'tactical_list_policy_tasks' => $this->listPolicyTasks($arguments, $actorLabel),
@@ -1979,6 +1998,455 @@ class StaffTacticalAdminToolExecutor
         }
 
         return $response;
+    }
+
+    /**
+     * PUT checks/{id}/ keeps every field that is not sent (checks/views.py), so
+     * only the given fields go out. Whether there is anything to change is decided
+     * from the check as Tactical holds it now, never from an earlier call.
+     *
+     * @return array<string, mixed>
+     */
+    private function updateCheck(array $arguments, ?int $clientId, string $actorLabel): array
+    {
+        $tool = 'tactical_update_check';
+        $guard = $this->baseGuard($tool, $arguments, $clientId, $actorLabel, ['check_id']);
+        if (isset($guard['error'])) {
+            return ['error' => $guard['error']];
+        }
+
+        $body = $this->checkChangeBody($arguments);
+        $resolved = isset($body['error']) ? $body : $this->resolvedCheck($tool, $arguments, $clientId, $actorLabel);
+        if (! isset($resolved['error']) && ($error = $this->checkTypeError($resolved['check'], $body['body']))) {
+            $resolved['error'] = $error;
+        }
+        $targetClientId = array_key_exists('client_id', $resolved) ? $resolved['client_id'] : $clientId;
+        $contentHash = $this->contentHash($tool, $targetClientId, 'check-'.($resolved['check_id'] ?? 'unknown'), $body['body'] ?? $arguments);
+        if (isset($resolved['error'])) {
+            $this->auditAttempt($tool, $resolved['status'] ?? 'rejected', $targetClientId, $contentHash, $resolved['error'], $actorLabel);
+
+            return ['error' => $resolved['error']];
+        }
+
+        $body = $body['body'];
+        $checkId = $resolved['check_id'];
+        $label = $resolved['label'];
+        if ($this->differingCheckFields($resolved['check'], $body) === []) {
+            $this->auditAttempt($tool, 'blocked', $targetClientId, $contentHash, "{$label} already has these values; no edit was sent.", $actorLabel);
+
+            return [
+                'success' => true,
+                'idempotent' => true,
+                'message' => 'The check already has these values in Tactical; no edit was sent.',
+                'check' => $this->mapCheckForResponse($resolved['check']),
+            ];
+        }
+
+        $answered = true;
+        try {
+            $this->client->put("checks/{$checkId}/", $body);
+        } catch (TacticalClientException $e) {
+            if ($this->refusedByTactical($e)) {
+                $message = $this->tacticalFailureMessage($e, 'Tactical check edit');
+                $this->auditAttempt($tool, 'error', $targetClientId, $contentHash, $message, $actorLabel);
+
+                return ['error' => $message];
+            }
+            $answered = false;
+        }
+
+        $after = $this->liveChecksOrNull($resolved['target'])[$checkId] ?? null;
+        $differing = $after === null ? [] : $this->differingCheckFields($after, $body);
+        $verified = $after !== null && $differing === [];
+        $sent = $answered ? 'Tactical reported no error for the edit' : 'Tactical did not confirm the edit';
+        $message = match (true) {
+            $verified && $answered => 'Tactical check edited; the check was read back and has the values asked for.',
+            $verified => "{$sent}. The check was read back and has the values asked for.",
+            $after === null => "{$sent}, and the check could not be read back. It is not known whether the edit was made. Read the check before trying again.",
+            default => "{$sent}. When the check was read back, it did not have the value asked for in: ".implode(', ', $differing).'. Read the check again before trying again.',
+        };
+
+        $fields = implode(', ', array_map(
+            fn (string $field): string => $field.($field === 'script_args' ? ' ('.count($body[$field]).', withheld)' : '='.json_encode($body[$field])),
+            array_keys($body),
+        ));
+        $this->auditAttempt($tool, $verified ? 'executed' : 'executed_unverified', $targetClientId, $contentHash, "{$label}, asked for {$fields}. {$message}", $actorLabel);
+
+        return array_filter([
+            'error' => $verified || $answered ? null : $message,
+            'success' => $verified,
+            'verified' => $verified,
+            'message' => $message,
+            'differing_fields' => $differing === [] ? null : $differing,
+            'check' => $after === null ? null : $this->mapCheckForResponse($after),
+        ], fn (mixed $value): bool => $value !== null);
+    }
+
+    /** @return array<string, mixed> */
+    private function deleteCheck(array $arguments, ?int $clientId, string $actorLabel): array
+    {
+        $tool = 'tactical_delete_check';
+        $guard = $this->baseGuard($tool, $arguments, $clientId, $actorLabel, ['check_id']);
+        if (isset($guard['error'])) {
+            return ['error' => $guard['error']];
+        }
+
+        $unsupported = array_diff(array_keys($arguments), self::CHECK_SELECTOR_FIELDS, ['confirm_check_name']);
+        $resolved = $unsupported !== []
+            ? ['error' => 'Not accepted by tactical_delete_check: '.implode(', ', $unsupported).'.']
+            : $this->resolvedCheck($tool, $arguments, $clientId, $actorLabel);
+        if (! isset($resolved['error'])) {
+            $typed = $this->requiredString($arguments, 'confirm_check_name');
+            if ($resolved['name'] === '') {
+                $resolved['error'] = 'Tactical gave no name and no readable_desc for this check, so the typed name cannot be compared. Nothing was sent.';
+            } elseif ($typed === null || strcasecmp($typed, $resolved['name']) !== 0) {
+                $resolved['error'] = "The typed check name does not match this Tactical check. The name compared is the check's name in Tactical or, when that is empty, its readable_desc. Nothing was sent.";
+            }
+        }
+        $targetClientId = array_key_exists('client_id', $resolved) ? $resolved['client_id'] : $clientId;
+        $contentHash = $this->contentHash($tool, $targetClientId, 'check-'.($resolved['check_id'] ?? 'unknown'), ['delete' => true]);
+        if (isset($resolved['error'])) {
+            $this->auditAttempt($tool, $resolved['status'] ?? 'rejected', $targetClientId, $contentHash, $resolved['error'], $actorLabel);
+
+            return ['error' => $resolved['error']];
+        }
+
+        $checkId = $resolved['check_id'];
+        $answered = true;
+        try {
+            $this->client->delete("checks/{$checkId}/");
+        } catch (TacticalClientException $e) {
+            // A 404 says that the check is not there, which the read below settles.
+            if ($this->refusedByTactical($e) && $e->statusCode() !== 404) {
+                $message = $this->tacticalFailureMessage($e, 'Tactical check delete');
+                $this->auditAttempt($tool, 'error', $targetClientId, $contentHash, $message, $actorLabel);
+
+                return ['error' => $message];
+            }
+            $answered = false;
+        }
+
+        $gone = $this->checkIsGone($checkId, $this->liveChecksOrNull($resolved['target']));
+        $sent = $answered ? 'Tactical reported no error for the delete' : 'Tactical did not confirm the delete';
+        $message = match ($gone) {
+            true => $answered ? 'Tactical check deleted; it is gone from the list read afterwards.' : "{$sent}. The check is gone from the list read afterwards.",
+            false => "{$sent}. The check was still in the list read afterwards. Read the list again before trying again.",
+            null => "{$sent}, and the list could not be read afterwards. It is not known whether the check is gone. Read the list before trying again.",
+        };
+
+        // on_delete=SET_NULL on AutomatedTask.assigned_check (autotasks/models.py).
+        $tasks = $resolved['check']['assignedtasks'] ?? null;
+        $taskCount = is_array($tasks) && array_is_list($tasks) ? count($tasks) : null;
+        $taskNote = match ($taskCount) {
+            0 => '',
+            null => ' Tactical did not say readably whether tasks were assigned to this check. Deleting a check leaves its tasks in place without a check.',
+            default => " Before the delete, {$taskCount} task(s) were assigned to this check. Deleting a check leaves its tasks in place without a check, so a task that runs when this check fails is no longer started by it.",
+        };
+        $this->auditAttempt($tool, $gone === true ? 'executed' : 'executed_unverified', $targetClientId, $contentHash, "{$resolved['label']}. {$message}{$taskNote}", $actorLabel);
+
+        return array_filter([
+            'error' => $gone === true || $answered ? null : $message.$taskNote,
+            'success' => $gone === true,
+            'verified_gone' => $gone === true,
+            'check_id' => $checkId,
+            'check_name' => $this->redactor->redactString($resolved['name']),
+            'assigned_tasks' => $taskCount ?? 'unknown',
+            'message' => $message.$taskNote,
+        ], fn (mixed $value): bool => $value !== null);
+    }
+
+    /**
+     * What takes effect for a Tactical alert that reaches the PSA, read through
+     * TacticalConfig and mapped to levels as TacticalAlertService does.
+     *
+     * @return array<string, mixed>
+     */
+    private function getAlertSettings(array $arguments, string $actorLabel): array
+    {
+        $tool = 'tactical_get_alert_settings';
+        $guard = $this->baseGuard($tool, $arguments, null, $actorLabel);
+        if (isset($guard['error'])) {
+            return ['error' => $guard['error']];
+        }
+
+        $minimum = TacticalConfig::alertMinSeverity();
+        $ticketMinimum = TacticalConfig::autoTicketMinSeverity();
+        $storedMinimum = Setting::getValue('tactical_alert_min_severity');
+        $storedAuto = Setting::getValue('tactical_auto_ticket');
+        $storedTicketMinimum = Setting::getValue('tactical_auto_ticket_min_severity');
+
+        $this->auditAttempt($tool, 'executed', null, $this->contentHash($tool, null, 'alert-settings', []), 'Read the PSA settings for Tactical alerts.', $actorLabel);
+
+        return [
+            'success' => true,
+            'minimum_alert_severity' => [
+                'value' => self::ALERT_LEVEL_NAMES[$minimum] ?? 'warning',
+                'source' => $this->settingSource($storedMinimum, $storedMinimum === $minimum && isset(self::ALERT_LEVEL_NAMES[$minimum])),
+            ],
+            'auto_ticket' => [
+                'value' => TacticalConfig::autoTicket() ? 'on' : 'off',
+                'source' => $this->settingSource($storedAuto, $storedAuto !== ''),
+            ],
+            'auto_ticket_minimum_severity' => [
+                'value' => self::ALERT_LEVEL_NAMES[$ticketMinimum] ?? 'error',
+                'source' => $this->settingSource($storedTicketMinimum, strtolower(trim((string) $storedTicketMinimum)) === $ticketMinimum),
+            ],
+            'note' => 'An alert below minimum_alert_severity is dropped before the auto-ticket settings are looked at. auto_ticket_minimum_severity has no effect while auto_ticket is off.',
+        ];
+    }
+
+    private function settingSource(?string $stored, bool $used): string
+    {
+        return match (true) {
+            $stored === null => 'default (nothing is stored)',
+            $used => 'stored',
+            default => 'default (the stored value is empty or not a known one)',
+        };
+    }
+
+    /**
+     * The check named by check_id, proved to belong to the named agent or policy by
+     * a live read, with the target confirmed. Sends nothing but reads.
+     *
+     * @return array{target?: array<string, mixed>, client_id?: ?int, check?: array<string, mixed>, check_id?: int, name?: string, label?: string, error?: string, status?: string}
+     */
+    private function resolvedCheck(string $tool, array $arguments, ?int $clientId, string $actorLabel): array
+    {
+        $checkId = $this->positiveInteger($arguments['check_id'] ?? null);
+        if ($checkId === null) {
+            return ['error' => 'check_id must be a positive integer.'];
+        }
+
+        $target = $this->checkTarget($arguments, $clientId, $tool, $actorLabel);
+        if (isset($target['error'])) {
+            return ['error' => $target['error']];
+        }
+
+        $isPolicy = $target['target_type'] === 'policy';
+        if ($isPolicy && ! $this->policyNameConfirmed($arguments, $target['policy_name'])) {
+            return ['error' => 'The typed policy name does not match this Tactical automation policy.'];
+        }
+        if (! $isPolicy && ! $this->targetHostnameConfirmed($arguments, $target['hostname'])) {
+            return ['error' => 'The typed hostname does not match this PSA-derived Tactical agent.'];
+        }
+
+        try {
+            $checks = $this->liveChecks($target);
+        } catch (TacticalClientException $e) {
+            return ['error' => $this->tacticalFailureMessage($e, 'Tactical check lookup').' No change was sent.', 'status' => 'error'];
+        }
+        if ($checks === null) {
+            return ['error' => "The checks of {$target['label']} did not come back from Tactical as a readable list, so the check could not be verified. No change was sent."];
+        }
+
+        if ($checks === []) {
+            return ['error' => "Tactical gave no checks for {$target['label']}, so check id {$checkId} could not be verified. No change was sent."];
+        }
+
+        $check = $checks[$checkId] ?? null;
+        if ($check === null) {
+            return ['error' => "Check id {$checkId} is not in the checks Tactical lists for {$target['label']}. No change was sent."];
+        }
+
+        // An agent's list holds its own checks and those its policies give it
+        // (agents/models.py get_checks_with_policies). A check has either an agent
+        // or a policy; the other one is null.
+        $policyId = $this->positiveInteger($check['policy'] ?? null);
+        if (! $isPolicy && $policyId !== null) {
+            return ['error' => "Refused, and nothing was changed: check id {$checkId} comes from automation policy id {$policyId}, not from this agent. Changing or deleting it would do so on every device that gets it from the policy. If that is what you want, name the policy instead of the agent: policy_id and confirm_policy_name."];
+        }
+        $proved = $isPolicy
+            ? $policyId === $target['target_id']
+            : array_key_exists('policy', $check) && $check['policy'] === null && $this->positiveInteger($check['agent'] ?? null) !== null;
+        if (! $proved) {
+            return ['error' => "Tactical's answer does not show that check id {$checkId} belongs to {$target['label']} itself. No change was sent."];
+        }
+
+        $name = $this->checkName($check);
+
+        return [
+            'target' => $target,
+            'client_id' => $isPolicy ? null : $clientId,
+            'check' => $check,
+            'check_id' => $checkId,
+            'name' => $name,
+            'label' => "Tactical check '{$name}' (id {$checkId}) of {$target['label']}",
+        ];
+    }
+
+    /**
+     * The checks of an agent or a policy by id, or null when the answer is not a
+     * list in which every row is a check with an id.
+     *
+     * @param  array<string, mixed>  $target
+     * @return array<int, array<string, mixed>>|null
+     */
+    private function liveChecks(array $target): ?array
+    {
+        try {
+            $rows = $target['target_type'] === 'policy'
+                ? $this->client->getPolicyChecks((int) $target['target_id'])
+                : $this->client->getAgentChecks((string) $target['target_id']);
+        } catch (\TypeError) {
+            // TacticalClient::get() declares an array, and a JSON text or number is none.
+            return null;
+        }
+        if (! array_is_list($rows)) {
+            return null;
+        }
+
+        $checks = [];
+        foreach ($rows as $row) {
+            $id = is_array($row) ? $this->checkId($row) : null;
+            if ($id === null) {
+                return null;
+            }
+            $checks[$id] = $row;
+        }
+
+        return $checks;
+    }
+
+    /**
+     * @param  array<string, mixed>  $target
+     * @return array<int, array<string, mixed>>|null
+     */
+    private function liveChecksOrNull(array $target): ?array
+    {
+        try {
+            return $this->liveChecks($target);
+        } catch (TacticalClientException) {
+            return null;
+        }
+    }
+
+    /**
+     * TacticalClient::get() also answers [] for a body it cannot decode, so an empty
+     * list counts only when the check itself answers 404. Null means not known.
+     *
+     * @param  array<int, array<string, mixed>>|null  $checks
+     */
+    private function checkIsGone(int $checkId, ?array $checks): ?bool
+    {
+        if ($checks === null || $checks !== []) {
+            return $checks === null ? null : ! isset($checks[$checkId]);
+        }
+
+        try {
+            $this->client->get("checks/{$checkId}/");
+        } catch (TacticalClientException $e) {
+            return $e->statusCode() === 404 ? true : null;
+        } catch (\TypeError) {
+            return null;
+        }
+
+        return null;
+    }
+
+    /** An HTTP 4xx other than 408 (timeout): Tactical answered and did not do it. */
+    private function refusedByTactical(TacticalClientException $e): bool
+    {
+        $status = $e->statusCode();
+
+        return $status !== null && $status >= 400 && $status < 500 && $status !== 408;
+    }
+
+    /** @param array<string, mixed> $check */
+    private function checkName(array $check): string
+    {
+        foreach (['name', 'readable_desc'] as $key) {
+            if (is_string($check[$key] ?? null) && trim($check[$key]) !== '') {
+                return trim($check[$key]);
+            }
+        }
+
+        return '';
+    }
+
+    /** @return array{body?: array<string, mixed>, error?: string} */
+    private function checkChangeBody(array $arguments): array
+    {
+        $unsupported = array_diff(array_keys($arguments), self::CHECK_SELECTOR_FIELDS, self::CHECK_EDITABLE_FIELDS);
+        if ($unsupported !== []) {
+            return ['error' => 'Not accepted by tactical_update_check: '.implode(', ', $unsupported).'. It changes only: '.implode(', ', self::CHECK_EDITABLE_FIELDS).'.'];
+        }
+
+        $body = [];
+        foreach (array_intersect(self::CHECK_EDITABLE_FIELDS, array_keys($arguments)) as $field) {
+            $value = $arguments[$field];
+            [$body[$field], $expected] = match ($field) {
+                'script_args' => [$this->listOfStrings($value), 'a list of strings'],
+                'run_interval' => [$this->nonNegativeInteger($value), 'a whole number of seconds, 0 or more'],
+                'alert_severity' => [$this->enumValue($value, self::TASK_ALERT_SEVERITIES), 'one of: '.implode(', ', self::TASK_ALERT_SEVERITIES)],
+                default => [is_bool($value) ? $value : null, 'a boolean'],
+            };
+            if ($body[$field] === null) {
+                return ['error' => "{$field} must be {$expected}."];
+            }
+        }
+
+        return $body === []
+            ? ['error' => 'At least one of these is required: '.implode(', ', self::CHECK_EDITABLE_FIELDS).'.']
+            : ['body' => $body];
+    }
+
+    /**
+     * Tactical reads a check's own alert_severity only for the types in
+     * CHECK_TYPES_WITH_SEVERITY (alerts/models.py, agents/utils.py) and script_args
+     * only for a script check.
+     *
+     * @param  array<string, mixed>  $check
+     * @param  array<string, mixed>  $body
+     */
+    private function checkTypeError(array $check, array $body): ?string
+    {
+        $type = $check['check_type'] ?? null;
+        if (array_key_exists('script_args', $body) && $type !== 'script') {
+            return 'script_args can be changed only on a script check, and this check is not one. Nothing was sent.';
+        }
+        if (array_key_exists('alert_severity', $body) && ! in_array($type, self::CHECK_TYPES_WITH_SEVERITY, true)) {
+            return 'alert_severity has an effect only on a ping, service or event log check, and this check is none of these. For a script check Tactical takes the severity from the return code, and for a disk, CPU or memory check from the threshold that was passed. Nothing was sent.';
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $check
+     * @param  array<string, mixed>  $body
+     * @return array<int, string>
+     */
+    private function differingCheckFields(array $check, array $body): array
+    {
+        return array_keys(array_filter(
+            $body,
+            fn (mixed $value, string $field): bool => ! array_key_exists($field, $check) || $check[$field] !== $value,
+            ARRAY_FILTER_USE_BOTH,
+        ));
+    }
+
+    /**
+     * A value of an unexpected type is shown as 'unknown', never as off or as none.
+     *
+     * @param  array<string, mixed>  $check
+     * @return array<string, mixed>
+     */
+    private function mapCheckForResponse(array $check): array
+    {
+        $severity = array_key_exists('alert_severity', $check) ? $check['alert_severity'] : 'unknown';
+        $args = $check['script_args'] ?? null;
+        $mapped = [
+            'check_id' => $this->checkId($check),
+            'name' => $this->redactor->redactString($this->checkName($check)),
+            'check_type' => is_string($check['check_type'] ?? null) ? $check['check_type'] : 'unknown',
+            'run_interval' => is_int($check['run_interval'] ?? null) ? $check['run_interval'] : 'unknown',
+            'alert_severity' => $severity === null || in_array($severity, self::TASK_ALERT_SEVERITIES, true) ? $severity : 'unknown',
+        ];
+        foreach (['email_alert', 'text_alert', 'dashboard_alert'] as $flag) {
+            $mapped[$flag] = is_bool($check[$flag] ?? null) ? $check[$flag] : 'unknown';
+        }
+
+        return $mapped + ['script_args_count' => is_array($args) ? count($args) : 'unknown'];
     }
 
     /** @return array<string, mixed> */
@@ -4924,7 +5392,7 @@ class StaffTacticalAdminToolExecutor
         $endpointProvided = array_key_exists('asset_id', $arguments) || trim((string) ($arguments['hostname'] ?? '')) !== '';
 
         if ($policyProvided && $endpointProvided) {
-            return ['error' => 'Create a check for exactly one target: policy_id or a PSA-derived agent, not both.'];
+            return ['error' => 'Name exactly one target for the check: policy_id or a PSA-derived agent, not both.'];
         }
 
         if (! $policyProvided && ! $endpointProvided) {
@@ -4948,7 +5416,7 @@ class StaffTacticalAdminToolExecutor
         }
 
         if ($clientId === null) {
-            return ['error' => 'client_id is required when creating an agent check'];
+            return ['error' => $tool === 'tactical_create_check' ? 'client_id is required when creating an agent check' : 'client_id is required for a check on an agent'];
         }
 
         $asset = $this->resolveAsset($arguments, $clientId);
@@ -6920,6 +7388,61 @@ class StaffTacticalAdminToolExecutor
             'tactical_create_check',
             'Create one Tactical script check on a verified automation policy or PSA-derived agent using POST checks/. Policy-level checks can affect all policy agents and require typed policy-name confirmation; agent checks require typed hostname confirmation. The tool resolves scripts through getScripts and refuses caller-supplied Tactical agent/script aliases. PLATFORM SAFETY (psa-0pb9m): a wrong-platform script check fails on every run forever and reads as broken coverage, so creation FAILS CLOSED before any write — an agent whose platform is unknown to the PSA is refused (run tactical:sync-devices first), a script provably incompatible with the agent platform (or without verifiable platform metadata) is refused outright. On a POLICY, a script check whose script declares supported_platforms that are all exact Tactical platform values its own shell can run on is allowed regardless of membership — Tactical delivers a policy script check only to member agents on a declared platform, so incompatible members never receive it — while any other platform-bound check (a SHELL-ONLY script, whose empty supported_platforms is delivered to every member; a script declaring an unknown, mis-cased, or shell-incompatible platform, which is delivered to nobody or delivered where it always fails; or a non-script check) is allowed only on SERVER-DERIVED MEMBERSHIP PROOF: the policy\'s current member agents are enumerated live from Tactical and every one must be on a compatible platform. There is no caller-assertable override; a refusal names the incompatible members — declare the script\'s supported_platforms in Tactical, make the policy cover only compatible platforms, or target compatible agents directly.',
             array_merge(self::reasonProperties(), self::scriptSelectorProperties(), self::checkBodyProperties()),
+            ['reason'],
+        );
+    }
+
+    /** @return array<string, mixed> */
+    private static function checkSelectorProperties(): array
+    {
+        return [
+            'check_id' => ['type' => 'integer', 'description' => 'Tactical check id. The server finds it in the live check list of the named agent or policy before anything is sent.'],
+            'client_id' => ['type' => 'integer', 'description' => 'PSA client id. Required for a check on an agent; not needed for a check on a policy.'],
+            'policy_id' => ['type' => 'integer', 'description' => 'Tactical automation policy id from tactical_list_automation_policies, for a check of that policy. Give either this or a device, not both.'],
+            ...self::endpointSelectorProperties(),
+            'confirm_policy_name' => ['type' => 'string', 'description' => 'Typed Tactical automation policy name. Required with policy_id.'],
+            'confirm_hostname' => ['type' => 'string', 'description' => 'Typed Tactical hostname. Required for a check on an agent.'],
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private static function updateCheckTool(): array
+    {
+        return self::tool(
+            'tactical_update_check',
+            'Change one existing Tactical check on a verified automation policy or PSA-derived agent using PUT checks/{id}/. Only script_args, run_interval, alert_severity, email_alert, text_alert and dashboard_alert can be changed; fields left out keep their value. A policy check changes on every device that gets it from the policy, so it is refused when an agent is named: name the policy and type its name. For an agent check, type the hostname. The check is read back, and the answer shows the values read and says so when they are not the ones sent. When the check already has the values, nothing is sent.',
+            array_merge(self::reasonProperties(), self::checkSelectorProperties(), [
+                'script_args' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Script checks only. Replaces the whole argument list. Sent to Tactical but withheld from audits and from the answer, which gives only the count.'],
+                'run_interval' => ['type' => 'integer', 'description' => 'Seconds between runs. 0 means the check interval of the agent.'],
+                'alert_severity' => ['type' => 'string', 'enum' => self::TASK_ALERT_SEVERITIES, 'description' => 'Ping, service and event log checks only. Refused for other types: Tactical takes the severity of a script check from its return code, and of a disk, CPU or memory check from the threshold that was passed.'],
+                'email_alert' => ['type' => 'boolean', 'description' => 'Whether check failures email according to Tactical alert settings.'],
+                'text_alert' => ['type' => 'boolean', 'description' => 'Whether check failures text according to Tactical alert settings.'],
+                'dashboard_alert' => ['type' => 'boolean', 'description' => 'Whether check failures create dashboard alerts.'],
+            ]),
+            ['reason', 'check_id'],
+        );
+    }
+
+    /** @return array<string, mixed> */
+    private static function deleteCheckTool(): array
+    {
+        return self::tool(
+            'tactical_delete_check',
+            'Delete one Tactical check from a verified automation policy or PSA-derived agent using DELETE checks/{id}/. This cannot be undone. A policy check disappears from every device that gets it from the policy, so it is refused when an agent is named: name the policy and type its name. For an agent check, type the hostname. The check name must be typed too. Tasks assigned to the check stay in Tactical without a check; the answer gives their number. The answer says the check is gone only when the list read afterwards no longer has it.',
+            array_merge(self::reasonProperties(), self::checkSelectorProperties(), [
+                'confirm_check_name' => ['type' => 'string', 'description' => "Typed check name: the check's name in Tactical or, when that is empty, its readable_desc."],
+            ]),
+            ['reason', 'check_id', 'confirm_check_name'],
+        );
+    }
+
+    /** @return array<string, mixed> */
+    private static function getAlertSettingsTool(): array
+    {
+        return self::tool(
+            'tactical_get_alert_settings',
+            'Read the PSA settings that decide what a Tactical alert does here: the minimum alert severity, whether auto-ticket is on, and the minimum severity for an auto-ticket. Each has the value that takes effect and its source: stored, or the default with the reason. Other rules can still drop an alert or keep it from becoming a ticket. Changes nothing and does not call Tactical.',
+            self::reasonProperties(),
             ['reason'],
         );
     }
