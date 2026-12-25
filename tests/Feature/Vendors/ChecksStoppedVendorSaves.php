@@ -15,7 +15,7 @@ trait ChecksStoppedVendorSaves
 {
     private const SENTENCE = 'Nothing was saved. Another change was in progress at the same time. Send it again.';
 
-    /** Every address here ends in this. None is longer than 15 characters, so a stack trace would show them whole. */
+    /** Every address here ends in this. None is longer than 15 characters, so a stack trace with arguments shows them whole. */
     private const ADDRESS_END = '@v.example';
 
     /** @var array<int, string> every log record, with its context and the whole exception chain */
@@ -35,12 +35,12 @@ trait ChecksStoppedVendorSaves
         $zoe = VendorContact::create(['vendor_id' => $vendor->id, 'name' => 'Zoe Example', 'email' => 'zoe@v.example', 'is_active' => false]);
         $admin = User::factory()->admin()->create();
         $this->actingAs($admin);
-        // Every field of the two change forms, each unlike the stored value.
+        // Every field of the two change forms, each unlike the stored value: both records are active.
         $vendorFields = ['name' => 'Renamed Example', 'support_email' => 'n2@v.example', 'what_we_buy' => 'Example backups',
             'support_portal_url' => 'https://portal.example', 'account_number' => 'EX-1', 'relationship_owner_id' => (string) $admin->id,
-            'notes' => 'Example note', 'is_active_was' => '0', 'is_active' => '1'];
+            'notes' => 'Example note', 'is_active_was' => '0', 'is_active' => '0'];
         $contactFields = ['name' => 'Avery Changed', 'email' => 'n4@v.example', 'role' => 'Example role', 'phone' => '555-0100',
-            'is_active_was' => '0', 'is_active' => '1'];
+            'is_active_was' => '0', 'is_active' => '0'];
 
         $page = route('vendors.show', $vendor);
 
@@ -64,6 +64,9 @@ trait ChecksStoppedVendorSaves
 
     private function captureLogs(): void
     {
+        // Stack traces with their arguments, whatever this machine's php.ini says.
+        $ignored = ini_set('zend.exception_ignore_args', '0');
+        $this->beforeApplicationDestroyed(fn () => ini_set('zend.exception_ignore_args', $ignored));
         Event::listen(MessageLogged::class, function (MessageLogged $entry): void {
             $line = "{$entry->level} {$entry->message}";
             foreach ($entry->context as $key => $value) {
@@ -93,6 +96,13 @@ trait ChecksStoppedVendorSaves
             $shown->assertSeeInOrder($around);
         }
         foreach ($input as $field => $value) {
+            if ($field === 'is_active') {
+                // The box itself: its value attribute is the same ticked or not.
+                $this->assertSame(1, preg_match('/<input type="checkbox" name="is_active"[^>]*>/', $shown->getContent(), $box), $name);
+                $this->assertSame($value === '1', (bool) preg_match('/\schecked\b/', $box[0]), "{$name}: the Active box");
+
+                continue;
+            }
             $shown->assertSee(match ($field) {
                 'notes' => ">{$value}</textarea>",
                 'relationship_owner_id' => "value=\"{$value}\" selected",

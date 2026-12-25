@@ -4,11 +4,13 @@ namespace Tests\Feature\Vendors;
 
 use App\Services\Vendors\VendorService;
 use DomainException;
+use Exception;
 use Illuminate\Database\DeadlockException;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
+use RuntimeException;
 use Tests\TestCase;
 use Throwable;
 
@@ -79,14 +81,17 @@ class VendorSaveStoppedTest extends TestCase
     public static function otherErrors(): array
     {
         $tooLong = self::databaseError('22001', 1406, "Data too long for column 'support_email' at row 1");
+        $changed = self::databaseError('HY000', 1020, "Record has changed since last read in table 'vendors'");
+        $duplicate = self::databaseError('23000', 1062, "Duplicate entry 'typed@v.example' for key 'vendors_example_unique'");
         $lost = self::databaseError('HY000', 2006, 'MySQL server has gone away');
 
         return [
             'refused value' => [$tooLong, 'code 22001, driver code 1406'],
+            'record changed, the same SQLSTATE as a timeout' => [$changed, 'code HY000, driver code 1020'],
+            'duplicate key' => [$duplicate, 'code 23000, driver code 1062'],
             'lost connection, the same SQLSTATE as a timeout' => [$lost, 'code HY000, driver code 2006'],
             'wrapped with no cause' => [new DeadlockException('typed@v.example'), 'code , driver code '],
-            // PDO throws this itself when a connect fails: the code is the driver's number and errorInfo is empty.
-            'no connection' => [new PDOException('typed@v.example', 2002), 'code 2002, driver code '],
+            'the driver number as the code and no errorInfo' => [new PDOException('typed@v.example', 2002), 'code 2002, driver code '],
         ];
     }
 
@@ -109,20 +114,27 @@ class VendorSaveStoppedTest extends TestCase
         }
     }
 
-    public function test_an_exception_that_is_not_from_the_database_passes_through(): void
+    /** @return array<string, array{0: Exception}> */
+    public static function otherFaults(): array
+    {
+        return ['a logic fault' => [new DomainException('Example fault')], 'a runtime fault' => [new RuntimeException('Example fault')]];
+    }
+
+    #[DataProvider('otherFaults')]
+    public function test_an_exception_that_is_not_from_the_database_passes_through(Exception $fault): void
     {
         $this->withoutExceptionHandling();
         $saves = $this->vendorSaves();
-        $fault = new DomainException('Example fault');
         $this->serviceThrows($fault);
 
         foreach ($saves as $name => [$method, $url, $input]) {
             try {
                 $this->$method($url, $input);
-                $this->fail("{$name}: nothing was thrown");
-            } catch (DomainException $e) {
-                $this->assertSame($fault, $e, $name);
+                $thrown = null;
+            } catch (Exception $e) {
+                $thrown = $e;
             }
+            $this->assertSame($fault, $thrown, $name);
         }
     }
 }

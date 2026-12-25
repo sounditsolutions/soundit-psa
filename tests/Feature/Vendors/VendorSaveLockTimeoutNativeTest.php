@@ -16,7 +16,7 @@ use Tests\TestCase;
  * a save may wait. SQLite has no row locks, so there these tests are skipped.
  *
  * vendors.support_email has no index, so the address check reads and locks the vendor rows one by
- * one: a held row of any vendor stops it, whatever that vendor's address is.
+ * one: a row of any vendor held for update stops it, whatever that vendor's address is.
  *
  * Fixtures must be committed for the other connection to see them, so this class truncates
  * instead of wrapping a transaction, and only on mariadb.
