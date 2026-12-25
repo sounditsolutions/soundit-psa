@@ -36,14 +36,14 @@ class RunScriptActionTest extends TestCase
             : [['id' => 11, 'script' => 201, 'script_results' => $scriptResults]];
 
         $queue = [
-            new Response(200, [], json_encode([['id' => 10, 'script' => 201, 'script_results' => ['retcode' => 0]]])),
+            new Response(200, [], json_encode(['count' => 1, 'results' => [['id' => 10, 'script' => 201, 'script_results' => ['retcode' => 0]]]])),
             $runResponse,
-            new Response(200, [], json_encode($afterHistory)),
+            new Response(200, [], json_encode(['count' => 1, 'results' => $afterHistory])),
         ];
         if ($scriptResults === null) {
-            $queue[] = new Response(200, [], json_encode($afterHistory));
-            $queue[] = new Response(200, [], json_encode($afterHistory));
-            $queue[] = new Response(200, [], json_encode($afterHistory));
+            $queue[] = new Response(200, [], json_encode(['count' => 1, 'results' => $afterHistory]));
+            $queue[] = new Response(200, [], json_encode(['count' => 1, 'results' => $afterHistory]));
+            $queue[] = new Response(200, [], json_encode(['count' => 1, 'results' => $afterHistory]));
         }
 
         $stack = HandlerStack::create(new MockHandler($queue));
@@ -141,7 +141,7 @@ class RunScriptActionTest extends TestCase
 
         /** @var RequestInterface $req */
         $this->assertSame('GET', $history[0]['request']->getMethod());
-        $this->assertSame('/agents/AGENT-1/history/', $history[0]['request']->getUri()->getPath());
+        $this->assertSame('/agents/v2/AGENT-1/history/', $history[0]['request']->getUri()->getPath());
 
         $req = $history[1]['request'];
         $this->assertSame('POST', $req->getMethod());
@@ -155,7 +155,7 @@ class RunScriptActionTest extends TestCase
         $this->assertSame([], $body['env_vars']);
 
         $this->assertSame('GET', $history[2]['request']->getMethod());
-        $this->assertSame('/agents/AGENT-1/history/', $history[2]['request']->getUri()->getPath());
+        $this->assertSame('/agents/v2/AGENT-1/history/', $history[2]['request']->getUri()->getPath());
     }
 
     public function test_execute_maps_alternate_output_keys(): void

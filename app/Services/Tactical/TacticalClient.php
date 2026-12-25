@@ -54,6 +54,9 @@ class TacticalClient
     /** #8354: a later history read is not started with less than this left of the budget. */
     private const SCRIPT_HISTORY_MIN_S = 0.5;
 
+    /** Rows asked for on a page of the paged history address (#8354). */
+    private const SCRIPT_HISTORY_PAGE_SIZE = 25;
+
     /** #3971: connect budget applied beside a per-request POST timeout. */
     private const CONNECT_TIMEOUT_S = 10.0;
 
@@ -881,6 +884,8 @@ class TacticalClient
      * stdout/stderr/retcode to AgentHistory.script_results out-of-band. Keep
      * the normal script-run route for Tactical-side audit/history semantics,
      * then read the new history row to recover the true retcode when available.
+     * The new row is the only row of this script on this agent whose id is higher
+     * than the highest id read before the POST; two such rows give no return code.
      *
      * #8354: the POST waits min(timeout + 15, 45) seconds, like cmd(). All the
      * requests share SCRIPT_BUDGET_S: the first history read may use what the POST
@@ -893,12 +898,22 @@ class TacticalClient
         $deadline = $this->clockSeconds() + self::SCRIPT_BUDGET_S;
         $postTimeout = min($timeout + self::CMD_TIMEOUT_MARGIN_S, self::CMD_TIMEOUT_CAP_S);
 
-        $previousHistoryId = null;
-        $historySnapshotAvailable = false;
+        $before = null;
+        $paged = true;
         try {
             $firstReadTimeout = self::SCRIPT_BUDGET_S - $postTimeout - self::SCRIPT_HISTORY_RESERVE_S;
-            $previousHistoryId = $this->latestScriptHistoryId($this->getAgentHistory($agentId, $firstReadTimeout), $scriptId);
-            $historySnapshotAvailable = true;
+            $firstReadEnds = $this->clockSeconds() + $firstReadTimeout;
+            try {
+                $before = $this->newestHistoryRows($agentId, true, $firstReadTimeout);
+            } catch (TacticalClientException $e) {
+                // Only a 404 means this server has no paged address.
+                if ($e->statusCode() !== 404) {
+                    throw $e;
+                }
+                $paged = false;
+                $left = $firstReadEnds - $this->clockSeconds();
+                $before = $left < self::SCRIPT_HISTORY_MIN_S ? null : $this->newestHistoryRows($agentId, false, $left);
+            }
         } catch (TacticalClientException) {
             // Older Tactical roles may lack AgentHistoryPerms. Preserve the run
             // path and fall back to the legacy immediate response below.
@@ -923,12 +938,12 @@ class TacticalClient
 
         $raw = $this->post("agents/{$agentId}/runscript/", $body, $postTimeout);
 
-        if (! $historySnapshotAvailable) {
+        if ($before === null) {
             return $raw;
         }
 
         try {
-            return $this->waitForScriptHistoryResult($agentId, $scriptId, $previousHistoryId, $raw, $deadline) ?? $raw;
+            return $this->waitForScriptHistoryResult($agentId, $scriptId, $before['ids'] === [] ? 0 : max($before['ids']), $paged, $raw, $deadline) ?? $raw;
         } catch (TacticalClientException) {
             return $raw;
         }
@@ -939,12 +954,55 @@ class TacticalClient
         return $this->get("agents/{$agentId}/history/", $timeout);
     }
 
+    /**
+     * History rows with their ids: the newest page (`complete` is false when older rows
+     * exist beyond it), or the whole history from the unpaged address. Null when the
+     * answer is not a list of rows that each have an id, or when a page that is not the
+     * whole history does not start with a newer row than it ends with.
+     *
+     * @return array{rows: list<array<string, mixed>>, ids: list<int>, complete: bool}|null
+     */
+    private function newestHistoryRows(string $agentId, bool $paged, float $timeout): ?array
+    {
+        if ($paged) {
+            $page = $this->get("agents/v2/{$agentId}/history/?page_size=".self::SCRIPT_HISTORY_PAGE_SIZE, $timeout);
+            $rows = $page['results'] ?? null;
+            $total = $page['count'] ?? null;
+            if (! is_int($total)) {
+                return null;
+            }
+        } else {
+            $rows = $this->getAgentHistory($agentId, $timeout);
+            $total = count($rows);
+        }
+
+        if (! is_array($rows) || ! array_is_list($rows)) {
+            return null;
+        }
+
+        $ids = [];
+        foreach ($rows as $row) {
+            $id = is_array($row) ? $this->positiveInteger($row['id'] ?? null) : null;
+            if ($id === null) {
+                return null;
+            }
+            $ids[] = $id;
+        }
+
+        $complete = $total <= count($rows);
+        if (! $complete && ($ids === [] || $ids[0] <= $ids[array_key_last($ids)])) {
+            return null;
+        }
+
+        return ['rows' => $rows, 'ids' => $ids, 'complete' => $complete];
+    }
+
     private function clockSeconds(): float
     {
         return $this->clock !== null ? (float) ($this->clock)() : hrtime(true) / 1e9;
     }
 
-    private function waitForScriptHistoryResult(string $agentId, int $scriptId, ?int $previousHistoryId, mixed $legacyResponse, float $deadline): ?array
+    private function waitForScriptHistoryResult(string $agentId, int $scriptId, int $highestIdBefore, bool $paged, mixed $legacyResponse, float $deadline): ?array
     {
         $legacyOutput = is_scalar($legacyResponse) ? (string) $legacyResponse : null;
 
@@ -958,63 +1016,29 @@ class TacticalClient
                 return null;
             }
 
-            $result = $this->scriptHistoryResult($this->getAgentHistory($agentId, $left), $scriptId, $previousHistoryId, $legacyOutput);
-            if ($result !== null) {
+            $history = $this->newestHistoryRows($agentId, $paged, $left);
+            // A page that does not reach back to the first read can hide a new row.
+            if ($history === null || (! $history['complete'] && min($history['ids']) > $highestIdBefore)) {
+                return null;
+            }
+
+            $new = [];
+            foreach ($history['rows'] as $i => $row) {
+                if ($history['ids'][$i] > $highestIdBefore && $this->historyScriptId($row) === $scriptId) {
+                    $new[] = $row;
+                }
+            }
+            if (count($new) > 1) {
+                return null;
+            }
+
+            $result = $new[0]['script_results'] ?? null;
+            if (is_array($result) && $this->historyResultMatchesLegacyOutput($result, $legacyOutput)) {
                 return $result;
             }
         }
 
         return null;
-    }
-
-    /** @param array<int, mixed> $history */
-    private function latestScriptHistoryId(array $history, int $scriptId): ?int
-    {
-        $latest = null;
-        foreach ($history as $item) {
-            if (! is_array($item) || $this->historyScriptId($item) !== $scriptId) {
-                continue;
-            }
-
-            $id = $this->positiveInteger($item['id'] ?? null);
-            if ($id !== null && ($latest === null || $id > $latest)) {
-                $latest = $id;
-            }
-        }
-
-        return $latest;
-    }
-
-    /** @param array<int, mixed> $history */
-    private function scriptHistoryResult(array $history, int $scriptId, ?int $previousHistoryId, ?string $legacyOutput): ?array
-    {
-        $bestId = null;
-        $bestResult = null;
-        foreach ($history as $item) {
-            if (! is_array($item) || $this->historyScriptId($item) !== $scriptId) {
-                continue;
-            }
-
-            $id = $this->positiveInteger($item['id'] ?? null);
-            if ($id === null || ($previousHistoryId !== null && $id <= $previousHistoryId)) {
-                continue;
-            }
-
-            $result = $item['script_results'] ?? null;
-            if (! is_array($result)) {
-                continue;
-            }
-            if (! $this->historyResultMatchesLegacyOutput($result, $legacyOutput)) {
-                continue;
-            }
-
-            if ($bestId === null || $id > $bestId) {
-                $bestId = $id;
-                $bestResult = $result;
-            }
-        }
-
-        return $bestResult;
     }
 
     /** @param array<string, mixed> $result */

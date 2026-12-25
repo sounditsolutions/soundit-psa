@@ -65,9 +65,9 @@ class TacticalClientScriptBudgetTest extends TestCase
     public function test_the_script_post_waits_the_timeout_plus_15_and_at_most_45_seconds(int $timeout, float $expected): void
     {
         $client = $this->client([
-            new Response(200, [], '[]'),
+            $this->page([]),
             new Response(200, [], '"done"'),
-            new Response(200, [], (string) json_encode([['id' => 1, 'script' => 201, 'script_results' => ['stdout' => 'done', 'retcode' => 0]]])),
+            $this->page([$this->row(1)]),
         ], fakeClock: false);
 
         $client->runScript('AGENT-1', 201, [], $timeout);
@@ -100,7 +100,7 @@ class TacticalClientScriptBudgetTest extends TestCase
     {
         $firstRead = 55.0 - $postTimeout - 5.0;
         $client = $this->client([
-            $this->takes($firstRead - 0.1, []),
+            $this->takes($firstRead - 0.1, ['count' => 0, 'results' => []]),
             $this->takes($postTimeout - 0.1, 'real output'),
             $this->takes(999, []),
         ]);
@@ -116,7 +116,7 @@ class TacticalClientScriptBudgetTest extends TestCase
     public function test_no_later_history_read_starts_when_the_budget_is_spent(): void
     {
         $client = $this->client([
-            $this->takes(0, []),
+            $this->takes(0, ['count' => 0, 'results' => []]),
             function (): Response {
                 $this->now += 54.8;
 
@@ -160,6 +160,181 @@ class TacticalClientScriptBudgetTest extends TestCase
 
         $this->assertSame('done', $client->runScript('AGENT-1', 201, [], 600));
         $this->assertSame(1.0, $this->history[1]['options']['timeout']);
+    }
+
+    // ── the history rows of one run ─────────────────────────────────────
+
+    /** @return array<string, mixed> */
+    private function row(int $id, int $script = 201, string $stdout = 'done', int $retcode = 0): array
+    {
+        return ['id' => $id, 'script' => $script, 'script_results' => ['stdout' => $stdout, 'retcode' => $retcode]];
+    }
+
+    /** @param list<array<string, mixed>> $rows */
+    private function page(array $rows, ?int $count = null): Response
+    {
+        return new Response(200, [], (string) json_encode(['count' => $count ?? count($rows), 'results' => $rows]));
+    }
+
+    /** @param list<callable|Response> $queue */
+    private function run201(array $queue): mixed
+    {
+        return $this->client($queue)->runScript('AGENT-1', 201, [], 60);
+    }
+
+    private function path(int $i): string
+    {
+        return $this->history[$i]['request']->getUri()->getPath().'?'.$this->history[$i]['request']->getUri()->getQuery();
+    }
+
+    public function test_a_slow_whole_history_read_no_longer_loses_the_return_code(): void
+    {
+        $slowUnlessPaged = fn (Response $page): callable => function (RequestInterface $request, array $options) use ($page) {
+            return str_contains($request->getUri()->getPath(), '/v2/') ? $page : $this->takes(999, [])($request, $options);
+        };
+
+        $answer = $this->run201([
+            $slowUnlessPaged($this->page([$this->row(900), $this->row(899)], 17000)),
+            $this->takes(1, 'done'),
+            $slowUnlessPaged($this->page([$this->row(901, retcode: 3), $this->row(900)], 17001)),
+        ]);
+
+        $this->assertSame(['stdout' => 'done', 'retcode' => 3], $answer);
+        $this->assertSame('/agents/v2/AGENT-1/history/?page_size=25', $this->path(0));
+        $this->assertSame('/agents/v2/AGENT-1/history/?page_size=25', $this->path(2));
+    }
+
+    public function test_a_server_without_the_paged_address_uses_the_old_one_before_and_after(): void
+    {
+        $answer = $this->run201([
+            new Response(404, [], '{"detail":"Not found."}'),
+            new Response(200, [], (string) json_encode([$this->row(5), $this->row(10)])),
+            $this->takes(1, 'done'),
+            new Response(200, [], (string) json_encode([$this->row(5), $this->row(10), $this->row(11, retcode: 4)])),
+        ]);
+
+        $this->assertSame(['stdout' => 'done', 'retcode' => 4], $answer);
+        $this->assertSame('/agents/AGENT-1/history/?', $this->path(1));
+        $this->assertSame('/agents/AGENT-1/history/?', $this->path(3));
+    }
+
+    public function test_the_old_address_gets_only_what_the_404_left_of_the_first_read(): void
+    {
+        $this->run201([
+            function (): Response {
+                $this->now += 2.0;
+
+                return new Response(404, [], '');
+            },
+            new Response(200, [], '[]'),
+            $this->takes(1, ['stdout' => 'done', 'retcode' => 0]),
+            new Response(200, [], (string) json_encode([$this->row(1)])),
+        ]);
+
+        $this->assertSame(3.0, (float) $this->history[1]['options']['timeout']);
+    }
+
+    public function test_the_old_address_is_not_read_when_the_404_used_the_first_reads_time(): void
+    {
+        $answer = $this->run201([
+            function (): Response {
+                $this->now += 4.8;
+
+                return new Response(404, [], '');
+            },
+            $this->takes(1, 'done'),
+        ]);
+
+        $this->assertSame('done', $answer);
+        $this->assertCount(2, $this->history);
+    }
+
+    /** @return array<string, array{int}> */
+    public static function otherErrors(): array
+    {
+        return ['403' => [403], '500' => [500], '504' => [504]];
+    }
+
+    #[DataProvider('otherErrors')]
+    public function test_a_refused_or_failed_paged_read_does_not_read_the_whole_history(int $status): void
+    {
+        $this->assertSame('done', $this->run201([new Response($status, [], ''), $this->takes(1, 'done')]));
+        $this->assertCount(2, $this->history);
+    }
+
+    public function test_a_slow_paged_read_does_not_read_the_whole_history(): void
+    {
+        $this->assertSame('done', $this->run201([$this->takes(999, []), $this->takes(1, 'done')]));
+        $this->assertCount(2, $this->history);
+    }
+
+    public function test_a_paged_read_that_never_connects_does_not_read_the_whole_history(): void
+    {
+        $refused = fn (RequestInterface $request): ConnectException => new ConnectException('cURL error 7', $request, null, ['errno' => 7, 'request_size' => 0]);
+
+        $this->assertSame('done', $this->run201([$refused, $this->takes(1, 'done')]));
+        $this->assertCount(2, $this->history);
+    }
+
+    /** @return array<string, array{list<array{int, int}>, list<array{int, int}>, int}> rows as [id, script], and the later count */
+    public static function rowsThatShowNoResult(): array
+    {
+        return [
+            'only the older row' => [[[10, 201]], [[10, 201]], 1],
+            'an older row of this script that the first page did not hold' => [[[10, 7], [9, 7]], [[10, 7], [8, 201]], 40],
+            'a new row of another script' => [[[10, 201]], [[11, 202], [10, 201]], 2],
+            'two new rows of this script' => [[[10, 201]], [[12, 201], [11, 201], [10, 201]], 3],
+            'two new rows after an empty history' => [[], [[2, 201], [1, 201]], 2],
+            'a page that does not reach back to the first read' => [[[10, 201]], [[40, 201], [39, 7]], 60],
+        ];
+    }
+
+    /**
+     * @param  list<array{int, int}>  $before
+     * @param  list<array{int, int}>  $after
+     */
+    #[DataProvider('rowsThatShowNoResult')]
+    public function test_rows_that_do_not_show_this_run_give_no_return_code(array $before, array $after, int $count): void
+    {
+        $rows = fn (array $list): array => array_map(fn (array $r): array => $this->row($r[0], $r[1]), $list);
+        $later = fn (): Response => $this->page($rows($after), $count);
+
+        $this->assertSame('done', $this->run201([
+            $this->page($rows($before), count($before) > 1 ? 40 : count($before)), $this->takes(1, 'done'), $later(), $later(), $later(), $later(),
+        ]));
+        $this->assertGreaterThan(2, count($this->history), 'a later page was read');
+    }
+
+    public function test_the_first_new_row_of_a_device_is_taken(): void
+    {
+        $this->assertSame(['stdout' => 'done', 'retcode' => 0], $this->run201([$this->page([]), $this->takes(1, 'done'), $this->page([$this->row(1)])]));
+    }
+
+    public function test_a_new_row_whose_output_is_not_the_answer_is_not_taken(): void
+    {
+        $other = fn (): Response => $this->page([$this->row(11, stdout: 'something else')]);
+
+        $this->assertSame('done', $this->run201([$this->page([]), $this->takes(1, 'done'), $other(), $other(), $other(), $other()]));
+    }
+
+    /** @return array<string, array{mixed}> */
+    public static function unreadablePages(): array
+    {
+        return [
+            'oldest first' => [['count' => 40, 'results' => [['id' => 1, 'script' => 201], ['id' => 2, 'script' => 201]]]],
+            'no count' => [['results' => [['id' => 10, 'script' => 201]]]],
+            'no results' => [['count' => 0]],
+            'results not a list' => [['count' => 1, 'results' => ['a' => ['id' => 10]]]],
+            'a row without an id' => [['count' => 1, 'results' => [['script' => 201]]]],
+            'no rows of many' => [['count' => 40, 'results' => []]],
+        ];
+    }
+
+    #[DataProvider('unreadablePages')]
+    public function test_a_first_page_that_cannot_be_read_gives_no_return_code(mixed $page): void
+    {
+        $this->assertSame('done', $this->run201([new Response(200, [], (string) json_encode($page)), $this->takes(1, 'done')]));
+        $this->assertCount(2, $this->history);
     }
 
     // ── real cURL on loopback ───────────────────────────────────────────

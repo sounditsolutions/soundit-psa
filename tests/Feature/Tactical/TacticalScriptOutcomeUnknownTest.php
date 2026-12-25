@@ -152,6 +152,22 @@ class TacticalScriptOutcomeUnknownTest extends TestCase
         $this->assertSame('outcome_unknown', TacticalActionLog::sole()->result_status);
     }
 
+    public function test_two_new_history_rows_after_the_send_are_outcome_unknown(): void
+    {
+        $f = $this->fixture();
+        $row = fn (int $id): array => ['id' => $id, 'script' => 201, 'script_results' => ['stdout' => 'done', 'retcode' => 0]];
+        $this->bindClient([
+            $this->answer(['count' => 1, 'results' => [$row(10)]]),
+            $this->answer('done'),
+            $this->answer(['count' => 3, 'results' => [$row(12), $row(11), $row(10)]]),
+        ]);
+
+        $result = $this->dispatch($f['asset']);
+
+        $this->assertSame('outcome_unknown', $result->status);
+        $this->assertSame('done', $result->stdout);
+    }
+
     /** @return array<string, array{string}> */
     public static function natsMarkers(): array
     {
