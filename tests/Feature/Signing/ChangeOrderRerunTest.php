@@ -356,7 +356,7 @@ class ChangeOrderRerunTest extends TestCase
         $this->assertSame($change->id, $this->newestRecord()->changes['document_id']);
     }
 
-    /** Terminal colours are on here: with them off, a tag would only vanish and no command would be sent. */
+    /** Terminal colours are on here, so a tag that is read as styling would send the terminal a command. */
     #[DataProvider('tagLikeTexts')]
     public function test_text_that_looks_like_console_styling_is_printed_as_it_is_stored(string $was, string $becomes): void
     {
@@ -382,13 +382,25 @@ class ChangeOrderRerunTest extends TestCase
         ];
     }
 
-    public function test_text_that_spells_a_code_does_not_print_like_the_character(): void
+    /** @return array<string, array{string, string}> a character and the text that spells its code */
+    public static function spelledCodes(): array
+    {
+        return [
+            'line feed, a code that starts with 0' => ["\n", '\u{000A}'],
+            'a code that does not start with 0' => ["\u{202E}", '\u{202E}'],
+            'a code of five digits' => ["\u{E0001}", '\u{E0001}'],
+        ];
+    }
+
+    #[DataProvider('spelledCodes')]
+    public function test_text_that_spells_a_code_does_not_print_like_the_character(string $character, string $spelled): void
     {
         $this->agreement();
-        $change = $this->finalChangeOrder([0 => ['description' => "Example care\n"]]);
-        $this->editProfile(0, ['description' => 'Example care\u{000A}']);
-        $this->printed($change, $output);
-        $this->assertStringContainsString('description: Example care\u{005C}u{000A} -> Example care\u{000A}', $output);
+        $change = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $this->freeze($change, [['description' => 'Example care'.$character] + $change->rendered_lines[0]] + $change->rendered_lines);
+        $this->editProfile(0, ['description' => 'Example care'.$spelled]);
+        $this->printed($change->refresh(), $output);
+        $this->assertStringContainsString('description: Example care\u{005C}'.substr($spelled, 1).' -> Example care'.$spelled, $output);
     }
 
     // ---- the code ----
@@ -1065,7 +1077,7 @@ class ChangeOrderRerunTest extends TestCase
     {
         $install = file_get_contents(base_path('docs/INSTALL.md'));
         $this->assertStringContainsString(' It brings every line of the recurring profile to its signed values, except what it keeps, so it **overwrites hand edits** to the rate, rate bands, pricing mode and taxable setting of any line, to the quantity of a fixed line, and to the description of a line that is linked to its signed line. A line without that link must already have the signed description, or it refuses. It keeps, and does not list, the cost override, prepaid override, position, licence types and overage settings of a line, and the quantity of a counted line. If anything on the list has moved', $install);
-        $this->assertStringContainsString("puts the profile lines that were there at that document's newest apply back as they were just before it. A line added to the profile since stays, and licence types stored outside the line's own columns are neither checked nor put back. Otherwise it refuses if one of those lines has changed since, or while a later change order is applied; restore the newest document first. Numbers are compared to six decimals, in every column, so the same number written differently does not count as a change. |", $install);
+        $this->assertStringContainsString("puts the profile lines that were there at that document's newest apply back as they were just before it. A line added to the profile since stays, and licence types stored outside the line's own columns are neither checked nor put back. Otherwise it refuses if one of those lines has changed since, or while a later change order is applied; restore the newest document first. Numbers in a column of their own are compared to six decimals, so the same number written differently does not count as a change. Rate bands are compared as stored: 12 rewritten as 12.0 inside a band counts as a change, and the restore refuses. |", $install);
     }
 
     public function test_bands_cleared_by_hand_are_listed_and_written_back(): void
@@ -1251,6 +1263,24 @@ class ChangeOrderRerunTest extends TestCase
     }
 
     // ---- what a restore compares and leaves ----
+
+    public function test_the_same_number_written_differently_stops_a_restore_only_inside_rate_bands(): void
+    {
+        $this->agreement();
+        $change = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $this->assertSame('applied', $this->billing()->afterFinal($change, null));
+        $bands = DB::table('recurring_invoice_profile_lines')->where('id', $this->rows[1])->value('pricing_tiers');
+        $rewritten = preg_replace('/"unit_price":\s*"?12(\.0+)?"?(?=[,}])/', '"unit_price":12.000', $bands, 1, $count);
+        $this->assertSame([1, json_decode($bands, true)[0]['up_to']], [$count, json_decode($rewritten, true)[0]['up_to']]);
+        $this->assertNotSame($bands, $rewritten);
+        $this->editProfile(1, ['pricing_tiers' => $rewritten]);
+        $lines = $this->profileLines();
+        $this->assertSame('refused:restore_line_changed', $this->billing()->restore($change, $this->admin));
+        $this->assertSame($lines, $this->profileLines());
+        $this->editProfile(1, ['pricing_tiers' => $bands]);
+        $this->editProfile(0, ['unit_price' => '48.000']);
+        $this->assertSame('restored', $this->billing()->restore($change, $this->admin));
+    }
 
     /** Each column a hand edit can empty, emptied after the apply. */
     public function test_a_value_cleared_by_hand_stops_a_restore(): void

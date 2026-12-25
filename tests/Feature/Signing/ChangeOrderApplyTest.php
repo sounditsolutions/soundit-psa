@@ -445,6 +445,41 @@ class ChangeOrderApplyTest extends TestCase
         $this->assertSame(['document_id', 'reason'], array_keys($shown));
     }
 
+    public function test_after_two_hand_edit_refusals_the_card_names_the_newest(): void
+    {
+        $this->agreement();
+        $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00'], 1 => ['pricing_mode' => 'volume']]);
+        $signed = $this->profileLine(0)['unit_price'];
+        $this->editProfile(0, ['unit_price' => '46.00']);
+        $this->assertRefused('change_order_profile_drifted', $document);
+        $this->card()->assertSee('was made from on Example care, rate. An administrator', false);
+        $this->editProfile(0, ['unit_price' => $signed]);
+        $this->editProfile(1, ['pricing_mode' => 'volume']);
+        $this->assertRefused('change_order_profile_drifted', $document);
+        $this->card()->assertSee('was made from on Example endpoints, pricing mode. An administrator', false)
+            ->assertDontSee('was made from on Example care', false);
+    }
+
+    /** Only a due billing run and a hand edit have advice on the card. Every other reason is shown alone. */
+    public function test_another_refusal_shows_its_reason_and_no_advice(): void
+    {
+        $this->agreement();
+        $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $this->assertSame(1, $this->profile->newQuery()->whereKey($this->profile->id)->update(['is_active' => false]));
+        $this->assertRefused('profile_inactive', $document);
+        $this->assertNull(BillingApplyOnSign::refusalHelpFor($document));
+        $this->card()->assertSee('signed, billing not applied: profile_inactive')->assertDontSee('signing:apply-billing');
+        $code = file_get_contents(app_path('Services/Signing/BillingApplyOnSign.php')).file_get_contents(app_path('Services/Signing/ChangeOrderChain.php')).file_get_contents(app_path('Services/Signing/ChangeOrderDiff.php'));
+        preg_match_all("/(?:BillingApplyRefused|ChangeOrderRefused)\\('([a-z_]+)'/", $code, $found);
+        $others = array_diff(array_unique($found[1]), ['billing_run_due', 'change_order_profile_drifted']);
+        $this->assertContains('ambiguous_pairing', $others);
+        foreach ($others as $reason) {
+            ContractActivity::create(['contract_id' => $this->contract->id, 'action' => BillingApplyOnSign::REFUSED, 'changes' => ['document_id' => $document->id, 'reason' => $reason], 'created_at' => now()]);
+            $this->assertSame($reason, BillingApplyOnSign::refusalFor($document));
+            $this->assertNull(BillingApplyOnSign::refusalHelpFor($document), $reason);
+        }
+    }
+
     /** The profile holds the agreement's rate, but this change order was made from the first change order. */
     public function test_the_drift_sentence_is_true_when_the_parent_is_a_change_order(): void
     {
