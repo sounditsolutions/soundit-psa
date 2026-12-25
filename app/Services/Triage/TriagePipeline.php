@@ -263,19 +263,21 @@ class TriagePipeline
     /**
      * The class of an error and, for a database error, its codes. Never its text:
      * that can hold names and addresses, from a query or from another service.
+     * get_debug_type() leaves out the file path that ::class has for an unnamed class.
      */
     public static function describeError(\Throwable $e): string
     {
-        // A nested transaction wraps a deadlock in an error without codes.
+        // Each nested transaction wraps a deadlock or a lock wait timeout in one more
+        // error, without the codes. The original is described instead.
         while ($e instanceof DeadlockException && $e->getPrevious()) {
             $e = $e->getPrevious();
         }
 
         if (! $e instanceof \PDOException) {
-            return $e::class;
+            return get_debug_type($e);
         }
 
-        return rtrim($e::class.' '.implode('/', array_filter(array_slice($e->errorInfo ?? [], 0, 2) ?: [$e->getCode()])));
+        return rtrim(get_debug_type($e).' '.implode('/', array_filter(array_slice($e->errorInfo ?? [], 0, 2) ?: [$e->getCode()])));
     }
 
     /** The line a run stores for a failure. Staff see it in the activity list. */

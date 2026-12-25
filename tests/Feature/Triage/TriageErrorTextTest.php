@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Services\TicketService;
 use App\Services\Triage\TriagePipeline;
 use App\Support\TriageConfig;
+use Illuminate\Contracts\Database\LostConnectionDetector;
 use Illuminate\Database\DeadlockException;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -78,7 +79,7 @@ class TriageErrorTextTest extends TestCase
         array_walk_recursive($context, function (&$value): void {
             $value = $value instanceof \Throwable ? (string) $value : $value;
         });
-        $written = json_encode([$context, DB::table('triage_runs')->get(), DB::table('failed_jobs')->get()], JSON_THROW_ON_ERROR | JSON_PARTIAL_OUTPUT_ON_ERROR);
+        $written = json_encode([$context, DB::table('triage_runs')->get(), DB::table('failed_jobs')->get()], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
         foreach (['dana', 'example.test', 'duplicate entry', 'update people', 'no answer'] as $text) {
             $this->assertStringNotContainsStringIgnoringCase($text, $written);
         }
@@ -149,7 +150,11 @@ class TriageErrorTextTest extends TestCase
 
             $this->assertSame($left, DB::table('jobs')->count());
             $this->assertSame(['ticket_id' => $this->ticket->id, 'mode' => 'triage', 'error' => $described], $this->contextOf('[Triage] Job failed'));
-            $this->assertSame($left, count(array_filter($this->log, fn ($line) => ($line['context']['exception'] ?? null) instanceof \RuntimeException)));
+            $thrown = array_filter(array_map(fn ($line) => $line['context']['exception'] ?? null, $this->log));
+            $this->assertSame(
+                $left ? [[\RuntimeException::class, 'Triage job failed: '.$described]] : [],
+                array_values(array_map(fn (\Throwable $e) => [$e::class, $e->getMessage()], $thrown)),
+            );
             $this->assertNoErrorText();
         }
         $this->assertSame(0, DB::table('failed_jobs')->count());
@@ -183,8 +188,30 @@ class TriageErrorTextTest extends TestCase
     {
         return [
             'lost' => ['SQLSTATE[HY000]: General error: 2006 MySQL server has gone away', 1],
+            'lost, other words' => ['SQLSTATE[HY000]: General error: Error while sending QUERY packet', 1],
             'not lost' => ['SQLSTATE[HY000]: General error: 1 no answer', 2],
         ];
+    }
+
+    /** The worker asks the bound check, so the job has to ask the same one. */
+    public function test_the_job_asks_the_check_the_worker_uses(): void
+    {
+        $this->app->instance(LostConnectionDetector::class, new class implements LostConnectionDetector
+        {
+            public function causedByLostConnection(\Throwable $e): bool
+            {
+                return str_contains($e->getMessage(), 'proxy closed');
+            }
+        });
+        $this->mock(TriagePipeline::class)->shouldReceive('run')->andThrow(new \PDOException('proxy closed for Dana'));
+        $job = (new RunTriagePipeline($this->ticket->id))->withFakeQueueInteractions();
+
+        try {
+            $job->handle(app(TriagePipeline::class));
+            $this->fail('nothing thrown');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('Triage job failed: PDOException ("Lost connection" check matched)', $e->getMessage());
+        }
     }
 
     public function test_a_wrapped_deadlock_shows_the_codes_of_the_original(): void
@@ -194,9 +221,22 @@ class TriageErrorTextTest extends TestCase
         $query = new QueryException('mariadb', 'update people set email = ?', ['dana@example.test'], $driver);
 
         $this->assertSame(QueryException::class.' 40001/1213', TriagePipeline::describeError(new DeadlockException('Dana', 0, $query)));
+        // Two nested transactions wrap it twice.
+        $this->assertSame(QueryException::class.' 40001/1213', TriagePipeline::describeError(new DeadlockException('Dana', 0, new DeadlockException('Dana', 0, $query))));
+        $this->assertSame(DeadlockException::class, TriagePipeline::describeError(new DeadlockException('Dana')));
         $this->assertSame(\PDOException::class, TriagePipeline::describeError(new \PDOException('Dana')));
+        // A failed connection has a code, but no list of codes.
+        $refused = new \PDOException('Dana', 2002);
+        $this->assertSame(\PDOException::class.' 2002', TriagePipeline::describeError($refused));
+        $this->assertSame(QueryException::class.' 2002', TriagePipeline::describeError(new QueryException('mariadb', 'select 1', [], $refused)));
         // The code of an ordinary error is not a database code.
         $this->assertSame(\RuntimeException::class, TriagePipeline::describeError(new \RuntimeException('Dana', 529)));
+    }
+
+    public function test_an_unnamed_class_shows_no_file_path(): void
+    {
+        $this->assertSame('DomainException@anonymous', TriagePipeline::describeError(new class('Dana') extends \DomainException {}));
+        $this->assertSame('PDOException@anonymous 2002', TriagePipeline::describeError(new class('Dana', 2002) extends \PDOException {}));
     }
 
     public function test_the_ticket_page_counts_the_errors(): void
