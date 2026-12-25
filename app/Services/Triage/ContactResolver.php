@@ -18,6 +18,10 @@ class ContactResolver
 {
     /**
      * Attempt to resolve and link the correct client/contact for a ticket.
+     *
+     * When something is written, or when the step ends because the stored ticket
+     * was changed, the attributes of $ticket are replaced by the stored ones and
+     * its loaded relations are dropped. Unsaved changes on $ticket are then lost.
      */
     public static function resolve(Ticket $ticket, ?AiClient $ai = null): ?ContactResolution
     {
@@ -35,6 +39,37 @@ class ContactResolver
             return null;
         }
 
+        $start = self::link($ticket);
+
+        foreach (self::candidates($ticket, $text, $ai) as $candidate) {
+            $applied = $candidate ? self::applyResolution($ticket, $candidate, $start) : self::storedIfUnchanged($ticket, $start);
+
+            if ($applied instanceof ContactResolution) {
+                return $applied;
+            }
+            if ($applied === null) {
+                // Staff changed or deleted the ticket: their choice stands, nothing more is tried.
+                if ($stored = Ticket::find($ticket->getKey())) {
+                    self::takeOver($ticket, $stored);
+                }
+                break;
+            }
+        }
+
+        Log::info('[Triage] Contact resolution: nothing applied', ['ticket_id' => $ticket->id]);
+
+        return null;
+    }
+
+    /**
+     * The matches of each strategy in turn, each looked up when the one before it
+     * was refused. A null comes before the AI call, so that the caller can see
+     * whether the ticket is still the same.
+     *
+     * @return \Generator<int, ?ContactResolution>
+     */
+    private static function candidates(Ticket $ticket, string $text, ?AiClient $ai): \Generator
+    {
         // Narrow text for hostname extraction (subject + description only, no notes)
         $summaryText = ($ticket->subject ?? '')."\n".strip_tags($ticket->description ?? '');
 
@@ -49,9 +84,7 @@ class ContactResolver
             foreach ($emails as $email) {
                 $resolution = self::tryEmailMatch($ticket, $email);
                 if ($resolution) {
-                    if (self::applyResolution($ticket, $resolution)) {
-                        return $resolution;
-                    }
+                    yield $resolution;
                 }
             }
         }
@@ -67,9 +100,7 @@ class ContactResolver
             foreach ($hostnames as $hostname) {
                 $resolution = self::tryHostnameMatch($ticket, $hostname);
                 if ($resolution) {
-                    if (self::applyResolution($ticket, $resolution)) {
-                        return $resolution;
-                    }
+                    yield $resolution;
                 }
             }
         }
@@ -87,15 +118,12 @@ class ContactResolver
                 foreach ($capsTokens as $token) {
                     $resolution = self::tryHostnameMatch($ticket, $token);
                     if ($resolution) {
-                        $resolution = new ContactResolution(
+                        yield new ContactResolution(
                             person: $resolution->person,
                             client: $resolution->client,
                             asset: $resolution->asset,
                             method: 'allcaps_token',
                         );
-                        if (self::applyResolution($ticket, $resolution)) {
-                            return $resolution;
-                        }
                     }
                 }
             }
@@ -103,7 +131,8 @@ class ContactResolver
 
         // === Strategy 4: AI hostname extraction (last resort) ===
         if ($ai && AiConfig::isConfigured()) {
-            $aiHostname = self::aiExtractHostname($ai, $summaryText);
+            yield null;
+            $aiHostname = self::aiExtractHostname($ai, $summaryText, $ticket);
             if ($aiHostname && ! in_array($aiHostname, $hostnames)) {
                 Log::debug('[Triage] AI extracted hostname', [
                     'ticket_id' => $ticket->id,
@@ -112,22 +141,15 @@ class ContactResolver
 
                 $resolution = self::tryHostnameMatch($ticket, $aiHostname);
                 if ($resolution) {
-                    $resolution = new ContactResolution(
+                    yield new ContactResolution(
                         person: $resolution->person,
                         client: $resolution->client,
                         asset: $resolution->asset,
                         method: 'ai_extraction',
                     );
-                    if (self::applyResolution($ticket, $resolution)) {
-                        return $resolution;
-                    }
                 }
             }
         }
-
-        Log::info('[Triage] Contact resolution: nothing applied', ['ticket_id' => $ticket->id]);
-
-        return null;
     }
 
     // ── Strategy Implementations ──
@@ -256,7 +278,7 @@ class ContactResolver
 
     // ── AI Hostname Extraction ──
 
-    private static function aiExtractHostname(AiClient $ai, string $text): ?string
+    private static function aiExtractHostname(AiClient $ai, string $text, Ticket $ticket): ?string
     {
         $truncated = mb_substr(strip_tags($text), 0, 4000);
 
@@ -275,7 +297,7 @@ class ContactResolver
                 return $hostname;
             }
         } catch (\Throwable $e) {
-            Log::warning('[Triage] AI hostname extraction failed', ['error' => $e->getMessage()]);
+            Log::warning('[Triage] AI hostname extraction failed', ['ticket_id' => $ticket->id, 'error' => $e::class]);
         }
 
         return null;
@@ -286,62 +308,106 @@ class ContactResolver
     /**
      * Apply a contact resolution to a ticket (update client_id and/or contact_id).
      *
-     * Every strategy ends here. When the ticket has a client, a match whose person
-     * or device belongs to another client, or to none, is refused: nothing is
-     * written and false is returned. The client and contact are read from the stored
-     * ticket under a lock, because staff can set them while the strategies run. A
-     * ticket that has been deleted, or that has both by then, is left as it is.
+     * Every strategy ends here. The stored ticket is read under a lock, then the
+     * person and the device are read again and the check uses those rows. They are
+     * not locked themselves, so a change to them between this read and the commit is
+     * not seen. After a deadlock or a lock wait everything is read again and tried
+     * once more.
+     *
+     * @param  array{int, int}  $start  the ticket's client and contact when the step began
+     * @return ContactResolution|false|null what was applied; false when the match is
+     *                                      refused; null when the ticket was changed or deleted since the step began
      */
-    private static function applyResolution(Ticket $ticket, ContactResolution $resolution): bool
+    private static function applyResolution(Ticket $ticket, ContactResolution $match, array $start): ContactResolution|false|null
     {
-        return DB::transaction(fn () => self::applyToStoredTicket($ticket, $resolution));
+        $stored = null;
+        $applied = DB::transaction(function () use ($ticket, $match, $start, &$stored) {
+            $stored = self::storedIfUnchanged($ticket, $start, lock: true);
+
+            return $stored ? self::applyToStoredTicket($stored, $match) : null;
+        }, 2);
+
+        if ($applied) {
+            self::takeOver($ticket, $stored);
+        }
+
+        return $applied;
     }
 
-    private static function applyToStoredTicket(Ticket $ticket, ContactResolution $resolution): bool
+    /**
+     * The person and the device must be there, the person active, and both at one
+     * existing client. That client must be the ticket's client or, on a ticket with
+     * a contact and no client, the client of that contact, who must be active.
+     */
+    private static function applyToStoredTicket(Ticket $stored, ContactResolution $match): ContactResolution|false
     {
-        $stored = Ticket::whereKey($ticket->getKey())->lockForUpdate()->first();
-        if (! $stored) {
-            return false;
-        }
-        $ticket->setRawAttributes($stored->getAttributes(), true)->unsetRelations();
-        if ($ticket->client_id && $ticket->contact_id) {
-            return false;
-        }
+        $person = $match->person ? Person::active()->find($match->person->id) : null;
+        $asset = $match->asset ? Asset::find($match->asset->id) : null;
+        $client = ($person ?? $asset)?->client;
 
-        if ($ticket->client_id) {
-            foreach ([$resolution->person, $resolution->asset] as $match) {
-                if ($match && (int) $match->client_id !== (int) $ticket->client_id) {
-                    Log::info('[Triage] Contact match refused', [
-                        'ticket_id' => $ticket->id,
-                        'client_id' => $ticket->client_id,
-                        'match_client_id' => $match->client_id,
-                    ]);
+        $expected = match (true) {
+            (bool) $stored->client_id => (int) $stored->client_id,
+            (bool) $stored->contact_id => (int) Person::active()->find($stored->contact_id)?->client_id,
+            default => null,
+        };
 
-                    return false;
-                }
-            }
+        if (! $client
+            || ($match->person && ! $person)
+            || ($match->asset && (int) $asset?->client_id !== $client->id)
+            || ($expected !== null && $expected !== $client->id)) {
+            Log::info('[Triage] Contact match refused', [
+                'ticket_id' => $stored->id,
+                'client_id' => $stored->client_id,
+                'match_client_id' => $client?->id,
+            ]);
+
+            return false;
         }
 
         $updates = [];
 
-        if ($resolution->client && ! $ticket->client_id) {
-            $updates['client_id'] = $resolution->client->id;
+        if (! $stored->client_id) {
+            $updates['client_id'] = $client->id;
         }
 
-        if ($resolution->person && ! $ticket->contact_id) {
-            $updates['contact_id'] = $resolution->person->id;
+        if ($person && ! $stored->contact_id) {
+            $updates['contact_id'] = $person->id;
         }
 
         if ($updates) {
-            $ticket->update($updates);
+            $stored->update($updates);
             Log::info('[Triage] Contact resolution applied', [
-                'ticket_id' => $ticket->id,
-                'method' => $resolution->method,
+                'ticket_id' => $stored->id,
+                'method' => $match->method,
                 'updates' => $updates,
             ]);
         }
 
-        return true;
+        return new ContactResolution(person: $person, client: $client, asset: $asset, method: $match->method);
+    }
+
+    /**
+     * The stored ticket, or null when it is deleted or its client or contact is not
+     * the one the step began with.
+     *
+     * @param  array{int, int}  $start
+     */
+    private static function storedIfUnchanged(Ticket $ticket, array $start, bool $lock = false): ?Ticket
+    {
+        $stored = Ticket::whereKey($ticket->getKey())->when($lock, fn ($q) => $q->lockForUpdate())->first();
+
+        return $stored && self::link($stored) === $start ? $stored : null;
+    }
+
+    /** @return array{int, int} the ids of the ticket's client and contact, 0 for none */
+    private static function link(Ticket $ticket): array
+    {
+        return [(int) $ticket->client_id, (int) $ticket->contact_id];
+    }
+
+    private static function takeOver(Ticket $ticket, Ticket $stored): void
+    {
+        $ticket->setRawAttributes($stored->getAttributes(), true)->unsetRelations();
     }
 
     /**
