@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Enums\TicketSource;
 use App\Http\Controllers\Controller;
 use App\Models\Ticket;
 use App\Services\T2T\T2TFieldMapper;
@@ -184,7 +185,7 @@ class T2TController extends Controller
         $pageSize = min((int) $request->query('pageSize', 25), 100);
 
         $query = Ticket::with(['client', 'contact'])
-            ->where('source', \App\Enums\TicketSource::HelpdeskButton->value);
+            ->where('source', TicketSource::HelpdeskButton->value);
 
         if ($conditions) {
             $ticketId = T2TService::parseTicketIdFromConditions($conditions);
@@ -223,14 +224,10 @@ class T2TController extends Controller
     {
         $this->logRequest("PATCH /service/tickets/{$id}", $request);
 
-        $ticket = Ticket::with(['client', 'contact'])->find($id);
+        $ticket = $this->findButtonTicket($id);
 
         if (! $ticket) {
             return response()->json(['code' => 'NotFound', 'message' => 'Ticket not found'], 404);
-        }
-
-        if ($ticket->source !== \App\Enums\TicketSource::HelpdeskButton) {
-            return response()->json(['code' => 'Forbidden', 'message' => 'Cannot modify this ticket'], 403);
         }
 
         try {
@@ -249,7 +246,7 @@ class T2TController extends Controller
     {
         $this->logRequest("POST /service/tickets/{$id}/notes", $request);
 
-        $ticket = Ticket::find($id);
+        $ticket = $this->findButtonTicket($id);
 
         if (! $ticket) {
             return response()->json(['code' => 'NotFound', 'message' => 'Ticket not found'], 404);
@@ -271,6 +268,23 @@ class T2TController extends Controller
         $note = $this->service->addNoteFromCw($ticket, $body, $isInternal, $systemUserId);
 
         return response()->json($note, 201);
+    }
+
+    /**
+     * The ticket a write names, or null when there is none or when it did not come from
+     * the Helpdesk Button. Both write routes answer 404 to null, before their own checks.
+     */
+    private function findButtonTicket(int $id): ?Ticket
+    {
+        $ticket = Ticket::find($id);
+
+        if ($ticket && $ticket->source !== TicketSource::HelpdeskButton) {
+            Log::info('[T2T] Ticket is not from the Helpdesk Button; answered as not found', ['ticket_id' => $id]);
+
+            return null;
+        }
+
+        return $ticket;
     }
 
     // ── System / Callbacks ──
