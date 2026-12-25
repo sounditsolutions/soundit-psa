@@ -177,8 +177,8 @@ class TriageToolExecutor
     }
 
     /**
-     * execute() for the triage loop: an error that escapes a tool reaches the AI
-     * as a fixed sentence. AiClient would give it the error's text.
+     * execute() for the triage loop: an error that escapes a tool is logged as
+     * triage's and reaches the AI as a fixed sentence.
      */
     public function executeForTriage(string $toolName, array $input): mixed
     {
@@ -825,7 +825,7 @@ class TriageToolExecutor
         return '[Triage]';
     }
 
-    /** Replaces the trait's method, which logs the error's text and gives it to the AI. */
+    /** Replaces the trait's method, which logs the error's text and keeps two of the PSA's own sentences. */
     private function cippFailure(string $endpoint, \Throwable $e): array
     {
         return $this->toolFailed('[Triage] CIPP query failed', ['endpoint' => $endpoint], $e);
