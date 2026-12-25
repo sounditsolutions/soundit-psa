@@ -5,7 +5,9 @@ namespace Tests\Feature\Settings;
 use App\Enums\UserRole;
 use App\Http\Middleware\RequireAdmin;
 use App\Models\SignalConfigLog;
+use App\Models\SignalDelivery;
 use App\Models\SignalDestination;
+use App\Models\SignalEvent;
 use App\Models\SignalEventTypeSetting;
 use App\Models\SignalRoute;
 use App\Models\User;
@@ -192,6 +194,7 @@ class AlertsHubAdminOnlyTest extends TestCase
     public function test_the_open_pages_have_no_form_for_a_non_admin(UserRole $role): void
     {
         SignalEventTypeSetting::setGlobalEnabled('ticket.client_replied', false);
+        $this->deliverTo($this->destination);
         $controls = [
             'index' => [route('settings.alerts.destinations.create'), route('settings.alerts.routes.create')],
             'matrix' => array_map(fn (string $name) => route('settings.alerts.matrix.'.$name), ['relay', 'nudge', 'type-toggle']),
@@ -205,6 +208,9 @@ class AlertsHubAdminOnlyTest extends TestCase
             $this->signIn($role);
             $page = $this->content($name);
 
+            if ($name !== 'matrix') {
+                $this->assertStringContainsString('agent.flag_attention', $page, $name.' lists the delivery');
+            }
             foreach ($addresses as $address) {
                 $this->assertMatchesRegularExpression('~(action|href)="'.preg_quote($address, '~').'"~', $admin, $name);
                 $this->assertDoesNotMatchRegularExpression('~(action|href)="'.preg_quote($address, '~').'"~', $page, $name);
@@ -220,10 +226,11 @@ class AlertsHubAdminOnlyTest extends TestCase
     public function test_a_non_admin_still_reads_what_is_set(): void
     {
         SignalEventTypeSetting::setGlobalEnabled('ticket.client_replied', false);
+        app(SignalRelayMatrix::class)->setRelay('relay', 'ticket.sla_breached', true);
         $this->signIn(UserRole::Tech);
 
         $index = $this->content('index');
-        foreach (['Desk inbox', 'Desk route', 'Managed by the relay matrix', 'Relay Matrix'] as $text) {
+        foreach (['Desk inbox', 'Desk route', 'Managed by the relay matrix', 'Relay Matrix', 'One route per MCP token, created and maintained by the'] as $text) {
             $this->assertStringContainsString($text, $index);
         }
         $this->assertStringContainsString('Delivery health', $this->content('destinations.show'));
@@ -237,22 +244,45 @@ class AlertsHubAdminOnlyTest extends TestCase
         $this->assertSame(1, substr_count($rows['ticket.created'], '>Also-nudge active<'));
         $this->assertSame(1, substr_count($rows['ticket.created'], '>Not relaying<'));
         $this->assertSame(2, substr_count($rows['ticket.client_replied'], '>Not relaying<'));
+        // Relayed without the nudge: no bell.
+        $this->assertSame(1, substr_count($rows['ticket.sla_breached'], '>Relay<'));
+        $this->assertStringNotContainsString('Also-nudge active', $rows['ticket.sla_breached']);
+        $this->assertStringNotContainsString('bi-bell', $rows['ticket.sla_breached']);
+        // A type that cannot be routed has no switch, so it is neither enabled nor disabled.
+        $this->assertStringContainsString('>not routable<', $rows['asset.watch_fired']);
+        $this->assertDoesNotMatchRegularExpression('/>(Enabled|Disabled|Relay|Not relaying)</', $rows['asset.watch_fired']);
     }
 
     #[DataProvider('nonAdminRoles')]
-    public function test_a_non_admin_sees_addresses_and_secrets_masked(UserRole $role): void
+    public function test_a_non_admin_sees_masked_addresses_and_no_secret(UserRole $role): void
     {
         $wake = 'https://bell.example.com/wake/private-9999';
         $hook = 'https://hooks.example.com/in/private-8888';
         $this->destination->forceFill(['wake_url' => $wake, 'wake_secret' => 'made-up-7777'])->save();
-        $webhook = SignalDestination::create(['label' => 'Hook', 'type' => 'webhook', 'address' => $hook, 'enabled' => true]);
+        $webhook = SignalDestination::create(['label' => 'Hook', 'type' => 'webhook', 'address' => $hook, 'secret' => 'made-up-6666', 'enabled' => true]);
+        $this->signalRoute->steps()->create(['step_order' => 2, 'destination_id' => $webhook->id]);
+        $this->deliverTo($webhook);
         $this->signIn($role);
 
-        $pages = $this->content('index').$this->content('destinations.show')
-            .$this->get(route('settings.alerts.destinations.show', $webhook))->assertOk()->getContent();
-        foreach ([$wake, $hook, 'made-up-7777', 'private-'] as $value) {
-            $this->assertStringNotContainsString($value, $pages);
+        $pages = [
+            'route page' => $this->content('routes.show'),
+            'matrix' => $this->content('matrix'),
+            'overview' => $this->content('index'),
+            'inbox page' => $this->content('destinations.show'),
+            'webhook page' => $this->get(route('settings.alerts.destinations.show', $webhook))->assertOk()->getContent(),
+        ];
+        foreach ($pages as $name => $page) {
+            foreach ([$wake, $hook, 'made-up-7777', 'made-up-6666', 'private-'] as $value) {
+                $this->assertStringNotContainsString($value, $page, $name);
+            }
         }
+        // The route page and the matrix show no part of an address; the overview shows the masked form.
+        foreach (['route page', 'matrix'] as $name) {
+            $this->assertStringNotContainsString('example.com', $pages[$name], $name);
+        }
+        $this->assertStringContainsString('>Hook<', $pages['route page']);
+        $this->assertStringContainsString('bell.example.com ...9999', $pages['overview']);
+        $this->assertStringContainsString('hooks.example.com ...8888', $pages['overview']);
     }
 
     public function test_a_non_admin_is_not_told_to_use_a_control_that_is_not_there(): void
@@ -280,6 +310,16 @@ class AlertsHubAdminOnlyTest extends TestCase
         $this->assertStringNotContainsString('Mint a token', $this->content('matrix'));
         $this->signIn(UserRole::Admin);
         $this->assertStringContainsString('Mint a token', $this->content('matrix'));
+    }
+
+    /** A failed delivery on the route of this test, so that the lists of the pages have a row. */
+    private function deliverTo(SignalDestination $destination): void
+    {
+        $event = SignalEvent::create(['type_key' => 'agent.flag_attention', 'summary' => 'Made up', 'context' => [], 'occurred_at' => now()]);
+        SignalDelivery::create([
+            'event_id' => $event->id, 'route_id' => $this->signalRoute->id, 'step_order' => 1,
+            'destination_id' => $destination->id, 'status' => 'failed', 'error' => 'Made-up error',
+        ]);
     }
 
     /** The page between the layout's own menus: from its content section to the end of <main>. */
