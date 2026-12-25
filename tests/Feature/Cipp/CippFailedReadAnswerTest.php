@@ -13,6 +13,7 @@ use App\Services\Cipp\CippMcpClient;
 use App\Services\Cipp\CippMcpDynamicToolExecutor;
 use App\Services\Cipp\CippQueueGuard;
 use App\Services\Cipp\CippTenantScope;
+use App\Services\Cipp\CippToolContract;
 use App\Services\Mcp\CippServiceHealthToolExecutor;
 use App\Services\Triage\TriageToolExecutor;
 use App\Support\ErrorSummary;
@@ -326,6 +327,21 @@ class CippFailedReadAnswerTest extends TestCase
 
         $this->relay(Http::response(json_encode(['jsonrpc' => '2.0', 'id' => 1, 'error' => self::WITH_CODE])));
         $this->assertAnswer($reported.' Code: AADSTS700003. This is not an empty result.'.$unknown, $this->serviceHealth());
+    }
+
+    public function test_a_service_health_error_reply_without_a_content_list(): void
+    {
+        $this->relay(Http::response('{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":{"0":{"type":"text","text":"AADSTS700003"}}}}'));
+
+        $this->assertAnswer("CIPP's MCP relay marked its reply as an error, so the reply is not read. This is NOT an empty result: the issues are unknown.", $this->serviceHealth());
+    }
+
+    public function test_the_service_health_failure_says_the_issues_are_unknown(): void
+    {
+        $this->assertAnswer(
+            'cipp_list_service_health_issues failed. Kind: other. This is not an empty result. This is NOT an empty result: the issues are unknown.',
+            CippToolContract::serviceHealthFailure(new \RuntimeException(self::TEXT))['error'],
+        );
     }
 
     public function test_the_compare_tool(): void
