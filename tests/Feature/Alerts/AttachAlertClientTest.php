@@ -16,7 +16,7 @@ use Illuminate\Support\Facades\Queue;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
-/** "Attach to ticket" refuses an alert of a removed client and a ticket of another client (PSA-608). */
+/** "Attach to ticket" refuses an alert of a removed client, a deleted ticket and a ticket of another client (PSA-608). */
 class AttachAlertClientTest extends TestCase
 {
     use RefreshDatabase;
@@ -25,6 +25,8 @@ class AttachAlertClientTest extends TestCase
     private const REMOVED = 'This alert belongs to a client that was removed. It was not attached.';
 
     private const OTHER = 'This ticket belongs to another client. The alert was not attached.';
+
+    private const DELETED = 'This ticket was deleted. The alert was not attached.';
 
     private User $user;
 
@@ -64,7 +66,11 @@ class AttachAlertClientTest extends TestCase
             'removed client, ticket of another client' => ['other', true, false, self::REMOVED],
             'removed client, ticket with no client' => ['none', true, false, self::REMOVED],
             'ticket of another client' => ['other', false, false, self::OTHER],
-            'deleted ticket of another client' => ['other', false, true, self::OTHER],
+            'deleted ticket' => ['own', false, true, self::DELETED],
+            'deleted ticket of another client' => ['other', false, true, self::DELETED],
+            'deleted ticket with no client' => ['none', false, true, self::DELETED],
+            'removed client, its own deleted ticket' => ['own', true, true, self::REMOVED],
+            'removed client, deleted ticket of another client' => ['other', true, true, self::REMOVED],
         ];
     }
 
@@ -84,6 +90,17 @@ class AttachAlertClientTest extends TestCase
 
         $this->assertSame($before, $this->written());
         $this->get($page)->assertOk()->assertSee($sentence);
+    }
+
+    public function test_a_ticket_number_that_does_not_exist_is_refused_by_the_validation(): void
+    {
+        $alert = $this->storedAlert(AlertSource::Ninja, $this->client, null);
+        $before = $this->written();
+
+        $this->actingAs($this->user)->from(route('alerts.index'))->post(route('alerts.attach-ticket', $alert), ['ticket_id' => 999999])
+            ->assertRedirect(route('alerts.index'))->assertSessionHasErrors(['ticket_id' => 'The selected ticket id is invalid.']);
+
+        $this->assertSame($before, $this->written());
     }
 
     /** @return array<string, array{string, string}> alert client, ticket client */

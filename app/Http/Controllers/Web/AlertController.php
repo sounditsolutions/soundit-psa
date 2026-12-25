@@ -11,6 +11,7 @@ use App\Models\Client;
 use App\Services\AlertClientRemovedException;
 use App\Services\AlertService;
 use App\Services\AlertTicketClientException;
+use App\Services\AlertTicketDeletedException;
 use Illuminate\Http\Request;
 
 class AlertController extends Controller
@@ -101,6 +102,8 @@ class AlertController extends Controller
             $this->alertService->attachToTicket($alert, (int) $request->input('ticket_id'), auth()->id());
         } catch (AlertClientRemovedException) {
             return back()->with('error', 'This alert belongs to a client that was removed. It was not attached.');
+        } catch (AlertTicketDeletedException) {
+            return back()->with('error', 'This ticket was deleted. The alert was not attached.');
         } catch (AlertTicketClientException) {
             return back()->with('error', 'This ticket belongs to another client. The alert was not attached.');
         }

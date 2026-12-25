@@ -345,6 +345,26 @@ class RemovedClientAlertLockNativeTest extends TestCase
         $this->assertSame($this->survivor->id, $ticket->refresh()->client_id);
     }
 
+    public function test_the_attach_button_waits_for_a_merge_and_then_sees_a_deleted_ticket_native_mariadb(): void
+    {
+        $alert = $this->storedAlert(AlertSource::Ninja, $this->removed, null);
+        $ticket = Ticket::factory()->create(['client_id' => $this->removed->id]);
+
+        $pid = $this->childHoldsAfter('update `assets`', fn () => DB::transaction(function () use ($ticket) {
+            $merged = $this->merge();
+            Ticket::findOrFail($ticket->id)->delete();
+
+            return $merged;
+        }));
+        [$answer, $waited] = $this->timed(fn () => (string) $this->actingAs($this->user)
+            ->post(route('alerts.attach-ticket', $alert), ['ticket_id' => $ticket->id])
+            ->assertSessionHas('error', 'This ticket was deleted. The alert was not attached.')->status());
+
+        $this->assertSame(['merged 1', '302'], [$this->childResult($pid), $answer]);
+        $this->assertGreaterThan(1.0, $waited, 'The button must have waited for the merge');
+        $this->assertSame([$this->survivor->id, null], [$alert->refresh()->client_id, $alert->ticket_id]);
+    }
+
     /** @return string the status and the message or the created flag */
     private function raiseByApi(string $path, string $token): string
     {

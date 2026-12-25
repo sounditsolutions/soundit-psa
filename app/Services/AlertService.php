@@ -12,7 +12,6 @@ use App\Models\Client;
 use App\Models\Ticket;
 use App\Models\User;
 use App\Support\TriageConfig;
-use Illuminate\Database\DeadlockException;
 use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -57,9 +56,10 @@ class AlertService
                     throw $e;
                 }
 
-                // DeadlockException: an outer transaction was open, and the database has ended that one too.
+                // With an outer transaction open, the database has ended that one too, and
+                // only its owner can start again. A deadlock in a transaction inside $write is run again.
                 $again = $this->causedByConcurrencyError($e)
-                    ? ! $e instanceof DeadlockException
+                    ? DB::transactionLevel() === 0
                     : ($e instanceof AlertClientRemovedException && ! $clientIsFixed) || ($runAgain !== null && $runAgain($e));
 
                 if (! $again) {
@@ -384,15 +384,20 @@ class AlertService
      * goes with any other.
      *
      * @throws AlertClientRemovedException before anything is written
+     * @throws AlertTicketDeletedException before anything is written
      * @throws AlertTicketClientException before anything is written
      */
     public function attachToTicket(Alert $alert, int $ticketId, ?int $userId = null): void
     {
         $this->refuseTicketForRemovedClient($alert);
 
-        // Read after the wait: a merge moves the ticket as well as the alert. The
-        // route accepts a deleted ticket, so that one is compared too.
-        $ticketClientId = Ticket::withTrashed()->whereKey($ticketId)->value('client_id');
+        // Read after the wait: a merge moves the ticket as well as the alert.
+        $stored = Ticket::withTrashed()->whereKey($ticketId)->first(['id', 'client_id', 'deleted_at']);
+        if ($stored?->trashed()) {
+            throw new AlertTicketDeletedException($alert->id, $ticketId);
+        }
+
+        $ticketClientId = $stored?->client_id;
         if ($ticketClientId !== null && self::belongsToOtherClient($alert, $ticketClientId)) {
             throw new AlertTicketClientException($alert->id, $ticketId);
         }
