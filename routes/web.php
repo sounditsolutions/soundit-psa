@@ -643,8 +643,8 @@ Route::middleware('auth')->group(function () {
     // Settings — Ticket Automation
     Route::post('/settings/integrations/tickets', [IntegrationsController::class, 'updateTicketSettings'])->name('settings.integrations.tickets.update');
 
-    // Settings — AI Triage
-    Route::post('/settings/integrations/triage', [IntegrationsController::class, 'updateTriage'])->name('settings.integrations.triage.update');
+    // Settings — AI Triage. Admin only.
+    Route::post('/settings/integrations/triage', [IntegrationsController::class, 'updateTriage'])->middleware('admin')->name('settings.integrations.triage.update');
 
     // Settings — AI Assistant
     Route::post('/settings/integrations/assistant', [IntegrationsController::class, 'updateAssistant'])->name('settings.integrations.assistant.update');
