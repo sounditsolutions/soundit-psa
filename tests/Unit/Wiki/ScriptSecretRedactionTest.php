@@ -61,6 +61,7 @@ class ScriptSecretRedactionTest extends TestCase
             'array, parts joined with a plus' => ['{"password": "" + "zq1 zq2"}', '{#}'],
             'array, parts in brackets' => ["'password' => ('zq1' . 'zq2 zq3'),", '#),'],
             'variable, empty first part' => ["\$password = '' . 'zq1 zq2';", '$#;'],
+            'variable, longer name, empty first part' => ["\$dbPassword = '' . 'zq1 zq2';", '$#;'],
             'variable, longer name, variable first' => ["\$dbPassword = \$a . 'zq1 zq2';", '$#;'],
             'secure string' => ['$password = ConvertTo-SecureString "zq1 zq2" -AsPlainText', '$# -AsPlainText'],
             'secure string, any variable, -Force' => ["\$s = ConvertTo-SecureString 'zq1 zq2' -AsPlainText -Force", '$s = # -AsPlainText -Force'],
