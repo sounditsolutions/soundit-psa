@@ -46,6 +46,7 @@ use App\Services\Wiki\HandlesWikiTools;
 use App\Services\Wiki\WikiAddFactTool;
 use App\Services\Wiki\WikiPageAuthoringTool;
 use App\Support\CippConfig;
+use App\Support\ErrorSummary;
 use App\Support\PaginatesTicketLists;
 use App\Support\RequiredTicketStatus;
 use Illuminate\Support\Facades\DB;
@@ -83,6 +84,9 @@ class AssistantToolExecutor
 
     private ?string $tokenLabel;
 
+    /** The tool being run, for the sentence a failure gives the AI. */
+    private string $tool = '';
+
     public function __construct(?Ticket $ticket = null, ?int $clientId = null, ?int $userId = null, ?string $actorLabel = null, ?string $tokenLabel = null)
     {
         $this->ticket = $ticket;
@@ -100,6 +104,8 @@ class AssistantToolExecutor
 
     public function execute(string $toolName, array $input): mixed
     {
+        $this->tool = $toolName;
+
         if ($this->ticket?->isUnverifiedContactIntake()) {
             return ['error' => 'Unverified contact intake.'];
         }
@@ -1264,7 +1270,7 @@ class AssistantToolExecutor
         } catch (\Throwable $e) {
             Log::warning('[Assistant] Ticket creation failed', ['error' => $e->getMessage()]);
 
-            return ['error' => 'Failed to create ticket: '.mb_substr($e->getMessage(), 0, 200)];
+            return ['error' => ErrorSummary::forModel('create_ticket', $e)];
         }
     }
 
@@ -3554,7 +3560,7 @@ class AssistantToolExecutor
         } catch (\Throwable $e) {
             Log::warning('[Assistant] NinjaRMM search failed', ['error' => $e->getMessage()]);
 
-            return ['error' => 'NinjaRMM search failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return ['error' => ErrorSummary::forModel($this->tool, $e)];
         }
 
         // Search endpoint wraps results: {"query": "...", "devices": [...]}
@@ -3584,7 +3590,7 @@ class AssistantToolExecutor
         } catch (\Throwable $e) {
             Log::warning('[Assistant] NinjaRMM device query failed', ['device_id' => $deviceId, 'error' => $e->getMessage()]);
 
-            return ['error' => 'NinjaRMM query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return ['error' => ErrorSummary::forModel($this->tool, $e)];
         }
     }
 
@@ -3604,7 +3610,7 @@ class AssistantToolExecutor
         } catch (\Throwable $e) {
             Log::warning('[Assistant] NinjaRMM sub-resource query failed', ['device_id' => $deviceId, 'sub' => $subResource, 'error' => $e->getMessage()]);
 
-            return ['error' => 'NinjaRMM query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return ['error' => ErrorSummary::forModel($this->tool, $e)];
         }
     }
 
@@ -3637,7 +3643,7 @@ class AssistantToolExecutor
         } catch (\Throwable $e) {
             Log::warning('[Assistant] Level device query failed', ['device_id' => $deviceId, 'error' => $e->getMessage()]);
 
-            return ['error' => 'Level query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return ['error' => ErrorSummary::forModel($this->tool, $e)];
         }
     }
 

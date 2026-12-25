@@ -318,11 +318,11 @@ class CippClient
      * An HTTP error throws inside sendRequest() like any other. When the error
      * response's body carries a non-empty Metadata.Error string, whatever its HTTP
      * status (not only the 500 above), it is returned as metadata (rows []) so the
-     * caller can report CIPP's reason instead of an opaque status or a silent 0; the
-     * HTTP status itself is not carried in that return. Any other failure rethrows
-     * unchanged.
+     * caller can tell the failure from a silent 0. Beside it, status is the HTTP
+     * status and signInCode the AADSTS code in the answer, if any. Any other failure
+     * rethrows unchanged.
      *
-     * @return array{rows: array<int|string, mixed>, metadata: array<string, mixed>}
+     * @return array{rows: array<int|string, mixed>, metadata: array<string, mixed>, status?: int, signInCode?: ?string}
      *
      * @throws CippClientException on transport failure, a queue-backed answer, or
      *                             a body that is not a readable Results envelope.
@@ -344,7 +344,7 @@ class CippClient
                 throw $e;
             }
 
-            return ['rows' => [], 'metadata' => $error];
+            return ['rows' => [], 'metadata' => $error, 'status' => $e->getCode(), 'signInCode' => $e->signInCode];
         }
 
         // Decoded twice, for the reason readList() gives: assoc mode turns `{}` into
@@ -367,14 +367,19 @@ class CippClient
         }
 
         $metadata = $data['Metadata'] ?? $data['metadata'] ?? [];
+        $error = is_array($metadata) ? ($metadata['Error'] ?? null) : null;
 
-        return ['rows' => $data['Results'], 'metadata' => is_array($metadata) ? $metadata : []];
+        return [
+            'rows' => $data['Results'],
+            'metadata' => is_array($metadata) ? $metadata : [],
+            'signInCode' => is_string($error) ? self::signInErrorCode($error) : null,
+        ];
     }
 
     /**
      * CIPP's Metadata from a failed message-trace response of any HTTP error status,
      * when its body carries a non-empty Metadata.Error string; null otherwise (the
-     * caller rethrows). The status is not part of what it returns.
+     * caller rethrows). listMessageTrace() adds the status and the sign-in code.
      *
      * @return array<string, mixed>|null
      */
@@ -448,9 +453,9 @@ class CippClient
             if ($deadline !== null && $deadline - self::monotonicNow() < 0.001) {
                 throw $this->deadlineFailure($lastError);
             }
-            $detail = self::failureDetail($e);
+            [$detail] = self::failureDetail($e);
             Log::error("[CippClient] Token request failed: {$detail}");
-            throw new CippClientException("CIPP OAuth token request failed: {$detail}", $e->getCode(), $e);
+            throw new CippClientException("CIPP OAuth token request failed: {$detail}", $e->getCode(), $e, ownSignInFailed: true);
         }
 
         if ($deadline !== null && self::monotonicNow() >= $deadline) {
@@ -460,7 +465,7 @@ class CippClient
         $token = $data['access_token'] ?? null;
 
         if (! $token) {
-            throw new CippClientException('CIPP OAuth response missing access_token');
+            throw new CippClientException('CIPP OAuth response missing access_token', ownSignInFailed: true);
         }
 
         $expiresIn = (int) ($data['expires_in'] ?? 3600);
@@ -527,7 +532,7 @@ class CippClient
 
     private function deadlineFailure(?GuzzleException $e = null): CippClientException
     {
-        $prefix = $e === null ? '' : 'CIPP API error: '.self::failureDetail($e).'; ';
+        $prefix = $e === null ? '' : 'CIPP API error: '.self::failureDetail($e)[0].'; ';
 
         return self::readDeadlineFailure($prefix, (int) ($e?->getCode() ?? 0), $e);
     }
@@ -564,10 +569,32 @@ class CippClient
         sleep($seconds);
     }
 
-    private static function failureDetail(GuzzleException $e): string
+    /** How much of an answer, in bytes, is searched for a sign-in code. */
+    private const SIGN_IN_CODE_BOUND = 65536;
+
+    /**
+     * The first AADSTS code in a CIPP answer (REST or ExecMCP), without any other
+     * part of the text. Null when there is none, when the first one is not 4 to 16
+     * digits, when it is part of a longer word, or when it ends past the bound.
+     */
+    public static function signInErrorCode(string $answer): ?string
+    {
+        // One byte past the bound shows whether the bound cut the code.
+        $prefix = substr($answer, 0, self::SIGN_IN_CODE_BOUND + 1);
+
+        return preg_match('/\bAADSTS\d+/', $prefix, $match, PREG_OFFSET_CAPTURE)
+            && strlen($match[0][0]) >= 10 && strlen($match[0][0]) <= 22
+            && $match[0][1] + strlen($match[0][0]) <= self::SIGN_IN_CODE_BOUND
+            && ! preg_match('/\w/', $prefix[$match[0][1] + strlen($match[0][0])] ?? '')
+                ? $match[0][0] : null;
+    }
+
+    /** @return array{string, ?string} status, class and codes as text; the sign-in code in CIPP's answer */
+    private static function failureDetail(GuzzleException $e): array
     {
         $detail = $e->getCode().' '.class_basename($e);
-        $bound = 65536;
+        $signInCode = null;
+        $bound = self::SIGN_IN_CODE_BOUND;
         if (method_exists($e, 'getResponse') && $e->getResponse()) {
             $prefix = '';
             $rewindFailed = false;
@@ -589,7 +616,7 @@ class CippClient
                     $prefix .= $chunk;
                 }
             } catch (\Throwable) {
-                return $detail;
+                return [$detail, null];
             } finally {
                 try {
                     if (isset($body) && $body->isSeekable()) {
@@ -600,13 +627,11 @@ class CippClient
                 }
             }
             if ($rewindFailed) {
-                return $detail;
+                return [$detail, null];
             }
-            if (preg_match('/\bAADSTS\d+/', $prefix, $match, PREG_OFFSET_CAPTURE)
-                && strlen($match[0][0]) >= 10 && strlen($match[0][0]) <= 22
-                && $match[0][1] + strlen($match[0][0]) <= $bound
-                && ! preg_match('/\w/', $prefix[$match[0][1] + strlen($match[0][0])] ?? '')) {
-                $detail .= " ({$match[0][0]})";
+            $signInCode = self::signInErrorCode($prefix);
+            if ($signInCode !== null) {
+                $detail .= " ({$signInCode})";
             }
         }
         if (method_exists($e, 'getHandlerContext')) {
@@ -616,7 +641,7 @@ class CippClient
             }
         }
 
-        return $detail;
+        return [$detail, $signInCode];
     }
 
     /**
@@ -679,7 +704,8 @@ class CippClient
                         }
                     }
                     if ($deadline !== null && $retryAfter >= $deadline - self::monotonicNow()) {
-                        throw new CippClientException('CIPP API error: '.self::failureDetail($e), $code, $e);
+                        [$detail, $signInCode] = self::failureDetail($e);
+                        throw new CippClientException('CIPP API error: '.$detail, $code, $e, signInCode: $signInCode);
                     }
                     Log::info("[CippClient] Rate limited on {$endpoint}, retrying in {$retryAfter}s");
                     $this->pause($retryAfter);
@@ -687,10 +713,11 @@ class CippClient
                     continue;
                 }
 
-                $message = 'CIPP API error: '.self::failureDetail($e);
+                [$detail, $signInCode] = self::failureDetail($e);
+                $message = 'CIPP API error: '.$detail;
 
                 Log::error("[CippClient] {$method} {$endpoint} failed: {$message}");
-                throw new CippClientException($message, $code, $e);
+                throw new CippClientException($message, $code, $e, signInCode: $signInCode);
             }
         }
 

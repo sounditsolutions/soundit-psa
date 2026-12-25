@@ -11,6 +11,7 @@ use App\Services\Chet\ChetDataSurfaceTextSanitizer;
 use App\Services\Tactical\Actions\ActionRedactor;
 use App\Services\Technician\PromptFence;
 use App\Services\Triage\TriageToolDefinitions;
+use App\Support\ErrorSummary;
 use App\Support\TacticalConfig;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
@@ -884,7 +885,7 @@ class TacticalReadOnlyToolset
                 'error' => $e->getMessage(),
             ]);
 
-            return ['error' => 'Tactical query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return ['error' => ErrorSummary::forModel('tactical_get_device_patches', $e)];
         }
 
         $rows = $this->strictList($patches);
@@ -923,7 +924,7 @@ class TacticalReadOnlyToolset
                 'error' => $e->getMessage(),
             ]);
 
-            return ['error' => 'Tactical query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return ['error' => ErrorSummary::forModel('tactical_get_device_tasks', $e)];
         }
 
         $rows = $this->strictList($tasks);
@@ -1179,7 +1180,7 @@ class TacticalReadOnlyToolset
         } catch (\Throwable $e) {
             Log::warning('[ChetDataSurface] Tactical policies query failed', ['error' => $e->getMessage()]);
 
-            return ['error' => 'Tactical query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return ['error' => ErrorSummary::forModel('tactical_list_policies', $e)];
         }
 
         $mapped = array_map(
@@ -1202,7 +1203,7 @@ class TacticalReadOnlyToolset
         } catch (\Throwable $e) {
             Log::warning('[ChetDataSurface] Tactical URL actions query failed', ['error' => $e->getMessage()]);
 
-            return ['error' => 'Tactical query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return ['error' => ErrorSummary::forModel('tactical_list_url_actions', $e)];
         }
 
         $mapped = array_map(
@@ -1225,7 +1226,7 @@ class TacticalReadOnlyToolset
         } catch (\Throwable $e) {
             Log::warning('[ChetDataSurface] Tactical alert templates query failed', ['error' => $e->getMessage()]);
 
-            return ['error' => 'Tactical query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return ['error' => ErrorSummary::forModel('tactical_list_alert_templates', $e)];
         }
 
         $mapped = array_map(
@@ -1832,7 +1833,7 @@ class TacticalReadOnlyToolset
         } catch (\Throwable $e) {
             Log::warning('[ChetDataSurface] Tactical core settings query failed', ['error' => $e->getMessage()]);
 
-            return ['error' => 'Tactical query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return ['error' => ErrorSummary::forModel('tactical_get_core_settings', $e)];
         }
 
         return ['settings' => $this->redactSensitiveKeys($settings)];
@@ -2186,7 +2187,7 @@ class TacticalReadOnlyToolset
         } catch (\Throwable $e) {
             Log::warning('[ChetDataSurface] Tactical device query failed', ['hostname' => $hostname, 'error' => $e->getMessage()]);
 
-            return ['error' => 'Tactical query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return ['error' => ErrorSummary::forModel('tactical_get_device', $e)];
         }
 
         // getAgent `checks` is a SUMMARY DICT ({total, passing, failing,
@@ -2248,7 +2249,7 @@ class TacticalReadOnlyToolset
         } catch (\Throwable $e) {
             Log::warning('[ChetDataSurface] Tactical checks query failed', ['hostname' => $hostname, 'error' => $e->getMessage()]);
 
-            return ['error' => 'Tactical query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return ['error' => ErrorSummary::forModel('tactical_get_device_checks', $e)];
         }
 
         // psa-0pb9m: envelope instead of a bare list — the coverage verdict and
@@ -2312,7 +2313,7 @@ class TacticalReadOnlyToolset
         } catch (\Throwable $e) {
             Log::warning('[ChetDataSurface] Tactical network query failed', ['hostname' => $hostname, 'error' => $e->getMessage()]);
 
-            return ['error' => 'Tactical query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return ['error' => ErrorSummary::forModel('tactical_get_device_network', $e)];
         }
 
         return TacticalFieldMap::mapNetwork($agent);
@@ -2332,7 +2333,7 @@ class TacticalReadOnlyToolset
         } catch (\Throwable $e) {
             Log::warning('[ChetDataSurface] Tactical software query failed', ['hostname' => $hostname, 'error' => $e->getMessage()]);
 
-            return ['error' => 'Tactical query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return ['error' => ErrorSummary::forModel('tactical_get_device_software', $e)];
         }
 
         // The inventory rows arrive wrapped as {id, agent, software: [...]}.
@@ -2372,7 +2373,7 @@ class TacticalReadOnlyToolset
         } catch (\Throwable $e) {
             Log::warning('[ChetDataSurface] Tactical services query failed', ['hostname' => $hostname, 'error' => $e->getMessage()]);
 
-            return ['error' => 'Tactical query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return ['error' => ErrorSummary::forModel('tactical_get_device_services', $e)];
         }
 
         $services = collect($agent['services'] ?? []);
@@ -2423,7 +2424,7 @@ class TacticalReadOnlyToolset
         } catch (\Throwable $e) {
             Log::warning('[ChetDataSurface] Tactical disks query failed', ['hostname' => $hostname, 'error' => $e->getMessage()]);
 
-            return ['error' => 'Tactical query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return ['error' => ErrorSummary::forModel('tactical_get_device_disks', $e)];
         }
 
         // psa-843: physical_disks and wmi_disk carried the same unmarked cap

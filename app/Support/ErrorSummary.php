@@ -3,6 +3,7 @@
 namespace App\Support;
 
 use App\Services\Cipp\CippClient;
+use App\Services\Cipp\CippClientException;
 use App\Services\Level\LevelClientException;
 use App\Services\Ninja\NinjaClientException;
 use App\Services\Tactical\TacticalClientException;
@@ -16,6 +17,12 @@ use GuzzleHttp\Exception\RequestException;
  */
 final class ErrorSummary
 {
+    /** CIPP answered, and its answer holds a Microsoft sign-in code: CIPP's own sign-in needs the repair. */
+    private const CIPP_REPORTED = 'sign-in error reported by CIPP';
+
+    /** The PSA got no token for CIPP: the PSA's CIPP credentials need the repair. */
+    private const CIPP_SIGN_IN = "the PSA's own sign-in to CIPP failed";
+
     /** For a log line: the class, a database error's codes, and the HTTP status of a vendor or AI call. */
     public static function of(\Throwable $e): string
     {
@@ -24,23 +31,40 @@ final class ErrorSummary
         return TriagePipeline::describeError($e).($status ? " HTTP {$status}" : '');
     }
 
-    /** For the AI in triage: what it is told when a tool failed. */
+    /** For an AI: what it is told when a tool failed. Only a sign-in error that CIPP reported adds its bare code. */
     public static function forModel(string $tool, \Throwable $e): string
     {
         $status = self::httpStatus($e);
+        $kind = self::kind($e, $status);
+        $code = $kind === self::CIPP_REPORTED ? self::cippFailure($e)->signInCode : null;
 
-        return "{$tool} failed. Kind: ".self::kind($e, $status).'.'.($status ? " HTTP status: {$status}." : '').' This is not an empty result.';
+        return "{$tool} failed. Kind: {$kind}.".($status ? " HTTP status: {$status}." : '').($code ? " Code: {$code}." : '').' This is not an empty result.';
     }
 
-    /** @return 'not found'|'timed out'|'refused'|'other' */
+    /** One of a closed list: the two CIPP kinds above, not found, timed out, refused, other. */
     private static function kind(\Throwable $e, ?int $status): string
     {
+        $cipp = self::cippFailure($e);
+
         return match (true) {
+            $cipp?->ownSignInFailed === true => self::CIPP_SIGN_IN,
+            $cipp?->signInCode !== null => self::CIPP_REPORTED,
             self::timedOut($e), in_array($status, [408, 504], true) => 'timed out',
             in_array($status, [404, 410], true) => 'not found',
             in_array($status, [401, 403, 429], true) => 'refused',
             default => 'other',
         };
+    }
+
+    private static function cippFailure(\Throwable $e): ?CippClientException
+    {
+        for (; $e; $e = $e->getPrevious()) {
+            if ($e instanceof CippClientException) {
+                return $e;
+            }
+        }
+
+        return null;
     }
 
     private static function httpStatus(\Throwable $e): ?int
@@ -49,6 +73,7 @@ final class ErrorSummary
             $status = match (true) {
                 $e instanceof NinjaClientException, $e instanceof LevelClientException => $e->getHttpStatus(),
                 $e instanceof TacticalClientException => $e->statusCode(),
+                $e instanceof CippClientException => $e->httpStatus,
                 $e instanceof RequestException => $e->getResponse()?->getStatusCode(),
                 default => null,
             };
