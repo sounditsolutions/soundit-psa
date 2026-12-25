@@ -13,8 +13,8 @@ use App\Models\Ticket;
 use App\Models\TicketNote;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
+use Symfony\Component\Finder\Finder;
 use Tests\TestCase;
 
 /**
@@ -34,7 +34,7 @@ class MarkdownEditorPreviewTest extends TestCase
 
     private const LIBRARY_SHA384 = 'Zde7GXYEqivtf6MDEdlJYlSvFw8HvMuFNe97MxA/ZaALvsMNSB/+vUheqcIZyTlL';
 
-    /** The shared preview: from a line that is only its start to the first line that is only its end. */
+    /** The shared preview: from a line that is only its start to the next line that is only its end, with at least one line between. */
     private const SHARED_PREVIEW = '~^window\.renderMarkdownPreview = function\(editor, text, preview\) \{\n(.*?)\n\};$~ms';
 
     private const EDITOR_DIR = 'js/vendor/easymde-2.18.0';
@@ -105,15 +105,10 @@ class MarkdownEditorPreviewTest extends TestCase
         $definitions = 0;
         $libraryTags = 0;
         $libraryTag = $this->libraryTag("{{ asset('".self::LIBRARY."') }}");
-        foreach ([resource_path('views'), public_path('js')] as $root) {
-            foreach (File::allFiles($root, true) as $file) {
-                if (str_starts_with($file->getPathname(), public_path('js/vendor').'/')) {
-                    continue;
-                }
-                $editors += $this->assertEditorsUseTheSharedPreview($file->getContents(), $file->getRelativePathname());
-                $definitions += $this->assertNoOtherPreviewCode($file->getContents(), $file->getRelativePathname(), $libraryTag);
-                $libraryTags += preg_match_all($libraryTag, $file->getContents());
-            }
+        foreach ($this->filesIn(resource_path('views'), public_path('js')) as $file) {
+            $editors += $this->assertEditorsUseTheSharedPreview($file->getContents(), $file->getRelativePathname());
+            $definitions += $this->assertNoOtherPreviewCode($file->getContents(), $file->getRelativePathname(), $libraryTag);
+            $libraryTags += preg_match_all($libraryTag, $file->getContents());
         }
 
         $this->assertSame(2, $editors);
@@ -173,14 +168,9 @@ class MarkdownEditorPreviewTest extends TestCase
     public function test_no_source_names_an_editor_file_on_another_host(): void
     {
         $read = 0;
-        foreach ([resource_path(), public_path()] as $root) {
-            foreach (File::allFiles($root, true) as $file) {
-                if (str_starts_with($file->getPathname(), public_path('js/vendor').'/')) {
-                    continue;
-                }
-                $this->assertDoesNotMatchRegularExpression('~//[^\s"\'<>]*(?:easymde|codemirror)~i', $file->getContents(), $file->getRelativePathname());
-                $read++;
-            }
+        foreach ($this->filesIn(resource_path(), public_path()) as $file) {
+            $this->assertNoMatch('~//[^\s"\'<>]*(?:easymde|codemirror)~i', $file->getContents(), $file->getRelativePathname());
+            $read++;
         }
 
         $this->assertGreaterThan(0, $read);
@@ -196,6 +186,24 @@ class MarkdownEditorPreviewTest extends TestCase
         $clientPage = file_get_contents(resource_path('views/clients/show.blade.php'));
         $this->assertSame(1, preg_match("~function initEditor\(textareaId\) \{(.*?)el\.dataset\.easymdeInit = 'true';~s", $clientPage, $match));
         $this->assertStringContainsString('if (!window.EasyMDE || !el || el.dataset.easymdeInit) return null;', $match[1]);
+    }
+
+    /**
+     * Hidden files, folders with the name of a version control system and linked folders count too.
+     * Left out are public/js/vendor and public/storage, the link to uploaded files.
+     */
+    private function filesIn(string ...$folders): Finder
+    {
+        return Finder::create()->files()->ignoreDotFiles(false)->ignoreVCS(false)->followLinks()->in($folders)->filter(
+            fn (\SplFileInfo $file) => ! str_starts_with($file->getPathname(), public_path('js/vendor').'/')
+                && ! str_starts_with($file->getPathname(), public_path('storage').'/')
+        );
+    }
+
+    /** Also fails when the pattern gives up, which assertDoesNotMatchRegularExpression would let pass. */
+    private function assertNoMatch(string $pattern, string $text, string $message): void
+    {
+        $this->assertSame(0, preg_match($pattern, $text), $message);
     }
 
     private function assertPageUsesTheSharedPreview(string $html, int $constructorCalls): void
@@ -238,12 +246,12 @@ class MarkdownEditorPreviewTest extends TestCase
                 "An editor in $where does not use the shared preview."
             );
             $this->assertStringNotContainsString('/*', $editor, "Part of an editor in $where may be commented out.");
-            $this->assertDoesNotMatchRegularExpression('~@|\{\{|\{!!|<\?~', $editor, "An editor in $where has Blade or PHP code, which may differ between pages.");
+            $this->assertNoMatch('~@|\{\{|\{!!|<\?|<x[-:]~', $editor, "An editor in $where has an @ sign, or Blade or PHP code, which may differ between pages.");
         }
 
         // A later previewRender would win over the shared one, and a hook or a page-wide config would change the cleaning.
         $this->assertSame($count, substr_count($source, 'previewRender'), "previewRender is set more than once per editor in $where.");
-        $this->assertDoesNotMatchRegularExpression('~\b(?:addHook|setConfig)\b~', $source, "The cleaning is changed in $where.");
+        $this->assertNoMatch('~\b(?:addHook|setConfig)\b~', $source, "The cleaning is changed in $where.");
 
         return $count;
     }
@@ -263,9 +271,9 @@ class MarkdownEditorPreviewTest extends TestCase
         $rest = str_replace('return window.renderMarkdownPreview(this.parent, text, preview);', '', $rest);
         $rest = preg_replace($libraryTag, '', $rest);
 
-        $this->assertDoesNotMatchRegularExpression('~renderMarkdownPreview~', $rest, "Other code in $where uses or replaces the shared preview.");
-        $this->assertDoesNotMatchRegularExpression('~purify~i', $rest, "Other code in $where loads, uses or replaces the cleaning library.");
-        $this->assertDoesNotMatchRegularExpression('~\bgui\b|\.markdown\(|["\'`][^"\'`\n]*editor-preview~', $rest, "Other code in $where renders Markdown or reaches the preview pane.");
+        $this->assertNoMatch('~renderMarkdownPreview~', $rest, "Other code in $where uses or replaces the shared preview.");
+        $this->assertNoMatch('~purify~i', $rest, "Other code in $where loads, uses or replaces the cleaning library.");
+        $this->assertNoMatch('~\bgui\b|\.markdown\(|["\'`][^"\'`\n]*editor-preview~', $rest, "Other code in $where renders Markdown or reaches the preview pane.");
 
         return $definitions;
     }
