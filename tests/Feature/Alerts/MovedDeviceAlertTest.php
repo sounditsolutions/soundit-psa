@@ -7,6 +7,7 @@ use App\Enums\AlertSource;
 use App\Enums\AlertStatus;
 use App\Jobs\ProcessLevelWebhook;
 use App\Jobs\ProcessNinjaWebhook;
+use App\Jobs\ProcessTacticalWebhook;
 use App\Models\Alert;
 use App\Models\Asset;
 use App\Models\Client;
@@ -14,6 +15,7 @@ use App\Models\LevelWebhook;
 use App\Models\NinjaWebhook;
 use App\Models\Setting;
 use App\Models\TacticalAsset;
+use App\Models\TacticalWebhook;
 use App\Models\Ticket;
 use App\Models\User;
 use App\Services\AssetHealthService;
@@ -372,6 +374,50 @@ class MovedDeviceAlertTest extends TestCase
             $this->assertPerLayout(1, $page, self::REFUSED_NO_CLIENT);
             $this->assertStringNotContainsString('belongs to another client', $page);
         }
+    }
+
+    /** The second sentence is true for a device with no client: both sources are refused. */
+    #[DataProvider('sourcesThatReuseAKey')]
+    public function test_a_new_alert_from_a_device_with_no_client_is_refused(AlertSource $source, AlertStatus $status): void
+    {
+        Setting::setValue('ninja_enabled', '1');
+        Setting::setValue('tactical_api_url', 'https://tactical.example.test');
+        Setting::setEncrypted('tactical_api_key', 'synthetic-test-key');
+        $device = $this->device(null, ['ninja_id' => 501]);
+        TacticalAsset::create(['asset_id' => $device->id, 'agent_id' => 'agent-501', 'hostname' => 'MOVED-01']);
+        $key = $source === AlertSource::Ninja ? 'series-501' : md5('MOVED-01:Disk check');
+        $this->alert($device, $this->old, ['source' => $source, 'source_alert_id' => $key, 'status' => $status]);
+        $before = $this->rows();
+
+        if ($source === AlertSource::Ninja) {
+            $webhook = NinjaWebhook::create(['activity_type' => 'TRIGGERED', 'ninja_device_id' => 501, 'status' => 'pending', 'payload' => [
+                'activityType' => 'CONDITION', 'seriesUid' => $key, 'deviceId' => 501, 'severity' => 'MAJOR',
+                'message' => 'New text', 'sourceName' => 'Disk check',
+            ]]);
+            app()->call([new ProcessNinjaWebhook($webhook->id), 'handle']);
+        } else {
+            $payload = json_decode(file_get_contents(base_path('tests/Fixtures/tactical/alert_failure.json')), true);
+            unset($payload['alert_id']);
+            $webhook = TacticalWebhook::factory()->create(['event' => 'alert_failure', 'agent_id' => 'agent-501', 'status' => 'pending', 'attempts' => 0,
+                'payload' => ['agent_id' => 'agent-501', 'hostname' => 'MOVED-01', 'check_name' => 'Disk check'] + $payload]);
+            app()->call([new ProcessTacticalWebhook($webhook->id), 'handle']);
+        }
+
+        $this->assertSame('failed', $webhook->fresh()->status);
+        $this->assertStringContainsString('it belongs to a client and this '.$source->value.' alert names none', $webhook->fresh()->error);
+        $this->assertSame($before, $this->rows());
+        $this->assertPerLayout(1, $this->alertsPage($status->value), self::REFUSED_NO_CLIENT);
+    }
+
+    /** @return array<string, array{AlertSource, AlertStatus}> */
+    public static function sourcesThatReuseAKey(): array
+    {
+        return [
+            'Ninja, open' => [AlertSource::Ninja, AlertStatus::Active],
+            'Ninja, resolved' => [AlertSource::Ninja, AlertStatus::Resolved],
+            'Tactical by host name, open' => [AlertSource::Tactical, AlertStatus::Active],
+            'Tactical by host name, resolved' => [AlertSource::Tactical, AlertStatus::Resolved],
+        ];
     }
 
     // -- the device page -------------------------------------------------------------
