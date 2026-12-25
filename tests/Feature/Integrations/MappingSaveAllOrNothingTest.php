@@ -177,11 +177,23 @@ class MappingSaveAllOrNothingTest extends TestCase
         $clients = $this->linked('qbo', 'qbo_customer_id', ['101']);
 
         $this->failQuery($this->writeOf('qbo_customer_id'));
-        $this->failQuery('/^select "name" from "clients"/');
+        $this->failQuery('/^select "name" from "clients" where "clients"."id" = /');
         $response = $this->save('qbo', 'settings.qbo-clients', ['101' => $clients[0]->id]);
 
         $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', self::SENTENCE);
         $this->assertCount(1, $this->logged);
+        $this->assertSame($clients[0]->id, $this->logged[0]->context['client_id']);
+    }
+
+    public function test_no_client_is_named_for_a_client_id_that_is_not_a_number(): void
+    {
+        $clients = $this->linked('qbo', 'qbo_customer_id', ['101']);
+
+        $this->failQuery($this->writeOf('qbo_customer_id'));
+        $response = $this->save('qbo', 'settings.qbo-clients', ['101' => $clients[0]->id.'x']);
+
+        $response->assertSessionHas('error', self::SENTENCE);
+        $this->assertNull($this->logged[0]->context['client_id']);
     }
 
     /** @param  list<string>  $numbers */

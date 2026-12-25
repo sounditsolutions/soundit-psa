@@ -50,7 +50,7 @@ class ClientMappingSave
     /** @param  array<string, mixed>  $columns */
     public function write(mixed $clientId, array $columns): void
     {
-        $this->writing = (int) $clientId;
+        $this->writing = is_numeric($clientId) ? (int) $clientId : null;
         Client::where('id', $clientId)->update($columns);
         $this->writing = null;
     }
