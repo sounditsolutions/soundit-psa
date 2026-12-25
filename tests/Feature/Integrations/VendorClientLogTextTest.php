@@ -93,6 +93,15 @@ class VendorClientLogTextTest extends TestCase
         $this->assertStringContainsString(self::TEXT, $error->getMessage());
     }
 
+    public function test_a_ninja_token_request_without_an_answer_logs_the_class_only(): void
+    {
+        $this->thrownBy(fn () => $this->ninja($this->noAnswer())->getOrganizations());
+
+        $this->assertLogged([
+            ['error', 'NinjaRMM API token request failed', ['error' => ConnectException::class]],
+        ]);
+    }
+
     public function test_a_device_read_that_gets_no_token_logs_class_and_status_only(): void
     {
         $this->thrownBy(fn () => $this->ninja($this->refusal(401))->getDeviceDetail(41));
@@ -204,6 +213,6 @@ class VendorClientLogTextTest extends TestCase
 
     private function noAnswer(): ConnectException
     {
-        return new ConnectException(self::TEXT, new Request('GET', 'https://vendor.example.test/DANA-LAPTOP'));
+        return new ConnectException(self::TEXT, new Request('GET', 'https://vendor.example.test/DANA-LAPTOP'), new \RuntimeException(self::TEXT));
     }
 }

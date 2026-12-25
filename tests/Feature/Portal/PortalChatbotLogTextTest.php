@@ -10,9 +10,11 @@ use App\Models\Setting;
 use App\Services\Ai\AiClient;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Exception\ClientException;
+use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
+use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -101,20 +103,36 @@ class PortalChatbotLogTextTest extends TestCase
         $this->assertSame(['error' => 'That lookup could not be completed.'], json_decode(end($messages)['content'][0]['content'], true));
     }
 
-    public function test_a_failed_ai_call_logs_class_and_status(): void
+    /** @return array<string, array{Response|ConnectException, string}> what the AI service answers, what is logged */
+    public static function aiErrors(): array
     {
-        $this->chat(new Response(400, [], json_encode(['error' => ['type' => 'invalid_request_error', 'message' => self::TEXT]])))
+        return [
+            'refused: class and status' => [
+                new Response(400, [], json_encode(['error' => ['type' => 'invalid_request_error', 'message' => self::TEXT]])),
+                ClientException::class.' HTTP 400',
+            ],
+            'no answer: class' => [
+                new ConnectException(self::TEXT, new Request('POST', 'https://ai.example.test'), new \RuntimeException(self::TEXT)),
+                ConnectException::class,
+            ],
+        ];
+    }
+
+    #[DataProvider('aiErrors')]
+    public function test_a_failed_ai_call_logs_the_class_and_the_status(Response|ConnectException $answer, string $logged): void
+    {
+        $this->chat($answer)
             ->assertStatus(422)
             ->assertExactJson(['error' => 'The assistant ran into a problem answering that. Please try again.']);
 
         $this->assertLine('error', '[PortalChatbot] AI call failed', [
             'conversation_id' => PortalChatConversation::sole()->id,
             'client_id' => $this->person->client_id,
-            'error' => ClientException::class.' HTTP 400',
+            'error' => $logged,
         ]);
     }
 
-    private function chat(Response ...$answers): TestResponse
+    private function chat(Response|ConnectException ...$answers): TestResponse
     {
         $stack = HandlerStack::create(new MockHandler($answers));
         $stack->push(Middleware::history($this->sent));
