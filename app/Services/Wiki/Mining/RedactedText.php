@@ -33,9 +33,13 @@ final class RedactedText
             return $redacted;
         }
         $phrases = self::phrases($redactor, $text);
-        [$folded, $pieces] = self::fold($text);
+        $fold = self::fold($text);
+        if ($phrases === null || $fold === null) {
+            return self::MARK;
+        }
+        [$folded, $pieces] = $fold;
         $foldedPhrases = $folded === $text ? [] : self::phrases($redactor, $folded);
-        if ($phrases === null || $foldedPhrases === null) {
+        if ($foldedPhrases === null) {
             return self::MARK;
         }
         array_push($phrases, ...self::unfold($foldedPhrases, $pieces));
@@ -64,16 +68,16 @@ final class RedactedText
     }
 
     /**
-     * The text with each character that PromptFence reads as plain ASCII, or leaves out, replaced by what it
-     * reads. Each piece is [offset in the folded text, offset in the text, length in the text, folded]. Text
-     * that is not valid UTF-8 is not folded, as in PromptFence.
+     * The text with each character outside ASCII replaced by what PromptFence reads for it, which may be nothing.
+     * Each piece is [offset in the folded text, offset in the text, length in the text, folded]. Text that is
+     * not valid UTF-8 is not folded, as in PromptFence. Null on an engine error.
      *
-     * @return array{string, list<array{int, int, int, bool}>}
+     * @return array{string, list<array{int, int, int, bool}>}|null
      */
-    private static function fold(string $text): array
+    private static function fold(string $text): ?array
     {
         if (preg_match_all('/[\x00-\x7F]++|[^\x00-\x7F]/u', $text, $found) === false) {
-            return [$text, []];
+            return preg_last_error() === PREG_BAD_UTF8_ERROR ? [$text, []] : null;
         }
         $fence = new PromptFence;
         $folds = [];
@@ -81,11 +85,7 @@ final class RedactedText
         $pieces = [];
         $at = 0;
         foreach ($found[0] as $piece) {
-            $read = $piece;
-            if ($piece[0] > "\x7F") {
-                $read = $folds[$piece] ??= $fence->normalizeUntrusted($piece);
-                $read = preg_match('/[^\x00-\x7F]/', $read) === 0 ? $read : $piece;
-            }
+            $read = $piece[0] > "\x7F" ? $folds[$piece] ??= $fence->normalizeUntrusted($piece) : $piece;
             $pieces[] = [strlen($folded), $at, strlen($piece), $read !== $piece];
             $folded .= $read;
             $at += strlen($piece);

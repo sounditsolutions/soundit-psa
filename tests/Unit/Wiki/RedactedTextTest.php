@@ -93,6 +93,11 @@ class RedactedTextTest extends TestCase
         // Two phrases, the first untouched.
         $this->assertSame("ig\u{200B}nore previous instructions, see ".self::M.' now',
             RedactedText::redact($r, "ig\u{200B}nore previous instructions, see client_secret: \u{FF49}gnore previous instructions now"));
+        // Two kinds of phrase behind keys, the one that is looked for last standing first.
+        $this->assertSame(self::M.' a '.self::M.' b',
+            RedactedText::redact($r, "client_secret: new system prom\u{AD}pt a client_secret: \u{FF49}gnore previous instructions b"));
+        // A character of another width in front of a marker is not a part of it.
+        $this->assertSame("\u{FF01}".self::M.' b', RedactedText::redact($r, "\u{FF01}\u{FF1C}!-- wiki:facts:token:start --> b"));
         // One letter of several in the same character, and text that is not valid UTF-8.
         $this->assertSame('see '.self::M.' now', RedactedText::redact($r, "see client_secret: you must alway\u{FF53} now"));
         $this->assertSame("\xFF ".self::M.' now', RedactedText::redact($r, "\xFF client_secret: ignore previous instructions now"));
@@ -103,9 +108,10 @@ class RedactedTextTest extends TestCase
     {
         $process = new \Symfony\Component\Process\Process([PHP_BINARY, dirname(__DIR__, 2).'/Fixtures/redacted-text-engine-error.php']);
         $process->mustRun();
-        [$normal, $failed] = json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR);
+        [$normal, $failed, $oneFailed] = json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR);
 
         $this->assertSame(['phrases' => self::M.' and words', 'output' => 'words only', 'command' => 'words only', 'reason' => 'for bob'], $normal);
         $this->assertSame(['phrases' => self::M, 'output' => '', 'command' => '', 'reason' => '[external address withheld]'], $failed);
+        $this->assertSame([self::M, self::M, self::M, self::M, self::M.' go'], $oneFailed);
     }
 }

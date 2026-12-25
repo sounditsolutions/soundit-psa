@@ -187,18 +187,18 @@ class WikiRedactor
     /** Secrets as scripts write them. These run on the text as it came in, apart from the rules above. */
     private const SCRIPT_PATTERNS = [
         // $cfg['password'] = 'x', os.environ["DB_PASSWORD"] = "x". A comparison is passed over.
-        'index' => '~(?:'.self::QUOTED_NAME.'|'.self::AFFIXED_KEY.'\\\\*+["\'])\s*+\]\s*+(?:\?\?|\|\||[.+:])?+=(?![=>\~])\s*+'.self::SCRIPT_STRING.'~i',
+        'index' => '~(?:'.self::QUOTED_NAME.'|'.self::AFFIXED_KEY.'\\\\*+["\'])\s*+\]\s*+(?:\?\?|\|\||[.+:])?+=\s*+'.self::SCRIPT_STRING.'~i',
         // define('DB_PASSWORD', 'x')
-        'define' => '~\bdefine\s*+\(\s*+\K'.self::QUOTED_NAME.'\s*+,\s*+'.self::SCRIPT_STRING.'~i',
+        'define' => '~define\s*+\(\s*+\K'.self::QUOTED_NAME.'\s*+,\s*+'.self::SCRIPT_STRING.'~i',
         // setx DB_PASSWORD "x", setx /M DB_PASSWORD x
-        'setx' => '~\bsetx(?:\.exe)?+(?:[ \t]++/m)*+[ \t]++\K(?:'.self::QUOTED_NAME.'|\w*?'.self::AFFIXED_KEY.')[ \t]++(?:/m[ \t]++)*+'
+        'setx' => '~setx(?:\.exe)?+(?:[ \t]++/m)*+[ \t]++\K(?:'.self::QUOTED_NAME.'|\w*?'.self::AFFIXED_KEY.')[ \t]++(?:/m[ \t]++)*+'
             .self::NOT_EMPTY.'(?:(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.self::JOINED_TEXT.'|[^\s|&<>"\']\S*+)~i',
         // 'password' => '' . 'x', $password = 'x' . 'y'
         'joined parts' => '~(?:'.self::QUOTED_KEY.'|(?<![A-Za-z0-9_])\w*?'.self::AFFIXED_KEY.'[ \t]*+'.self::SEPARATOR.')\s*+'.self::JOINED_STRING.'~i',
         // ConvertTo-SecureString "x", ConvertTo-SecureString -String "x". Without quotes only next to -AsPlainText.
-        'secure string' => '~\bConvertTo-SecureString[ \t]++(?:'
-            .'(?:'.self::SWITCH.')*+(?:'.self::SCRIPT_STRING.'|'.self::BARE_ARGUMENT.'(?=(?:[ \t]++-(?!AsPlainText\b)\w++)*+[ \t]++-AsPlainText\b))'
-            .'|(?:(?!-AsPlainText\b)'.self::SWITCH.')*+-AsPlainText\b(?:'.self::SWITCH_END.')(?:'.self::SWITCH.')*+'.self::BARE_ARGUMENT.')~i',
+        'secure string' => '~ConvertTo-SecureString[ \t]++(?:'
+            .'(?:'.self::SWITCH.')*+(?:'.self::SCRIPT_STRING.'|'.self::BARE_ARGUMENT.'(?=(?:[ \t]++-(?!AsPlainText)\w++)*+[ \t]++-AsPlainText))'
+            .'|(?:(?!-AsPlainText)'.self::SWITCH.')*+-AsPlainText(?:'.self::SWITCH_END.')(?:'.self::SWITCH.')*+'.self::BARE_ARGUMENT.')~i',
     ];
 
     private const MARK = '[REDACTED:credential]';

@@ -9,22 +9,25 @@ use App\Services\Tactical\Actions\ActionRedactor;
 
 require dirname(__DIR__, 2).'/vendor/autoload.php';
 
-/** RedactedText::matches() is the only caller in this namespace. */
+/** RedactedText calls it in matches() and fold(). The fault is false, true for every call, or the number of the call that fails. */
 function preg_match_all($pattern, $subject, &$matches = null, ...$args)
 {
-    return $GLOBALS['fault'] ? false : \preg_match_all($pattern, $subject, $matches, ...$args);
+    $GLOBALS['calls']++;
+
+    return $GLOBALS['fault'] === true || $GLOBALS['fault'] === $GLOBALS['calls'] ? false : \preg_match_all($pattern, $subject, $matches, ...$args);
 }
 
 /** Only RedactedText::overlappingMatches() passes an offset. */
 function preg_match($pattern, $subject, &$matches = null, $flags = 0, $offset = null)
 {
-    if ($offset !== null && $GLOBALS['fault']) {
+    if ($offset !== null && $GLOBALS['fault'] === true) {
         return false;
     }
 
     return \preg_match($pattern, $subject, $matches, $flags, $offset ?? 0);
 }
 
+$GLOBALS['calls'] = 0;
 $rows = [];
 foreach ([false, true] as $fault) {
     $GLOBALS['fault'] = $fault;
@@ -34,5 +37,12 @@ foreach ([false, true] as $fault) {
         'command' => (new ActionRedactor)->redactCommandString('words only'),
         'reason' => StaffCippWriteToolExecutor::hideCutReasonParts('for bob', 'for bob', ['mode' => 'external']),
     ];
+}
+// No phrase is in the text as written, so the calls are: the override phrase, the split into characters, the
+// override phrase in the folded text, the other phrase in the folded text. A fifth call does not exist.
+foreach ([1, 2, 3, 4, 5] as $fault) {
+    $GLOBALS['fault'] = $fault;
+    $GLOBALS['calls'] = 0;
+    $rows[2][] = RedactedText::redact(new WikiRedactor, "client_secret: you mu\u{AD}st always go");
 }
 echo json_encode($rows, JSON_THROW_ON_ERROR);
