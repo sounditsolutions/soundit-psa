@@ -211,7 +211,8 @@ class AlertsHubAdminOnlyTest extends TestCase
             }
             $this->assertStringNotContainsString('<form', $page, $name);
             $this->assertDoesNotMatchRegularExpression('/<(input|select|textarea|button)\b/', $page, $name);
-            $this->assertStringContainsString('An administrator sets this.', $page, $name);
+            // The overview says it on both cards that have a button for an administrator.
+            $this->assertSame($name === 'index' ? 2 : 1, substr_count($page, 'An administrator sets this.'), $name);
             $this->assertStringNotContainsString('An administrator sets this.', $admin, $name);
         }
     }
@@ -229,8 +230,8 @@ class AlertsHubAdminOnlyTest extends TestCase
         $this->assertStringContainsString('Recent fires', $this->content('routes.show'));
 
         $rows = $this->matrixRows();
-        $this->assertStringContainsString('Enabled', $rows['ticket.created']);
-        $this->assertStringContainsString('Disabled', $rows['ticket.client_replied']);
+        $this->assertStringContainsString('bg-success">Enabled<', $rows['ticket.created']);
+        $this->assertStringContainsString('bg-secondary">Disabled<', $rows['ticket.client_replied']);
         // The relay token's cell is relayed and nudging; the desk token's cell is neither.
         $this->assertSame(1, substr_count($rows['ticket.created'], '>Relay<'));
         $this->assertSame(1, substr_count($rows['ticket.created'], '>Also-nudge active<'));
