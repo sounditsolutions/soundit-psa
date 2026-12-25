@@ -334,7 +334,7 @@ class HelpdeskButtonTicketScopeTest extends TestCase
         $this->assertSame($others, $this->rowsOfOtherTickets($ticket->id));
     }
 
-    /** The other tickets, and every row in any table that names another ticket. */
+    /** The other tickets, and the rows of every other table whose ticket_id is another ticket's. */
     private function rowsOfOtherTickets(int $id): array
     {
         $rows = [];
