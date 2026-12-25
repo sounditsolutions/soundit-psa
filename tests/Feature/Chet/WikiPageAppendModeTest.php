@@ -746,7 +746,9 @@ class WikiPageAppendModeTest extends TestCase
     public function test_append_refuses_when_everything_in_the_joined_body_is_hidden(): void
     {
         // The real redactor, no engine error. The key takes the first word of the
-        // phrase as its value, and the rest of the phrase is hidden with it.
+        // phrase as its value, and the rest of the phrase is hidden with it. This
+        // test shows the refusal only. That the redactor alone leaves the rest, and
+        // the step after it hides it, is in RedactedTextTest.
         $this->actor();
         $token = $this->token();
         $page = $this->humanPage('runbooks/all-hidden', 'client_secret: ');

@@ -225,7 +225,8 @@ class WikiPageAuthoringTool
      * whole page with one mark, so append refuses when the redacted result is the
      * bare mark and the joined input was not, before anything is written. A body in
      * which everything is hidden is refused the same way (fail closed): one
-     * credential-shaped string, or a key with an instruction phrase as its value.
+     * credential-shaped string, or a key with an instruction phrase or a wiki
+     * marker as its value.
      *
      * @param  array<string, mixed>  $base
      * @return array<string, mixed>

@@ -509,6 +509,10 @@ class ActionRedactorTest extends TestCase
         }
         // Two matches that overlap: the first ends in the scheme word of the second.
         $this->assertSame('[REDACTED:credential]', $redact($this->redactor, 'api key: bearer zq1abc'.'defghij===Token zq2abc'.'defghij'));
+        // A match inside another one does not shorten it.
+        $this->assertSame('[REDACTED:credential] end', $redact($this->redactor, 'access_token: Bearer AKIA'.'ABCDEFGHIJKLMNOP.more end'));
+        // The rest of an instruction phrase, which none of the backstop's own rules look for.
+        $this->assertSame('a [REDACTED:credential] end', $redact($this->redactor, 'a "secret"='.'new prompt end'));
         // Control: with no key in front, the scheme word stays and only the token goes.
         $this->assertSame('a Bearer [REDACTED:credential] end', $redact($this->redactor, 'a Bearer zq1abc'.'defghij end'));
         $this->assertSame('[REDACTED:credential] short end', $redact($this->redactor, 'access_token: Bearer short end'));

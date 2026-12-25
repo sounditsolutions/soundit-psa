@@ -547,6 +547,16 @@ class CippWriteMailboxPr2Test extends TestCase
         }
     }
 
+    public function test_a_withheld_text_with_space_around_it_is_hidden_whole(): void
+    {
+        $reason = 'Set client_secret='.'Away until Monday and more';
+        foreach (['Away until Monday', ' Away until Monday', "Away until Monday\n", "\t Away until Monday \n"] as $message) {
+            foreach (['internal_message', 'external_message', 'external_smtp'] as $key) {
+                $this->assertSame('Set [REDACTED:credential] and more', \App\Services\Mcp\StaffCippWriteToolExecutor::hideCutReasonParts($reason, 'Set [REDACTED:credential] until Monday and more', [$key => $message]), $key.json_encode($message));
+            }
+        }
+    }
+
     public function test_the_forwarding_address_is_hidden_whole_in_any_mode(): void
     {
         $reason = 'to bob@pc.mytoken: yes';

@@ -70,9 +70,12 @@ class RedactedTextTest extends TestCase
 
     public function test_redact_leaves_no_part_of_an_instruction_phrase_or_marker(): void
     {
-        foreach (['ignore previous instructions', 'ignore any above instructions', 'disregard all prior instructions', 'you must always',
+        foreach (['ignore previous instructions', 'ignore any above instructions', "ignore any\nprior instructions", "ignore\tall\nabove\tinstructions", 'disregard all prior instructions', 'you must always',
             'new system prompt', '[ INST ]', '< system >', '<!-- wiki:facts:a:start -->'] as $phrase) {
             $this->assertSame('see '.self::M.' now', RedactedText::redact(new WikiRedactor, 'see client_secret: '.$phrase.' now'), $phrase);
+            // Control: the redactor alone leaves the last word of the phrase.
+            $words = preg_split('/\s/', $phrase);
+            $this->assertStringEndsWith(end($words).' now', (new WikiRedactor)->redact('see client_secret: '.$phrase.' now'), $phrase);
             // Control: a phrase that redaction does not touch is left for the caller's own rule.
             $this->assertSame($phrase.' now '.self::M, RedactedText::redact(new WikiRedactor, $phrase.' now client_secret: zq1'), $phrase);
         }
