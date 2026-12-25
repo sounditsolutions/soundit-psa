@@ -19,15 +19,19 @@ use App\Support\ErrorSummary;
 use App\Support\McpConfig;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Exception\ServerException;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
+use GuzzleHttp\Psr7\StreamDecoratorTrait;
+use GuzzleHttp\Psr7\Utils;
 use Illuminate\Contracts\Cache\Repository as CacheInterface;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Psr\Http\Message\StreamInterface;
 use Tests\TestCase;
 
 /** What an AI is told when a CIPP read failed: a fixed sentence, with the bare sign-in code when CIPP's answer holds one. */
@@ -198,6 +202,51 @@ class CippFailedReadAnswerTest extends TestCase
         $this->assertAnswer('cipp_list_users failed. Kind: sign-in error reported by CIPP. HTTP status: 429. Code: AADSTS700003. This is not an empty result.', $this->ask('assistant', 'cipp_list_users'));
     }
 
+    /** @return array<string, array{bool, int}> whether the read fails, which rewind fails */
+    public static function brokenBodies(): array
+    {
+        return ['the read fails' => [true, 0], 'the rewind after it fails' => [false, 2]];
+    }
+
+    /** An answer that could not be read to its end gives no code. */
+    #[DataProvider('brokenBodies')]
+    public function test_an_answer_that_cannot_be_read_gives_no_code(bool $readFails, int $failingRewind): void
+    {
+        $body = new class(Utils::streamFor('AADSTS700003 '), $readFails, $failingRewind) implements StreamInterface
+        {
+            use StreamDecoratorTrait;
+
+            private int $rewinds = 0;
+
+            private int $reads = 0;
+
+            public function __construct(private StreamInterface $stream, private bool $readFails, private int $failingRewind) {}
+
+            public function rewind(): void
+            {
+                if (++$this->rewinds === $this->failingRewind) {
+                    throw new \RuntimeException('synthetic');
+                }
+                $this->stream->rewind();
+            }
+
+            public function read(int $length): string
+            {
+                if ($this->readFails && ++$this->reads > 1) {
+                    throw new \RuntimeException('synthetic');
+                }
+
+                return $this->stream->read(min($length, 13));
+            }
+        };
+        $this->rest(new ServerException('synthetic', new Request('GET', '/'), new Response(500, [], $body)));
+
+        $error = $this->thrownBy(fn () => app(CippClient::class)->get('api/ListUsers'));
+
+        $this->assertNull($error->signInCode);
+        $this->assertSame('cipp_list_users failed. Kind: other. HTTP status: 500. This is not an empty result.', ErrorSummary::forModel('cipp_list_users', $error));
+    }
+
     /** Every REST body in the shared trait names its own tool. */
     #[DataProvider('traitTools')]
     public function test_each_direct_read_names_its_tool(string $tool, array $input): void
@@ -238,6 +287,14 @@ class CippFailedReadAnswerTest extends TestCase
         // A reason inside an HTTP 200 answer has no failed status to name.
         $this->rest(new Response(200, [], $body(self::WITH_CODE)));
         $this->assertAnswer('cipp_list_message_trace failed. Kind: sign-in error reported by CIPP. Code: AADSTS700003. This is not an empty result.', $this->ask($surface, 'cipp_list_message_trace'));
+    }
+
+    /** A mail's subject can hold a code too; only CIPP's reason is searched. */
+    public function test_a_code_in_a_traced_mail_is_not_the_reason(): void
+    {
+        $this->rest(new Response(200, [], json_encode(['Results' => [['Subject' => 'AADSTS900001']], 'Metadata' => ['Error' => self::TEXT]])));
+
+        $this->assertAnswer('cipp_list_message_trace failed. Kind: other. This is not an empty result.', $this->ask('assistant', 'cipp_list_message_trace'));
     }
 
     /** ExecMCP keeps the envelope of a failed trace as the text of an isError answer. */

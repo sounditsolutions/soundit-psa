@@ -579,13 +579,10 @@ class CippClient
      */
     public static function signInErrorCode(string $answer): ?string
     {
-        // One byte past the bound shows whether the bound cut the code.
-        $prefix = substr($answer, 0, self::SIGN_IN_CODE_BOUND + 1);
-
-        return preg_match('/\bAADSTS\d+/', $prefix, $match, PREG_OFFSET_CAPTURE)
+        return preg_match('/\bAADSTS\d+/', $answer, $match, PREG_OFFSET_CAPTURE)
             && strlen($match[0][0]) >= 10 && strlen($match[0][0]) <= 22
             && $match[0][1] + strlen($match[0][0]) <= self::SIGN_IN_CODE_BOUND
-            && ! preg_match('/\w/', $prefix[$match[0][1] + strlen($match[0][0])] ?? '')
+            && ! preg_match('/\w/', $answer[$match[0][1] + strlen($match[0][0])] ?? '')
                 ? $match[0][0] : null;
     }
 
