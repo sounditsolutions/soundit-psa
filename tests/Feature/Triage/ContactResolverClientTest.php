@@ -95,12 +95,38 @@ class ContactResolverClientTest extends TestCase
 
         $resolution = ContactResolver::resolve($ticket, $ai);
 
-        // No line above debug level holds a name, an address or a computer name.
-        foreach (['dana', 'lee@', 'example.test', 'abc123', 'xyz789', 'testbox'] as $private) {
-            $this->assertStringNotContainsStringIgnoringCase($private, json_encode($this->log, JSON_THROW_ON_ERROR));
-        }
+        $this->assertNoPrivateTextAboveDebug();
 
         return $resolution;
+    }
+
+    /** The names and email address of every person, and the names on every device and client, in the test's database. */
+    private function assertNoPrivateTextAboveDebug(): void
+    {
+        $private = Person::withTrashed()->get(['first_name', 'last_name', 'email'])->map->getAttributes()
+            ->concat(Asset::withTrashed()->get(['hostname', 'name', 'last_user'])->map->getAttributes())
+            ->concat(Client::withTrashed()->get(['name'])->map->getAttributes())
+            ->flatten()->filter()->unique();
+        $this->assertNotEmpty($private);
+        foreach ($private as $text) {
+            $this->assertStringNotContainsStringIgnoringCase((string) $text, json_encode($this->log, JSON_THROW_ON_ERROR));
+        }
+    }
+
+    /** Runs $change once, right after the stored ticket is read for the write: after the lookup, before the check. */
+    private function betweenLookupAndCheck(callable $change): void
+    {
+        $level = DB::transactionLevel();
+        $done = false;
+        DB::listen(function ($query) use (&$done, $change, $level): void {
+            if (! $done && DB::transactionLevel() > $level && str_starts_with($query->sql, 'select * from '.DB::getQueryGrammar()->wrapTable('tickets'))) {
+                $done = true;
+                $change();
+            }
+        });
+        $this->beforeApplicationDestroyed(function () use (&$done): void {
+            $this->assertTrue($done, 'the change must have run');
+        });
     }
 
     private function device(Client $client, string $strategy, array $extra = []): Asset
@@ -324,17 +350,216 @@ class ContactResolverClientTest extends TestCase
         $this->assertSame([['tickets', true, $level + 1]], $grammar->locks);
     }
 
-    public function test_the_next_candidate_is_looked_up_at_the_client_that_staff_set(): void
+    public function test_no_further_candidate_is_tried_after_staff_changed_the_ticket(): void
     {
         $this->person($this->other);
-        $this->person($this->other, 'lee@example.test');
-        $person = $this->person($this->own, 'lee@example.test');
+        $this->person($this->own, 'lee@example.test');
         $ticket = $this->ticket(null, 'dana@example.test then lee@example.test');
         Ticket::whereKey($ticket->id)->update(['client_id' => $this->own->id]);
+        $looked = [];
+        DB::listen(function ($query) use (&$looked): void {
+            foreach (['dana@example.test', 'lee@example.test'] as $address) {
+                if (str_contains($query->sql, DB::getQueryGrammar()->wrapTable('people')) && in_array($address, $query->bindings, true)) {
+                    $looked[$address] = true;
+                }
+            }
+        });
+
+        $this->assertNull($this->runResolver($ticket));
+
+        $this->assertNull($ticket->fresh()->contact_id);
+        $this->assertSame(['dana@example.test'], array_keys($looked));
+    }
+
+    /** What staff do after the pipeline has loaded the ticket, with and without a match before the AI step. */
+    #[DataProvider('staffChanges')]
+    public function test_a_staff_change_ends_the_step_without_an_ai_call(string $change, bool $emailMatches): void
+    {
+        $this->person($this->other);
+        $this->device($this->other, 'ai');
+        $chosen = $this->person($this->own, 'lee@example.test');
+        $ticket = $this->ticket($change === 'client set' ? null : $this->other, ($emailMatches ? 'dana@example.test wrote: ' : '').'trouble on the testboxone box');
+        match ($change) {
+            'client cleared' => Ticket::whereKey($ticket->id)->update(['client_id' => null]),
+            'client changed', 'client set' => Ticket::whereKey($ticket->id)->update(['client_id' => $this->own->id]),
+            'contact set' => Ticket::whereKey($ticket->id)->update(['contact_id' => $chosen->id]),
+            'deleted' => Ticket::whereKey($ticket->id)->delete(),
+        };
+        $before = Ticket::withTrashed()->find($ticket->id)->getAttributes();
+        Setting::setValue('triage_stage_contact_allcaps', '');
+        config(['services.ai.api_key' => 'test-value']);
+        $this->assertTrue(AiConfig::isConfigured());
+        $ai = $this->mock(AiClient::class);
+        $ai->shouldNotReceive('complete');
+        $this->log = [];
+
+        $this->assertNull(ContactResolver::resolve($ticket, $ai));
+
+        $this->assertSame($before, Ticket::withTrashed()->find($ticket->id)->getAttributes());
+        $this->assertSame([['info', '[Triage] Contact resolution: nothing applied', ['ticket_id' => $ticket->id]]], $this->log);
+        if ($change !== 'deleted') {
+            $this->assertSame([$before['client_id'], $before['contact_id']], [$ticket->client_id, $ticket->contact_id]);
+        }
+    }
+
+    public static function staffChanges(): array
+    {
+        $rows = [];
+        foreach (['client cleared', 'client changed', 'client set', 'contact set', 'deleted'] as $change) {
+            $rows["$change, an address matches"] = [$change, true];
+            $rows["$change, nothing matches before the AI step"] = [$change, false];
+        }
+
+        return $rows;
+    }
+
+    #[DataProvider('staleMatches')]
+    public function test_a_match_that_changed_after_the_lookup_is_refused(string $strategy, string $what, array $new, bool $ticketHasClient): void
+    {
+        $person = $this->person($this->own);
+        $device = $this->device($this->own, 'hostname');
+        [$text] = self::strategy($strategy);
+        $ticket = $this->ticket($ticketHasClient ? $this->own : null, $text);
+        $before = $ticket->getAttributes();
+        $new = array_map(fn ($value) => $value === 'other' ? $this->other->id : $value, $new);
+        $id = ['people' => $person->id, 'assets' => $device->id, 'clients' => $this->own->id][$what];
+        $this->betweenLookupAndCheck(fn () => DB::table($what)->where('id', $id)->update($new));
+
+        $this->assertNull($this->runResolver($ticket));
+
+        $this->assertSame($before, $ticket->fresh()->getAttributes());
+        $this->assertSame('[Triage] Contact match refused', $this->log[0][1]);
+    }
+
+    public static function staleMatches(): array
+    {
+        $rows = [];
+        foreach ([true, false] as $hasClient) {
+            $on = $hasClient ? 'ticket with a client' : 'ticket without a client';
+            foreach (['inactive' => ['is_active' => false], 'deleted' => ['deleted_at' => '2026-01-01 00:00:00'], 'without a client' => ['client_id' => null]] as $name => $new) {
+                $rows["person $name, by address, $on"] = ['email', 'people', $new, $hasClient];
+                $rows["person $name, by computer name, $on"] = ['hostname', 'people', $new, $hasClient];
+            }
+            $rows["person moved, by computer name, $on"] = ['hostname', 'people', ['client_id' => 'other'], $hasClient];
+            $rows["client deleted, by address, $on"] = ['email', 'clients', ['deleted_at' => '2026-01-01 00:00:00'], $hasClient];
+            $rows["client deleted, by computer name, $on"] = ['hostname', 'clients', ['deleted_at' => '2026-01-01 00:00:00'], $hasClient];
+            $rows["device moved, $on"] = ['hostname', 'assets', ['client_id' => 'other'], $hasClient];
+            $rows["device deleted, $on"] = ['hostname', 'assets', ['deleted_at' => '2026-01-01 00:00:00'], $hasClient];
+        }
+        $rows['person moved, by address, ticket with a client'] = ['email', 'people', ['client_id' => 'other'], true];
+
+        return $rows;
+    }
+
+    public function test_the_client_written_is_the_one_the_person_has_now(): void
+    {
+        $person = $this->person($this->other);
+        $ticket = $this->ticket(null, 'mail from dana@example.test');
+        $this->betweenLookupAndCheck(fn () => DB::table('people')->where('id', $person->id)->update(['client_id' => $this->own->id]));
+
+        $resolution = $this->runResolver($ticket);
+
+        $this->assertSame([$this->own->id, $person->id], [$ticket->fresh()->client_id, $ticket->fresh()->contact_id]);
+        $this->assertSame($this->own->id, $resolution?->toArray()['client_id']);
+    }
+
+    public function test_the_client_written_is_the_one_a_device_without_people_has_now(): void
+    {
+        $device = $this->device($this->other, 'hostname');
+        $ticket = $this->ticket(null, 'trouble on DESKTOP-ABC123');
+        $this->betweenLookupAndCheck(fn () => DB::table('assets')->where('id', $device->id)->update(['client_id' => $this->own->id]));
 
         $this->assertNotNull($this->runResolver($ticket));
 
-        $this->assertSame($person->id, $ticket->fresh()->contact_id);
+        $this->assertSame([$this->own->id, null], [$ticket->fresh()->client_id, $ticket->fresh()->contact_id]);
+    }
+
+    /** A ticket with a contact and no client. */
+    #[DataProvider('contactWithoutClient')]
+    public function test_the_stored_contact_decides_the_client(string $contactIs, bool $applied): void
+    {
+        $this->person($this->own);
+        $contact = $this->person($contactIs === 'at another client' ? $this->other : $this->own, 'lee@example.test');
+        match ($contactIs) {
+            'inactive' => $contact->forceFill(['is_active' => false])->save(),
+            'without a client' => $contact->forceFill(['client_id' => null])->save(),
+            'deleted' => $contact->delete(),
+            default => null,
+        };
+        $ticket = $this->ticket(null, 'mail from dana@example.test');
+        $ticket->update(['contact_id' => $contact->id]);
+
+        $this->assertSame($applied, $this->runResolver($ticket) !== null);
+
+        // The contact is never replaced by the match.
+        $this->assertSame([$applied ? $this->own->id : null, $contact->id], [$ticket->fresh()->client_id, $ticket->fresh()->contact_id]);
+    }
+
+    public static function contactWithoutClient(): array
+    {
+        return [
+            'at the client of the match' => ['at the client of the match', true],
+            'at another client' => ['at another client', false],
+            'inactive' => ['inactive', false],
+            'without a client' => ['without a client', false],
+            'deleted' => ['deleted', false],
+        ];
+    }
+
+    /** Later steps use the same ticket object: they must see the new client and contact, and no pending change. */
+    public function test_the_ticket_object_shows_what_was_stored(): void
+    {
+        $person = $this->person($this->own);
+        $ticket = $this->ticket(null, 'mail from dana@example.test')->load(['client', 'contact']);
+
+        $this->assertNotNull($this->runResolver($ticket));
+
+        $ticket->loadMissing(['client', 'contact']);
+        $this->assertSame([$this->own->id, $person->id], [$ticket->client?->id, $ticket->contact?->id]);
+        $this->assertSame([], $ticket->getDirty());
+    }
+
+    public function test_the_ticket_object_is_up_to_date_after_a_staff_change(): void
+    {
+        $this->person($this->other);
+        $ticket = $this->ticket($this->other, 'mail from dana@example.test')->load(['client', 'contact']);
+        Ticket::whereKey($ticket->id)->update(['client_id' => $this->own->id]);
+
+        $this->assertNull($this->runResolver($ticket));
+
+        $ticket->loadMissing('client');
+        $this->assertSame($this->own->id, $ticket->client?->id);
+        $this->assertSame([], $ticket->getDirty());
+    }
+
+    public function test_a_person_named_in_the_text_is_found_and_not_logged(): void
+    {
+        $this->person($this->own);
+        $lee = $this->person($this->own, 'lee@example.test');
+        $lee->forceFill(['first_name' => 'Lee', 'last_name' => 'Sample'])->save();
+        $this->device($this->own, 'hostname');
+        $ticket = $this->ticket($this->own, 'Lee Sample has trouble on DESKTOP-ABC123');
+
+        $this->assertNotNull($this->runResolver($ticket));
+
+        $this->assertSame($lee->id, $ticket->fresh()->contact_id);
+    }
+
+    public function test_a_failed_ai_call_logs_the_kind_of_error_and_not_its_text(): void
+    {
+        Setting::setValue('triage_stage_contact_allcaps', '');
+        config(['services.ai.api_key' => 'test-value']);
+        $ai = $this->mock(AiClient::class);
+        $ai->shouldReceive('complete')->once()->andThrow(new \RuntimeException('answer about Dana Example'));
+        $ticket = $this->ticket($this->own, 'it is slow');
+        $this->log = [];
+
+        $this->assertNull(ContactResolver::resolve($ticket, $ai));
+
+        $this->assertSame(
+            ['warning', '[Triage] AI hostname extraction failed', ['ticket_id' => $ticket->id, 'error' => \RuntimeException::class]],
+            $this->log[0],
+        );
     }
 
     public function test_a_person_with_no_client_is_refused(): void
@@ -346,7 +571,20 @@ class ContactResolverClientTest extends TestCase
         $this->assertNull($ticket->fresh()->contact_id);
     }
 
-    public function test_an_inactive_person_is_never_the_contact(): void
+    public function test_a_devices_last_user_who_is_inactive_is_not_the_contact(): void
+    {
+        $this->person($this->own)->forceFill(['is_active' => false])->save();
+        $active = $this->person($this->own, 'lee@example.test');
+        $active->forceFill(['first_name' => 'Lee', 'last_name' => 'Sample'])->save();
+        $this->device($this->own, 'hostname', ['last_user' => 'dana.example']);
+        $ticket = $this->ticket($this->own, 'trouble on DESKTOP-ABC123');
+
+        $this->runResolver($ticket);
+
+        $this->assertSame($active->id, $ticket->fresh()->contact_id);
+    }
+
+    public function test_an_inactive_person_is_not_found_by_address(): void
     {
         $this->person($this->own)->forceFill(['is_active' => false])->save();
 
@@ -357,18 +595,45 @@ class ContactResolverClientTest extends TestCase
         }
     }
 
-    public function test_a_hostname_match_comes_before_a_name_match_in_any_letter_case(): void
+    #[DataProvider('letterCases')]
+    public function test_a_hostname_match_comes_before_a_name_match(string $hostname, string $name, string $inText): void
     {
         $dana = $this->person($this->own);
         $this->person($this->own, 'lee@example.test')->forceFill(['first_name' => 'Lee', 'last_name' => 'Sample'])->save();
-        $this->device($this->own, 'hostname', ['hostname' => 'X1', 'name' => 'DESKTOP-ABC123', 'last_user' => 'lee.sample']);
-        $this->device($this->own, 'hostname', ['hostname' => 'desktop-abc123', 'last_user' => 'dana.example']);
+        $this->device($this->own, 'hostname', ['hostname' => 'X1', 'name' => $name, 'last_user' => 'lee.sample']);
+        $this->device($this->own, 'hostname', ['hostname' => $hostname, 'last_user' => 'dana.example']);
 
         foreach ([$this->own, null] as $client) {
-            $ticket = $this->ticket($client, 'trouble on DESKTOP-ABC123');
+            $ticket = $this->ticket($client, 'trouble on '.$inText);
             $this->runResolver($ticket);
             $this->assertSame($dana->id, $ticket->fresh()->contact_id);
         }
+    }
+
+    #[DataProvider('letterCases')]
+    public function test_a_name_is_found_when_no_hostname_matches(string $hostname, string $name, string $inText): void
+    {
+        $person = $this->person($this->own);
+        $this->device($this->own, 'hostname', ['hostname' => 'X1', 'name' => $name]);
+        $ticket = $this->ticket($this->own, 'trouble on '.$inText);
+
+        $this->runResolver($ticket);
+
+        $this->assertSame($person->id, $ticket->fresh()->contact_id);
+    }
+
+    /** @return array<string, array{string, string, string}> stored hostname, stored name, text */
+    public static function letterCases(): array
+    {
+        $cases = ['upper' => 'DESKTOP-ABC123', 'lower' => 'desktop-abc123', 'mixed' => 'Desktop-Abc123'];
+        $rows = [];
+        foreach ($cases as $stored => $value) {
+            foreach ($cases as $text => $inText) {
+                $rows["$stored stored, $text in the text"] = [$value, $value, $inText];
+            }
+        }
+
+        return $rows;
     }
 
     /** Both texts sent to the AI are compared whole, for one ticket. */

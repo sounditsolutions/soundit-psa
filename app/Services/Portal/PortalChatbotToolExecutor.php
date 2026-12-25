@@ -9,6 +9,7 @@ use App\Models\Asset;
 use App\Models\Contract;
 use App\Models\Invoice;
 use App\Models\Ticket;
+use App\Support\ErrorSummary;
 use App\Support\PaginatesTicketLists;
 use Illuminate\Support\Facades\Log;
 
@@ -76,7 +77,7 @@ class PortalChatbotToolExecutor
             Log::warning('[PortalChatbot] Tool execution failed', [
                 'tool' => $toolName,
                 'client_id' => $this->clientId,
-                'error' => $e->getMessage(),
+                'error' => ErrorSummary::of($e),
             ]);
 
             return ['error' => 'That lookup could not be completed.'];
