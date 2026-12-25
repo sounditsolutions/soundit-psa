@@ -69,6 +69,8 @@ class ScriptSecretRedactionTest extends TestCase
             'secure string, switches in front' => ['convertto-securestring -AsPlainText -Force -String:"zq1 zq2" next', '# next'],
             'secure string, joined parts' => ["ConvertTo-SecureString ('zq1' + 'zq2 zq3') -AsPlainText", '#) -AsPlainText'],
             'secure string, no quotes' => ['ConvertTo-SecureString zq1 -AsPlainText -Force', '# -AsPlainText -Force'],
+            'secure string, a sentence as the value' => ['ConvertTo-SecureString pw was zq1 -AsPlainText', 'ConvertTo-SecureString # -AsPlainText'],
+            'secure string, text joined to a mark' => ['ConvertTo-SecureString [REDACTED:credential]zq1 -AsPlainText', '# -AsPlainText'],
             'secure string, no quotes, -Force first' => ['ConvertTo-SecureString -String zq1 -Force -AsPlainText', '# -Force -AsPlainText'],
             'secure string, no quotes, switches in front' => ['ConvertTo-SecureString -Force -AsPlainText -String zq1 next', '# next'],
         ];
