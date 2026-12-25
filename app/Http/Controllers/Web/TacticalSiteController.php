@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Web;
 
 use App\Http\Controllers\Controller;
 use App\Models\Client;
+use App\Services\ClientMappingSave;
 use App\Services\Tactical\TacticalClient;
 use App\Services\Tactical\TacticalClientException;
 use Illuminate\Http\Request;
@@ -63,16 +64,23 @@ class TacticalSiteController extends Controller
     {
         $mappings = $request->input('mappings', []);
 
-        // Clear all existing tactical_site_id mappings
-        Client::whereNotNull('tactical_site_id')->update(['tactical_site_id' => null]);
-
-        // Apply new mappings
         $mapped = 0;
-        foreach ($mappings as $siteKey => $clientId) {
-            if ($clientId) {
-                Client::where('id', $clientId)->update(['tactical_site_id' => $siteKey]);
-                $mapped++;
+
+        $error = (new ClientMappingSave('tactical'))->run(function (ClientMappingSave $links) use ($mappings, &$mapped) {
+            // Clear all existing tactical_site_id mappings
+            Client::whereNotNull('tactical_site_id')->update(['tactical_site_id' => null]);
+
+            // Apply new mappings
+            foreach ($mappings as $siteKey => $clientId) {
+                if ($clientId) {
+                    $links->write($clientId, ['tactical_site_id' => $siteKey]);
+                    $mapped++;
+                }
             }
+        });
+
+        if ($error !== null) {
+            return redirect()->route('settings.tactical-sites.index')->with('error', $error);
         }
 
         return redirect()->route('settings.tactical-sites.index')
