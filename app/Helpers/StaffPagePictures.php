@@ -11,13 +11,13 @@ namespace App\Helpers;
  * portal do not use it.
  *
  * The HTML is read tag by tag. Pictures are replaced as above, attributes that load something are
- * left out, a tag outside TAGS goes and its text stays, and style and script elements go with their
- * text. Some comments and all declarations are left out, and a tag or comment without an end is
- * shown as text.
+ * left out, and style and script elements go with their text. Any other tag that is not copied (see
+ * TAGS) goes and its text stays. Some comments and all declarations are left out. A tag, comment or
+ * declaration without an end is shown as text.
  */
 class StaffPagePictures
 {
-    /** Tags that are copied. A name with a colon or a hyphen is copied too. */
+    /** Tags that are copied, but an input of the type image is a picture. A name with a colon or a hyphen is copied too. */
     private const TAGS = [
         'a', 'abbr', 'acronym', 'address', 'article', 'aside', 'b', 'bdi', 'bdo', 'big', 'blockquote',
         'body', 'br', 'button', 'caption', 'center', 'cite', 'code', 'col', 'colgroup', 'dd', 'del',
@@ -34,10 +34,10 @@ class StaffPagePictures
      */
     private const LOADING_ATTRIBUTES = '/^(?:=.*|src|srcset|srcdoc|lowsrc|dynsrc|poster|background|data|data-bs-.*|xlink:href|attributionsrc|on.*)$/s';
 
-    /** A style value with one of these is left out. "&#" is a character reference that was not decoded. */
+    /** A style value with one of these is left out. "&#" can be a character reference that was not decoded. */
     private const LOADING_STYLE = '/\\\\|&#|(?:url|src|image|image-set|cross-fade)\s*\(/i';
 
-    /** One file name in the signs listed here. A percent-encoded slash, backslash, percent or control character is refused. */
+    /** One file name in the signs listed here. A percent-encoded slash, backslash, percent or ASCII control character is refused. */
     private const FILE_NAME = '(?!(?:\.|%2e)+$)(?:[a-z0-9._\~!$()*+,;=:@-]|%(?!2f|5c|25|7f|[01])[0-9a-f]{2})++';
 
     private const SPACE = '\t\n\f\r ';
@@ -49,7 +49,7 @@ class StaffPagePictures
         try {
             return self::rewrite($html);
         } catch (\Throwable) {
-            // The search failed, for example at a limit of the regex engine: the text without any tag.
+            // For example a limit of the regex engine: the tags of the text are removed, and each line break gets a br tag.
             return nl2br(e(strip_tags($html), false));
         }
     }
@@ -93,7 +93,7 @@ class StaffPagePictures
                 $out .= $m[0];
                 $at = $open + strlen($m[0]);
             } elseif (self::match('~\G<(?:!--|[!?/])~', $html, $open, $m)) {
-                // Any other comment, declaration or nameless end tag is left out.
+                // Any other comment, declaration or nameless end tag is left out, or shown as text when it has no end.
                 $end = $m[0] === '<!--' ? '-->' : '>';
                 $close = strpos($html, $end, $open + strlen($m[0]));
                 if ($close === false) {
