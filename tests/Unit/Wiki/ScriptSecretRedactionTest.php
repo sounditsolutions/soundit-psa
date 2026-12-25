@@ -57,6 +57,7 @@ class ScriptSecretRedactionTest extends TestCase
             'array, joined parts' => ["'db_password' => 'zq1' . 'zq2 zq3',", '#,'],
             'array, empty first part, then two' => ["'password' => '' . 'zq1' . 'zq2 zq3',", '#,'],
             'array, three parts' => ["'password' => 'zq1' . 'zq2' . 'zq3 zq4',", '#,'],
+            'variable, joined parts, then a longer key joined to the quote' => ["password='zq1'.'zq2'xtoken='zq3 zq4'.'zq5 zq6' now", '# now'],
             'array, parts joined with a plus' => ['{"password": "" + "zq1 zq2"}', '{#}'],
             'array, parts in brackets' => ["'password' => ('zq1' . 'zq2 zq3'),", '#),'],
             'variable, empty first part' => ["\$password = '' . 'zq1 zq2';", '$#;'],

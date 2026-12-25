@@ -194,7 +194,7 @@ class WikiRedactor
         'setx' => '~setx(?:\.exe)?+(?:[ \t]++/m)*+[ \t]++\K(?:'.self::QUOTED_NAME.'|\w*?'.self::AFFIXED_KEY.')[ \t]++(?:/m[ \t]++)*+'
             .self::NOT_EMPTY.'(?:(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.self::JOINED_TEXT.'|[^\s|&<>"\']\S*+)~i',
         // 'password' => '' . 'x', $password = 'x' . 'y'
-        'joined parts' => '~(?:'.self::QUOTED_KEY.'|(?<![A-Za-z0-9_])\w*?'.self::AFFIXED_KEY.'[ \t]*+'.self::SEPARATOR.')\s*+'.self::JOINED_STRING.'~i',
+        'joined parts' => '~(?:'.self::QUOTED_KEY.'|\w*?'.self::AFFIXED_KEY.'[ \t]*+'.self::SEPARATOR.')\s*+'.self::JOINED_STRING.'~i',
         // ConvertTo-SecureString "x", ConvertTo-SecureString -String "x". Without quotes only next to -AsPlainText.
         'secure string' => '~ConvertTo-SecureString[ \t]++(?:'
             .'(?:'.self::SWITCH.')*+(?:'.self::SCRIPT_STRING.'|'.self::BARE_ARGUMENT.'(?=(?:[ \t]++-(?!AsPlainText)\w++)*+[ \t]++-AsPlainText))'
