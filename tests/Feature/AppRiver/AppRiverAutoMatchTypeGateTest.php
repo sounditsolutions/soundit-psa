@@ -63,7 +63,7 @@ class AppRiverAutoMatchTypeGateTest extends TestCase
         ]);
 
         $this->actingAs($this->user)
-            ->get(route('settings.appriver-customers.auto-match'))
+            ->post(route('settings.appriver-customers.auto-match'))
             ->assertRedirect(route('settings.appriver-customers.index'));
 
         $this->assertSame(
@@ -91,7 +91,7 @@ class AppRiverAutoMatchTypeGateTest extends TestCase
         ]);
 
         $this->actingAs($this->user)
-            ->get(route('settings.appriver-customers.auto-match'));
+            ->post(route('settings.appriver-customers.auto-match'));
 
         $this->assertNull(
             $typeless->refresh()->appriver_customer_id,
