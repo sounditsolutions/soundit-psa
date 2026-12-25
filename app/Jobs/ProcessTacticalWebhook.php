@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Models\TacticalWebhook;
 use App\Services\AlertClientConflictException;
+use App\Services\AlertClientRemovedException;
 use App\Services\Tactical\TacticalAlertService;
 use App\Support\TacticalConfig;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -48,6 +49,12 @@ class ProcessTacticalWebhook implements ShouldQueue
                     // A retry would be refused again, so the row is failed now. Its payload stays.
                     $webhook->markFailed($e->getMessage());
                     Log::warning('[Tactical Webhook] Alert refused: its client is not the client of the alert under this key', $e->logContext());
+
+                    return;
+                } catch (AlertClientRemovedException $e) {
+                    // The service has run it several times already, so the row is failed now. Its payload stays.
+                    $webhook->markFailed("No alert was written. {$e->getMessage()}");
+                    Log::error('[Tactical Webhook] No alert was written: the client was removed', ['webhook_id' => $webhook->id] + $e->logContext());
 
                     return;
                 }

@@ -6,6 +6,7 @@ use App\Enums\AlertSeverity;
 use App\Enums\AlertSource;
 use App\Models\Alert;
 use App\Models\Asset;
+use App\Services\AlertClientRemovedException;
 use App\Services\AlertService;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
@@ -21,6 +22,8 @@ class NinjaAlertService
      *
      * Upserts the unified Alert record. All severities create alerts.
      * (Previously only CRITICAL/MAJOR created tickets — now all severities are tracked.)
+     *
+     * @throws AlertClientRemovedException when the device's client is removed; nothing is written
      */
     public function handleTriggered(array $payload): ?Alert
     {
@@ -40,37 +43,42 @@ class NinjaAlertService
             return null;
         }
 
-        // Look up asset by ninja_id
-        $asset = $deviceId ? Asset::where('ninja_id', $deviceId)->first() : null;
+        $unifiedSeverity = AlertSeverity::fromVendor(AlertSource::Ninja, $severity);
+
+        [$alert, $asset] = $this->alertService->transaction(function () use ($seriesUid, $deviceId, $severity, $unifiedSeverity, $message, $firedAt, $conditionName): array {
+            // Look up asset by ninja_id
+            $asset = $deviceId ? Asset::where('ninja_id', $deviceId)->first() : null;
+            $hostname = $asset?->hostname ?? "Device #{$deviceId}";
+            $title = ($conditionName ?: 'Alert')." on {$hostname}";
+
+            $alert = $this->alertService->upsert(
+                AlertSource::Ninja,
+                $seriesUid,
+                [
+                    'asset_id' => $asset?->id,
+                    'client_id' => $asset?->client_id,
+                    'severity' => $unifiedSeverity,
+                    'title' => mb_substr($title, 0, 255),
+                    'message' => mb_substr($message, 0, 65535),
+                    'hostname' => $hostname,
+                    'fired_at' => $firedAt,
+                    'metadata' => [
+                        'ninja_device_id' => $deviceId,
+                        'vendor_severity' => $severity,
+                        'condition_name' => $conditionName,
+                    ],
+                ],
+            );
+            $this->alertService->refuseRemovedClient($alert);
+
+            return [$alert, $asset];
+        });
 
         if ($deviceId && ! $asset) {
             Log::info('[NinjaAlert] No asset found for ninja device', [
                 'ninja_device_id' => $deviceId,
             ]);
         }
-
-        $hostname = $asset?->hostname ?? "Device #{$deviceId}";
-        $unifiedSeverity = AlertSeverity::fromVendor(AlertSource::Ninja, $severity);
-        $title = ($conditionName ?: 'Alert')." on {$hostname}";
-
-        $alert = $this->alertService->upsert(
-            AlertSource::Ninja,
-            $seriesUid,
-            [
-                'asset_id' => $asset?->id,
-                'client_id' => $asset?->client_id,
-                'severity' => $unifiedSeverity,
-                'title' => mb_substr($title, 0, 255),
-                'message' => mb_substr($message, 0, 65535),
-                'hostname' => $hostname,
-                'fired_at' => $firedAt,
-                'metadata' => [
-                    'ninja_device_id' => $deviceId,
-                    'vendor_severity' => $severity,
-                    'condition_name' => $conditionName,
-                ],
-            ],
-        );
 
         Log::info('[NinjaAlert] Alert triggered', [
             'alert_id' => $alert->id,

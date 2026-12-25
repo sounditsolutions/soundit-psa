@@ -77,9 +77,6 @@ class CometAlertService
 {
     use DetectsConcurrencyErrors;
 
-    /** How often one transaction is started when the database ends it as a deadlock. */
-    private const DEADLOCK_TRIES = 3;
-
     public function __construct(
         private readonly AlertService $alertService,
     ) {}
@@ -170,7 +167,14 @@ class CometAlertService
 
         return $this->withSeriesRow(
             $identity['series_key'],
-            fn () => $this->applyJobFailure($data, $identity),
+            function () use ($data, $identity): CometJobEventOutcome {
+                $outcome = $this->applyJobFailure($data, $identity);
+                if ($outcome->disposition->raisedAlert()) {
+                    $this->alertService->refuseRemovedClient($outcome->alert);
+                }
+
+                return $outcome;
+            },
         );
     }
 
@@ -205,13 +209,15 @@ class CometAlertService
      *
      * A locking read that finds no row locks the gap where it would be, so an
      * event of a neighbouring series that inserts there can deadlock with this
-     * one. The database rolls one of the two back, and it is run again. When the
-     * last try also ends that way the exception goes to the caller.
+     * one. The database rolls one of the two back, and it is run again. A failure
+     * whose client is removed is undone and run again too. When the last try also
+     * ends that way the exception goes to the caller. AlertService::transaction()
+     * counts the tries.
      */
     private function withSeriesRow(string $seriesKey, \Closure $apply): CometJobEventOutcome
     {
         try {
-            return DB::transaction($apply, self::DEADLOCK_TRIES);
+            return $this->alertService->transaction($apply);
         } catch (QueryException $e) {
             if ($this->causedByConcurrencyError($e)) {
                 throw $e;
@@ -225,7 +231,7 @@ class CometAlertService
                 throw $e;
             }
 
-            return DB::transaction($apply, self::DEADLOCK_TRIES);
+            return $this->alertService->transaction($apply);
         }
     }
 
@@ -256,10 +262,10 @@ class CometAlertService
 
         if (! $device) {
             if ($plain?->client_id !== null) {
-                Log::info('[Comet Alert] No live device has this Comet number; the event goes to the alert of the series', [
+                DB::afterCommit(fn () => Log::info('[Comet Alert] No live device has this Comet number; the event goes to the alert of the series', [
                     'alert_id' => $plain->id,
                     'alert_client_id' => $plain->client_id,
-                ]);
+                ]));
             }
 
             return ['alert' => $plain, 'series_key' => $plainKey, 'device' => null, 'left_alone' => null];
@@ -302,11 +308,11 @@ class CometAlertService
             return;
         }
 
-        Log::warning('[Comet Alert] Event written to a second alert: the device\'s client is not the client of the first alert, which is left unchanged', [
+        DB::afterCommit(fn () => Log::warning('[Comet Alert] Event written to a second alert: the device\'s client is not the client of the first alert, which is left unchanged', [
             'alert_id' => $pick['left_alone']->id,
             'alert_client_id' => $pick['left_alone']->client_id,
             'incoming_client_id' => $pick['device']?->client_id,
-        ]);
+        ]));
     }
 
     private function applyJobFailure(array $data, array $identity): CometJobEventOutcome
@@ -360,10 +366,10 @@ class CometAlertService
 
         if (! $existing) {
             if (! $clientId) {
-                Log::info('[Comet Alert] No client match for device, creating unlinked alert', [
+                DB::afterCommit(fn () => Log::info('[Comet Alert] No client match for device, creating unlinked alert', [
                     'username' => $username,
                     'device_id' => $identity['device_id'],
-                ]);
+                ]));
             }
 
             $alert = Alert::create([
@@ -382,13 +388,13 @@ class CometAlertService
 
             $this->warnIfSecondAlert($pick);
 
-            Log::info('[Comet Alert] Alert created', [
+            DB::afterCommit(fn () => Log::info('[Comet Alert] Alert created', [
                 'alert_id' => $alert->id,
                 'source_alert_id' => $pick['series_key'],
                 'hostname' => $hostname,
                 'status' => $status,
                 'client_id' => $clientId,
-            ]);
+            ]));
 
             return CometJobEventOutcome::alertCreated($alert);
         }
@@ -427,11 +433,11 @@ class CometAlertService
 
             $this->warnIfSecondAlert($pick);
 
-            Log::info('[Comet Alert] Resolved alert reopened by new failure', [
+            DB::afterCommit(fn () => Log::info('[Comet Alert] Resolved alert reopened by new failure', [
                 'alert_id' => $existing->id,
                 'source_alert_id' => $pick['series_key'],
                 'status' => $status,
-            ]);
+            ]));
 
             return CometJobEventOutcome::alertReopened($existing);
         }
@@ -448,12 +454,12 @@ class CometAlertService
 
         $this->warnIfSecondAlert($pick);
 
-        Log::info('[Comet Alert] Alert re-fired', [
+        DB::afterCommit(fn () => Log::info('[Comet Alert] Alert re-fired', [
             'alert_id' => $existing->id,
             'source_alert_id' => $pick['series_key'],
             'status' => $status,
             'refired_count' => $existing->refired_count,
-        ]);
+        ]));
 
         return CometJobEventOutcome::alertRefired($existing);
     }
