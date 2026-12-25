@@ -46,7 +46,11 @@ use Illuminate\Support\Facades\Log;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
-/** A failed vendor or AI call in triage leaves none of the error's text in the log or with the AI. */
+/**
+ * The failure lines of triage's own code, and four log lines of AiClient, hold none of
+ * an error's text. Nor does what the AI in triage is given for a failed tool. Not covered:
+ * what a vendor client logs itself, and what CIPP reports inside a normal answer.
+ */
 class TriageVendorErrorTextTest extends TestCase
 {
     use RefreshDatabase;
@@ -84,6 +88,8 @@ class TriageVendorErrorTextTest extends TestCase
 
         $this->client = Client::factory()->create(['ninja_org_id' => 7, 'controld_org_id' => 'org-1', 'cipp_tenant_domain' => 'client.example.test']);
         $this->ticket = Ticket::factory()->create(['client_id' => $this->client->id, 'contact_id' => null, 'status' => TicketStatus::New, 'subject' => 'please look', 'description' => 'it is slow'])->fresh();
+        // So that the asset's id differs from the other rows' ids.
+        Asset::factory()->count(2)->create(['client_id' => $this->client->id, 'hostname' => 'OTHER', 'asset_type' => 'workstation', 'last_user' => null]);
         $this->asset = Asset::factory()->create(['client_id' => $this->client->id, 'hostname' => 'DANA-LAPTOP', 'ninja_id' => 41, 'level_id' => 'lvl-1', 'asset_type' => 'workstation', 'last_user' => null]);
         TacticalAsset::create(['asset_id' => $this->asset->id, 'agent_id' => 'agent-1', 'hostname' => 'DANA-LAPTOP']);
 
@@ -113,9 +119,10 @@ class TriageVendorErrorTextTest extends TestCase
         return new ConnectException(self::TEXT, new Request('GET', 'https://vendor.example.test/DANA-LAPTOP'), null, ['errno' => CURLE_OPERATION_TIMEDOUT]);
     }
 
+    /** The tool-call line holds what the AI asked for, not an error. */
     private function assertNoErrorText(mixed ...$more): void
     {
-        $all = [array_filter($this->log, fn ($line) => $line['level'] !== 'debug' || str_contains($line['message'], 'failed')), $more];
+        $all = [array_filter($this->log, fn ($line) => $line['message'] !== '[Triage] Tool call'), $more];
         array_walk_recursive($all, function (&$value): void {
             $value = $value instanceof \Throwable ? (string) $value : $value;
         });
@@ -134,7 +141,7 @@ class TriageVendorErrorTextTest extends TestCase
         return $lines[0]['context'];
     }
 
-    /** @return array<string, array{string, array<string, mixed>, class-string, string, string, list<string>}> tool, input, client, its method, log line, context keys */
+    /** @return array<string, array{string, array<string, mixed>, class-string, string, string, array<string, mixed>}> tool, input, client, its method, log line, its context without the error */
     public static function vendorTools(): array
     {
         $host = ['hostname' => 'dana-laptop'];
@@ -184,6 +191,7 @@ class TriageVendorErrorTextTest extends TestCase
             'timed out, by status' => [TacticalClientException::fromGuzzle('', self::http(504)), 'Kind: timed out. HTTP status: 504.', TacticalClientException::class.' HTTP 504'],
             'timed out, request' => [new ControlDClientException(self::TEXT, 408, self::http(408)), 'Kind: timed out. HTTP status: 408.', ControlDClientException::class.' HTTP 408'],
             'timed out, our own limit' => [CippClient::readDeadlineFailure(self::TEXT), 'Kind: timed out.', CippClientException::class],
+            'timed out, with a request' => [new RequestException(self::TEXT, new Request('GET', '/'), null, null, ['errno' => CURLE_OPERATION_TIMEDOUT]), 'Kind: timed out.', RequestException::class],
             'refused, sign-in' => [new NinjaClientException(self::TEXT, previous: self::http(401)), 'Kind: refused. HTTP status: 401.', NinjaClientException::class.' HTTP 401'],
             'refused, rights' => [new LevelClientException(self::TEXT, 403), 'Kind: refused. HTTP status: 403.', LevelClientException::class.' HTTP 403'],
             'refused, the status without a cause' => [new TacticalClientException(self::TEXT, statusCode: 403), 'Kind: refused. HTTP status: 403.', TacticalClientException::class.' HTTP 403'],
@@ -215,14 +223,24 @@ class TriageVendorErrorTextTest extends TestCase
         $this->assertNoErrorText($result);
     }
 
-    /** The whole step, with the real AI client: a tool's error that nothing in the tool catches. */
-    public function test_an_error_that_escapes_a_tool_in_the_triage_step(): void
+    /** @return array<string, array{\Throwable, string}> the error, the log's word for it */
+    public static function escaping(): array
     {
-        $this->throwAt = ['[Triage] Tool call' => self::databaseError()];
+        return [
+            'a database error' => [self::databaseError(), self::DATABASE_ERROR],
+            'an error in the code' => [new \TypeError(self::TEXT), \TypeError::class],
+        ];
+    }
+
+    /** The whole step, with the real AI client: a tool's error that nothing in the tool catches. */
+    #[DataProvider('escaping')]
+    public function test_an_error_that_escapes_a_tool_in_the_triage_step(\Throwable $error, string $logged): void
+    {
+        $this->throwAt = ['[Triage] Tool call' => $error];
 
         TechnicalTriager::analyze($this->ticket, $this->ai([$this->toolUse('search_tickets'), $this->text('done')]));
 
-        $this->assertSame(['tool' => 'search_tickets', 'error' => self::DATABASE_ERROR], $this->contextOf('[Triage] Tool failed'));
+        $this->assertSame(['tool' => 'search_tickets', 'error' => $logged], $this->contextOf('[Triage] Tool failed'));
         $given = $this->toolResult();
         $this->assertStringContainsString('search_tickets failed. Kind: other. This is not an empty result.', $given);
         $this->assertNoErrorText($given);
