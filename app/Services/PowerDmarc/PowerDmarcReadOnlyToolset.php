@@ -600,7 +600,8 @@ class PowerDmarcReadOnlyToolset
      * key when one is stored (ops 440/442), else the account-level key.
      * Fallback, not refusal: a DIRECT PowerDMARC account's key works
      * account-wide, so keyless clients must keep working on such deployments.
-     * getAggregateSummary() refuses before it gets here on a partner account.
+     * On a partner account getAggregateSummary() refuses a keyless client before
+     * it gets here.
      * withApiKey() reuses the bound instance's transport, so this stays behind
      * the same container seam.
      */
@@ -616,9 +617,10 @@ class PowerDmarcReadOnlyToolset
     /**
      * apiError() for a mapped-domain read, with the one hint that makes a 401/403
      * actionable: WHICH credential signed the failing call decides the remedy
-     * (store a per-client key vs rotate the one that was refused). Matched on the
-     * status code Guzzle embeds in the exception text; other failures pass
-     * through untouched.
+     * (store a per-client key vs rotate the one that was refused). Read from the
+     * exception's code, which PowerDmarcClient copies from the HTTP response, and
+     * never from its text, which quotes the URL with the domain id. Other failures
+     * pass through untouched.
      *
      * @return array{error: string}
      */
@@ -626,7 +628,7 @@ class PowerDmarcReadOnlyToolset
     {
         $error = $this->apiError($e);
 
-        if (preg_match('/\b40[13]\b/', $e->getMessage()) === 1) {
+        if ($e instanceof PowerDmarcClientException && in_array($e->getCode(), [401, 403], true)) {
             $error['error'] .= PowerDmarcConfig::apiKeyForClient($clientId) === null
                 ? ' This call used the ACCOUNT-LEVEL PowerDMARC key. If that is a partner (MSSP) key, an operator can store a per-client API key in Settings → Integrations → PowerDMARC → Domain Mapping. '.self::TOKEN_HINT
                 : ' This call used the stored PER-CLIENT PowerDMARC key. It may be expired, belong to another account or lack a permission. An operator can test or replace it in Settings → Integrations → PowerDMARC → Domain Mapping. '.self::TOKEN_HINT;

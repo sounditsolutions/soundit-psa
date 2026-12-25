@@ -15,6 +15,8 @@ use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Database\Query\Grammars\SQLiteGrammar;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Carbon;
@@ -58,7 +60,7 @@ class PowerDmarcClientKeyProofTest extends TestCase
         Setting::setValue('powerdmarc_enabled', '1');
     }
 
-    /** @param array<int, Response|\Throwable> $queue */
+    /** @param array<int, Response|\Throwable|callable> $queue */
     private function bindClientReturning(array $queue): void
     {
         $this->history = [];
@@ -84,6 +86,9 @@ class PowerDmarcClientKeyProofTest extends TestCase
             'empty' => new Response(200, [], '{"data":[]}'),
             'null' => new Response(200, [], '{"data":null}'),
             'drift' => new Response(200, [], '{"message":"ok"}'),
+            'object' => new Response(200, [], '{"data":{"error":{"code":1}}}'),
+            'words' => new Response(200, [], '{"data":["denied"]}'),
+            'other 403' => new \RuntimeException('not an answer from PowerDMARC', 403),
             '429' => new Response(429, ['Retry-After' => '0'], '{}'),
             'timeout' => new ConnectException('timed out', new Request('GET', 'x')),
             default => new Response((int) $kind, [], '{"message":"no"}'),
@@ -143,6 +148,9 @@ class PowerDmarcClientKeyProofTest extends TestCase
             'timeout' => [['health', 'timeout'], false, true, $say($kept, $unread, 'passed')],
             'no data key' => [['health', 'drift'], false, true, $say($kept, $unread, 'passed')],
             'null data' => [['health', 'null'], false, true, $say($kept, $unread, 'passed')],
+            'data is an object' => [['health', 'object'], false, true, $say($kept, $unread, 'passed')],
+            'data is a list of words' => [['health', 'words'], false, true, $say($kept, $unread, 'passed')],
+            'an error with code 403 that is no answer' => [['health', 'other 403'], false, true, $say($kept, $unread, 'passed')],
         ];
     }
 
@@ -202,6 +210,68 @@ class PowerDmarcClientKeyProofTest extends TestCase
             $this->runTest($client)['message'],
         );
         $this->assertSame('2026-11-01 08:00:00', $this->verifiedAt($client));
+    }
+
+    /** @return array<string, array{0: string, 1: bool}> */
+    public static function changedDuringTheTest(): array
+    {
+        return [
+            'rows, new key saved' => ['rows', true],
+            'refused, new key saved' => ['403', true],
+            'failed, new key saved' => ['500', true],
+            'rows, key removed' => ['rows', false],
+        ];
+    }
+
+    #[DataProvider('changedDuringTheTest')]
+    public function test_a_key_changed_during_the_test_gets_no_result_of_the_old_key(string $answer, bool $replaced): void
+    {
+        $client = $this->mappedClient();
+        $this->storeKey($client, '2026-11-01 08:00:00');
+        $this->bindClientReturning([self::answer('health'), function () use ($client, $answer, $replaced) {
+            $row = ClientPowerdmarcKey::where('client_id', $client->id)->firstOrFail();
+            // The new key has a mark of its own, so a refusal of the old key has something to remove.
+            $replaced ? $row->update(['api_key' => 'client-jwt-8', 'verified_at' => '2026-12-01 09:00:00']) : $row->delete();
+
+            return self::answer($answer);
+        }]);
+
+        $this->assertSame(
+            ['success' => false, 'message' => 'The key was changed while it was being tested, so nothing was recorded. Test again.'],
+            $this->runTest($client),
+        );
+        $this->assertSame(
+            $replaced ? [['client-jwt-8', '2026-12-01 09:00:00']] : [],
+            ClientPowerdmarcKey::get()->map(fn ($row) => [$row->api_key, $row->verified_at?->toDateTimeString()])->all(),
+        );
+    }
+
+    public function test_the_row_is_locked_before_the_mark_is_written(): void
+    {
+        $client = $this->mappedClient();
+        $this->storeKey($client);
+        $this->bindClientReturning([self::answer('health'), self::answer('rows')]);
+
+        // SQLite has no row locks and drops the clause, so show it as a comment.
+        $connection = DB::connection();
+        $connection->setQueryGrammar(new class($connection) extends SQLiteGrammar
+        {
+            protected function compileLock(Builder $query, $value)
+            {
+                return $value === true ? '/* for update */' : '';
+            }
+        });
+        $seen = [];
+        DB::listen(function ($query) use (&$seen) {
+            if (preg_match('/^(select|update)\b.*client_powerdmarc_keys/s', $query->sql, $m)) {
+                $seen[] = $m[1].(str_contains($query->sql, 'for update') ? ' for update' : '').' in '.DB::transactionLevel();
+            }
+        });
+        $level = DB::transactionLevel();
+
+        $this->assertTrue($this->runTest($client)['success']);
+
+        $this->assertSame(["select in {$level}", 'select for update in '.($level + 1), 'update in '.($level + 1)], $seen);
     }
 
     public function test_the_key_reaches_neither_the_reply_nor_the_log(): void
@@ -355,7 +425,7 @@ class PowerDmarcClientKeyProofTest extends TestCase
             'In that account, open API Settings and create a new token.',
             'Select DMARC Aggregate Report while creating it. A permission added later does not take effect, so make a new token instead.',
             'Paste the token below, save, then press Test.',
-            'DMARC Aggregate Report is the only permission PowerDMARC has named. What domain status and the DNS timeline need was not stated. Test reads the aggregate report and domain health for one mapped domain and says how each went. Verified means the aggregate report opened; if it was empty, domain health had to pass too. Neither read shows which customer account the key was made in.',
+            'DMARC Aggregate Report is the only permission PowerDMARC has named. What domain status and the DNS timeline need was not stated. Test reads the aggregate report and domain health for one mapped domain and says how each went. Verified means the aggregate report opened; if it was empty, domain health had to pass too. A mark from an older version of the PSA showed domain health only, so test those keys again. Neither read shows which customer account the key was made in.',
         ];
 
         $partner = $this->page(partner: true);

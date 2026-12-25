@@ -28,7 +28,8 @@ use Tests\TestCase;
  *    errors (the #751 lesson), removable only by the explicit Clear checkbox;
  *  - mapped-domain reads SIGN with the caller client's own key when one is
  *    stored and fall back to the account-level key when not — direct
- *    (non-MSSP) deployments keep working with no per-client keys at all;
+ *    (non-MSSP) deployments keep working with no per-client keys at all. The
+ *    aggregate report on a partner account is refused instead, without a call;
  *  - an auth failure names WHICH credential was refused, because that decides
  *    the remedy (store a per-client key vs rotate the one that failed);
  *  - the per-client key UI stays reachable when the account-level domain
@@ -241,13 +242,29 @@ class PowerDmarcPerClientKeyTest extends TestCase
         $this->assertSame(['Bearer account-key', 'Bearer account-key'], $this->authorizationHeaders());
     }
 
+    public function test_a_number_in_the_error_text_is_not_taken_for_a_refusal(): void
+    {
+        // Domain id 403 puts "403" in the URL that the exception text quotes.
+        $client = Client::factory()->create();
+        ClientPowerdmarcDomain::create(['client_id' => $client->id, 'powerdmarc_domain_id' => 403, 'domain_name' => 'acme.com']);
+        $this->bindClientReturning([new Response(500, [], '{}'), new Response(500, [], '{}')]);
+
+        $result = app(PowerDmarcReadOnlyToolset::class)
+            ->execute('powerdmarc_get_domain_status', ['client_id' => $client->id]);
+
+        foreach (['records', 'health'] as $part) {
+            $this->assertStringContainsString('403', $result[$part]['error'], 'the id must be in the text, or this proves nothing');
+            $this->assertStringNotContainsString('This call used', $result[$part]['error']);
+        }
+    }
+
     public function test_an_auth_refusal_names_the_credential_that_was_used(): void
     {
         $client = Client::factory()->create();
         ClientPowerdmarcDomain::create(['client_id' => $client->id, 'powerdmarc_domain_id' => 7, 'domain_name' => 'acme.com']);
 
         // Account-key fallback refused → the remedy is storing a per-client key.
-        $this->bindClientReturning([$this->forbiddenResponse(), $this->forbiddenResponse()]);
+        $this->bindClientReturning([$this->forbiddenResponse(), new Response(401, [], '{"message":"Unauthenticated."}')]);
         $result = app(PowerDmarcReadOnlyToolset::class)
             ->execute('powerdmarc_get_domain_status', ['client_id' => $client->id]);
         $steps = 'To make a token: check that API access is active on the client\'s own PowerDMARC customer account, open API Settings in that account, create a new token, and select DMARC Aggregate Report while creating it. A permission added later does not take effect, so make a new token instead. DMARC Aggregate Report is the only permission PowerDMARC has named; what domain status and the DNS timeline need was not stated.';

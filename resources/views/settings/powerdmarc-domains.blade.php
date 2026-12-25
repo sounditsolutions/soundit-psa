@@ -169,7 +169,8 @@
             DMARC Aggregate Report is the only permission PowerDMARC has named. What domain status and the DNS timeline
             need was not stated. <strong>Test</strong> reads the aggregate report and domain health for one mapped domain
             and says how each went. <strong>Verified</strong> means the aggregate report opened; if it was empty, domain
-            health had to pass too. Neither read shows which customer account the key was made in.
+            health had to pass too. A mark from an older version of the PSA showed domain health only, so test those
+            keys again. Neither read shows which customer account the key was made in.
         </p>
 
         @if($mappedWithoutKey > 0)

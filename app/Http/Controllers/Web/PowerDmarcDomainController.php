@@ -98,7 +98,7 @@ class PowerDmarcDomainController extends Controller
 
         // Per-client API keys (ops 440/442): the operational clients, plus any
         // client that has a mapped domain or already holds a key. A mapped
-        // client that has left the operational scope still needs a key for its
+        // client that has left the operational scope can still need a key for its
         // reports, and a key on such a client must stay visible, or it could
         // never be cleared or rotated. withTrashed() because SOFT-DELETING a client
         // (ordinary offboarding) leaves the key row behind — the FK cascade only
@@ -387,15 +387,17 @@ class PowerDmarcDomainController extends Controller
      *  - it opened but was empty: verified only if domain health passed too;
      *    otherwise verified_at is left alone;
      *  - 401/403: not verified, and an earlier verified_at is cleared;
-     *  - anything else (timeout, 429, 5xx, drift): verified_at is left alone,
-     *    because the failure says nothing about the key.
+     *  - anything else (timeout, 429, 5xx, drift): verified_at is left alone.
      * Neither read shows which customer account the key was made in, so no
      * reply may say that the key belongs to this client.
      *
      * An unmapped client has no domain to read, so only /api/v1/me is tried and
      * verified_at is never set.
      *
-     * The reply is built from the HTTP status alone. The exception text is not
+     * A key that was replaced or removed while the reads ran gets no result: the
+     * row is locked and compared with the key that was tested before it is written.
+     *
+     * A failed read is described by its HTTP status. The exception text is not
      * repeated: it quotes the request URL and the start of the vendor's body.
      *
      * Admin-gated in routes (RequireAdmin) like updateKeys: this signs an
@@ -439,16 +441,36 @@ class PowerDmarcDomainController extends Controller
 
         $verified = $aggregate['result'] === 'rows'
             || ($aggregate['result'] === 'empty' && $health['result'] === 'rows');
-        $wasVerified = $keyRow->verified_at !== null;
 
-        if ($verified) {
-            $keyRow->update(['verified_at' => now()]);
-            $verdict = 'Key verified.';
-        } elseif ($aggregate['result'] === 'refused') {
-            $keyRow->update(['verified_at' => null]);
-            $verdict = 'Key not verified.'.($wasVerified ? ' Its earlier Verified mark was removed.' : '');
-        } else {
-            $verdict = 'This test did not confirm the key.'.($wasVerified ? ' Its earlier Verified mark was kept.' : '');
+        // The reads can take a while, so the key may have been replaced or removed since.
+        $verdict = DB::transaction(function () use ($keyRow, $verified, $aggregate): ?string {
+            $current = ClientPowerdmarcKey::whereKey($keyRow->getKey())->lockForUpdate()->first();
+            if ($current === null || $current->api_key !== $keyRow->api_key) {
+                return null;
+            }
+
+            $wasVerified = $current->verified_at !== null;
+
+            if ($verified) {
+                $current->update(['verified_at' => now()]);
+
+                return 'Key verified.';
+            }
+
+            if ($aggregate['result'] === 'refused') {
+                $current->update(['verified_at' => null]);
+
+                return 'Key not verified.'.($wasVerified ? ' Its earlier Verified mark was removed.' : '');
+            }
+
+            return 'This test did not confirm the key.'.($wasVerified ? ' Its earlier Verified mark was kept.' : '');
+        });
+
+        if ($verdict === null) {
+            return response()->json([
+                'success' => false,
+                'message' => 'The key was changed while it was being tested, so nothing was recorded. Test again.',
+            ]);
         }
 
         $aggregateText = $aggregate['result'] === 'empty'
