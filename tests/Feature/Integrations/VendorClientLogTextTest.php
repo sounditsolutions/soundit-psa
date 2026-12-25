@@ -22,7 +22,10 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Log;
 use Tests\TestCase;
 
-/** A failed NinjaRMM, Level or Comet call leaves none of the error's text in the log. */
+/**
+ * The failure lines of NinjaClient and LevelClient, and the failed job read of
+ * CometJobService, hold none of the error's text. Other callers can still log it.
+ */
 class VendorClientLogTextTest extends TestCase
 {
     use RefreshDatabase;
