@@ -47,6 +47,8 @@ use App\Services\Wiki\WikiAddFactTool;
 use App\Services\Wiki\WikiPageAuthoringTool;
 use App\Support\CippConfig;
 use App\Support\ErrorSummary;
+use App\Support\LevelConfig;
+use App\Support\NinjaConfig;
 use App\Support\PaginatesTicketLists;
 use App\Support\RequiredTicketStatus;
 use Illuminate\Support\Facades\DB;
@@ -3535,6 +3537,17 @@ class AssistantToolExecutor
         );
     }
 
+    /**
+     * A failed NinjaRMM or Level read, for the AI. A switched-off integration is the
+     * PSA's own refusal and is named; anything else is the fixed sentence.
+     *
+     * @return array{error: string}
+     */
+    private function rmmFailure(bool $enabled, string $vendor, \Throwable $e): array
+    {
+        return ['error' => $enabled ? ErrorSummary::forModel($this->tool, $e) : "{$vendor} integration is switched off"];
+    }
+
     // ── NinjaRMM Tools ──
 
     private function ninjaSearchDevices(array $input): array
@@ -3560,7 +3573,7 @@ class AssistantToolExecutor
         } catch (\Throwable $e) {
             Log::warning('[Assistant] NinjaRMM search failed', ['error' => $e->getMessage()]);
 
-            return ['error' => ErrorSummary::forModel($this->tool, $e)];
+            return $this->rmmFailure(NinjaConfig::isEnabled(), 'NinjaRMM', $e);
         }
 
         // Search endpoint wraps results: {"query": "...", "devices": [...]}
@@ -3590,7 +3603,7 @@ class AssistantToolExecutor
         } catch (\Throwable $e) {
             Log::warning('[Assistant] NinjaRMM device query failed', ['device_id' => $deviceId, 'error' => $e->getMessage()]);
 
-            return ['error' => ErrorSummary::forModel($this->tool, $e)];
+            return $this->rmmFailure(NinjaConfig::isEnabled(), 'NinjaRMM', $e);
         }
     }
 
@@ -3610,7 +3623,7 @@ class AssistantToolExecutor
         } catch (\Throwable $e) {
             Log::warning('[Assistant] NinjaRMM sub-resource query failed', ['device_id' => $deviceId, 'sub' => $subResource, 'error' => $e->getMessage()]);
 
-            return ['error' => ErrorSummary::forModel($this->tool, $e)];
+            return $this->rmmFailure(NinjaConfig::isEnabled(), 'NinjaRMM', $e);
         }
     }
 
@@ -3643,7 +3656,7 @@ class AssistantToolExecutor
         } catch (\Throwable $e) {
             Log::warning('[Assistant] Level device query failed', ['device_id' => $deviceId, 'error' => $e->getMessage()]);
 
-            return ['error' => ErrorSummary::forModel($this->tool, $e)];
+            return $this->rmmFailure(LevelConfig::isEnabled(), 'Level', $e);
         }
     }
 
