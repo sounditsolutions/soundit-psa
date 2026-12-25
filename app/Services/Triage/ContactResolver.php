@@ -48,7 +48,7 @@ class ContactResolver
                 return $applied;
             }
             if ($applied === null) {
-                // Staff changed or deleted the ticket: their choice stands, nothing more is tried.
+                // The stored ticket was changed or deleted: that stands, nothing more is tried.
                 if ($stored = Ticket::find($ticket->getKey())) {
                     self::takeOver($ticket, $stored);
                 }
@@ -309,14 +309,15 @@ class ContactResolver
      * Apply a contact resolution to a ticket (update client_id and/or contact_id).
      *
      * Every strategy ends here. The stored ticket is read under a lock, then the
-     * person and the device are read again and the check uses those rows. They are
-     * not locked themselves, so a change to them between this read and the commit is
-     * not seen. After a deadlock or a lock wait everything is read again and tried
-     * once more.
+     * person, the device and a contact the ticket already has are read again and the
+     * check uses those rows. They are not locked themselves, so a change to them
+     * between this read and the commit is not seen. After a deadlock or a lock wait
+     * these rows are read again and the write is tried once more, unless a caller
+     * has a transaction open: then the error goes to that caller.
      *
-     * @param  array{int, int}  $start  the ticket's client and contact when the step began
+     * @param  array{int, int}  $start  the client and contact on the caller's ticket when the step began
      * @return ContactResolution|false|null what was applied; false when the match is
-     *                                      refused; null when the ticket was changed or deleted since the step began
+     *                                      refused; null when the stored ticket is deleted or differs from $start
      */
     private static function applyResolution(Ticket $ticket, ContactResolution $match, array $start): ContactResolution|false|null
     {
