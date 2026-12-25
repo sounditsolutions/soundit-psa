@@ -166,13 +166,32 @@ class Asset extends Model
         return $this->hasMany(Alert::class);
     }
 
+    /**
+     * The open alerts that count for this device. An alert of a client the device
+     * has left is not one of them; otherClientAlerts() returns those.
+     */
     public function activeAlerts(): HasMany
     {
         return $this->hasMany(Alert::class)->whereIn('status', [
             \App\Enums\AlertStatus::Active,
             \App\Enums\AlertStatus::Acknowledged,
             \App\Enums\AlertStatus::Ticketed,
-        ]);
+        ])->whereDeviceNotAtOtherClient();
+    }
+
+    /**
+     * Alerts of a client this device has left: all open ones, then the ten
+     * resolved last.
+     *
+     * @return \Illuminate\Database\Eloquent\Collection<int, Alert>
+     */
+    public function otherClientAlerts(): \Illuminate\Database\Eloquent\Collection
+    {
+        $alerts = fn () => $this->alerts()->whereDeviceAtOtherClient()->with(['client', 'ticket', 'acknowledgedByUser']);
+
+        return $alerts()->open()->latest('fired_at')->get()
+            ->concat($alerts()->where('status', \App\Enums\AlertStatus::Resolved)->latest('resolved_at')->limit(10)->get())
+            ->each(fn (Alert $alert) => $alert->setRelation('asset', $this));
     }
 
     public function contracts(): BelongsToMany

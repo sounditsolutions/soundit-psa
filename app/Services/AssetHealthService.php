@@ -336,8 +336,9 @@ class AssetHealthService
     {
         $rmmLinked = $asset->ninja_id || $asset->level_id || $asset->tactical_asset_id;
 
-        $open = $asset->alerts()->open()->get(['severity']);
-        $known = $open->isNotEmpty() || $rmmLinked || $asset->alerts()->exists();
+        // An alert of a client the device has left says nothing about it now.
+        $open = $asset->activeAlerts()->get(['severity']);
+        $known = $open->isNotEmpty() || $rmmLinked || $asset->alerts()->whereDeviceNotAtOtherClient()->exists();
 
         if (! $known) {
             return null;
