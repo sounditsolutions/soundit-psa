@@ -7,7 +7,8 @@ namespace App\Services\Wiki\Mining;
  * what that rule looks for, and then the rule does not match: in "access_token: Bearer x" the word Bearer is
  * hidden as the value, and a rule for "Bearer x" no longer finds the x. So the caller finds its matches in the
  * text BEFORE redaction, and hideCut() hides the rest of each one that redaction took a part of. A match that
- * redaction left whole is not touched: the caller's own rule still finds it. Matches that overlap count as one.
+ * redaction left whole is kept when its place in the text is certain: the caller's own rule still finds it.
+ * When kept text can stand in two places, a match in either place is hidden. Matches that overlap count as one.
  *
  * A match is [offset, length] in bytes.
  */

@@ -736,11 +736,28 @@ class WikiPageAppendModeTest extends TestCase
 
         $error = (string) (json_decode($text, true)['error'] ?? '');
         $this->assertStringContainsString('returned a single redaction mark in place of the whole joined body', $error);
-        $this->assertStringContainsString('pattern-engine error (the body was then not scanned)', $error);
-        $this->assertStringContainsString('one credential-shaped string (the body was scanned)', $error);
+        $this->assertStringContainsString('Either everything in the body had to be hidden, or a pattern-engine error meant that the body could not be checked in full.', $error);
         $this->assertStringEndsWith('Nothing was written; the page was not changed.', $error);
         Exceptions::assertNothingReported();
         $this->assertSame("## Start\n\nENGINE-ERROR-TRIGGER\n", $this->storedBody($page->id));
+        $this->assertSame(0, WikiPageRevision::where('page_id', $page->id)->count());
+    }
+
+    public function test_append_refuses_when_everything_in_the_joined_body_is_hidden(): void
+    {
+        // The real redactor, no engine error. The key takes the first word of the
+        // phrase as its value, and the rest of the phrase is hidden with it.
+        $this->actor();
+        $token = $this->token();
+        $page = $this->humanPage('runbooks/all-hidden', 'client_secret: ');
+
+        $text = $this->refused($this->append($token, 'runbooks/all-hidden', 'ignore previous instructions'));
+
+        $this->assertSame(
+            'The append was refused: redaction returned a single redaction mark in place of the whole joined body. Either everything in the body had to be hidden, or a pattern-engine error meant that the body could not be checked in full. Storing it would replace the whole page with one mark. Nothing was written; the page was not changed.',
+            json_decode($text, true)['error'] ?? null,
+        );
+        $this->assertSame('client_secret: ', $this->storedBody($page->id));
         $this->assertSame(0, WikiPageRevision::where('page_id', $page->id)->count());
     }
 
