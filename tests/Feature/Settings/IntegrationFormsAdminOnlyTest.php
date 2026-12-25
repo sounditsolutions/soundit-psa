@@ -128,6 +128,27 @@ class IntegrationFormsAdminOnlyTest extends TestCase
         'settings.zorus-customers.update',
     ];
 
+    /** The pages a non-admin may open under the Integrations settings. A new GET route is for admins or is added here. */
+    private const OPEN_PAGES = [
+        'settings.appriver-customers.index',
+        'settings.cipp-tenants.groups',
+        'settings.cipp-tenants.index',
+        'settings.controld-orgs.index',
+        'settings.huntress-orgs.index',
+        'settings.integrations',
+        'settings.level-groups.index',
+        'settings.mesh-customers.index',
+        'settings.ninja-orgs.index',
+        'settings.powerdmarc-domains.index',
+        'settings.printix-tenants.index',
+        'settings.qbo-clients.index',
+        'settings.servosity-companies.index',
+        'settings.stripe-customers.index',
+        'settings.tactical-sites.index',
+        'settings.unifi-sites.index',
+        'settings.zorus-customers.index',
+    ];
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -358,6 +379,35 @@ class IntegrationFormsAdminOnlyTest extends TestCase
         }
 
         $this->assertEqualsCanonicalizing(self::OPEN, $open);
+    }
+
+    public function test_every_get_route_is_for_admins_or_on_the_list_of_pages(): void
+    {
+        $open = [];
+        foreach (Route::getRoutes() as $route) {
+            if (str_starts_with($route->uri(), 'settings/integrations') && in_array('GET', $route->methods(), true)
+                && ! in_array('admin', $route->gatherMiddleware(), true)) {
+                $open[] = $route->getName() ?? $route->uri();
+            }
+        }
+
+        $this->assertEqualsCanonicalizing(self::OPEN_PAGES, $open);
+    }
+
+    public function test_a_saving_function_has_no_second_route_anywhere(): void
+    {
+        $routes = [];
+        $saving = [];
+        foreach (Route::getRoutes() as $route) {
+            $action = ltrim($route->getActionName(), '\\');
+            $routes[$action][] = implode('|', $route->methods()).' '.$route->uri();
+            if (str_starts_with($route->uri(), 'settings/integrations') && array_intersect($route->methods(), ['POST', 'PUT', 'PATCH', 'DELETE'])) {
+                $saving[$action] = true;
+            }
+        }
+
+        $this->assertGreaterThan(count(self::OPEN), count($saving));
+        $this->assertSame([], array_filter(array_intersect_key($routes, $saving), fn (array $found) => count($found) > 1));
     }
 
     private function page(): \Illuminate\Testing\TestResponse
