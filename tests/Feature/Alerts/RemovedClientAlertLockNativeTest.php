@@ -16,6 +16,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Feature\Api\Concerns\MintsApiToken;
 use Tests\TestCase;
 
 /**
@@ -30,6 +31,7 @@ class RemovedClientAlertLockNativeTest extends TestCase
     use DatabaseTruncation {
         truncateDatabaseTables as private truncateNativeTables;
     }
+    use MintsApiToken;
     use SendsAlertEvents;
 
     /** @var resource */
@@ -315,5 +317,111 @@ class RemovedClientAlertLockNativeTest extends TestCase
         $this->assertGreaterThan(1.0, $waited, 'The button must have waited for the merge');
         $this->assertSame($this->survivor->id, Ticket::sole()->client_id);
         $this->assertSame([$this->survivor->id, Ticket::sole()->id], [$alert->refresh()->client_id, $alert->ticket_id]);
+    }
+
+    /** @return array<string, array{string, string}> whose alert and whose ticket it is before the merge */
+    public static function ticketsOfTheMerge(): array
+    {
+        return [
+            'alert moves' => ['removed', 'survivor'],
+            'ticket moves' => ['survivor', 'removed'],
+            'both move' => ['removed', 'removed'],
+        ];
+    }
+
+    #[DataProvider('ticketsOfTheMerge')]
+    public function test_the_attach_button_waits_for_a_merge_and_then_compares_the_clients_native_mariadb(string $alertOf, string $ticketOf): void
+    {
+        $alert = $this->storedAlert(AlertSource::Ninja, $this->{$alertOf}, $this->device($this->removed));
+        $ticket = Ticket::factory()->create(['client_id' => $this->{$ticketOf}->id]);
+
+        $pid = $this->childHoldsAfter('update `assets`', fn () => $this->merge());
+        [$answer, $waited] = $this->timed(fn () => (string) $this->actingAs($this->user)
+            ->post(route('alerts.attach-ticket', $alert), ['ticket_id' => $ticket->id])->assertSessionMissing('error')->status());
+
+        $this->assertSame([$alertOf === 'removed' ? 'merged 1' : 'merged 0', '302'], [$this->childResult($pid), $answer]);
+        $this->assertGreaterThan(1.0, $waited, 'The button must have waited for the merge');
+        $this->assertSame([$this->survivor->id, $ticket->id], [$alert->refresh()->client_id, $alert->ticket_id]);
+        $this->assertSame($this->survivor->id, $ticket->refresh()->client_id);
+    }
+
+    /** @return string the status and the message or the created flag */
+    private function raiseByApi(string $path, string $token): string
+    {
+        $response = $this->postJson($path, [
+            'client_id' => $this->removed->id, 'source_alert_id' => 'key-1', 'severity' => 'warning', 'title' => 'Example',
+        ], $this->bearer($token));
+
+        return $response->status().' '.($response->json('message') ?? json_encode($response->json('created')));
+    }
+
+    /** @return array<string, array{string}> */
+    public static function apiPaths(): array
+    {
+        return ['v1' => ['/api/v1/alerts/leif-rmm'], 'alias' => ['/api/rmm/alerts']];
+    }
+
+    #[DataProvider('apiPaths')]
+    public function test_the_alert_endpoint_waits_for_a_merge_and_refuses_the_removed_client_native_mariadb(string $path): void
+    {
+        [, $token] = $this->mintApiToken();
+
+        $pid = $this->childHoldsAfter('update `assets`', fn () => $this->merge());
+        [$answer, $waited] = $this->timed(fn () => $this->raiseByApi($path, $token));
+
+        $this->assertSame(['merged 0', '422 The client of this alert was removed. The alert was not saved.'], [$this->childResult($pid), $answer]);
+        $this->assertGreaterThan(1.0, $waited, 'The endpoint must have waited for the merge');
+        $this->assertSame([], $this->rows());
+    }
+
+    public function test_a_merge_waits_for_the_alert_endpoint_and_moves_its_alert_native_mariadb(): void
+    {
+        [, $token] = $this->mintApiToken();
+
+        $pid = $this->childHoldsAfter('insert into `alerts`', fn () => $this->raiseByApi('/api/v1/alerts/leif-rmm', $token));
+        [$merge, $waited] = $this->timed(fn () => $this->merge());
+
+        $this->assertSame(['200 true', 'merged 1'], [$this->childResult($pid), $merge]);
+        $this->assertGreaterThan(1.0, $waited, 'The merge must have waited for the endpoint');
+        $this->assertSame([[$this->survivor->id, 0]], $this->rows());
+    }
+
+    /** @return array<string, array{AlertStatus, string}> */
+    public static function storedApiAlerts(): array
+    {
+        return [
+            'open alert, endpoint first' => [AlertStatus::Active, 'endpoint'],
+            'open alert, merge first' => [AlertStatus::Active, 'merge'],
+            'resolved alert, endpoint first' => [AlertStatus::Resolved, 'endpoint'],
+            'resolved alert, merge first' => [AlertStatus::Resolved, 'merge'],
+        ];
+    }
+
+    #[DataProvider('storedApiAlerts')]
+    public function test_a_stored_alert_of_the_endpoint_is_updated_and_moved_without_a_deadlock_native_mariadb(AlertStatus $status, string $first): void
+    {
+        [, $token] = $this->mintApiToken();
+        Alert::create([
+            'client_id' => $this->removed->id, 'source' => AlertSource::LeifRmm, 'source_alert_id' => 'key-1',
+            'severity' => 'warning', 'status' => $status, 'title' => 'First title', 'fired_at' => now()->subDay(),
+        ]);
+        $raise = fn () => $this->raiseByApi('/api/v1/alerts/leif-rmm', $token);
+        $merge = fn () => $this->merge();
+        $deadlocks = (int) DB::selectOne("show global status like 'Innodb_deadlocks'")->Value;
+
+        if ($first === 'endpoint') {
+            $pid = $this->childHoldsAfter('update `alerts`', $raise);
+            $merged = $this->resultOf($merge);
+            $answer = $this->childResult($pid);
+        } else {
+            $pid = $this->childHoldsAfter('update `alerts` set `client_id`', $merge);
+            $answer = $this->resultOf($raise);
+            $merged = $this->childResult($pid);
+        }
+
+        $this->assertSame(['merged 1', '200 false'], [$merged, $answer]);
+        $this->assertSame([[$this->survivor->id, 1]], $this->rows());
+        $this->assertTrue(Alert::sole()->isOpen());
+        $this->assertSame($deadlocks, (int) DB::selectOne("show global status like 'Innodb_deadlocks'")->Value);
     }
 }

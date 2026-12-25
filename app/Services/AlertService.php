@@ -34,6 +34,9 @@ class AlertService
      * same WRITE_TRIES, and so does any other exception $runAgain accepts; the last
      * exception goes to the caller.
      *
+     * With $clientIsFixed a removed client is not run again: the caller names the
+     * client, so another run would find the same one.
+     *
      * $write must read the device itself, before anything else it reads without a
      * lock: on MariaDB the first plain SELECT of a transaction fixes what later
      * ones see.
@@ -44,7 +47,7 @@ class AlertService
      * @param  (\Closure(\Throwable): bool)|null  $runAgain
      * @return T
      */
-    public function transaction(\Closure $write, ?\Closure $runAgain = null): mixed
+    public function transaction(\Closure $write, ?\Closure $runAgain = null, bool $clientIsFixed = false): mixed
     {
         for ($try = 1; ; $try++) {
             try {
@@ -57,7 +60,7 @@ class AlertService
                 // DeadlockException: an outer transaction was open, and the database has ended that one too.
                 $again = $this->causedByConcurrencyError($e)
                     ? ! $e instanceof DeadlockException
-                    : $e instanceof AlertClientRemovedException || ($runAgain !== null && $runAgain($e));
+                    : ($e instanceof AlertClientRemovedException && ! $clientIsFixed) || ($runAgain !== null && $runAgain($e));
 
                 if (! $again) {
                     throw $e;
@@ -90,12 +93,12 @@ class AlertService
     }
 
     /**
-     * Call this before a ticket is made from $alert. It waits for a merge of the
-     * client that is running and reads the alert again: the merge moves it to the
-     * surviving client.
+     * Call this before a ticket is made from $alert, or before $alert is attached to
+     * one. It waits for a merge of the client that is running and reads the alert
+     * again: the merge moves it to the surviving client.
      *
      * The lock is not held afterwards. A client removed between this check and the
-     * ticket is not seen.
+     * write is not seen.
      *
      * @throws AlertClientRemovedException
      */
@@ -377,10 +380,23 @@ class AlertService
     }
 
     /**
-     * Attach an alert to an existing ticket.
+     * Attach an alert to an existing ticket. An alert or a ticket with no client
+     * goes with any other.
+     *
+     * @throws AlertClientRemovedException before anything is written
+     * @throws AlertTicketClientException before anything is written
      */
     public function attachToTicket(Alert $alert, int $ticketId, ?int $userId = null): void
     {
+        $this->refuseTicketForRemovedClient($alert);
+
+        // Read after the wait: a merge moves the ticket as well as the alert. The
+        // route accepts a deleted ticket, so that one is compared too.
+        $ticketClientId = Ticket::withTrashed()->whereKey($ticketId)->value('client_id');
+        if ($ticketClientId !== null && self::belongsToOtherClient($alert, $ticketClientId)) {
+            throw new AlertTicketClientException($alert->id, $ticketId);
+        }
+
         $alert->update([
             'status' => AlertStatus::Ticketed,
             'ticket_id' => $ticketId,

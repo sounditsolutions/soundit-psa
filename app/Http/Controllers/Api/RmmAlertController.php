@@ -8,6 +8,7 @@ use App\Enums\AlertStatus;
 use App\Http\Controllers\Controller;
 use App\Models\Alert;
 use App\Services\AlertClientConflictException;
+use App\Services\AlertClientRemovedException;
 use App\Services\AlertService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -97,24 +98,33 @@ class RmmAlertController extends Controller
         }
 
         try {
-            $alert = $this->alerts->upsert(
-                AlertSource::LeifRmm,
-                $data['source_alert_id'],
-                [
-                    'client_id' => $data['client_id'],
-                    'severity' => AlertSeverity::from($data['severity']),
-                    'title' => $data['title'],
-                    'message' => $data['message'] ?? null,
-                    'hostname' => $data['hostname'] ?? null,
-                    'metadata' => $data['metadata'] ?? null,
-                    // Stored UTC (C-14). The `date` rule admits any offset, and
-                    // the datetime cast would keep the sender's wall time, so
-                    // convert to the UTC instant here.
-                    'fired_at' => isset($data['fired_at']) ? Carbon::parse($data['fired_at'])->utc() : now(),
-                ],
-            );
+            $alert = $this->alerts->transaction(function () use ($data) {
+                $alert = $this->alerts->upsert(
+                    AlertSource::LeifRmm,
+                    $data['source_alert_id'],
+                    [
+                        'client_id' => $data['client_id'],
+                        'severity' => AlertSeverity::from($data['severity']),
+                        'title' => $data['title'],
+                        'message' => $data['message'] ?? null,
+                        'hostname' => $data['hostname'] ?? null,
+                        'metadata' => $data['metadata'] ?? null,
+                        // Stored UTC (C-14). The `date` rule admits any offset, and
+                        // the datetime cast would keep the sender's wall time, so
+                        // convert to the UTC instant here.
+                        'fired_at' => isset($data['fired_at']) ? Carbon::parse($data['fired_at'])->utc() : now(),
+                    ],
+                );
+                $this->alerts->refuseRemovedClient($alert);
+
+                return $alert;
+            }, clientIsFixed: true);
         } catch (AlertClientConflictException) {
             return self::crossClientRefusal();
+        } catch (AlertClientRemovedException) {
+            return response()->json([
+                'message' => 'The client of this alert was removed. The alert was not saved.',
+            ], 422);
         }
 
         return response()->json([

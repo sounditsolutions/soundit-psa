@@ -5,8 +5,9 @@ namespace App\Services;
 use App\Enums\AlertSource;
 
 /**
- * An alert was not written, or a ticket was not made from it, because its client
- * is removed (soft-deleted, by a deletion or by a merge into another client).
+ * An alert was not written, a ticket was not made from it, or it was not attached
+ * to one, because its client is removed (soft-deleted, by a deletion or by a merge
+ * into another client).
  * Message and context hold numbers only.
  */
 class AlertClientRemovedException extends \RuntimeException
