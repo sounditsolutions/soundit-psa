@@ -45,6 +45,10 @@ class MovedDeviceAlertTest extends TestCase
 
     private const REFUSED = 'New alerts from this device can be refused while it belongs to another client.';
 
+    private const MARK_NO_CLIENT = 'This device now belongs to no client.';
+
+    private const REFUSED_NO_CLIENT = 'New alerts from this device can be refused while it belongs to no client.';
+
     private const OLD_TITLE = 'Old client alert title';
 
     private const LAYOUTS = ['table' => 'd-none d-md-block', 'small screen' => 'd-md-none'];
@@ -175,11 +179,13 @@ class MovedDeviceAlertTest extends TestCase
         $this->assertFalse($device->trashed());
         $this->assertSame($toClient ? $this->new->id : null, $device->client_id);
         $this->assertSame($before, $this->rows());
-        $this->assertPerLayout(2, $this->alertsPage(), self::MARK);
-        $this->assertPerLayout(1, $this->alertsPage('resolved'), self::MARK);
+        [$mark, $otherMark] = $toClient ? [self::MARK, self::MARK_NO_CLIENT] : [self::MARK_NO_CLIENT, self::MARK];
+        $this->assertPerLayout(2, $this->alertsPage(), $mark);
+        $this->assertPerLayout(1, $this->alertsPage('resolved'), $mark);
         $page = $this->devicePage($device);
-        $this->assertPerLayout(3, $page, self::MARK);
-        $this->assertPerLayout(3, $page, self::MARK, "//div[@id='otherClientAlerts']");
+        $this->assertPerLayout(3, $page, $mark);
+        $this->assertPerLayout(3, $page, $mark, "//div[@id='otherClientAlerts']");
+        $this->assertStringNotContainsString($otherMark, $page.$this->alertsPage().$this->alertsPage('resolved'));
         $this->assertSame($before, $this->rows());
     }
 
@@ -281,10 +287,10 @@ class MovedDeviceAlertTest extends TestCase
         $this->assertSame($marked ? [$alert->id] : [], Alert::whereDeviceAtOtherClient()->pluck('id')->all());
         $this->assertSame($marked ? [] : [$alert->id], Alert::whereDeviceNotAtOtherClient()->pluck('id')->all());
 
-        $this->assertPerLayout((int) $marked, $this->alertsPage(), self::MARK);
-        $this->assertPerLayout((int) $marked, $this->alertsPage(), self::REFUSED);
+        $this->assertPerLayout((int) $marked, $this->alertsPage(), $deviceOf === 'none' ? self::MARK_NO_CLIENT : self::MARK);
+        $this->assertPerLayout((int) $marked, $this->alertsPage(), $deviceOf === 'none' ? self::REFUSED_NO_CLIENT : self::REFUSED);
         $page = $this->devicePage($device ?? $other);
-        $this->assertPerLayout((int) $marked, $page, self::MARK);
+        $this->assertPerLayout((int) $marked, $page, $deviceOf === 'none' ? self::MARK_NO_CLIENT : self::MARK);
         $this->assertSame($marked, str_contains($page, 'id="otherClientAlerts"'));
         if ($device) {
             $this->assertStringContainsString(self::OLD_TITLE, $page);
@@ -352,6 +358,19 @@ class MovedDeviceAlertTest extends TestCase
 
             $alert->update(['client_id' => $this->new->id]);
             $this->assertStringNotContainsString(self::REFUSED, $this->alertsPage($status->value).$this->devicePage($device));
+        }
+    }
+
+    public function test_a_device_with_no_client_is_not_said_to_belong_to_another_one(): void
+    {
+        $device = $this->device(null);
+        $this->alert($device, $this->old, ['source' => AlertSource::Ninja]);
+        $this->alert($device, $this->old);
+
+        foreach ([$this->alertsPage(), $this->devicePage($device)] as $page) {
+            $this->assertPerLayout(2, $page, self::MARK_NO_CLIENT);
+            $this->assertPerLayout(1, $page, self::REFUSED_NO_CLIENT);
+            $this->assertStringNotContainsString('belongs to another client', $page);
         }
     }
 
