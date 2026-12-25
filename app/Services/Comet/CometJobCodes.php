@@ -79,6 +79,16 @@ final class CometJobCodes
         return "{$deviceId}:{$sourceGuid}:{$destinationGuid}:backup";
     }
 
+    /**
+     * The second key of a series, for one client, or for a device that has none.
+     * CometAlertService uses it when the alert under the plain key belongs to
+     * another client. A plain key ends in ":backup", so the two are never equal.
+     */
+    public static function clientSeriesKey(string $seriesKey, ?int $clientId): string
+    {
+        return $seriesKey.':client:'.($clientId ?? 'none');
+    }
+
     public static function isSuccessStatus(int $status): bool
     {
         return $status >= \Comet\Def::JOB_STATUS_STOP_SUCCESS__MIN
