@@ -135,7 +135,7 @@ class RemovedClientAlertLockNativeTest extends TestCase
         return [$this->resultOf($act), microtime(true) - $started];
     }
 
-    /** @return list<array{int, int}> client number and refired count of every alert */
+    /** @return list<array{?int, int}> client number and refired count of every alert */
     private function rows(): array
     {
         return Alert::orderBy('id')->get()->map(fn ($alert) => [$alert->client_id, $alert->refired_count])->all();
@@ -168,6 +168,20 @@ class RemovedClientAlertLockNativeTest extends TestCase
         $this->assertCount(1, array_filter($this->logged, fn ($line) => preg_match('/Alert (created|triggered|upserted)/', $line[1]) === 1));
         $this->assertSame([], array_filter($this->logged, fn ($line) => $line[0] === 'error'));
         $this->assertSame($source === AlertSource::Tactical ? [$this->survivor->id] : [], Ticket::pluck('client_id')->all());
+    }
+
+    /** The resolved alert has no client and gets the device's, so this write waits for the merge too. */
+    #[DataProvider('queuedSources')]
+    public function test_a_resolved_alert_with_no_client_is_reopened_for_the_survivor_native_mariadb(AlertSource $source): void
+    {
+        $this->storedAlert($source, null, $this->device($this->removed), AlertStatus::Resolved);
+
+        $pid = $this->childHoldsAfter('update `assets`', fn () => $this->merge());
+        [$event, $waited] = $this->timed(fn () => $this->raise($source));
+
+        $this->assertSame(['merged 0', 'processed, attempts 0'], [$this->childResult($pid), $event]);
+        $this->assertGreaterThan(1.0, $waited, 'The event must have waited for the merge');
+        $this->assertSame([[$this->survivor->id, 1]], $this->rows());
     }
 
     #[DataProvider('sources')]
@@ -259,6 +273,20 @@ class RemovedClientAlertLockNativeTest extends TestCase
 
         $this->assertSame(3, $tries());
         $this->assertSame([], $this->rows());
+    }
+
+    #[DataProvider('sources')]
+    public function test_an_event_that_deadlocks_once_logs_its_alert_once_native_mariadb(AlertSource $source): void
+    {
+        $this->device(null);
+        $tries = $this->deadlockAt(fn (int $try) => $try === 1);
+
+        $this->assertSame($this->accepted($source, 'alert_created'), $this->raise($source));
+
+        $this->assertSame(2, $tries());
+        $this->assertSame([[null, 0]], $this->rows());
+        $lines = array_column($this->logged, 1);
+        $this->assertSame(array_unique($lines), $lines);
     }
 
     /** @return \Closure(): int how often an alert was about to be inserted */

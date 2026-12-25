@@ -140,6 +140,20 @@ class RemovedClientAlertTest extends TestCase
         $this->assertSame('500 error', $this->raise(AlertSource::Comet));
 
         $this->assertSame($before, $this->table('alerts'));
+        $this->assertSame([], array_filter(array_column($this->logged, 'message'), fn ($text) => str_contains($text, 'the event goes to the alert')));
+    }
+
+    /** The first alert of the series has another client, so the event would write a second one. */
+    public function test_a_comet_failure_writes_no_second_alert_for_a_deleted_client_and_does_not_say_it_did(): void
+    {
+        $this->storedAlert(AlertSource::Comet, Client::factory()->create(), $this->device($this->client));
+        $this->client->delete();
+        $before = $this->table('alerts');
+
+        $this->assertSame('500 error', $this->raise(AlertSource::Comet));
+
+        $this->assertSame($before, $this->table('alerts'));
+        $this->assertSame([], $this->writtenLines());
     }
 
     /** The resolved alert has no client and would get the device's. Comet does not give a stored alert a client. */
@@ -244,6 +258,18 @@ class RemovedClientAlertTest extends TestCase
         $this->assertSame(0, Ticket::withTrashed()->count());
         $this->assertSame($before, $this->table('alerts'));
         $this->get(route('alerts.index'))->assertOk()->assertSee(self::ONE);
+    }
+
+    /** The copy in hand was read before the alert got its ticket. */
+    public function test_an_alert_that_got_a_ticket_meanwhile_gets_no_second_one(): void
+    {
+        $alert = $this->alertOf($this->client, 'a');
+        $service = app(AlertService::class);
+        $first = $service->createTicket(Alert::find($alert->id), $this->user->id);
+
+        $this->assertSame($first->id, $service->createTicket($alert, $this->user->id)->id);
+
+        $this->assertSame(1, Ticket::count());
     }
 
     /** @return array<string, array{int, ?string}> */
