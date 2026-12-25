@@ -318,6 +318,21 @@ class WikiRedactor
      */
     public function redact(string $text): string
     {
+        return $this->redactWith($text, self::SCRIPT_PATTERNS);
+    }
+
+    /**
+     * Whether the text would still fail scan() after redact() if there were no script rules. They hide a leftover
+     * such as PASSWORD = "" that made a caller withhold a text in which something else can still be read.
+     */
+    public function failsWithoutScriptRules(string $text): bool
+    {
+        return $this->scanWith($this->redactWith($text, []), []) !== [];
+    }
+
+    /** @param  array<string, string>  $scriptPatterns */
+    private function redactWith(string $text, array $scriptPatterns): string
+    {
         $current = $this->hide($text, self::SECRET_PATTERNS);
         if ($current === null) {
             return self::MARK;
@@ -326,7 +341,7 @@ class WikiRedactor
         if ($earlier === null) {
             return self::MARK;
         }
-        $script = $this->hide($text, self::SCRIPT_PATTERNS);
+        $script = $scriptPatterns === [] ? $text : $this->hide($text, $scriptPatterns);
         if ($script === null) {
             return self::MARK;
         }
@@ -353,8 +368,17 @@ class WikiRedactor
      */
     public function scan(string $text): array
     {
+        return $this->scanWith($text, self::SCRIPT_PATTERNS);
+    }
+
+    /**
+     * @param  array<string, string>  $scriptPatterns
+     * @return array<int, array{class: string, pattern: string}>
+     */
+    private function scanWith(string $text, array $scriptPatterns): array
+    {
         $violations = [];
-        $secrets = array_merge(array_values(self::SECRET_PATTERNS), array_values(self::EARLIER_PATTERNS), array_values(self::SCRIPT_PATTERNS));
+        $secrets = array_merge(array_values(self::SECRET_PATTERNS), array_values(self::EARLIER_PATTERNS), array_values($scriptPatterns));
         foreach (['credential' => $secrets, 'injection' => self::INJECTION_PATTERNS, 'marker' => [self::MARKER_PATTERN]] as $class => $patterns) {
             foreach ($patterns as $pattern) {
                 $result = preg_match($pattern, $text);

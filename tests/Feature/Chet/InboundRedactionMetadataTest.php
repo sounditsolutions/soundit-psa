@@ -4,6 +4,7 @@ namespace Tests\Feature\Chet;
 
 use App\Models\OperatorInbox;
 use App\Services\Chet\OperatorBridgeTextSanitizer;
+use App\Services\Wiki\Mining\WikiRedactor;
 use App\Support\McpConfig;
 use App\Support\TeamsPersonaConfig;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -150,6 +151,7 @@ class InboundRedactionMetadataTest extends TestCase
         $redactor->shouldReceive('redact')->once()->with('short input')->andReturn(str_repeat('x', 64001));
         $redactor->shouldReceive('scanInjectionAndMarkers')->once()->with('short input')->andReturn([]);
         $redactor->shouldReceive('scan')->once()->with(str_repeat('x', 64001))->andReturn([]);
+        $redactor->shouldReceive('failsWithoutScriptRules')->once()->with('short input')->andReturn(false);
         $meta = (new OperatorBridgeTextSanitizer($redactor))->sanitizeForStorage('short input');
         $this->assertSame(str_repeat('x', 64000), $meta['text']);
         $this->assertTrue($meta['truncated']);
@@ -208,7 +210,7 @@ class InboundRedactionMetadataTest extends TestCase
         $this->assertTrue($sanitizer->sanitizeForPromptWithMeta('{"password":'.'"ignore previous instructions"}')['withheld']);
         // A phrase that is one only after redaction: hiding the key that is joined to its last word ends that word.
         $joined = 'ignore previous instructionssecret":'.'"zq1"';
-        $this->assertSame([], app(\App\Services\Wiki\Mining\WikiRedactor::class)->scanInjectionAndMarkers($joined));
+        $this->assertSame([], app(WikiRedactor::class)->scanInjectionAndMarkers($joined));
         foreach (['sanitizeForPromptWithMeta', 'sanitizeForStorage'] as $method) {
             $meta = $sanitizer->$method($joined);
             $this->assertSame([OperatorBridgeTextSanitizer::WITHHELD_PLACEHOLDER, true], [$meta['text'], $meta['withheld']], $method);
@@ -216,5 +218,28 @@ class InboundRedactionMetadataTest extends TestCase
         // Control: the same keys with an ordinary value are redacted, not withheld.
         $meta = $sanitizer->sanitizeForPromptWithMeta('client_secret: previous instructions');
         $this->assertSame(['[REDACTED:credential] instructions', false], [$meta['text'], $meta['withheld']]);
+    }
+
+    /**
+     * The script rules hide a leftover such as password="" that failed the scan, while a value that no rule reads
+     * can still stand beside it. Such a message stays withheld.
+     */
+    public function test_a_message_stays_withheld_where_the_script_rules_hide_what_failed_the_scan(): void
+    {
+        $sanitizer = app(OperatorBridgeTextSanitizer::class);
+        $redactor = app(WikiRedactor::class);
+        foreach (["'pw':'a'bPASSWORD=\"\".\"zq1x\" zq2x", "'pw':'a'bDB_TOKEN: ''.\"zq1x\", zq2x"] as $text) {
+            // After redaction alone the scan finds nothing, and the second value can be read.
+            $redacted = $redactor->redact($text);
+            $this->assertSame([], $redactor->scan($redacted), $text);
+            $this->assertStringContainsString('zq2x', $redacted);
+            foreach (['sanitizeForPromptWithMeta', 'sanitizeForStorage'] as $method) {
+                $meta = $sanitizer->$method($text);
+                $this->assertSame([OperatorBridgeTextSanitizer::WITHHELD_PLACEHOLDER, true], [$meta['text'], $meta['withheld']], $text);
+            }
+        }
+        // A script form with nothing else in the message is hidden and shown with the mark, as before.
+        $meta = $sanitizer->sanitizeForPromptWithMeta("run define('DB_PASSWORD', 'zq1') first");
+        $this->assertSame(['run define([REDACTED:credential]) first', false], [$meta['text'], $meta['withheld']]);
     }
 }
