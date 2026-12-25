@@ -299,13 +299,13 @@ class ClientService
      * so staff resolve it by hand. The same is true of the first alert of a series
      * when it and the second one end up at the survivor: events use the second.
      *
-     * The reads lock, so they see rows that were committed after the merge began,
-     * and no event can take a free key before it is written here.
+     * The merge holds both client rows. Writing a new alert for one of them needs
+     * that row (foreign key), so no event can take a free key while this runs.
      */
     private function moveAlerts(int $survivorId, int $duplicateId): int
     {
         $ending = CometJobCodes::clientSeriesKey('', $duplicateId);
-        $comet = fn () => DB::table('alerts')->where('source', AlertSource::Comet->value)->lockForUpdate();
+        $comet = fn () => DB::table('alerts')->where('source', AlertSource::Comet->value);
 
         foreach ($comet()->where('client_id', $duplicateId)->pluck('source_alert_id', 'id') as $id => $key) {
             if (! str_ends_with($key, $ending)) {

@@ -225,7 +225,10 @@ class ClientMergeCometLockNativeTest extends TestCase
         $this->assertSame([[self::KEY, $this->third->id, 0], [$this->key($this->survivor), $this->survivor->id, 1]], $this->rows());
     }
 
-    /** The device is at the survivor already, so the event and the merge both want the survivor's free key. */
+    /**
+     * The device is at the survivor already, so the event and the merge both want
+     * the survivor's free key. The merge is held before it looks at the alerts.
+     */
     #[DataProvider('orders')]
     public function test_an_event_and_a_merge_that_want_the_same_key_make_one_alert_native_mariadb(bool $eventFirst): void
     {
@@ -233,9 +236,14 @@ class ClientMergeCometLockNativeTest extends TestCase
         DB::table('assets')->update(['client_id' => $this->survivor->id]);
         $acts = [fn () => $this->fails(500), fn () => $this->merge()];
 
-        $pid = $this->childHolds($this->onLockOf($this->survivor), $acts[$eventFirst ? 0 : 1]);
-        [$parent] = $this->timed($acts[$eventFirst ? 1 : 0]);
+        $pid = $this->childHolds(
+            $eventFirst ? $this->onLockOf($this->survivor) : fn ($query) => str_starts_with($query->sql, 'select * from `licenses`'),
+            $acts[$eventFirst ? 0 : 1],
+        );
+        [$parent, $waited] = $this->timed($acts[$eventFirst ? 1 : 0]);
         $results = [$this->childResult($pid), $parent];
+
+        $this->assertGreaterThan(1.0, $waited, 'The second one must have waited for the first');
 
         $this->assertSame(["alert_refired {$this->survivor->id}", 'merged 1'], $eventFirst ? $results : array_reverse($results));
         $this->assertSame([[self::KEY, $this->third->id, 0], [$this->key($this->survivor), $this->survivor->id, 1]], $this->rows());
@@ -245,27 +253,6 @@ class ClientMergeCometLockNativeTest extends TestCase
     public static function orders(): array
     {
         return ['event first' => [true], 'merge first' => [false]];
-    }
-
-    /**
-     * The merge has made its first plain read, which fixes what later plain reads
-     * see, when an event takes the survivor's key. The merge must still see it.
-     */
-    public function test_a_key_taken_after_the_merge_began_is_seen_native_mariadb(): void
-    {
-        $this->series('second');
-        DB::table('assets')->update(['client_id' => $this->survivor->id]);
-
-        $pid = $this->childHolds(fn ($query) => str_starts_with($query->sql, 'select * from `licenses`'), fn () => $this->merge());
-        [$event, $waited] = $this->timed(fn () => $this->fails(500));
-
-        $this->assertLessThan(1.0, $waited, 'The event must have been written while the merge ran');
-        $this->assertSame(['merged 1', "alert_created {$this->survivor->id}"], [$this->childResult($pid), $event]);
-        $this->assertSame([
-            [self::KEY, $this->third->id, 0],
-            [$this->key($this->removed), $this->survivor->id, 0],
-            [$this->key($this->survivor), $this->survivor->id, 0],
-        ], $this->rows());
     }
 
     /**
