@@ -5,6 +5,7 @@ namespace Tests\Feature\Mcp;
 use App\Enums\PersonType;
 use App\Models\Alert;
 use App\Models\Asset;
+use App\Models\AssistantConversation;
 use App\Models\Client;
 use App\Models\McpAuditLog;
 use App\Models\Person;
@@ -14,8 +15,10 @@ use App\Models\TacticalActionLog;
 use App\Models\TacticalAsset;
 use App\Models\TacticalScript;
 use App\Models\Ticket;
+use App\Models\User;
 use App\Services\Ai\AiClient;
 use App\Services\Ai\AiResponse;
+use App\Services\Assistant\AssistantService;
 use App\Services\Assistant\AssistantToolDefinitions;
 use App\Services\Assistant\AssistantToolExecutor;
 use App\Services\Mcp\PortalMcpToolDefinitions;
@@ -32,11 +35,16 @@ use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Testing\TestResponse;
+use Mockery;
 use Monolog\Formatter\NormalizerFormatter;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use Psr\Http\Message\RequestInterface;
 use Tests\TestCase;
 
@@ -270,9 +278,9 @@ class TacticalWithheldTextEveryRowTest extends TestCase
     /**
      * The real client, on a transport that answers from the rows above and keeps the path of each request.
      *
-     * @param  ?callable(RequestInterface): \Throwable  $checksFailure  how the read of the checks fails, if it does
+     * @param  ?callable(RequestInterface): \Throwable  $failure  how the read of $failing fails, if it does
      */
-    private function answerAsTactical(?callable $checksFailure = null): void
+    private function answerAsTactical(?callable $failure = null, string $failing = '/agents/agent-1/checks/'): void
     {
         $answers = [
             '/agents/agent-1/' => $this->agent,
@@ -282,12 +290,12 @@ class TacticalWithheldTextEveryRowTest extends TestCase
         ];
         $this->app->instance(TacticalClient::class, new TacticalClient(new GuzzleClient([
             'base_uri' => 'https://tactical.example.test/',
-            'handler' => function (RequestInterface $request) use ($answers, $checksFailure) {
+            'handler' => function (RequestInterface $request) use ($answers, $failure, $failing) {
                 $path = $request->getUri()->getPath();
                 $this->requests[] = $path;
                 $this->assertArrayHasKey($path, $answers);
-                if ($checksFailure !== null && str_ends_with($path, '/checks/')) {
-                    return Create::rejectionFor($checksFailure($request));
+                if ($failure !== null && $path === $failing) {
+                    return Create::rejectionFor($failure($request));
                 }
 
                 return Create::promiseFor(new Response(200, [], json_encode($answers[$path], JSON_THROW_ON_ERROR)));
@@ -300,6 +308,15 @@ class TacticalWithheldTextEveryRowTest extends TestCase
     /** @return array{0: string, 1: array<string, mixed>} the whole response, and the tool's answer in it */
     private function read(string $tool, string $by = 'hostname'): array
     {
+        $response = $this->callStaffTool($tool, $by);
+        $text = (string) $response->json('result.content.0.text');
+        $this->assertNotTrue($response->json('result.isError'), $text);
+
+        return [(string) $response->getContent(), json_decode($text, true, flags: JSON_THROW_ON_ERROR)];
+    }
+
+    private function callStaffTool(string $tool, string $by = 'hostname'): TestResponse
+    {
         $device = match ($by) {
             'hostname', 'hostname without a stored link' => ['hostname' => 'PC-01'],
             'asset_id' => ['asset_id' => $this->asset->id],
@@ -310,15 +327,11 @@ class TacticalWithheldTextEveryRowTest extends TestCase
             $this->asset->forceFill(['tactical_asset_id' => null])->save();
         }
 
-        $response = $this->withHeaders(['Authorization' => 'Bearer '.McpConfig::rotateStaffToken(allowedTools: [$tool], label: 'opsbot')])
+        return $this->withHeaders(['Authorization' => 'Bearer '.McpConfig::rotateStaffToken(allowedTools: [$tool], label: 'opsbot')])
             ->postJson('/api/mcp/staff', [
                 'jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call',
                 'params' => ['name' => $tool, 'arguments' => ['client_id' => $this->client->id] + $device],
             ])->assertOk();
-        $text = (string) $response->json('result.content.0.text');
-        $this->assertNotTrue($response->json('result.isError'), $text);
-
-        return [(string) $response->getContent(), json_decode($text, true, flags: JSON_THROW_ON_ERROR)];
     }
 
     /** @return iterable<string, array{0: string, 1: string}> tool, how the device is named */
@@ -394,15 +407,9 @@ class TacticalWithheldTextEveryRowTest extends TestCase
     public function test_a_failed_live_read_gives_the_stored_count_an_empty_list_and_no_text(string $tool, string $how, ?int $stored, string $state): void
     {
         TacticalAsset::where('agent_id', 'agent-1')->sole()->forceFill(['checks_failing' => $stored, 'checks_total' => $stored === null ? null : 5])->save();
-        $error = $this->text('the error');
-        // The error answer holds the rows and the text of every check.
-        $this->answerAsTactical(fn (RequestInterface $request): \Throwable => $how === 'no answer'
-            ? new ConnectException($error, $request)
-            : new RequestException($error, $request, new Response(503, [], json_encode($this->checks, JSON_THROW_ON_ERROR))));
+        $this->answerAsTactical($this->failure($how));
         $lines = '';
-        Event::listen(MessageLogged::class, function (MessageLogged $line) use (&$lines): void {
-            $lines .= $line->message.' '.json_encode((new NormalizerFormatter)->normalizeValue($line->context), JSON_THROW_ON_ERROR);
-        });
+        $this->keepLogLines($lines);
 
         [$response, $answer] = $this->read($tool);
 
@@ -414,6 +421,87 @@ class TacticalWithheldTextEveryRowTest extends TestCase
         $this->assertSame([], $this->textIn($response));
         $this->assertStringContainsString('bounded read degraded', $lines);
         $this->assertSame([], $this->textIn($lines));
+        $this->assertNoTextInTheAuditRows($tool);
+    }
+
+    #[DataProvider('waysToFail')]
+    public function test_a_failed_read_of_the_device_checks_gives_an_error_without_text(string $how, string $error): void
+    {
+        $this->answerAsTactical($this->failure($how));
+        $lines = '';
+        $this->keepLogLines($lines);
+
+        $response = $this->callStaffTool(self::CHECKS);
+
+        $this->assertSame(['/agents/agent-1/checks/'], $this->requests);
+        $this->assertTrue($response->json('result.isError'));
+        $this->assertStringContainsString($error, (string) $response->json('result.content.0.text'));
+        $this->assertSame([], $this->textIn((string) $response->getContent()));
+        $this->assertStringContainsString('Tactical checks query failed', $lines);
+        $this->assertSame([], $this->textIn($lines));
+        $this->assertNoTextInTheAuditRows(self::CHECKS);
+    }
+
+    /** @return iterable<string, array{0: string, 1: string, 2: string, 3: string}> part, its path, how the read fails, the error shown */
+    public static function failedPartsOfTheDiagnosis(): iterable
+    {
+        foreach (['patches' => '/winupdate/agent-1/', 'tasks' => '/agents/agent-1/tasks/'] as $part => $path) {
+            foreach (self::waysToFail() as $how => [, $error]) {
+                yield "{$part}, {$how}" => [$part, $path, $how, $error];
+            }
+        }
+    }
+
+    #[DataProvider('failedPartsOfTheDiagnosis')]
+    public function test_a_failed_part_of_the_diagnosis_gives_an_error_without_text(string $part, string $path, string $how, string $error): void
+    {
+        $this->answerAsTactical($this->failure($how), $path);
+        $lines = '';
+        $this->keepLogLines($lines);
+
+        [$response, $answer] = $this->read(self::DIAGNOSIS);
+
+        $this->assertContains($path, $this->requests);
+        $this->assertSame(['count' => 0, $part => [], 'error' => 'Tactical query failed: '.$error], $answer[$part]);
+        $this->assertSame([], $this->textIn($response));
+        $this->assertStringContainsString("Tactical {$part} query failed", $lines);
+        $this->assertSame([], $this->textIn($lines));
+        $this->assertNoTextInTheAuditRows(self::DIAGNOSIS);
+    }
+
+    /** @return array<string, array{0: string, 1: string}> how the read fails, what the PSA says of it */
+    public static function waysToFail(): array
+    {
+        return [
+            'an error answer' => ['an error answer', 'Tactical API error (HTTP 503)'],
+            'no answer' => ['no answer', 'Tactical API error (transport failure)'],
+        ];
+    }
+
+    /** An error answer holds the rows and the text of every check. @return callable(RequestInterface): \Throwable */
+    private function failure(string $how): callable
+    {
+        $error = $this->text('the error');
+
+        return fn (RequestInterface $request): \Throwable => $how === 'no answer'
+            ? new ConnectException($error, $request)
+            : new RequestException($error, $request, new Response(503, [], json_encode($this->checks, JSON_THROW_ON_ERROR)));
+    }
+
+    private function keepLogLines(string &$lines): void
+    {
+        Event::listen(MessageLogged::class, function (MessageLogged $line) use (&$lines): void {
+            $lines .= $line->message.' '.json_encode((new NormalizerFormatter)->normalizeValue($line->context), JSON_THROW_ON_ERROR);
+        });
+    }
+
+    /** One audit row, for this call, and no new action row. */
+    private function assertNoTextInTheAuditRows(string $tool): void
+    {
+        $rows = DB::table('mcp_audit_logs')->get();
+        $this->assertSame([$tool], $rows->pluck('tool_name')->all());
+        $this->assertSame([], $this->textIn($rows->toJson()));
+        $this->assertSame(count($this->actions), DB::table('tactical_action_logs')->count());
     }
 
     /**
@@ -606,7 +694,78 @@ class TacticalWithheldTextEveryRowTest extends TestCase
         $this->assertRefusedAsUnknown($executor, array_keys(self::tools()));
     }
 
-    /** The list is read where the assistant takes it from; no conversation is held here. */
+    public function test_the_client_portal_mcp_endpoint_neither_lists_nor_answers_the_four_tools(): void
+    {
+        Person::create([
+            'client_id' => $this->client->id, 'person_type' => PersonType::User, 'first_name' => 'Pat', 'last_name' => 'Portal',
+            'email' => 'pat@example.test', 'is_active' => true, 'portal_enabled' => true, 'company_wide_access' => true,
+            'cipp_user_id' => '11111111-1111-1111-1111-111111111111',
+        ]);
+        $headers = ['Authorization' => 'Bearer '.McpConfig::rotatePortalToken(), 'X-Mcp-Portal-Object-Id' => '11111111-1111-1111-1111-111111111111'];
+        $post = fn (string $method, array $params = []): TestResponse => $this->withHeaders($headers)
+            ->postJson('/api/mcp/portal', ['jsonrpc' => '2.0', 'id' => 1, 'method' => $method, 'params' => $params])->assertOk();
+
+        $names = array_column($post('tools/list')->json('result.tools'), 'name');
+        $this->assertContains('list_my_assets', $names);
+        $this->assertSame([], array_values(array_intersect($names, array_keys(self::tools()))));
+        // The person is known and does get an answer to a tool of the portal.
+        $this->assertFalse($post('tools/call', ['name' => 'list_my_assets', 'arguments' => new \stdClass])->json('result.isError'));
+
+        $this->requests = [];
+        foreach (['tactical_no_such_tool', ...array_keys(self::tools())] as $tool) {
+            $answer = $post('tools/call', ['name' => $tool, 'arguments' => ['hostname' => 'PC-01', 'asset_id' => $this->asset->id, 'client_id' => $this->client->id]]);
+            $this->assertSame(['content' => [['type' => 'text', 'text' => "Unknown tool: {$tool}"]], 'isError' => true], $answer->json('result'), $tool);
+        }
+        $this->assertSame([], $this->requests);
+    }
+
+    /** @return array<string, array{0: ?string}> */
+    public static function assistantContexts(): array
+    {
+        return ['no context' => [null], 'a client' => ['client'], 'a ticket' => ['ticket']];
+    }
+
+    /**
+     * A message sent through the service, with the AI client replaced: what the service
+     * gives it as tools, and what the service answers when it asks for one. The service makes
+     * its own AI client, so the class itself is replaced, in a process of its own.
+     */
+    #[DataProvider('assistantContexts')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function test_the_staff_assistant_service_neither_offers_nor_answers_the_four_tools(?string $context): void
+    {
+        Setting::setValue('ai_provider', 'anthropic');
+        Setting::setEncrypted('ai_api_key', 'example');
+        Setting::setValue('assistant_enabled', '1');
+        $given = [];
+        $ai = Mockery::mock('overload:'.AiClient::class);
+        $ai->shouldReceive('cumulativeInputTokens', 'cumulativeOutputTokens')->andReturn(1);
+        $ai->shouldReceive('runChatWithTools')->once()->andReturnUsing(function (mixed ...$arguments) use (&$given): AiResponse {
+            $given = $arguments;
+
+            return new AiResponse('Hello.');
+        });
+
+        (new AssistantService)->sendMessage(AssistantConversation::create([
+            'user_id' => User::factory()->create()->id,
+            'context_type' => $context,
+            'context_id' => match ($context) {
+                null => null,
+                'client' => $this->client->id,
+                'ticket' => Ticket::factory()->create(['client_id' => $this->client->id])->id,
+            },
+        ]), 'How is PC-01?');
+
+        [, , $tools, $executor] = array_values($given);
+        $names = array_column($tools, 'name');
+        $this->assertContains($context === null ? 'search_all_tickets' : 'create_ticket', $names);
+        $this->assertSame([], array_values(array_intersect($names, array_keys(self::tools()))));
+        $this->assertArrayNotHasKey('error', $executor('get_queue_stats', []));
+        $this->assertRefusedAsUnknown($executor, array_keys(self::tools()));
+    }
+
+    /** The list and the answers of the two classes the assistant uses; no message is sent here. */
     public function test_the_staff_assistant_is_neither_offered_nor_answered_the_four_tools(): void
     {
         foreach ([true, false] as $hasClient) {
