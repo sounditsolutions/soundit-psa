@@ -5,8 +5,12 @@ namespace App\Services\Signing;
 use App\Enums\QuantityType;
 use App\Models\AgreementTemplate;
 use App\Models\Contract;
+use App\Models\ContractActivity;
 use App\Models\SignableDocument;
 use App\Models\Sku;
+use App\Services\Graph\GraphClientException;
+use App\Services\Graph\GraphMailboxMissingException;
+use App\Services\Graph\GraphTokenException;
 use App\Support\PortalConfig;
 use App\Support\PricingModelOverride;
 use App\Support\TieredPricing;
@@ -20,9 +24,21 @@ class SigningService
 {
     public function __construct(private PdfRenderer $renderer, private TemplateMerge $merge, private ChangeOrderDiff $changes) {}
 
+    /**
+     * The answers from Microsoft Graph to the mail request that mean it did not take the mail.
+     * Any other answer, and no answer at all, leaves open whether the mail went out.
+     */
+    private const MAIL_REFUSED = [400, 401, 403, 404, 413, 429];
+
+    /**
+     * Commit first, then mail (#8788): the client must never hold a link that a rollback has
+     * cancelled, and no lock is held while Microsoft answers. The signing_sent row says
+     * mail_confirmed=false until the mail step has finished, so a document whose send stopped
+     * halfway can be told from one whose mail was accepted.
+     */
     public function send(SignableDocument $document): void
     {
-        DB::transaction(function () use ($document): void {
+        [$document, $sent, $mail] = DB::transaction(function () use ($document): array {
             // The contract first, as generate() and the billing apply do. The record written below
             // waits for an apply on this contract, and that apply waits for its documents.
             Contract::withTrashed()->whereKey($document->contract_id)->lockForUpdate()->first();
@@ -35,26 +51,83 @@ class SigningService
                 throw new RuntimeException('change_order_send_not_built');
             }
             $token = Str::random(48);
-            $document->update(['token_hash' => hash('sha256', $token), 'token_expires_at' => now()->addDays(config('signing.token_ttl_days', 14))]);
             $url = url('/sign/'.$token);
+            // Everything the mail needs is made here, so a failure in it writes nothing.
             try {
-                app(\App\Services\EmailService::class)->sendNew(
-                    $document->recipient_email, __('signing.mail.'.$document->kind.'.subject', ['company' => self::senderName()]),
-                    __('signing.mail.'.$document->kind.'.body', ['url' => $url]),
-                    $document->recipient_name, redact: [$url, htmlspecialchars($url, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')],
-                );
+                $email = app(\App\Services\EmailService::class);
+                $subject = __('signing.mail.'.$document->kind.'.subject', ['company' => self::senderName()]);
+                $body = __('signing.mail.'.$document->kind.'.body', ['url' => $url]);
             } catch (Throwable $error) {
-                $document->update(['token_hash' => null, 'token_expires_at' => null]);
                 throw new RuntimeException('signing_mail_failed', 0, $error);
             }
-            $document->update(['status' => 'sent', 'sent_at' => now()]);
+            $document->update([
+                'token_hash' => hash('sha256', $token), 'token_expires_at' => now()->addDays(config('signing.token_ttl_days', 14)),
+                'status' => 'sent', 'sent_at' => now(),
+            ]);
             // Option A (card 6b18387c): the client at send, in the same transaction as status=sent.
-            \App\Models\ContractActivity::create([
+            $sent = ContractActivity::create([
                 'contract_id' => $document->contract_id, 'user_id' => auth()->id(), 'action' => BillingApplyOnSign::SENT,
-                'changes' => ['document_id' => $document->id, 'client_id' => Contract::query()->whereKey($document->contract_id)->value('client_id')],
+                'changes' => [
+                    'document_id' => $document->id, 'client_id' => Contract::query()->whereKey($document->contract_id)->value('client_id'),
+                    'mail_confirmed' => false,
+                ],
                 'created_at' => now(),
             ]);
+
+            return [$document, $sent, fn () => $email->sendNew(
+                $document->recipient_email, $subject, $body, $document->recipient_name,
+                redact: [$url, htmlspecialchars($url, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')],
+            )];
         });
+        try {
+            $mail();
+            $sent->update(['changes' => ['mail_confirmed' => true] + $sent->changes]);
+        } catch (Throwable $error) {
+            $undone = self::mailRefused($error) && $this->undoSend($document, $sent);
+            throw new RuntimeException($undone ? 'signing_mail_failed' : 'signing_mail_unconfirmed', 0, $error);
+        }
+    }
+
+    /** True only where the mail cannot have gone out: Graph refused it, or it was never asked. */
+    private static function mailRefused(Throwable $error): bool
+    {
+        return $error instanceof GraphMailboxMissingException
+            || $error instanceof GraphTokenException
+            || ($error instanceof GraphClientException && in_array($error->getHttpStatus(), self::MAIL_REFUSED, true));
+    }
+
+    /**
+     * Take back what send() wrote, and only if nothing has moved since: the document is still
+     * "sent" with the same token, so not viewed, signed or voided. Never throws; false means
+     * the document was left alone.
+     */
+    private function undoSend(SignableDocument $written, ContractActivity $sent): bool
+    {
+        try {
+            return DB::transaction(function () use ($written, $sent): bool {
+                Contract::withTrashed()->whereKey($written->contract_id)->lockForUpdate()->first();
+                $document = SignableDocument::query()->lockForUpdate()->findOrFail($written->id);
+                if ($document->status !== 'sent' || $document->token_hash !== $written->token_hash) {
+                    return false;
+                }
+                $document->update(['status' => 'draft', 'sent_at' => null, 'token_hash' => null, 'token_expires_at' => null]);
+                $sent->delete();
+
+                return true;
+            });
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    /** True for a sent document whose mail step did not finish: the mail may or may not have gone out. */
+    public static function mailUnconfirmed(SignableDocument $document): bool
+    {
+        // Read without a lock: this is for a page, which must not wait for a billing apply.
+        return $document->status === 'sent' && ContractActivity::query()
+            ->where('contract_id', $document->contract_id)->where('action', BillingApplyOnSign::SENT)->get()
+            ->contains(fn (ContractActivity $row) => ($row->changes['document_id'] ?? null) === $document->id
+                && ($row->changes['mail_confirmed'] ?? true) === false);
     }
 
     /**

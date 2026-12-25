@@ -300,13 +300,14 @@ class BillingApplyOnSignTest extends TestCase
     public function test_send_writes_one_signing_sent_row_with_the_client_and_sender(): void
     {
         $document = $this->sent();
-        $this->assertSame([[BillingApplyOnSign::SENT, ['document_id' => $document->id, 'client_id' => $this->contract->client_id], $this->admin->id]], $this->actions());
+        $this->assertSame([[BillingApplyOnSign::SENT, ['mail_confirmed' => true, 'document_id' => $document->id, 'client_id' => $this->contract->client_id], $this->admin->id]], $this->actions());
         $this->assertSame('sent', $document->status);
     }
 
     public function test_signing_sent_row_failure_leaves_the_document_unsent(): void
     {
         $document = $this->generate();
+        $this->mock(\App\Services\EmailService::class)->shouldReceive('sendNew')->never();
         ContractActivity::creating(function (ContractActivity $row) {
             if ($row->action === BillingApplyOnSign::SENT) {
                 throw new RuntimeException('synthetic_activity_failure');

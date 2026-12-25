@@ -257,7 +257,7 @@ class SigningGenerateTest extends TestCase
         $this->assertNotNull($document->fresh()->sent_at);
         $second = $this->generate();
         $this->assertNull($document->fresh()->token_hash);
-        $mail->shouldReceive('sendNew')->once()->andThrow(new RuntimeException('synthetic mail failure'));
+        $mail->shouldReceive('sendNew')->once()->andThrow(new \App\Services\Graph\GraphClientException('synthetic refusal', 403));
         try {
             app(SigningService::class)->send($second);
             $this->fail('Mail accepted');
