@@ -422,7 +422,8 @@ class ContactResolverClientTest extends TestCase
         $ticket = $this->ticket($ticketHasClient ? $this->own : null, $text);
         $before = $ticket->getAttributes();
         $new = array_map(fn ($value) => $value === 'other' ? $this->other->id : $value, $new);
-        $this->betweenLookupAndCheck(fn () => DB::table($what)->where('id', ($what === 'people' ? $person : $device)->id)->update($new));
+        $id = ['people' => $person->id, 'assets' => $device->id, 'clients' => $this->own->id][$what];
+        $this->betweenLookupAndCheck(fn () => DB::table($what)->where('id', $id)->update($new));
 
         $this->assertNull($this->runResolver($ticket));
 
@@ -440,6 +441,8 @@ class ContactResolverClientTest extends TestCase
                 $rows["person $name, by computer name, $on"] = ['hostname', 'people', $new, $hasClient];
             }
             $rows["person moved, by computer name, $on"] = ['hostname', 'people', ['client_id' => 'other'], $hasClient];
+            $rows["client deleted, by address, $on"] = ['email', 'clients', ['deleted_at' => '2026-01-01 00:00:00'], $hasClient];
+            $rows["client deleted, by computer name, $on"] = ['hostname', 'clients', ['deleted_at' => '2026-01-01 00:00:00'], $hasClient];
             $rows["device moved, $on"] = ['hostname', 'assets', ['client_id' => 'other'], $hasClient];
             $rows["device deleted, $on"] = ['hostname', 'assets', ['deleted_at' => '2026-01-01 00:00:00'], $hasClient];
         }
