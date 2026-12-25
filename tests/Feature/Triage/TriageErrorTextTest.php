@@ -4,6 +4,7 @@ namespace Tests\Feature\Triage;
 
 use App\Enums\TicketStatus;
 use App\Jobs\RunTriagePipeline;
+use App\Models\Client;
 use App\Models\Setting;
 use App\Models\Ticket;
 use App\Models\TriageRun;
@@ -11,6 +12,7 @@ use App\Models\User;
 use App\Services\TicketService;
 use App\Services\Triage\TriagePipeline;
 use App\Support\TriageConfig;
+use Illuminate\Database\DeadlockException;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -59,12 +61,13 @@ class TriageErrorTextTest extends TestCase
         return new QueryException('mysql', 'update people set first_name = ?, email = ?', ['Dana', 'dana@example.test'], $cause);
     }
 
-    /** @return array<string, array{\Throwable, string}> */
+    /** @return array<string, array{\Throwable, string, string}> the error, how it is logged, and its short form in the stored line */
     public static function errors(): array
     {
         return [
-            'a database error' => [self::databaseError(), self::DATABASE_ERROR],
-            'another error' => [new \DomainException('No answer for Dana, dana@example.test'), \DomainException::class],
+            'a database error' => [self::databaseError(), self::DATABASE_ERROR, 'QueryException 23000/1062'],
+            'a deadlock in a nested transaction' => [new DeadlockException('Deadlock for Dana', 0, self::databaseError()), self::DATABASE_ERROR, 'QueryException 23000/1062'],
+            'another error' => [new \DomainException('No answer for Dana, dana@example.test'), \DomainException::class, 'DomainException'],
         ];
     }
 
@@ -91,33 +94,33 @@ class TriageErrorTextTest extends TestCase
     }
 
     #[DataProvider('errors')]
-    public function test_a_failed_step(\Throwable $error, string $described): void
+    public function test_a_failed_step(\Throwable $error, string $described, string $short): void
     {
         $this->throwAt = ['[Triage] Starting stage: contact_resolution' => $error];
 
         $run = app(TriagePipeline::class)->run($this->ticket)->fresh();
 
         $this->assertSame(['ticket_id' => $this->ticket->id, 'error' => $described], $this->contextOf('[Triage] Stage failed: contact_resolution'));
-        $this->assertEquals([['stage' => 'contact_resolution', 'message' => $described]], $run->errors);
+        $this->assertEquals([['stage' => 'contact_resolution', 'message' => 'Contact resolution failed ('.$short.')']], $run->errors);
         $this->assertSame([$this->ticket->id, 'completed'], [$run->ticket_id, $run->status]);
         $this->assertNoErrorText();
     }
 
     #[DataProvider('errors')]
-    public function test_a_failed_run(\Throwable $error, string $described): void
+    public function test_a_failed_run(\Throwable $error, string $described, string $short): void
     {
         $this->throwAt = ['[Triage] Skipping classification — AI not configured' => $error];
 
         $run = app(TriagePipeline::class)->run($this->ticket)->fresh();
 
         $this->assertSame(['ticket_id' => $this->ticket->id, 'error' => $described], $this->contextOf('[Triage] Pipeline failed'));
-        $this->assertEquals([['stage' => 'pipeline', 'message' => $described]], $run->errors);
+        $this->assertEquals([['stage' => 'pipeline', 'message' => 'Triage failed ('.$short.')']], $run->errors);
         $this->assertSame([$this->ticket->id, 'failed'], [$run->ticket_id, $run->status]);
         $this->assertNoErrorText();
     }
 
     #[DataProvider('errors')]
-    public function test_a_junk_ticket_that_cannot_be_closed(\Throwable $error, string $described): void
+    public function test_a_junk_ticket_that_cannot_be_closed(\Throwable $error, string $described, string $short): void
     {
         Setting::setValue('triage_system_user_id', (string) User::factory()->create()->id);
         $this->assertNotNull(TriageConfig::systemUserId());
@@ -127,13 +130,13 @@ class TriageErrorTextTest extends TestCase
         $run = app(TriagePipeline::class)->run($this->ticket)->fresh();
 
         $this->assertSame(['ticket_id' => $this->ticket->id, 'error' => $described], $this->contextOf('[Triage] Failed to close junk ticket'));
-        $this->assertEquals([['stage' => 'junk_filter', 'message' => $described]], $run->errors);
+        $this->assertEquals([['stage' => 'junk_filter', 'message' => 'Junk filter failed ('.$short.')']], $run->errors);
         $this->assertNoErrorText();
     }
 
     /** Through a real queue worker, which logs what the job throws. */
     #[DataProvider('errors')]
-    public function test_a_failed_job_is_tried_twice(\Throwable $error, string $described): void
+    public function test_a_failed_job_is_tried_twice(\Throwable $error, string $described, string $short): void
     {
         $this->mock(TriagePipeline::class)->shouldReceive('run')->twice()->andThrow($error);
         DB::table('jobs')->delete();
@@ -152,6 +155,50 @@ class TriageErrorTextTest extends TestCase
         $this->assertSame(0, DB::table('failed_jobs')->count());
     }
 
+    /** With two jobs waiting, a worker that goes on would take the second one too. */
+    #[DataProvider('lostConnections')]
+    public function test_the_worker_stops_only_after_a_lost_connection(string $text, int $jobsRun): void
+    {
+        $runs = 0;
+        $this->mock(TriagePipeline::class)->shouldReceive('run')->andReturnUsing(function () use (&$runs, $text): never {
+            $runs++;
+            throw new QueryException('mysql', 'select 1 from people where email = ?', ['dana@example.test'], new \PDOException($text));
+        });
+        DB::table('jobs')->delete();
+        $second = Ticket::factory()->create();
+        DB::table('jobs')->delete();
+        foreach ([$this->ticket, $second] as $ticket) {
+            RunTriagePipeline::dispatch($ticket->id)->onConnection('database');
+        }
+        $this->log = [];
+
+        $this->artisan('queue:work', ['connection' => 'database', '--max-jobs' => 2, '--stop-when-empty' => true, '--sleep' => 0]);
+
+        $this->assertSame($jobsRun, $runs);
+        $this->assertNoErrorText();
+    }
+
+    /** @return array<string, array{string, int}> */
+    public static function lostConnections(): array
+    {
+        return [
+            'lost' => ['SQLSTATE[HY000]: General error: 2006 MySQL server has gone away', 1],
+            'not lost' => ['SQLSTATE[HY000]: General error: 1 no answer', 2],
+        ];
+    }
+
+    public function test_a_wrapped_deadlock_shows_the_codes_of_the_original(): void
+    {
+        $driver = new \PDOException('Dana');
+        $driver->errorInfo = ['40001', 1213, 'Dana'];
+        $query = new QueryException('mariadb', 'update people set email = ?', ['dana@example.test'], $driver);
+
+        $this->assertSame(QueryException::class.' 40001/1213', TriagePipeline::describeError(new DeadlockException('Dana', 0, $query)));
+        $this->assertSame(\PDOException::class, TriagePipeline::describeError(new \PDOException('Dana')));
+        // The code of an ordinary error is not a database code.
+        $this->assertSame(\RuntimeException::class, TriagePipeline::describeError(new \RuntimeException('Dana', 529)));
+    }
+
     public function test_the_ticket_page_counts_the_errors(): void
     {
         $this->throwAt = [
@@ -166,14 +213,22 @@ class TriageErrorTextTest extends TestCase
     }
 
     /** The activity list prints what a failed run has stored. */
-    public function test_the_activity_list_prints_the_class_of_the_error(): void
+    public function test_the_activity_list_names_the_step_and_the_class(): void
     {
-        $this->throwAt = ['[Triage] Skipping classification — AI not configured' => self::databaseError()];
+        $client = Client::factory()->create();
+        $this->ticket->update(['client_id' => $client->id]);
+        $this->throwAt = [
+            '[Triage] Starting stage: contact_resolution' => new \DomainException('No answer for Dana'),
+            '[Triage] Skipping classification — AI not configured' => self::databaseError(),
+        ];
         app(TriagePipeline::class)->run($this->ticket);
         $this->throwAt = [];
 
-        $this->actingAs(User::factory()->create())->get(route('dashboard.activity', ['types' => 'triage']))
-            ->assertOk()->assertSee(self::DATABASE_ERROR)->assertDontSee('Dana');
+        $this->actingAs(User::factory()->create());
+        foreach ([route('dashboard.activity', ['types' => 'triage']), route('clients.activity', [$client, 'types' => 'triage'])] as $url) {
+            $this->get($url)->assertOk()->assertDontSee('Dana')
+                ->assertSee('Contact resolution failed (DomainException); Triage failed (QueryException 23000/1062)');
+        }
     }
 
     public function test_the_fixed_text_of_the_check_before_the_run_stays(): void

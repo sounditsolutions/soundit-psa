@@ -13,7 +13,9 @@ use App\Services\Ai\AiClient;
 use App\Services\PrepayService;
 use App\Support\AiConfig;
 use App\Support\TriageConfig;
+use Illuminate\Database\DeadlockException;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 class TriagePipeline
 {
@@ -117,7 +119,7 @@ class TriagePipeline
                 'stages_completed' => $this->stagesCompleted,
                 'stage_results' => $this->stageResults,
                 'errors' => array_merge($this->errors, [
-                    ['stage' => 'pipeline', 'message' => self::describeError($e)],
+                    ['stage' => 'pipeline', 'message' => self::failureLine('triage', $e)],
                 ]),
                 'completed_at' => now(),
                 'duration_ms' => (int) ((microtime(true) - $startTime) * 1000),
@@ -253,7 +255,7 @@ class TriagePipeline
 
             $this->errors[] = [
                 'stage' => $stageName,
-                'message' => self::describeError($e),
+                'message' => self::failureLine($stageName, $e),
             ];
         }
     }
@@ -264,11 +266,22 @@ class TriagePipeline
      */
     public static function describeError(\Throwable $e): string
     {
+        // A nested transaction wraps a deadlock in an error without codes.
+        while ($e instanceof DeadlockException && $e->getPrevious()) {
+            $e = $e->getPrevious();
+        }
+
         if (! $e instanceof \PDOException) {
             return $e::class;
         }
 
-        return $e::class.' '.implode('/', array_slice($e->errorInfo ?? [], 0, 2) ?: [$e->getCode()]);
+        return rtrim($e::class.' '.implode('/', array_filter(array_slice($e->errorInfo ?? [], 0, 2) ?: [$e->getCode()])));
+    }
+
+    /** The line a run stores for a failure. Staff see it in the activity list. */
+    private static function failureLine(string $step, \Throwable $e): string
+    {
+        return ucfirst(str_replace('_', ' ', $step)).' failed ('.Str::afterLast(self::describeError($e), '\\').')';
     }
 
     // ── Stage Implementations ──
