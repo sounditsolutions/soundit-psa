@@ -56,7 +56,7 @@ jobs:
       # The filter has its own delimiters, so PHPUnit uses it as written:
       # anchored to Class::method and case-sensitive (#7195). A leg that skips,
       # makes no assertion, or is not selected at all fails the job (#7192,
-      # #7193); the next step checks that exactly these twenty-two tests ran. The
+      # #7193); the next step checks that exactly these twenty-five tests ran. The
       # third is the asset-merge leg against the append-only trigger on
       # tactical_action_logs (#8646), which SQLite cannot exercise. The fourth
       # holds a recurring line FOR UPDATE on a second connection and proves the
@@ -69,9 +69,11 @@ jobs:
       # UPDATE, and proves that linking a vendor to it waits and is then refused.
       # The next thirteen race two vendor or contact saves, or a save and a ticket link, on
       # two connections, and prove that the second waits. Where the first save changes what
-      # the second must check, they also prove that the second sees it. The last two hold
+      # the second must check, they also prove that the second sees it. The next two hold
       # the address lock on a second connection until a vendor or contact save times out,
-      # and prove that the save stops and stores nothing.
+      # and prove that the save stops and stores nothing. The last three make the web saves
+      # of vendors and contacts time out, and prove that each goes back to its own page
+      # with a sentence and stores nothing.
       - name: Run lock-order tests in both move directions, the asset-merge trigger leg, the line-pricing row lock, the change-order document and contract locks, the vendor-link ticket lock, and the vendor address lock
         run: >-
           php -d memory_limit=1024M vendor/bin/phpunit --fail-on-warning --fail-on-skipped

@@ -15,7 +15,7 @@ trait ChecksStoppedVendorSaves
 {
     private const SENTENCE = 'Nothing was saved. Another change was in progress at the same time. Send it again.';
 
-    /** Every address here ends in this. All are under 15 characters, so a stack trace would show them whole. */
+    /** Every address here ends in this. None is longer than 15 characters, so a stack trace would show them whole. */
     private const ADDRESS_END = '@v.example';
 
     /** @var array<int, string> every log record, with its context and the whole exception chain */
@@ -33,15 +33,22 @@ trait ChecksStoppedVendorSaves
         $inactive = Vendor::create(['name' => 'Inactive Example', 'support_email' => 'off@v.example', 'is_active' => false]);
         $avery = VendorContact::create(['vendor_id' => $vendor->id, 'name' => 'Avery Example', 'email' => 'avery@v.example']);
         $zoe = VendorContact::create(['vendor_id' => $vendor->id, 'name' => 'Zoe Example', 'email' => 'zoe@v.example', 'is_active' => false]);
-        $this->actingAs(User::factory()->admin()->create());
+        $admin = User::factory()->admin()->create();
+        $this->actingAs($admin);
+        // Every field of the two change forms, each unlike the stored value.
+        $vendorFields = ['name' => 'Renamed Example', 'support_email' => 'n2@v.example', 'what_we_buy' => 'Example backups',
+            'support_portal_url' => 'https://portal.example', 'account_number' => 'EX-1', 'relationship_owner_id' => (string) $admin->id,
+            'notes' => 'Example note', 'is_active_was' => '0', 'is_active' => '1'];
+        $contactFields = ['name' => 'Avery Changed', 'email' => 'n4@v.example', 'role' => 'Example role', 'phone' => '555-0100',
+            'is_active_was' => '0', 'is_active' => '1'];
 
         $page = route('vendors.show', $vendor);
 
         return [
             'vendor create' => ['post', route('vendors.store'), ['name' => 'New Example', 'support_email' => 'n1@v.example'], route('vendors.create'), null],
-            'vendor change' => ['patch', route('vendors.update', $vendor), ['name' => 'Renamed Example', 'support_email' => 'n2@v.example'], route('vendors.edit', $vendor), null],
+            'vendor change' => ['patch', route('vendors.update', $vendor), $vendorFields, route('vendors.edit', $vendor), null],
             'contact create' => ['post', route('vendors.contacts.store', $vendor), ['name' => 'Jordan Example', 'email' => 'n3@v.example'], route('vendors.contacts.create', $vendor), null],
-            'contact change' => ['patch', route('vendors.contacts.update', [$vendor, $avery]), ['name' => 'Avery Changed', 'email' => 'n4@v.example'], route('vendors.contacts.edit', [$vendor, $avery]), null],
+            'contact change' => ['patch', route('vendors.contacts.update', [$vendor, $avery]), $contactFields, route('vendors.contacts.edit', [$vendor, $avery]), null],
             'vendor reactivate' => ['post', route('vendors.reactivate', $inactive), [], route('vendors.show', $inactive), null],
             'contact reactivate' => ['post', route('vendors.contacts.reactivate', [$vendor, $zoe]), [], $page, ['Avery Example', 'Zoe Example', self::SENTENCE]],
             'contact deactivate' => ['post', route('vendors.contacts.deactivate', [$vendor, $avery]), [], $page, ['Avery Example', self::SENTENCE, 'Zoe Example']],
@@ -58,8 +65,11 @@ trait ChecksStoppedVendorSaves
     private function captureLogs(): void
     {
         Event::listen(MessageLogged::class, function (MessageLogged $entry): void {
-            $context = array_map(fn ($value) => $value instanceof Throwable ? (string) $value : json_encode($value, JSON_UNESCAPED_SLASHES), $entry->context);
-            $this->logged[] = "{$entry->level} {$entry->message} ".implode(' ', $context);
+            $line = "{$entry->level} {$entry->message}";
+            foreach ($entry->context as $key => $value) {
+                $line .= " {$key}=".($value instanceof Throwable ? $value : json_encode($value, JSON_UNESCAPED_SLASHES));
+            }
+            $this->logged[] = $line;
         });
     }
 
@@ -74,17 +84,21 @@ trait ChecksStoppedVendorSaves
         $response = $this->from(route('dashboard'))->$method($url, $input);
         $this->assertSame([302, $page], [$response->status(), $response->headers->get('Location')], $name);
         $response->assertSessionMissing('success');
-        $this->assertCount(1, $this->logged, $name);
-        $this->assertStringStartsWith('warning [Vendors] Vendor save stopped by a lock ', $this->logged[0], $name);
-        $this->assertStringContainsString((string) $driverCode, $this->logged[0], $name);
+        $sqlstate = [1205 => 'HY000', 1213 => '40001'][$driverCode];
+        $this->assertSame(["warning [Vendors] Vendor save stopped by a lock sqlstate=\"{$sqlstate}\" driver_code={$driverCode}"], $this->logged, $name);
 
         $shown = $this->get($page)->assertOk();
         $this->assertSame(1, substr_count($shown->getContent(), e(self::SENTENCE)), "{$name}: the page must show the sentence once");
         if ($around !== null) {
             $shown->assertSeeInOrder($around);
         }
-        foreach ($input as $value) {
-            $shown->assertSee('value="'.$value.'"', false);
+        foreach ($input as $field => $value) {
+            $shown->assertSee(match ($field) {
+                'notes' => ">{$value}</textarea>",
+                'relationship_owner_id' => "value=\"{$value}\" selected",
+                'is_active_was' => "name=\"is_active_was\" value=\"{$value}\"",
+                default => "value=\"{$value}\"",
+            }, false);
         }
 
         $this->assertEquals($before, $this->storedVendors(), "{$name}: nothing may be stored");

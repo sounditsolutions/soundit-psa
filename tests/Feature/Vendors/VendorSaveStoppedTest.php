@@ -3,16 +3,18 @@
 namespace Tests\Feature\Vendors;
 
 use App\Services\Vendors\VendorService;
+use DomainException;
 use Illuminate\Database\DeadlockException;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
+use Throwable;
 
 /**
  * What the vendor and contact web saves answer when VendorService throws a database exception.
- * VendorSaveLockTimeoutNativeTest does the same with real locks.
+ * VendorSaveLockTimeoutNativeTest makes the same saves time out on real locks; it covers no deadlock and no other error.
  */
 class VendorSaveStoppedTest extends TestCase
 {
@@ -41,7 +43,7 @@ class VendorSaveStoppedTest extends TestCase
         return new DeadlockException($e->getMessage(), 0, $e);
     }
 
-    private function serviceThrows(PDOException $e): void
+    private function serviceThrows(Throwable $e): void
     {
         $this->mock(VendorService::class)
             ->shouldReceive('createVendor', 'updateVendor', 'createContact', 'updateContact')->andThrow($e);
@@ -80,9 +82,11 @@ class VendorSaveStoppedTest extends TestCase
         $lost = self::databaseError('HY000', 2006, 'MySQL server has gone away');
 
         return [
-            'refused value' => [$tooLong, 'SQLSTATE 22001, driver code 1406'],
-            'lost connection, the same SQLSTATE as a timeout' => [$lost, 'SQLSTATE HY000, driver code 2006'],
-            'wrapped with no cause' => [new DeadlockException('typed@v.example'), 'SQLSTATE , driver code '],
+            'refused value' => [$tooLong, 'code 22001, driver code 1406'],
+            'lost connection, the same SQLSTATE as a timeout' => [$lost, 'code HY000, driver code 2006'],
+            'wrapped with no cause' => [new DeadlockException('typed@v.example'), 'code , driver code '],
+            // PDO throws this itself when a connect fails: the code is the driver's number and errorInfo is empty.
+            'no connection' => [new PDOException('typed@v.example', 2002), 'code 2002, driver code '],
         ];
     }
 
@@ -99,9 +103,26 @@ class VendorSaveStoppedTest extends TestCase
             $this->logged = [];
             $this->$method($url, $input)->assertStatus(500)->assertDontSee(self::SENTENCE)->assertDontSee(self::ADDRESS_END);
             $this->assertCount(1, $this->logged, $name);
-            $this->assertStringStartsWith("error A database error stopped a vendor save ({$codes})", $this->logged[0], $name);
+            $this->assertStringStartsWith("error A vendor save met a database error ({$codes})", $this->logged[0], $name);
             $this->assertStringNotContainsString(self::ADDRESS_END, $this->logged[0], $name);
             $this->get($page)->assertOk()->assertDontSee(self::SENTENCE);
+        }
+    }
+
+    public function test_an_exception_that_is_not_from_the_database_passes_through(): void
+    {
+        $this->withoutExceptionHandling();
+        $saves = $this->vendorSaves();
+        $fault = new DomainException('Example fault');
+        $this->serviceThrows($fault);
+
+        foreach ($saves as $name => [$method, $url, $input]) {
+            try {
+                $this->$method($url, $input);
+                $this->fail("{$name}: nothing was thrown");
+            } catch (DomainException $e) {
+                $this->assertSame($fault, $e, $name);
+            }
         }
     }
 }

@@ -33,16 +33,16 @@ trait SendsVendorSavesBack
         } catch (PDOException $e) {
             // Each nested transaction wraps a timeout or deadlock in an exception that has no codes of its own.
             for ($cause = $e; $cause instanceof DeadlockException; $cause = $cause->getPrevious());
-            $sqlstate = $cause?->getCode();
+            $code = $cause?->getCode();
             $driverCode = $cause->errorInfo[1] ?? null;
         }
 
         // MariaDB: 1205 is a lock wait timeout, 1213 a deadlock.
         if (! in_array($driverCode, [1205, 1213], true)) {
-            throw new RuntimeException("A database error stopped a vendor save (SQLSTATE {$sqlstate}, driver code {$driverCode}).");
+            throw new RuntimeException("A vendor save met a database error (code {$code}, driver code {$driverCode}).");
         }
 
-        Log::warning('[Vendors] Vendor save stopped by a lock', ['sqlstate' => $sqlstate, 'driver_code' => $driverCode]);
+        Log::warning('[Vendors] Vendor save stopped by a lock', ['sqlstate' => $code, 'driver_code' => $driverCode]);
         $message = 'Nothing was saved. Another change was in progress at the same time. Send it again.';
 
         throw new HttpResponseException($bag === null
