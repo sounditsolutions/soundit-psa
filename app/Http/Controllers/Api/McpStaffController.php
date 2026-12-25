@@ -2177,7 +2177,7 @@ class McpStaffController extends Controller
         }
 
         if ($this->isTacticalAdminTool((string) $tool)) {
-            return $this->auditTacticalAdminArguments($redacted);
+            return $this->auditTacticalAdminArguments($redacted, $args);
         }
 
         return $redacted;
@@ -2887,8 +2887,12 @@ class McpStaffController extends Controller
         return $safe;
     }
 
-    /** @return array<string, mixed> */
-    private function auditTacticalAdminArguments(array $arguments): array
+    /**
+     * @param  array<string, mixed>  $arguments  redacted
+     * @param  array<string, mixed>  $received  as received, with the same keys
+     * @return array<string, mixed>
+     */
+    private function auditTacticalAdminArguments(array $arguments, array $received): array
     {
         $safe = [];
 
@@ -2983,7 +2987,13 @@ class McpStaffController extends Controller
             }
 
             if ($normalized === 'args') {
-                $safe['args'] = app(ActionRedactor::class)->redactParams(is_array($value) ? $value : []);
+                // A list is redacted from what was received: in $arguments a flag that
+                // stood where a value was expected is already hidden, so the value
+                // behind it can no longer be told apart.
+                $list = $received[$key];
+                $safe['args'] = is_array($list) && array_is_list($list)
+                    ? app(ActionRedactor::class)->redactArgumentList($list)
+                    : app(ActionRedactor::class)->redactParams(is_array($value) ? $value : []);
             }
 
             if ($normalized === 'script_args') {

@@ -2,8 +2,10 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Enums\TicketSource;
 use App\Http\Controllers\Controller;
 use App\Models\Ticket;
+use App\Services\Huntress\HuntressFieldMapper;
 use App\Services\Huntress\HuntressService;
 use App\Services\T2T\T2TFieldMapper;
 use Illuminate\Http\JsonResponse;
@@ -131,13 +133,21 @@ class HuntressController extends Controller
     {
         $this->logRequest("GET /service/tickets/{$id}", $request);
 
-        $ticket = Ticket::with(['client', 'contact'])->find($id);
+        $ticket = $this->huntressTicket($id);
 
         if (! $ticket) {
             return response()->json(['code' => 'NotFound', 'message' => 'Ticket not found'], 404);
         }
 
-        return response()->json(T2TFieldMapper::ticketToCwFormat($ticket));
+        return response()->json(HuntressFieldMapper::ticketToCwFormat($ticket));
+    }
+
+    /** A ticket from another source is not found, exactly like an id that does not exist. */
+    private function huntressTicket(int $id): ?Ticket
+    {
+        return Ticket::with(['client', 'contact'])
+            ->where('source', TicketSource::Huntress->value)
+            ->find($id);
     }
 
     public function createTicket(Request $request): JsonResponse
@@ -160,14 +170,10 @@ class HuntressController extends Controller
     {
         $this->logRequest("PATCH /service/tickets/{$id}", $request);
 
-        $ticket = Ticket::with(['client', 'contact'])->find($id);
+        $ticket = $this->huntressTicket($id);
 
         if (! $ticket) {
             return response()->json(['code' => 'NotFound', 'message' => 'Ticket not found'], 404);
-        }
-
-        if ($ticket->source !== \App\Enums\TicketSource::Huntress) {
-            return response()->json(['code' => 'Forbidden', 'message' => 'Cannot modify this ticket'], 403);
         }
 
         // Use json() to handle JSON Patch arrays ([{op, path, value}])

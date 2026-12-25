@@ -536,7 +536,7 @@ Route::middleware('auth')->group(function () {
     // Settings — Huntress Organization Mapping
     Route::get('/settings/integrations/huntress/organizations', [\App\Http\Controllers\Web\HuntressOrganizationController::class, 'index'])->name('settings.huntress-orgs.index');
     Route::post('/settings/integrations/huntress/organizations', [\App\Http\Controllers\Web\HuntressOrganizationController::class, 'update'])->name('settings.huntress-orgs.update');
-    Route::get('/settings/integrations/huntress/organizations/auto-match', [\App\Http\Controllers\Web\HuntressOrganizationController::class, 'autoMatch'])->name('settings.huntress-orgs.auto-match');
+    Route::post('/settings/integrations/huntress/organizations/auto-match', [\App\Http\Controllers\Web\HuntressOrganizationController::class, 'autoMatch'])->name('settings.huntress-orgs.auto-match');
     Route::post('/settings/integrations/huntress/account', [IntegrationsController::class, 'detectHuntressAccount'])->middleware(['admin', 'throttle:6,1'])->name('settings.integrations.huntress.account');
     Route::post('/settings/integrations/huntress/webhooks', [IntegrationsController::class, 'updateHuntressWebhooks'])->middleware('admin')->name('settings.integrations.huntress-webhooks.update');
     Route::post('/settings/integrations/huntress', [IntegrationsController::class, 'updateHuntress'])->name('settings.integrations.huntress.update');
@@ -548,7 +548,7 @@ Route::middleware('auth')->group(function () {
     // UniFi credentials + Site Mapping (writes the client_unifi_sites pivot — a client may map to several sites)
     Route::get('/settings/integrations/unifi/sites', [\App\Http\Controllers\Web\UnifiSiteController::class, 'index'])->name('settings.unifi-sites.index');
     Route::post('/settings/integrations/unifi/sites', [\App\Http\Controllers\Web\UnifiSiteController::class, 'update'])->name('settings.unifi-sites.update');
-    Route::get('/settings/integrations/unifi/sites/auto-match', [\App\Http\Controllers\Web\UnifiSiteController::class, 'autoMatch'])->name('settings.unifi-sites.auto-match');
+    Route::post('/settings/integrations/unifi/sites/auto-match', [\App\Http\Controllers\Web\UnifiSiteController::class, 'autoMatch'])->name('settings.unifi-sites.auto-match');
     Route::post('/settings/integrations/unifi', [IntegrationsController::class, 'updateUnifi'])->name('settings.integrations.unifi.update');
     Route::post('/settings/integrations/unifi/test', [IntegrationsController::class, 'testUnifi'])->name('settings.integrations.unifi.test');
 
@@ -583,12 +583,12 @@ Route::middleware('auth')->group(function () {
     Route::post('/settings/integrations/servosity/sync', [IntegrationsController::class, 'syncServosity'])->name('settings.integrations.servosity.sync');
     Route::get('/settings/integrations/servosity/companies', [\App\Http\Controllers\Web\ServosityCompanyController::class, 'index'])->name('settings.servosity-companies.index');
     Route::post('/settings/integrations/servosity/companies', [\App\Http\Controllers\Web\ServosityCompanyController::class, 'update'])->name('settings.servosity-companies.update');
-    Route::get('/settings/integrations/servosity/companies/auto-match', [\App\Http\Controllers\Web\ServosityCompanyController::class, 'autoMatch'])->name('settings.servosity-companies.auto-match');
+    Route::post('/settings/integrations/servosity/companies/auto-match', [\App\Http\Controllers\Web\ServosityCompanyController::class, 'autoMatch'])->name('settings.servosity-companies.auto-match');
 
     // Settings — Control D Organization Mapping
     Route::get('/settings/integrations/controld/organizations', [\App\Http\Controllers\Web\ControlDOrganizationController::class, 'index'])->name('settings.controld-orgs.index');
     Route::post('/settings/integrations/controld/organizations', [\App\Http\Controllers\Web\ControlDOrganizationController::class, 'update'])->name('settings.controld-orgs.update');
-    Route::get('/settings/integrations/controld/organizations/auto-match', [\App\Http\Controllers\Web\ControlDOrganizationController::class, 'autoMatch'])->name('settings.controld-orgs.auto-match');
+    Route::post('/settings/integrations/controld/organizations/auto-match', [\App\Http\Controllers\Web\ControlDOrganizationController::class, 'autoMatch'])->name('settings.controld-orgs.auto-match');
     Route::post('/settings/integrations/controld', [IntegrationsController::class, 'updateControlD'])->name('settings.integrations.controld.update');
     Route::post('/settings/integrations/controld/test', [IntegrationsController::class, 'testControlD'])->name('settings.integrations.controld.test');
     Route::post('/settings/integrations/controld/sync', [IntegrationsController::class, 'syncControlD'])->name('settings.integrations.controld.sync');
@@ -597,7 +597,7 @@ Route::middleware('auth')->group(function () {
     // Settings — Zorus
     Route::get('/settings/integrations/zorus/customers', [\App\Http\Controllers\Web\ZorusCustomerController::class, 'index'])->name('settings.zorus-customers.index');
     Route::post('/settings/integrations/zorus/customers', [\App\Http\Controllers\Web\ZorusCustomerController::class, 'update'])->name('settings.zorus-customers.update');
-    Route::get('/settings/integrations/zorus/customers/auto-match', [\App\Http\Controllers\Web\ZorusCustomerController::class, 'autoMatch'])->name('settings.zorus-customers.auto-match');
+    Route::post('/settings/integrations/zorus/customers/auto-match', [\App\Http\Controllers\Web\ZorusCustomerController::class, 'autoMatch'])->name('settings.zorus-customers.auto-match');
     Route::post('/settings/integrations/zorus', [IntegrationsController::class, 'updateZorus'])->name('settings.integrations.zorus.update');
     Route::post('/settings/integrations/zorus/test', [IntegrationsController::class, 'testZorus'])->name('settings.integrations.zorus.test');
     Route::post('/settings/integrations/zorus/sync', [IntegrationsController::class, 'syncZorus'])->name('settings.integrations.zorus.sync');
@@ -606,7 +606,7 @@ Route::middleware('auth')->group(function () {
     // Settings — AppRiver Customer Mapping
     Route::get('/settings/integrations/appriver/customers', [\App\Http\Controllers\Web\AppRiverCustomerController::class, 'index'])->name('settings.appriver-customers.index');
     Route::post('/settings/integrations/appriver/customers', [\App\Http\Controllers\Web\AppRiverCustomerController::class, 'update'])->name('settings.appriver-customers.update');
-    Route::get('/settings/integrations/appriver/customers/auto-match', [\App\Http\Controllers\Web\AppRiverCustomerController::class, 'autoMatch'])->name('settings.appriver-customers.auto-match');
+    Route::post('/settings/integrations/appriver/customers/auto-match', [\App\Http\Controllers\Web\AppRiverCustomerController::class, 'autoMatch'])->name('settings.appriver-customers.auto-match');
     Route::post('/settings/integrations/appriver', [IntegrationsController::class, 'updateAppRiver'])->name('settings.integrations.appriver.update');
     Route::post('/settings/integrations/appriver/test', [IntegrationsController::class, 'testAppRiver'])->name('settings.integrations.appriver.test');
     Route::post('/settings/integrations/appriver/sync', [IntegrationsController::class, 'syncAppRiver'])->name('settings.integrations.appriver.sync');
@@ -614,7 +614,7 @@ Route::middleware('auth')->group(function () {
     // Settings — Printix Tenant Mapping
     Route::get('/settings/integrations/printix/tenants', [\App\Http\Controllers\Web\PrintixTenantController::class, 'index'])->name('settings.printix-tenants.index');
     Route::post('/settings/integrations/printix/tenants', [\App\Http\Controllers\Web\PrintixTenantController::class, 'update'])->name('settings.printix-tenants.update');
-    Route::get('/settings/integrations/printix/tenants/auto-match', [\App\Http\Controllers\Web\PrintixTenantController::class, 'autoMatch'])->name('settings.printix-tenants.auto-match');
+    Route::post('/settings/integrations/printix/tenants/auto-match', [\App\Http\Controllers\Web\PrintixTenantController::class, 'autoMatch'])->name('settings.printix-tenants.auto-match');
     Route::post('/settings/integrations/printix', [IntegrationsController::class, 'updatePrintix'])->name('settings.integrations.printix.update');
     Route::post('/settings/integrations/printix/test', [IntegrationsController::class, 'testPrintix'])->name('settings.integrations.printix.test');
     Route::post('/settings/integrations/printix/sync', [IntegrationsController::class, 'syncPrintix'])->name('settings.integrations.printix.sync');
@@ -635,7 +635,7 @@ Route::middleware('auth')->group(function () {
     Route::post('/settings/integrations/benjipays/pay-online', [IntegrationsController::class, 'updateBenjiPaysPayOnline'])->middleware('admin')->name('settings.integrations.benjipays.pay-online');
     Route::get('/settings/integrations/stripe/customers', [\App\Http\Controllers\Web\StripeCustomerController::class, 'index'])->name('settings.stripe-customers.index');
     Route::post('/settings/integrations/stripe/customers', [\App\Http\Controllers\Web\StripeCustomerController::class, 'update'])->name('settings.stripe-customers.update');
-    Route::get('/settings/integrations/stripe/customers/auto-match', [\App\Http\Controllers\Web\StripeCustomerController::class, 'autoMatch'])->name('settings.stripe-customers.auto-match');
+    Route::post('/settings/integrations/stripe/customers/auto-match', [\App\Http\Controllers\Web\StripeCustomerController::class, 'autoMatch'])->name('settings.stripe-customers.auto-match');
 
     // Settings — Avatars
     Route::post('/settings/integrations/avatars', [IntegrationsController::class, 'updateAvatars'])->name('settings.integrations.avatars.update');
@@ -643,8 +643,8 @@ Route::middleware('auth')->group(function () {
     // Settings — Ticket Automation
     Route::post('/settings/integrations/tickets', [IntegrationsController::class, 'updateTicketSettings'])->name('settings.integrations.tickets.update');
 
-    // Settings — AI Triage
-    Route::post('/settings/integrations/triage', [IntegrationsController::class, 'updateTriage'])->name('settings.integrations.triage.update');
+    // Settings — AI Triage. Admin only.
+    Route::post('/settings/integrations/triage', [IntegrationsController::class, 'updateTriage'])->middleware('admin')->name('settings.integrations.triage.update');
 
     // Settings — AI Assistant
     Route::post('/settings/integrations/assistant', [IntegrationsController::class, 'updateAssistant'])->name('settings.integrations.assistant.update');
@@ -679,7 +679,7 @@ Route::middleware('auth')->group(function () {
     Route::post('/settings/integrations/qbo/disconnect', [QboController::class, 'disconnect'])->name('settings.qbo.disconnect');
     Route::get('/settings/integrations/qbo/clients', [QboClientMatchController::class, 'index'])->name('settings.qbo-clients.index');
     Route::post('/settings/integrations/qbo/clients', [QboClientMatchController::class, 'update'])->name('settings.qbo-clients.update');
-    Route::get('/settings/integrations/qbo/clients/auto-match', [QboClientMatchController::class, 'autoMatch'])->name('settings.qbo-clients.auto-match');
+    Route::post('/settings/integrations/qbo/clients/auto-match', [QboClientMatchController::class, 'autoMatch'])->name('settings.qbo-clients.auto-match');
 
     // Settings — Client Portal
     Route::post('/settings/integrations/portal', [IntegrationsController::class, 'updatePortal'])->name('settings.integrations.portal.update');

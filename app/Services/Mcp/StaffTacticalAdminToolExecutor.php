@@ -249,6 +249,48 @@ class StaffTacticalAdminToolExecutor
 
     private const TASK_SCRIPT_ARGS_AUDIT_PLACEHOLDER = '[task script args withheld]';
 
+    private const POLICY_DESC_PLACEHOLDER = '[policy description withheld]';
+
+    /**
+     * The write tools hiddenValueError() checks, and whether each changes a
+     * record that exists (true) or creates one (false).
+     *
+     * @var array<string, bool>
+     */
+    private const HIDDEN_VALUE_GUARDED_TOOLS = [
+        'tactical_create_script' => false,
+        'tactical_update_script' => true,
+        'tactical_create_check' => false,
+        'tactical_create_agent_task' => false,
+        'tactical_create_policy_task' => false,
+        'tactical_update_task' => true,
+        'tactical_create_automation_policy' => false,
+        'tactical_update_automation_policy' => true,
+    ];
+
+    /** Where the read tools cut a script description. */
+    private const SCRIPT_DESCRIPTION_READ_LIMIT = 1000;
+
+    private const SCRIPT_TEXT_FIELDS = ['name', 'description', 'category', 'syntax', 'filename', 'script_body', 'args', 'supported_platforms', 'env_vars'];
+
+    private const TASK_TEXT_FIELDS = ['name', 'run_time_date', 'expire_date', 'actions'];
+
+    /**
+     * The arguments of those tools that hiddenValueError() checks.
+     *
+     * @var array<string, array<int, string>>
+     */
+    private const HIDDEN_VALUE_CHECKED_FIELDS = [
+        'tactical_create_script' => self::SCRIPT_TEXT_FIELDS,
+        'tactical_update_script' => self::SCRIPT_TEXT_FIELDS,
+        'tactical_create_check' => ['name', 'script_args', 'env_vars'],
+        'tactical_create_agent_task' => self::TASK_TEXT_FIELDS,
+        'tactical_create_policy_task' => self::TASK_TEXT_FIELDS,
+        'tactical_update_task' => self::TASK_TEXT_FIELDS,
+        'tactical_create_automation_policy' => ['name', 'desc'],
+        'tactical_update_automation_policy' => ['name', 'desc'],
+    ];
+
     private const TASK_RUN_ALL_CONFIRMATION = 'run policy task for all affected agents';
 
     /** @var array<int, string> */
@@ -1126,6 +1168,12 @@ class StaffTacticalAdminToolExecutor
         $resolved = $this->resolvedScript($arguments, $tool, $actorLabel);
         if (isset($resolved['error'])) {
             return ['error' => $resolved['error']];
+        }
+
+        if (! $this->scriptIsProtected($resolved['script']) && ($message = $this->hiddenValueError($tool, $arguments))) {
+            $this->auditAttempt($tool, 'rejected', null, $this->contentHash($tool, null, 'script-'.$resolved['script_id'], $arguments), $message, $actorLabel);
+
+            return ['error' => $message];
         }
 
         $body = $this->scriptBody($arguments, requireCreate: false, script: $resolved['script']);
@@ -4240,12 +4288,12 @@ class StaffTacticalAdminToolExecutor
             'script_id' => $localId !== null ? (int) $localId : null,
             'name' => (string) ($script['name'] ?? ''),
             'description' => isset($script['description']) && is_scalar($script['description'])
-                ? mb_substr($this->redactor->redactString((string) $script['description']), 0, 1000)
+                ? mb_substr($this->redactor->redactString((string) $script['description']), 0, self::SCRIPT_DESCRIPTION_READ_LIMIT)
                 : null,
             'script_type' => (string) ($script['script_type'] ?? ''),
             'protected' => $this->scriptIsProtected($script),
             'shell' => (string) ($script['shell'] ?? ''),
-            'args' => $this->redactor->redactParams($this->listOfStringsValue($script['args'] ?? [])),
+            'args' => $this->redactor->redactArgumentList($this->listOfStringsValue($script['args'] ?? [])),
             'category' => $script['category'] ?? null,
             'favorite' => (bool) ($script['favorite'] ?? false),
             'default_timeout' => $script['default_timeout'] ?? null,
@@ -4427,7 +4475,7 @@ class StaffTacticalAdminToolExecutor
         return [
             'policy_id' => $this->positiveInteger($policy['id'] ?? $policy['pk'] ?? null),
             'name' => (string) ($policy['name'] ?? ''),
-            'desc' => $desc !== '' ? '[policy description withheld]' : null,
+            'desc' => $desc !== '' ? self::POLICY_DESC_PLACEHOLDER : null,
             'desc_length' => $desc !== '' ? mb_strlen($desc) : 0,
             'active' => (bool) ($policy['active'] ?? false),
             'enforced' => (bool) ($policy['enforced'] ?? false),
@@ -5780,7 +5828,117 @@ class StaffTacticalAdminToolExecutor
             return ['error' => 'Technician kill-switch engaged; Tactical MCP admin action refused'];
         }
 
+        // None of the checked fields is written to a builtin/community script, so
+        // updateScript() makes this check itself once it knows the script.
+        if ($tool !== 'tactical_update_script' && ($message = $this->hiddenValueError($tool, $arguments))) {
+            $this->auditAttempt($tool, 'rejected', $clientId, $this->contentHash($tool, $clientId, 'guard', $arguments), $message, $actorLabel);
+
+            return ['error' => $message];
+        }
+
         return ['reason' => $reason];
+    }
+
+    /**
+     * The read tools show a mark where a value is hidden. Writing that mark back
+     * would put it in Tactical in place of the real value, so the whole write is
+     * refused when a checked field holds one. Of actions, only what
+     * taskActionTexts() returns is checked. tactical_update_script skips this
+     * check for a builtin or community script, to which none of the checked
+     * fields is written.
+     */
+    private function hiddenValueError(string $tool, array $arguments): ?string
+    {
+        if (! array_key_exists($tool, self::HIDDEN_VALUE_GUARDED_TOOLS)) {
+            return null;
+        }
+
+        $fields = [];
+        foreach (self::HIDDEN_VALUE_CHECKED_FIELDS[$tool] as $field) {
+            $value = $arguments[$field] ?? null;
+            if ($field === 'actions') {
+                $value = $this->taskActionTexts($value);
+            }
+            if ($this->holdsHiddenValueMark($value) || ($field === 'description' && $this->holdsCutMark($value))) {
+                $fields[] = $field;
+            }
+        }
+        if ($fields === []) {
+            return null;
+        }
+
+        $list = implode(', ', $fields);
+        $where = "A mark that stands for a hidden value, such as [REDACTED:credential], or text that looks like part of one, is in: {$list}. The read tools show such a mark instead of a real value.";
+        $literal = 'Text that is meant to hold such a mark has to be entered in Tactical itself.';
+
+        return self::HIDDEN_VALUE_GUARDED_TOOLS[$tool]
+            ? "Refused, and nothing was changed. {$where} Writing it can overwrite the real value in Tactical. Leave out {$list} and Tactical keeps what it has, or send the real value. {$literal}"
+            : "Refused, and nothing was created. {$where} Send the real value. {$literal}";
+    }
+
+    /**
+     * The command and the script_args of every action, whether or not an action
+     * of that type takes them. A script_id or script_name in an action only picks
+     * the script and is not returned.
+     *
+     * @return array<int, mixed>
+     */
+    private function taskActionTexts(mixed $actions): array
+    {
+        $texts = [];
+        foreach (is_array($actions) ? $actions : [] as $action) {
+            if (is_array($action)) {
+                $texts[] = $action['command'] ?? null;
+                $texts[] = $action['script_args'] ?? null;
+            }
+        }
+
+        return $texts;
+    }
+
+    /**
+     * The read tools cut a script description, which can cut a mark at its end.
+     * From [REDA on, the start of a mark is found anywhere. A shorter start ([,
+     * [R, [RE or [RED) also begins ordinary text, so it is looked for in two
+     * places only: at the end of the first SCRIPT_DESCRIPTION_READ_LIMIT
+     * characters and at the end of the whole text. White space may follow it, and
+     * case does not matter. In the whole text \s*+ does not backtrack, so a long
+     * run of spaces cannot make the match give up.
+     */
+    private function holdsCutMark(mixed $value): bool
+    {
+        if (! is_string($value)) {
+            return false;
+        }
+
+        return stripos($value, '[REDA') !== false
+            || preg_match('/\[(?:R(?:ED?)?)?\s*$/i', mb_substr($value, 0, self::SCRIPT_DESCRIPTION_READ_LIMIT)) === 1
+            || preg_match('/\[(?:R(?:ED?)?)?\s*+$/i', $value) === 1;
+    }
+
+    private function holdsHiddenValueMark(mixed $value): bool
+    {
+        if (is_array($value)) {
+            foreach ($value as $item) {
+                if ($this->holdsHiddenValueMark($item)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        if (! is_string($value)) {
+            return false;
+        }
+
+        foreach (['[REDACTED:', self::SCRIPT_BODY_AUDIT_PLACEHOLDER, self::TASK_COMMAND_AUDIT_PLACEHOLDER, self::TASK_SCRIPT_ARGS_AUDIT_PLACEHOLDER, self::POLICY_DESC_PLACEHOLDER] as $mark) {
+            if (stripos($value, $mark) !== false) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function policyIdsError(?int $workstationPolicyId, ?int $serverPolicyId): ?string
