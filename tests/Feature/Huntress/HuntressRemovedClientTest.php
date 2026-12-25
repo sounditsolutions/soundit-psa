@@ -188,6 +188,29 @@ class HuntressRemovedClientTest extends TestCase
         $this->assertSame([], $this->logged('error'));
     }
 
+    /** The order in which a run takes its locks. SQLite has no row locks; the statements are the same. */
+    public function test_a_run_takes_the_link_lock_then_the_client_then_the_ticket_then_the_alert(): void
+    {
+        $steps = [
+            'link lock' => 'update "huntress_link_mutex"',
+            'client' => 'select "id" from "clients"',
+            'ticket' => 'insert into "tickets"',
+            'alert' => 'insert into "alerts"',
+        ];
+        $seen = [];
+        DB::listen(function ($query) use ($steps, &$seen): void {
+            foreach ($steps as $step => $sql) {
+                if (str_starts_with($query->sql, $sql) && ! in_array($step, $seen, true)) {
+                    $seen[] = $step;
+                }
+            }
+        });
+
+        $this->send()->assertStatus(201);
+
+        $this->assertSame(array_keys($steps), $seen);
+    }
+
     public function test_an_organization_with_no_client_on_the_first_run_is_answered_and_logged_as_before(): void
     {
         $this->client->delete();
