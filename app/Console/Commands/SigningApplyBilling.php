@@ -15,8 +15,11 @@ use Symfony\Component\Console\Output\OutputInterface;
  * billing is not applied. Before it writes anything it prints the full list of
  * changes, and it writes only with the code that list was printed with. --user is
  * typed, not authenticated; shell access is the gate, and the person named runs it.
- * With --quiet nothing is printed, neither the list nor a refusal: only the exit
- * code tells a refusal (1) from a printed list or an apply (0).
+ * With --quiet the command prints nothing, neither the list nor a refusal. Exit
+ * code 1 is a refusal or an unexpected error; without the dev packages, as in
+ * production, the text of such an error is printed even then. Exit code 0 is a
+ * printed list, an apply, or billing that was already applied, where nothing is
+ * written.
  */
 class SigningApplyBilling extends Command
 {
