@@ -119,13 +119,15 @@ class ClientMergeMovesAlertsTest extends TestCase
 
     public function test_a_second_comet_key_is_renamed_when_the_survivors_key_is_free(): void
     {
+        // An alert under a first key comes before it.
+        $this->alert($this->removed, 'dev-1:item-1:vault-3:backup');
         $alert = $this->alert($this->removed, $this->key($this->removed->id));
         // The survivor's key of another series, and its key under another source, take nothing.
         $this->alert($this->survivor, $this->key($this->survivor->id, 'dev-1:item-1:vault-2:backup'));
         $this->alert($this->survivor, $this->key($this->survivor->id), ['source' => AlertSource::Tactical]);
         $before = $this->row($alert);
 
-        $this->assertSame(1, $this->merge()['alerts']);
+        $this->assertSame(2, $this->merge()['alerts']);
 
         $this->assertSame(array_replace($before, [
             'client_id' => $this->survivor->id,
