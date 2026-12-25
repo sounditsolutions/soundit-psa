@@ -300,13 +300,14 @@ class BillingApplyOnSignTest extends TestCase
     public function test_send_writes_one_signing_sent_row_with_the_client_and_sender(): void
     {
         $document = $this->sent();
-        $this->assertSame([[BillingApplyOnSign::SENT, ['document_id' => $document->id, 'client_id' => $this->contract->client_id], $this->admin->id]], $this->actions());
+        $this->assertSame([[BillingApplyOnSign::SENT, ['mail_confirmed' => true, 'document_id' => $document->id, 'client_id' => $this->contract->client_id], $this->admin->id]], $this->actions());
         $this->assertSame('sent', $document->status);
     }
 
     public function test_signing_sent_row_failure_leaves_the_document_unsent(): void
     {
         $document = $this->generate();
+        $this->mock(\App\Services\EmailService::class)->shouldReceive('sendNew')->never();
         ContractActivity::creating(function (ContractActivity $row) {
             if ($row->action === BillingApplyOnSign::SENT) {
                 throw new RuntimeException('synthetic_activity_failure');
@@ -536,7 +537,8 @@ class BillingApplyOnSignTest extends TestCase
         }
         $row = ContractActivity::where('action', BillingApplyOnSign::RESTORED)->sole();
         $this->assertSame($this->admin->id, $row->user_id);
-        $this->assertSame(['document_id' => $document->id, 'profile_id' => $this->profile->id], $row->changes);
+        $applied = ContractActivity::where('action', BillingApplyOnSign::APPLIED)->sole();
+        $this->assertSame(['document_id' => $document->id, 'profile_id' => $this->profile->id, 'applied_record_id' => $applied->id], $row->changes);
         $this->assertSame('replayed', app(BillingApplyOnSign::class)->afterFinal($document->fresh(), null), 'A restored document does not apply again');
     }
 
@@ -641,7 +643,7 @@ class BillingApplyOnSignTest extends TestCase
         $document = $this->assertRefused('billing_run_due', fn () => $this->profile->update(['next_run_date' => '2026-12-15']));
         $this->actingAs($this->admin)->get(route('contracts.show', $this->contract))->assertOk()
             ->assertSee('signed, billing not applied: billing_run_due')
-            ->assertSee('Billing was not changed because a billing run was due for this profile. Nothing applies it later: update the profile lines by hand to match this agreement.');
+            ->assertSee('Billing was not changed because a billing run was due for this profile. Once no billing run is due for it, an administrator can apply the signed values with signing:apply-billing. First make sure the profile has the same lines as the signed document, with the same products, quantity basis and wording. The command lists every change before it writes anything.');
         $this->assertSame('signed', $document->status);
     }
 

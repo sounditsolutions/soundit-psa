@@ -1,0 +1,268 @@
+<?php
+
+namespace Tests\Feature\Signing;
+
+use App\Models\ContractActivity;
+use App\Models\Email;
+use App\Models\Setting;
+use App\Models\SignableDocument;
+use App\Services\EmailService;
+use App\Services\Graph\GraphClient;
+use App\Services\Graph\GraphClientException;
+use App\Services\Signing\BillingApplyOnSign;
+use App\Services\Signing\SigningService;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Handler\MockHandler;
+use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Middleware;
+use GuzzleHttp\Psr7\Request;
+use GuzzleHttp\Psr7\Response;
+use Illuminate\Cache\ArrayStore;
+use Illuminate\Cache\Repository;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Sleep;
+use PHPUnit\Framework\Attributes\DataProvider;
+use RuntimeException;
+use Tests\TestCase;
+
+/** send() commits first and mails after (#8788, #7501). Synthetic data only. */
+class SigningMailAfterCommitTest extends TestCase
+{
+    use BuildsChangeOrders;
+    use RefreshDatabase;
+
+    private array $history = [];
+
+    private SignableDocument $document;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->buildContract();
+        $this->actingAs($this->admin);
+        Setting::updateOrCreate(['key' => 'graph_mailbox'], ['value' => 'sender@example.test']);
+        Sleep::fake();
+        $this->document = app(SigningService::class)->generate($this->contract, $this->template, $this->recipient());
+    }
+
+    protected function tearDown(): void
+    {
+        Carbon::setTestNow();
+        parent::tearDown();
+    }
+
+    /** The real mail client with these answers from Microsoft. */
+    private function graph(array $answers, bool $token = true): void
+    {
+        $handler = HandlerStack::create(new MockHandler($answers));
+        $handler->push(Middleware::history($this->history));
+        $cache = new Repository(new ArrayStore);
+        if ($token) {
+            $cache->put('graph_api_token', 'synthetic-test-token', 3600);
+        }
+        $this->app->instance(GraphClient::class, new GraphClient([
+            'tenant_id' => 'example', 'client_id' => 'example', 'client_secret' => 'example',
+            'request_timeout' => 1, 'token_timeout' => 1, 'handler' => $handler,
+        ], $cache));
+        $this->app->forgetInstance(EmailService::class);
+    }
+
+    /** A mail step that runs $act with the link's token. */
+    private function mailStep(callable $act): void
+    {
+        $this->mock(EmailService::class)->shouldReceive('sendNew')->once()->andReturnUsing(function ($to, $subject, $body) use ($act) {
+            preg_match('~/sign/([A-Za-z0-9]{48})~', $body, $matches);
+            $act($matches[1]);
+
+            return new Email;
+        });
+    }
+
+    private function send(): string
+    {
+        try {
+            app(SigningService::class)->send($this->document);
+        } catch (RuntimeException $error) {
+            return $error->getMessage();
+        }
+
+        return 'sent';
+    }
+
+    /** The tokens in the mails handed to Microsoft, in order. */
+    private function mailedTokens(): array
+    {
+        preg_match_all('~/sign/([A-Za-z0-9]{48})~', implode("\n", array_map(
+            fn (array $call) => json_decode((string) $call['request']->getBody(), true)['message']['body']['content'] ?? '', $this->history,
+        )), $matches);
+
+        return array_values(array_unique($matches[1]));
+    }
+
+    private function sentRows(): array
+    {
+        return ContractActivity::where('action', BillingApplyOnSign::SENT)->get()->map(fn ($row) => $row->changes['mail_confirmed'])->all();
+    }
+
+    private function assertDraftAgain(): void
+    {
+        $now = $this->document->fresh();
+        $this->assertSame(['draft', null, null, null], [$now->status, $now->sent_at, $now->token_hash, $now->token_expires_at]);
+        $this->assertSame([], $this->sentRows());
+    }
+
+    private function assertStillSentUnconfirmed(string $token): void
+    {
+        $now = $this->document->fresh();
+        $this->assertSame(['sent', hash('sha256', $token)], [$now->status, $now->token_hash]);
+        $this->assertSame([false], $this->sentRows());
+        $this->get('/sign/'.$token)->assertOk()->assertViewIs('signing.public');
+    }
+
+    public function test_the_send_is_committed_before_the_mail_goes_out(): void
+    {
+        $level = DB::transactionLevel();
+        $this->mailStep(function (string $token) use ($level): void {
+            $this->assertSame($level, DB::transactionLevel(), 'No transaction is open while the mail goes out');
+            $this->assertSame(['sent', hash('sha256', $token)], [$this->document->fresh()->status, $this->document->fresh()->token_hash]);
+            $this->assertSame([false], $this->sentRows(), 'A send that stops here can be told from a confirmed one');
+        });
+        $this->assertSame('sent', $this->send());
+        $this->assertSame([true], $this->sentRows());
+        $this->get(route('contracts.show', $this->contract))->assertOk()->assertDontSee('email not confirmed');
+    }
+
+    public static function refusals(): array
+    {
+        $sets = [];
+        foreach ([400, 403, 404, 413] as $status) {
+            $sets[(string) $status] = [fn () => [new Response($status)], 1];
+        }
+        $sets['401 twice'] = [fn () => [new Response(401), new Response(200, [], '{"access_token":"synthetic-second-token","expires_in":3600}'), new Response(401)], 3];
+        $sets['401 and no new token'] = [fn () => [new Response(401), new Response(400)], 2];
+        $sets['429 to the end'] = [fn () => array_fill(0, 4, new Response(429)), 4];
+
+        return $sets;
+    }
+
+    #[DataProvider('refusals')]
+    public function test_a_refused_mail_puts_the_document_back_to_draft(callable $answers, int $calls): void
+    {
+        $this->graph($answers());
+        $this->post(route('signing.action', [$this->contract, $this->document, 'send']))->assertStatus(409)
+            ->assertSee('The email send failed; the document stays a draft and its link was cancelled.');
+        $this->assertCount($calls, $this->history, 'No try beyond those of the mail client');
+        $this->assertDraftAgain();
+    }
+
+    public function test_a_mail_that_was_never_asked_for_puts_the_document_back_to_draft(): void
+    {
+        $this->graph([new Response(400)], token: false);
+        $this->assertSame('signing_mail_failed', $this->send());
+        $this->assertDraftAgain();
+
+        Setting::where('key', 'graph_mailbox')->delete();
+        $this->graph([]);
+        $this->assertSame('signing_mail_failed', $this->send());
+        $this->assertDraftAgain();
+    }
+
+    public static function unknowns(): array
+    {
+        return [
+            'no answer' => [fn () => new ConnectException('synthetic timeout', new Request('POST', 'sendMail'))],
+            '302' => [fn () => new Response(302)],
+            '408' => [fn () => new Response(408)],
+            '409' => [fn () => new Response(409)],
+            '500' => [fn () => new Response(500)],
+            '503' => [fn () => new Response(503)],
+            '202 with a body that cannot be read' => [fn () => new Response(202, [], 'not json')],
+        ];
+    }
+
+    #[DataProvider('unknowns')]
+    public function test_an_unknown_outcome_leaves_the_document_sent_with_a_working_link(callable $answer): void
+    {
+        $this->graph([$answer()]);
+        $page = route('contracts.show', $this->contract);
+        $this->post(route('signing.action', [$this->contract, $this->document, 'send']))->assertRedirect($page);
+        $this->get($page)->assertOk()->assertSee('email not confirmed: ask the client, or void this and generate a new one')
+            ->assertSee('The PSA could not confirm that the email with the signing link went out. The document was not put back to draft. If its status below is sent or viewed, its link works: ask the client whether the email arrived, or void it and generate a new one.');
+        $this->assertCount(1, $this->history);
+        $this->assertStillSentUnconfirmed($this->mailedTokens()[0]);
+    }
+
+    public function test_a_failure_after_the_mail_was_accepted_leaves_a_link_that_works(): void
+    {
+        $this->graph([new Response(202)]);
+        Email::creating(fn () => throw new RuntimeException('synthetic_record_failure'));
+        $this->assertSame('signing_mail_unconfirmed', $this->send());
+        $this->assertStillSentUnconfirmed($this->mailedTokens()[0]);
+    }
+
+    public function test_a_second_send_after_a_refusal_makes_a_new_link_and_the_old_one_stays_dead(): void
+    {
+        $this->graph([new Response(403), new Response(202)]);
+        $this->assertSame('signing_mail_failed', $this->send());
+        $this->assertSame('sent', $this->send());
+        [$old, $new] = $this->mailedTokens();
+        $this->assertSame([true], $this->sentRows(), 'One record of a send, as the billing apply requires');
+        $this->get('/sign/'.$old)->assertOk()->assertViewIs('signing.neutral');
+        $this->get('/sign/'.$new)->assertOk()->assertViewIs('signing.public');
+    }
+
+    public static function moves(): array
+    {
+        return [
+            'voided' => ['void', fn (SignableDocument $document, string $token) => app(SigningService::class)->void($document)],
+            'viewed' => ['viewed', fn (SignableDocument $document, string $token) => app(SigningService::class)->view($token)],
+            'signed' => ['signed', fn (SignableDocument $document, string $token) => app(SigningService::class)->sign($token, 'Alex Example', $document->pdf_sha256, '127.0.0.1', 'Example')],
+            'another token' => ['sent', fn (SignableDocument $document, string $token) => DB::table('signable_documents')->where('id', $document->id)->update(['token_hash' => str_repeat('a', 64)])],
+        ];
+    }
+
+    #[DataProvider('moves')]
+    public function test_a_refusal_leaves_a_document_that_has_moved_alone(string $status, callable $move): void
+    {
+        $moved = null;
+        $this->mailStep(function (string $token) use ($move, &$moved): void {
+            $move($this->document, $token);
+            $moved = $this->document->fresh()->getAttributes();
+            throw new GraphClientException('synthetic refusal', 403);
+        });
+        $this->assertSame('signing_mail_unconfirmed', $this->send());
+        $this->assertSame($status, $moved['status']);
+        $this->assertSame($moved, $this->document->fresh()->getAttributes());
+        $this->assertSame([false], $this->sentRows());
+    }
+
+    public function test_an_undo_that_fails_leaves_the_document_sent(): void
+    {
+        $token = null;
+        $this->mailStep(function (string $mailed) use (&$token): void {
+            $token = $mailed;
+            ContractActivity::deleting(fn () => throw new RuntimeException('synthetic_undo_failure'));
+            throw new GraphClientException('synthetic refusal', 403);
+        });
+        $this->assertSame('signing_mail_unconfirmed', $this->send());
+        $this->assertStillSentUnconfirmed($token);
+    }
+
+    public function test_the_note_on_the_contract_page_is_for_that_document_and_only_while_it_is_sent(): void
+    {
+        $this->graph([new Response(503)]);
+        $this->assertSame('signing_mail_unconfirmed', $this->send());
+        $document = $this->document->fresh();
+        // A proposal: a second agreement would void the first.
+        $proposal = $this->template->replicate()->fill(['kind' => 'proposal', 'apply_billing_on_sign' => false]);
+        $proposal->save();
+        $other = app(SigningService::class)->generate($this->contract, $proposal, $this->recipient());
+        $this->markSent($other);
+        $this->assertTrue(SigningService::mailUnconfirmed($document));
+        $this->assertFalse(SigningService::mailUnconfirmed($other->fresh()), 'Another document of the contract');
+        app(SigningService::class)->view($this->mailedTokens()[0]);
+        $this->assertFalse(SigningService::mailUnconfirmed($document->fresh()), 'A client who opened the link has the mail');
+    }
+}

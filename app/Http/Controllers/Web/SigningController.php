@@ -38,6 +38,9 @@ class SigningController extends Controller
         'signing_pdf_mismatch' => 'The stored PDF does not match its recorded hash.',
     ];
 
+    /** Shown on the contract page. True whatever has happened to the document since the send. */
+    private const MAIL_UNCONFIRMED = 'The PSA could not confirm that the email with the signing link went out. The document was not put back to draft. If its status below is sent or viewed, its link works: ask the client whether the email arrived, or void it and generate a new one.';
+
     public function publicPage(Request $request, string $token, SigningService $service)
     {
         try {
@@ -141,6 +144,12 @@ class SigningController extends Controller
                 default => abort(404),
             };
         } catch (RuntimeException $error) {
+            if ($error->getMessage() === 'signing_mail_unconfirmed') {
+                \Illuminate\Support\Facades\Log::warning('signing_mail_unconfirmed', ['exception_class' => ($error->getPrevious() ?? $error)::class, 'document_id' => $document->id]);
+
+                return redirect()->route('contracts.show', $contract)->with('signing_error', self::MAIL_UNCONFIRMED);
+            }
+
             return $this->refused($contract, $error);
         }
 
