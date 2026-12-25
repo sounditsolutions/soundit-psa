@@ -119,7 +119,7 @@ class ContactResolverClientTest extends TestCase
         $level = DB::transactionLevel();
         $done = false;
         DB::listen(function ($query) use (&$done, $change, $level): void {
-            if (! $done && DB::transactionLevel() > $level && str_starts_with($query->sql, 'select * from "tickets"')) {
+            if (! $done && DB::transactionLevel() > $level && str_starts_with($query->sql, 'select * from '.DB::getQueryGrammar()->wrapTable('tickets'))) {
                 $done = true;
                 $change();
             }
@@ -359,7 +359,7 @@ class ContactResolverClientTest extends TestCase
         $looked = [];
         DB::listen(function ($query) use (&$looked): void {
             foreach (['dana@example.test', 'lee@example.test'] as $address) {
-                if (str_contains($query->sql, '"people"') && in_array($address, $query->bindings, true)) {
+                if (str_contains($query->sql, DB::getQueryGrammar()->wrapTable('people')) && in_array($address, $query->bindings, true)) {
                     $looked[$address] = true;
                 }
             }
