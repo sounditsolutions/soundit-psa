@@ -99,4 +99,21 @@ class WikiOverviewInjectionTest extends TestCase
         $this->assertStringNotContainsString('Client Environment Overview', $ctx);
         $this->assertStringNotContainsString('Client Site Notes', $ctx);
     }
+
+    public function test_a_quoted_or_prefixed_secret_in_the_overview_falls_back_to_site_notes(): void
+    {
+        Setting::setValue('wiki_enabled', '1');
+        $prose = str_repeat('Windows-shop; DC01 on Server 2022. ', 7);
+        foreach (['{"password":"zq1 zq2"}', 'client_secret=zq1', '{"client_secret":"zq1"}'] as $secret) {
+            $client = Client::factory()->create(['site_notes' => 'Legacy notes: gateway 10.0.0.1.']);
+            $this->overview($client, $prose.$secret);
+            $ctx = ContextBuilder::buildForTicket($this->ticketFor($client));
+            $this->assertStringNotContainsString('zq1', $ctx, $secret);
+            $this->assertStringContainsString('Legacy notes', $ctx, $secret);
+        }
+        // "tokenization" holds a key word but is not one, so it does not withhold the page.
+        $client = Client::factory()->create(['site_notes' => 'Legacy notes: gateway 10.0.0.1.']);
+        $this->overview($client, $prose.'Card tokenization: handled by the payment vendor.');
+        $this->assertStringContainsString('Card tokenization: handled', ContextBuilder::buildForTicket($this->ticketFor($client)));
+    }
 }

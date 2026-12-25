@@ -370,4 +370,29 @@ class ContactResolverClientTest extends TestCase
             $this->assertSame($dana->id, $ticket->fresh()->contact_id);
         }
     }
+
+    /** Both texts sent to the AI are compared whole, for one ticket. */
+    public function test_the_ai_prompt_has_exactly_these_example_computer_names(): void
+    {
+        Setting::setValue('triage_stage_contact_allcaps', '');
+        config(['services.ai.api_key' => 'test-value']);
+        $prompts = [];
+        $ai = $this->mock(AiClient::class);
+        $ai->shouldReceive('complete')->once()->andReturnUsing(function (string $system, string $user) use (&$prompts) {
+            $prompts = [$system, $user];
+
+            return new AiResponse(text: 'NONE');
+        });
+
+        ContactResolver::resolve($this->ticket($this->own, 'it is slow'), $ai);
+
+        $this->assertCount(2, $prompts);
+        $this->assertSame('You are a hostname extraction assistant.', $prompts[0]);
+        $this->assertSame(
+            'Extract the computer hostname or device name from this IT support ticket text. '
+            .'Look for the machine name that the ticket is about (e.g. DESKTOP-ABC123, MAPLE, BLUEBIRD, ACCOUNTING, PC42, etc.).'
+            ."\n\nRespond with ONLY the hostname in uppercase, or NONE if no hostname is found.\n\nTICKET TEXT:\nplease look\nit is slow",
+            $prompts[1],
+        );
+    }
 }

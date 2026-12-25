@@ -465,10 +465,10 @@ Route::middleware('auth')->group(function () {
     Route::post('/settings/alerts/matrix/nudge', [AlertsHubController::class, 'setNudge'])->name('settings.alerts.matrix.nudge');
     Route::post('/settings/alerts/matrix/type-toggle', [AlertsHubController::class, 'setTypeGlobalEnabled'])->name('settings.alerts.matrix.type-toggle');
     Route::post('/settings/integrations/toggle', [IntegrationsController::class, 'toggleIntegration'])->name('settings.integrations.toggle');
-    Route::post('/settings/integrations/ninja', [IntegrationsController::class, 'updateNinja'])->name('settings.integrations.ninja.update');
+    Route::post('/settings/integrations/ninja', [IntegrationsController::class, 'updateNinja'])->middleware('admin')->name('settings.integrations.ninja.update');
     Route::post('/settings/integrations/ninja/test', [IntegrationsController::class, 'testNinja'])->name('settings.integrations.ninja.test');
     Route::post('/settings/integrations/ninja/sync-backup', [IntegrationsController::class, 'syncNinjaBackup'])->name('settings.integrations.ninja.sync-backup');
-    Route::post('/settings/integrations/level', [IntegrationsController::class, 'updateLevel'])->name('settings.integrations.level.update');
+    Route::post('/settings/integrations/level', [IntegrationsController::class, 'updateLevel'])->middleware('admin')->name('settings.integrations.level.update');
     Route::post('/settings/integrations/level/test', [IntegrationsController::class, 'testLevel'])->name('settings.integrations.level.test');
     // These two carry their own 'admin' middleware rather than relying on the
     // enclosing group, which is bare 'auth': one writes a vendor credential and
@@ -480,25 +480,25 @@ Route::middleware('auth')->group(function () {
     Route::post('/settings/integrations/litsrmm/test', [IntegrationsController::class, 'testLitsrmm'])->middleware('admin')->name('settings.integrations.litsrmm.test');
     Route::post('/settings/integrations/litsrmm/sync-devices', [IntegrationsController::class, 'syncLitsrmmDevices'])->middleware(['admin', 'throttle:10,1,litsrmm-sync'])->name('settings.integrations.litsrmm.sync-devices');
     Route::post('/settings/integrations/litsrmm/schedule', [IntegrationsController::class, 'updateLitsrmmSchedule'])->middleware('admin')->name('settings.integrations.litsrmm.schedule');
-    Route::post('/settings/integrations/screenconnect', [IntegrationsController::class, 'updateScreenConnect'])->name('settings.integrations.screenconnect.update');
-    Route::post('/settings/integrations/tactical', [IntegrationsController::class, 'updateTactical'])->name('settings.integrations.tactical.update');
+    Route::post('/settings/integrations/screenconnect', [IntegrationsController::class, 'updateScreenConnect'])->middleware('admin')->name('settings.integrations.screenconnect.update');
+    Route::post('/settings/integrations/tactical', [IntegrationsController::class, 'updateTactical'])->middleware('admin')->name('settings.integrations.tactical.update');
     Route::post('/settings/integrations/tactical/test', [IntegrationsController::class, 'testTactical'])->name('settings.integrations.tactical.test');
     Route::post('/settings/integrations/tactical/sync-devices', [IntegrationsController::class, 'syncTacticalDevices'])->name('settings.integrations.tactical.sync-devices');
     Route::post('/settings/integrations/tactical/sync-scripts', [IntegrationsController::class, 'syncTacticalScripts'])->name('settings.integrations.tactical.sync-scripts');
     Route::post('/settings/integrations/tactical/provision-alerts', [IntegrationsController::class, 'provisionTacticalAlerts'])->name('settings.integrations.tactical.provision-alerts');
-    Route::post('/settings/integrations/comet', [IntegrationsController::class, 'updateComet'])->name('settings.integrations.comet.update');
-    Route::post('/settings/integrations/comet/auto-configure', [IntegrationsController::class, 'autoConfigureComet'])->name('settings.integrations.comet.auto-configure');
+    Route::post('/settings/integrations/comet', [IntegrationsController::class, 'updateComet'])->middleware('admin')->name('settings.integrations.comet.update');
+    Route::post('/settings/integrations/comet/auto-configure', [IntegrationsController::class, 'autoConfigureComet'])->middleware('admin')->name('settings.integrations.comet.auto-configure');
     Route::post('/settings/integrations/comet/test', [IntegrationsController::class, 'testComet'])->name('settings.integrations.comet.test');
     Route::post('/settings/integrations/comet/sync-backup', [IntegrationsController::class, 'syncCometBackup'])->name('settings.integrations.comet.sync-backup');
-    Route::post('/settings/integrations/plivo', [IntegrationsController::class, 'updatePlivo'])->name('settings.integrations.plivo.update');
+    Route::post('/settings/integrations/plivo', [IntegrationsController::class, 'updatePlivo'])->middleware('admin')->name('settings.integrations.plivo.update');
     Route::post('/settings/integrations/plivo/test', [IntegrationsController::class, 'testPlivo'])->name('settings.integrations.plivo.test');
-    Route::post('/settings/integrations/graph', [IntegrationsController::class, 'updateGraph'])->name('settings.integrations.graph.update');
-    Route::post('/settings/integrations/graph/signature', [IntegrationsController::class, 'updateGraphSignature'])->name('settings.integrations.graph.update-signature');
+    Route::post('/settings/integrations/graph', [IntegrationsController::class, 'updateGraph'])->middleware('admin')->name('settings.integrations.graph.update');
+    Route::post('/settings/integrations/graph/signature', [IntegrationsController::class, 'updateGraphSignature'])->middleware('admin')->name('settings.integrations.graph.update-signature');
     Route::post('/settings/integrations/graph/test', [IntegrationsController::class, 'testGraph'])->name('settings.integrations.graph.test');
     Route::post('/settings/integrations/calendar', [IntegrationsController::class, 'updateCalendar'])->name('settings.integrations.calendar.update');
-    Route::post('/settings/integrations/ai', [IntegrationsController::class, 'updateAi'])->name('settings.integrations.ai.update');
+    Route::post('/settings/integrations/ai', [IntegrationsController::class, 'updateAi'])->middleware('admin')->name('settings.integrations.ai.update');
     Route::post('/settings/integrations/ai/test', [IntegrationsController::class, 'testAi'])->name('settings.integrations.ai.test');
-    Route::post('/settings/integrations/transcription', [IntegrationsController::class, 'updateTranscription'])->name('settings.integrations.transcription.update');
+    Route::post('/settings/integrations/transcription', [IntegrationsController::class, 'updateTranscription'])->middleware('admin')->name('settings.integrations.transcription.update');
     Route::post('/settings/integrations/transcription/test', [IntegrationsController::class, 'testTranscription'])->name('settings.integrations.transcription.test');
 
     // Settings — NinjaRMM Org Mapping
@@ -516,14 +516,14 @@ Route::middleware('auth')->group(function () {
     // Settings — Mesh Customer Mapping
     Route::get('/settings/integrations/mesh/customers', [MeshCustomerController::class, 'index'])->name('settings.mesh-customers.index');
     Route::post('/settings/integrations/mesh/customers', [MeshCustomerController::class, 'update'])->name('settings.mesh-customers.update');
-    Route::post('/settings/integrations/mesh', [IntegrationsController::class, 'updateMesh'])->name('settings.integrations.mesh.update');
+    Route::post('/settings/integrations/mesh', [IntegrationsController::class, 'updateMesh'])->middleware('admin')->name('settings.integrations.mesh.update');
     Route::post('/settings/integrations/mesh/test', [IntegrationsController::class, 'testMesh'])->name('settings.integrations.mesh.test');
     Route::post('/settings/integrations/mesh/sync', [IntegrationsController::class, 'syncMesh'])->name('settings.integrations.mesh.sync');
 
     // Settings — CIPP Tenant Mapping
     Route::get('/settings/integrations/cipp/tenants', [CippTenantController::class, 'index'])->name('settings.cipp-tenants.index');
     Route::post('/settings/integrations/cipp/tenants', [CippTenantController::class, 'update'])->name('settings.cipp-tenants.update');
-    Route::post('/settings/integrations/cipp', [IntegrationsController::class, 'updateCipp'])->name('settings.integrations.cipp.update');
+    Route::post('/settings/integrations/cipp', [IntegrationsController::class, 'updateCipp'])->middleware('admin')->name('settings.integrations.cipp.update');
     Route::post('/settings/integrations/cipp/test', [IntegrationsController::class, 'testCipp'])->name('settings.integrations.cipp.test');
     // Check setup: admin-only, gated like Connect CIPP MCP (auth.cipp-mcp).
     Route::post('/settings/integrations/cipp/check-setup', [IntegrationsController::class, 'checkCippSetup'])->middleware('admin')->name('settings.integrations.cipp.check-setup');
@@ -542,14 +542,14 @@ Route::middleware('auth')->group(function () {
     Route::post('/settings/integrations/huntress', [IntegrationsController::class, 'updateHuntress'])->name('settings.integrations.huntress.update');
     Route::post('/settings/integrations/huntress/test', [IntegrationsController::class, 'testHuntress'])->name('settings.integrations.huntress.test');
     Route::post('/settings/integrations/huntress/sync', [IntegrationsController::class, 'syncHuntress'])->name('settings.integrations.huntress.sync');
-    Route::post('/settings/integrations/huntress/cw', [IntegrationsController::class, 'updateHuntressCw'])->name('settings.integrations.huntress-cw.update');
-    Route::post('/settings/integrations/huntress/cw/generate-key', [IntegrationsController::class, 'generateHuntressCwKey'])->name('settings.integrations.huntress-cw.generate-key');
+    Route::post('/settings/integrations/huntress/cw', [IntegrationsController::class, 'updateHuntressCw'])->middleware('admin')->name('settings.integrations.huntress-cw.update');
+    Route::post('/settings/integrations/huntress/cw/generate-key', [IntegrationsController::class, 'generateHuntressCwKey'])->middleware('admin')->name('settings.integrations.huntress-cw.generate-key');
 
     // UniFi credentials + Site Mapping (writes the client_unifi_sites pivot — a client may map to several sites)
     Route::get('/settings/integrations/unifi/sites', [\App\Http\Controllers\Web\UnifiSiteController::class, 'index'])->name('settings.unifi-sites.index');
     Route::post('/settings/integrations/unifi/sites', [\App\Http\Controllers\Web\UnifiSiteController::class, 'update'])->name('settings.unifi-sites.update');
     Route::post('/settings/integrations/unifi/sites/auto-match', [\App\Http\Controllers\Web\UnifiSiteController::class, 'autoMatch'])->name('settings.unifi-sites.auto-match');
-    Route::post('/settings/integrations/unifi', [IntegrationsController::class, 'updateUnifi'])->name('settings.integrations.unifi.update');
+    Route::post('/settings/integrations/unifi', [IntegrationsController::class, 'updateUnifi'])->middleware('admin')->name('settings.integrations.unifi.update');
     Route::post('/settings/integrations/unifi/test', [IntegrationsController::class, 'testUnifi'])->name('settings.integrations.unifi.test');
 
     // PowerDMARC credentials + Domain Mapping (writes the client_powerdmarc_domains pivot — a client may map to several domains)
@@ -578,7 +578,7 @@ Route::middleware('auth')->group(function () {
     Route::post('/settings/integrations/powerdmarc/test', [IntegrationsController::class, 'testPowerDmarc'])->name('settings.integrations.powerdmarc.test');
 
     // Settings — Servosity
-    Route::post('/settings/integrations/servosity', [IntegrationsController::class, 'updateServosity'])->name('settings.integrations.servosity.update');
+    Route::post('/settings/integrations/servosity', [IntegrationsController::class, 'updateServosity'])->middleware('admin')->name('settings.integrations.servosity.update');
     Route::post('/settings/integrations/servosity/test', [IntegrationsController::class, 'testServosity'])->name('settings.integrations.servosity.test');
     Route::post('/settings/integrations/servosity/sync', [IntegrationsController::class, 'syncServosity'])->name('settings.integrations.servosity.sync');
     Route::get('/settings/integrations/servosity/companies', [\App\Http\Controllers\Web\ServosityCompanyController::class, 'index'])->name('settings.servosity-companies.index');
@@ -589,7 +589,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/settings/integrations/controld/organizations', [\App\Http\Controllers\Web\ControlDOrganizationController::class, 'index'])->name('settings.controld-orgs.index');
     Route::post('/settings/integrations/controld/organizations', [\App\Http\Controllers\Web\ControlDOrganizationController::class, 'update'])->name('settings.controld-orgs.update');
     Route::post('/settings/integrations/controld/organizations/auto-match', [\App\Http\Controllers\Web\ControlDOrganizationController::class, 'autoMatch'])->name('settings.controld-orgs.auto-match');
-    Route::post('/settings/integrations/controld', [IntegrationsController::class, 'updateControlD'])->name('settings.integrations.controld.update');
+    Route::post('/settings/integrations/controld', [IntegrationsController::class, 'updateControlD'])->middleware('admin')->name('settings.integrations.controld.update');
     Route::post('/settings/integrations/controld/test', [IntegrationsController::class, 'testControlD'])->name('settings.integrations.controld.test');
     Route::post('/settings/integrations/controld/sync', [IntegrationsController::class, 'syncControlD'])->name('settings.integrations.controld.sync');
     Route::post('/settings/integrations/controld/sync-devices', [IntegrationsController::class, 'syncControlDDevices'])->name('settings.integrations.controld.sync-devices');
@@ -598,7 +598,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/settings/integrations/zorus/customers', [\App\Http\Controllers\Web\ZorusCustomerController::class, 'index'])->name('settings.zorus-customers.index');
     Route::post('/settings/integrations/zorus/customers', [\App\Http\Controllers\Web\ZorusCustomerController::class, 'update'])->name('settings.zorus-customers.update');
     Route::post('/settings/integrations/zorus/customers/auto-match', [\App\Http\Controllers\Web\ZorusCustomerController::class, 'autoMatch'])->name('settings.zorus-customers.auto-match');
-    Route::post('/settings/integrations/zorus', [IntegrationsController::class, 'updateZorus'])->name('settings.integrations.zorus.update');
+    Route::post('/settings/integrations/zorus', [IntegrationsController::class, 'updateZorus'])->middleware('admin')->name('settings.integrations.zorus.update');
     Route::post('/settings/integrations/zorus/test', [IntegrationsController::class, 'testZorus'])->name('settings.integrations.zorus.test');
     Route::post('/settings/integrations/zorus/sync', [IntegrationsController::class, 'syncZorus'])->name('settings.integrations.zorus.sync');
     Route::post('/settings/integrations/zorus/sync-devices', [IntegrationsController::class, 'syncZorusDevices'])->name('settings.integrations.zorus.sync-devices');
@@ -607,7 +607,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/settings/integrations/appriver/customers', [\App\Http\Controllers\Web\AppRiverCustomerController::class, 'index'])->name('settings.appriver-customers.index');
     Route::post('/settings/integrations/appriver/customers', [\App\Http\Controllers\Web\AppRiverCustomerController::class, 'update'])->name('settings.appriver-customers.update');
     Route::post('/settings/integrations/appriver/customers/auto-match', [\App\Http\Controllers\Web\AppRiverCustomerController::class, 'autoMatch'])->name('settings.appriver-customers.auto-match');
-    Route::post('/settings/integrations/appriver', [IntegrationsController::class, 'updateAppRiver'])->name('settings.integrations.appriver.update');
+    Route::post('/settings/integrations/appriver', [IntegrationsController::class, 'updateAppRiver'])->middleware('admin')->name('settings.integrations.appriver.update');
     Route::post('/settings/integrations/appriver/test', [IntegrationsController::class, 'testAppRiver'])->name('settings.integrations.appriver.test');
     Route::post('/settings/integrations/appriver/sync', [IntegrationsController::class, 'syncAppRiver'])->name('settings.integrations.appriver.sync');
 
@@ -615,12 +615,12 @@ Route::middleware('auth')->group(function () {
     Route::get('/settings/integrations/printix/tenants', [\App\Http\Controllers\Web\PrintixTenantController::class, 'index'])->name('settings.printix-tenants.index');
     Route::post('/settings/integrations/printix/tenants', [\App\Http\Controllers\Web\PrintixTenantController::class, 'update'])->name('settings.printix-tenants.update');
     Route::post('/settings/integrations/printix/tenants/auto-match', [\App\Http\Controllers\Web\PrintixTenantController::class, 'autoMatch'])->name('settings.printix-tenants.auto-match');
-    Route::post('/settings/integrations/printix', [IntegrationsController::class, 'updatePrintix'])->name('settings.integrations.printix.update');
+    Route::post('/settings/integrations/printix', [IntegrationsController::class, 'updatePrintix'])->middleware('admin')->name('settings.integrations.printix.update');
     Route::post('/settings/integrations/printix/test', [IntegrationsController::class, 'testPrintix'])->name('settings.integrations.printix.test');
     Route::post('/settings/integrations/printix/sync', [IntegrationsController::class, 'syncPrintix'])->name('settings.integrations.printix.sync');
 
     // Settings — Stripe
-    Route::post('/settings/integrations/stripe', [IntegrationsController::class, 'updateStripe'])->name('settings.integrations.stripe.update');
+    Route::post('/settings/integrations/stripe', [IntegrationsController::class, 'updateStripe'])->middleware('admin')->name('settings.integrations.stripe.update');
     Route::post('/settings/integrations/stripe/test', [IntegrationsController::class, 'testStripe'])->name('settings.integrations.stripe.test');
     Route::post('/settings/integrations/autoelevate', [IntegrationsController::class, 'updateAutoElevate'])->middleware('admin')->name('settings.integrations.autoelevate.update');
     Route::post('/settings/integrations/autoelevate/test', [IntegrationsController::class, 'testAutoElevate'])->middleware(['admin', 'throttle:6,1'])->name('settings.integrations.autoelevate.test');
@@ -664,33 +664,33 @@ Route::middleware('auth')->group(function () {
     // updateTechnician. That form's semantics are "absent = off", so sharing it would
     // let an unrelated settings save silently disarm the kill switch mid-incident.
     Route::post('/settings/integrations/technician/kill-switch', [IntegrationsController::class, 'updateTechnicianKillSwitch'])->name('settings.integrations.technician.kill-switch');
-    Route::post('/settings/integrations/teams-bot', [IntegrationsController::class, 'updateTeamsBot'])->name('settings.integrations.teams-bot.update');
-    Route::delete('/settings/integrations/personas/{persona}/conversation-binding', [IntegrationsController::class, 'unbindPersonaConversation'])->name('settings.integrations.persona.unbind-conversation');
+    Route::post('/settings/integrations/teams-bot', [IntegrationsController::class, 'updateTeamsBot'])->middleware('admin')->name('settings.integrations.teams-bot.update');
+    Route::delete('/settings/integrations/personas/{persona}/conversation-binding', [IntegrationsController::class, 'unbindPersonaConversation'])->middleware('admin')->name('settings.integrations.persona.unbind-conversation');
 
     // Settings — T2T / HelpDesk Buttons
-    Route::post('/settings/integrations/t2t', [IntegrationsController::class, 'updateT2t'])->name('settings.integrations.t2t.update');
-    Route::post('/settings/integrations/t2t/generate-key', [IntegrationsController::class, 'generateT2tKey'])->name('settings.integrations.t2t.generate-key');
+    Route::post('/settings/integrations/t2t', [IntegrationsController::class, 'updateT2t'])->middleware('admin')->name('settings.integrations.t2t.update');
+    Route::post('/settings/integrations/t2t/generate-key', [IntegrationsController::class, 'generateT2tKey'])->middleware('admin')->name('settings.integrations.t2t.generate-key');
     // Admin-gated inside the action, not here — see IntegrationsController::testHdbApi().
     Route::post('/settings/integrations/hdb-api/test', [IntegrationsController::class, 'testHdbApi'])->name('settings.integrations.hdb-api.test');
 
     // Settings — QBO
-    Route::post('/settings/integrations/qbo', [IntegrationsController::class, 'updateQbo'])->name('settings.integrations.qbo.update');
+    Route::post('/settings/integrations/qbo', [IntegrationsController::class, 'updateQbo'])->middleware('admin')->name('settings.integrations.qbo.update');
     Route::post('/settings/integrations/qbo/sales-term', [IntegrationsController::class, 'updateQboSalesTerm'])->middleware('admin')->name('settings.integrations.qbo.sales-term');
-    Route::post('/settings/integrations/qbo/disconnect', [QboController::class, 'disconnect'])->name('settings.qbo.disconnect');
+    Route::post('/settings/integrations/qbo/disconnect', [QboController::class, 'disconnect'])->middleware('admin')->name('settings.qbo.disconnect');
     Route::get('/settings/integrations/qbo/clients', [QboClientMatchController::class, 'index'])->name('settings.qbo-clients.index');
     Route::post('/settings/integrations/qbo/clients', [QboClientMatchController::class, 'update'])->name('settings.qbo-clients.update');
     Route::post('/settings/integrations/qbo/clients/auto-match', [QboClientMatchController::class, 'autoMatch'])->name('settings.qbo-clients.auto-match');
 
     // Settings — Client Portal
-    Route::post('/settings/integrations/portal', [IntegrationsController::class, 'updatePortal'])->name('settings.integrations.portal.update');
+    Route::post('/settings/integrations/portal', [IntegrationsController::class, 'updatePortal'])->middleware('admin')->name('settings.integrations.portal.update');
 
     // QBO OAuth
-    Route::get('/auth/quickbooks', [QboController::class, 'redirect'])->name('auth.qbo');
-    Route::get('/auth/quickbooks/callback', [QboController::class, 'callback'])->name('auth.qbo.callback');
+    Route::get('/auth/quickbooks', [QboController::class, 'redirect'])->middleware('admin')->name('auth.qbo');
+    Route::get('/auth/quickbooks/callback', [QboController::class, 'callback'])->middleware('admin')->name('auth.qbo.callback');
 
     // AppRiver OAuth
-    Route::get('/auth/appriver', [\App\Http\Controllers\Web\AppRiverOAuthController::class, 'redirect'])->name('auth.appriver');
-    Route::get('/auth/appriver/callback', [\App\Http\Controllers\Web\AppRiverOAuthController::class, 'callback'])->name('auth.appriver.callback');
+    Route::get('/auth/appriver', [\App\Http\Controllers\Web\AppRiverOAuthController::class, 'redirect'])->middleware('admin')->name('auth.appriver');
+    Route::get('/auth/appriver/callback', [\App\Http\Controllers\Web\AppRiverOAuthController::class, 'callback'])->middleware('admin')->name('auth.appriver.callback');
 
     // CIPP MCP delegated connector (auth-code + PKCE, CIPP v11+). Admin-only: it
     // grants the PSA a standing delegated sign-in to CIPP.

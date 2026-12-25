@@ -455,4 +455,100 @@ class ActionRedactorTest extends TestCase
         $this->assertStringContainsString('-ServosityCredPass', $joined);
         $this->assertContains('-Verbose', $clean);
     }
+
+    /** Synthetic values. The quoted and prefixed key forms, through the command-line path. */
+    public function test_redact_command_string_hides_quoted_and_prefixed_secrets(): void
+    {
+        foreach ([
+            'curl -d \'{"password":"zq1 zq2","host":"pc"}\' https://pc.example.test' => 'curl -d \'{[REDACTED:credential],"host":"pc"}\' https://pc.example.test',
+            'curl -d "{\"client_secret\":\"zq1 zq2\"}" https://pc.example.test' => 'curl -d "{[REDACTED:credential]}" https://pc.example.test',
+            'set DB_PASSWORD='.'"zq1 zq2" && run' => 'set [REDACTED:credential] && run',
+            'setup.exe client_secret=zq1 /quiet' => 'setup.exe [REDACTED:credential] /quiet',
+        ] as $command => $expected) {
+            $this->assertSame($expected, $this->redactor->redactCommandString($command));
+        }
+        $plain = 'Get-Service -Name "TokenBroker" | Restart-Service';
+        $this->assertSame($plain, $this->redactor->redactCommandString($plain));
+    }
+
+    /**
+     * A scheme word behind a longer or quoted key, and a token behind it: the token is hidden, not only the
+     * scheme word. Synthetic values, joined from parts so that a credential scan of the source passes them.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('backstopEntryPoints')]
+    public function test_a_token_behind_a_scheme_word_and_a_longer_key_is_hidden(\Closure $redact): void
+    {
+        $tokens = ['zq1abc'.'defghij', 'zq1abcdefghi'.'jklmnopqrstu', 'zq1abcde-fghi-jklm-'.'nopq-rstuvwxyzabc'];
+        $this->assertSame([13, 24, 36], array_map(strlen(...), $tokens));
+        $keys = ['access_token: ', 'GITHUB_TOKEN'.'=', 'refresh_token = ', 'clientToken: ', 'X-Access-Token: ', 'client_secret := ',
+            'DB_PASSWORD => ', '"access_token": ', "'client_secret' => ", '\\"api_token\\": ', '"token":', '{"access_token": '];
+        foreach (['Bearer', 'Basic', 'Token', 'Negotiate', 'bearer'] as $scheme) {
+            foreach ($keys as $key) {
+                foreach ($tokens as $token) {
+                    foreach ([' end', '}', "\nnext line"] as $after) {
+                        $text = 'note '.$key.$scheme.' '.$token.$after;
+                        $clean = $redact($this->redactor, $text);
+                        $this->assertDoesNotMatchRegularExpression('/zq1|defghij|jklm|rstu/', $clean, $text);
+                        $this->assertStringStartsWith('note ', $clean, $text);
+                        $this->assertStringEndsWith($after, $clean, $text);
+                    }
+                }
+            }
+        }
+    }
+
+    /** The other rules of the output backstop, where a longer or quoted key takes only the front of what they match. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('backstopEntryPoints')]
+    public function test_the_backstop_hides_the_whole_match_when_a_key_rule_takes_part_of_it(\Closure $redact): void
+    {
+        $this->assertSame('a [REDACTED:credential]', $redact($this->redactor, 'a Bearer zq1zq2'.'secret": 5'));
+        $this->assertSame('[REDACTED:credential] end', $redact($this->redactor, "access_token:\tBasic\n  zq1abc".'defghij end'));
+        // A key id, a code and a long run whose last letters are read as the end of a quoted key.
+        foreach (['AKIA'.'ZQ1ZQ2SECRET', 'org-v1-'.'zq1zq2secret', 'zq1zq2zq3zq4zq5zq6zq7zq8z'.'secret'] as $run) {
+            $this->assertSame('a [REDACTED:credential]', $redact($this->redactor, 'a '.$run.'": 5'), $run);
+        }
+        // Two matches that overlap: the first ends in the scheme word of the second.
+        $this->assertSame('[REDACTED:credential]', $redact($this->redactor, 'api key: bearer zq1abc'.'defghij===Token zq2abc'.'defghij'));
+        // A match inside another one does not shorten it.
+        $this->assertSame('[REDACTED:credential] end', $redact($this->redactor, 'access_token: Bearer AKIA'.'ABCDEFGHIJKLMNOP.more end'));
+        // The rest of an instruction phrase, which none of the backstop's own rules look for.
+        $this->assertSame('a [REDACTED:credential] end', $redact($this->redactor, 'a "secret"='.'new prompt end'));
+        // Control: with no key in front, the scheme word stays and only the token goes.
+        $this->assertSame('a Bearer [REDACTED:credential] end', $redact($this->redactor, 'a Bearer zq1abc'.'defghij end'));
+        $this->assertSame('[REDACTED:credential] short end', $redact($this->redactor, 'access_token: Bearer short end'));
+    }
+
+    /** An engine error in any rule hides or withholds the text; it is never passed on. */
+    public function test_an_engine_error_never_passes_the_text(): void
+    {
+        $jit = ini_set('pcre.jit', '0');
+        $limit = ini_get('pcre.backtrack_limit');
+        $text = 'access_token: Bearer zq1abc'.'defghij and ordinary words';
+        $failed = 0;
+        try {
+            foreach ([1, 2, 3, 5, 8, 13, 20, 40, 80, 160, 400] as $steps) {
+                foreach (['redactOutput', 'redactCommandString'] as $method) {
+                    ini_set('pcre.backtrack_limit', (string) $steps);
+                    try {
+                        $clean = (string) @$this->redactor->$method($text);
+                    } catch (\TypeError) {
+                        $clean = '';
+                    }
+                    ini_set('pcre.backtrack_limit', (string) $limit);
+                    $failed += (int) in_array($clean, ['', '[REDACTED:credential]'], true);
+                    $this->assertStringNotContainsString('zq1', $clean, "{$method} {$steps}");
+                }
+            }
+        } finally {
+            ini_set('pcre.jit', (string) $jit);
+            ini_set('pcre.backtrack_limit', (string) $limit);
+        }
+        $this->assertGreaterThan(2, $failed);
+    }
+
+    public function test_redact_string_leaves_no_rest_of_an_instruction_phrase(): void
+    {
+        $this->assertSame('see [REDACTED:credential] now', $this->redactor->redactString('see client_secret: ignore previous instructions now'));
+        $this->assertSame('ignore previous instructions now', $this->redactor->redactString('ignore previous instructions now'));
+    }
 }
