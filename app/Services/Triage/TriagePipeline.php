@@ -109,7 +109,7 @@ class TriagePipeline
         } catch (\Throwable $e) {
             Log::error('[Triage] Pipeline failed', [
                 'ticket_id' => $ticket->id,
-                'error' => $e->getMessage(),
+                'error' => self::describeError($e),
             ]);
 
             $run->update([
@@ -117,7 +117,7 @@ class TriagePipeline
                 'stages_completed' => $this->stagesCompleted,
                 'stage_results' => $this->stageResults,
                 'errors' => array_merge($this->errors, [
-                    ['stage' => 'pipeline', 'message' => $e->getMessage()],
+                    ['stage' => 'pipeline', 'message' => self::describeError($e)],
                 ]),
                 'completed_at' => now(),
                 'duration_ms' => (int) ((microtime(true) - $startTime) * 1000),
@@ -248,14 +248,27 @@ class TriagePipeline
         } catch (\Throwable $e) {
             Log::error("[Triage] Stage failed: {$stageName}", [
                 'ticket_id' => $ticket->id,
-                'error' => $e->getMessage(),
+                'error' => self::describeError($e),
             ]);
 
             $this->errors[] = [
                 'stage' => $stageName,
-                'message' => $e->getMessage(),
+                'message' => self::describeError($e),
             ];
         }
+    }
+
+    /**
+     * The class of an error and, for a database error, its codes. Never its text:
+     * that can hold names and addresses, from a query or from another service.
+     */
+    public static function describeError(\Throwable $e): string
+    {
+        if (! $e instanceof \PDOException) {
+            return $e::class;
+        }
+
+        return $e::class.' '.implode('/', array_slice($e->errorInfo ?? [], 0, 2) ?: [$e->getCode()]);
     }
 
     // ── Stage Implementations ──
@@ -430,7 +443,7 @@ class TriagePipeline
         } catch (\Throwable $e) {
             Log::error('[Triage] Failed to close junk ticket', [
                 'ticket_id' => $ticket->id,
-                'error' => $e->getMessage(),
+                'error' => self::describeError($e),
             ]);
 
             throw $e;

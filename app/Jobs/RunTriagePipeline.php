@@ -78,12 +78,13 @@ class RunTriagePipeline implements ShouldQueue
             Log::error('[Triage] Job failed', [
                 'ticket_id' => $this->ticketId,
                 'mode' => $this->mode,
-                'error' => $e->getMessage(),
+                'error' => TriagePipeline::describeError($e),
             ]);
 
             // Only rethrow for retry if we have attempts left
             if ($this->attempts() < $this->tries) {
-                throw $e;
+                // The queue worker logs what is thrown here, with its text and any previous error.
+                throw new \RuntimeException('Triage job failed: '.TriagePipeline::describeError($e));
             }
         }
     }
