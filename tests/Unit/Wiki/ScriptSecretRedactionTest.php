@@ -107,7 +107,7 @@ class ScriptSecretRedactionTest extends TestCase
             'index, empty string and a variable' => ["\$cfg['password'] = '' . \$input;"],
             'index, call' => ["\$cfg['password'] = Hash::make(\$request->password);"],
             'index, another index' => ["\$cfg['password'] = \$_POST['password'];"],
-            'index, a word joined to the quote' => ["cfg['password'] = seen'x'"],
+            'index in a sentence with apostrophes' => ["Here cfg['password'] = user's choice, admin's default."],
             'another index' => ["\$cfg['username'] = 'bob';"],
             'list of names' => ["\$names = ['username', 'password', 'email'];"],
             'define, length' => ["define('PASSWORD_MIN_LENGTH', 12);"],
