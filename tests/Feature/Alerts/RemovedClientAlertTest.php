@@ -194,6 +194,20 @@ class RemovedClientAlertTest extends TestCase
         $this->assertSame($before, $this->table('alerts'));
     }
 
+    public function test_a_comet_event_with_another_database_error_is_run_once(): void
+    {
+        $this->device($this->client);
+        $runs = 0;
+        Alert::creating(function () use (&$runs): void {
+            $runs++;
+            throw new QueryException('test', 'insert', [], new \PDOException('Data too long'));
+        });
+
+        $this->assertSame('500 error', $this->raise(AlertSource::Comet));
+
+        $this->assertSame([1, 0], [$runs, Alert::count()]);
+    }
+
     /** The database has ended the outer transaction too, so only its owner may start again. */
     public function test_a_deadlock_inside_an_outer_transaction_is_not_run_again(): void
     {
