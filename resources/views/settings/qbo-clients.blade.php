@@ -17,9 +17,12 @@
         </p>
 
         <div class="d-flex gap-2 mb-3">
-            <a href="{{ route('settings.qbo-clients.auto-match') }}" class="btn btn-outline-primary btn-sm">
-                <i class="bi bi-magic me-1"></i>Auto-Match by Name
-            </a>
+            <form method="POST" action="{{ route('settings.qbo-clients.auto-match') }}" class="d-inline">
+                @csrf
+                <button type="submit" class="btn btn-outline-primary btn-sm">
+                    <i class="bi bi-magic me-1"></i>Auto-Match by Name
+                </button>
+            </form>
         </div>
 
         <form method="POST" action="{{ route('settings.qbo-clients.update') }}">
