@@ -886,7 +886,7 @@ class TacticalClient
      * requests share SCRIPT_BUDGET_S: the first history read may use what the POST
      * and the reserve leave, and each later read may use what is still left. A
      * history read that fails or runs out of time never discards the POST's answer:
-     * the raw answer is returned, and it carries no return code.
+     * that answer is returned as it came.
      */
     public function runScript(string $agentId, int $scriptId, ?array $args = null, int $timeout = 120): mixed
     {

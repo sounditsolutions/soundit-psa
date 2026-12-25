@@ -242,6 +242,8 @@ class RunScriptActionTest extends TestCase
             'an object with output and no code' => [['output' => 'partial'], 'partial'],
             'an object with a code that is not a number' => [['stdout' => 'x', 'retcode' => 'n/a'], 'x'],
             'an empty object' => [[], null],
+            'an object with only stderr and no code' => [['stdout' => '', 'stderr' => 'Access denied'], 'Access denied'],
+            'an object with both outputs and no code' => [['stdout' => 'partial', 'stderr' => 'Access denied'], "partial\nAccess denied"],
         ];
     }
 

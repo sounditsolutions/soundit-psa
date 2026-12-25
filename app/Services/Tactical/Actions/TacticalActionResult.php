@@ -20,8 +20,10 @@ namespace App\Services\Tactical\Actions;
  *              valid confirm token, or a #3971 hold (NOT executed)
  *   outcome_unknown — (#3971) the request was sent and no answer came back
  *              before the timeout; the action may have run. For run_script
- *              (#8354) also an answer that does not show whether the script
- *              ran; that answer's text is kept in stdout
+ *              (#8354) also a connection lost after sending, and an answer that
+ *              does not show whether the script ran. RunScriptAction puts the
+ *              text of such an answer in stdout; an HTTP 400 that names a NATS
+ *              failure is classified in the bus and leaves stdout null
  *   no_output — run_command only: Tactical answered, but the reply carried
  *              no stdout, no stderr and no numeric retcode, so nothing shows whether
  *              the command ran or what it returned. Not ok, and not an empty
@@ -65,8 +67,8 @@ final class TacticalActionResult
     }
 
     /**
-     * #3971: sent, then timed out waiting for the answer — the action may have run.
-     * $answer (#8354) is the text of an answer that did not show whether it ran.
+     * Sent, and nothing shows whether the action ran, so it may have (#3971, #8354).
+     * $answer is the text of an answer that did not show it, when the caller kept one.
      */
     public static function outcomeUnknown(string $message, ?string $answer = null): self
     {

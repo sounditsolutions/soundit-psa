@@ -59,7 +59,7 @@ class TacticalScriptOutcomeUnknownTest extends TestCase
         Setting::setValue('triage_system_user_id', (string) User::factory()->create()->id);
     }
 
-    /** @param list<Response|\Throwable> $queue */
+    /** @param list<Response|\Throwable|\Closure> $queue */
     private function bindClient(array $queue): void
     {
         $this->history = [];
@@ -234,6 +234,13 @@ class TacticalScriptOutcomeUnknownTest extends TestCase
         $this->assertStringContainsString('Refused until Mar 3, 2026 9:30 AM UTC.', (string) $this->dispatch($f['asset'])->message);
     }
 
+    public function test_the_end_of_the_hold_is_rounded_up_and_shown_in_the_app_timezone(): void
+    {
+        Setting::setValue('app_timezone', 'America/Los_Angeles');
+
+        $this->assertSame('Mar 3, 2026 2:01 AM PST', TacticalActionService::holdEndText(Carbon::parse('2026-03-03 10:00:10', 'UTC')));
+    }
+
     public function test_another_script_other_arguments_or_another_agent_is_not_held(): void
     {
         $f = $this->fixture();
@@ -376,5 +383,24 @@ class TacticalScriptOutcomeUnknownTest extends TestCase
         $again = $this->decoded($this->callTool('tactical_stage_script', $f));
         $this->assertSame('blocked', $again['tactical_status']);
         $this->assertStringEndsWith('This refusal ends Mar 3, 2026 10:01 AM UTC.', $again['error']);
+    }
+
+    /** #6197: another request takes the run's claim while the script is being sent. */
+    public function test_an_approved_script_with_an_unknown_outcome_whose_claim_was_lost_says_the_run_was_not_closed(): void
+    {
+        $f = $this->fixture();
+        $run = TechnicianRun::findOrFail($this->decoded($this->callTool('tactical_stage_script', $f))['run_id']);
+        $this->bindClient([$this->noHistory(), function () use ($run): Response {
+            TechnicianRun::whereKey($run->id)->update(['claimed_at' => now()->addMinute()]);
+
+            return $this->answer('timeout');
+        }]);
+
+        $approval = app(TechnicianApprovalService::class)->approveStagedTacticalAction($run, User::factory()->create()->id);
+
+        $this->assertSame('gate_declined', $approval->status);
+        $this->assertSame('The approved script was sent, but Tactical gave no answer that shows whether it ran; it may have run. The run was not closed: this request no longer holds it, and this request did not reopen it. Check the device to find out whether it ran, and check the run before acting on it again.', $approval->message);
+        $this->assertSame(TechnicianRunState::Executing, $run->fresh()->state);
+        $this->assertSame(1, $this->postCount());
     }
 }
