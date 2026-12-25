@@ -8,6 +8,7 @@ use App\Enums\TicketStatus;
 use App\Models\Ticket;
 use App\Models\TriageRun;
 use App\Services\Ai\AiClient;
+use App\Support\ErrorSummary;
 use App\Support\TriageConfig;
 use Illuminate\Support\Facades\Log;
 
@@ -157,7 +158,7 @@ class ConversationReviewer
         } catch (\Throwable $e) {
             Log::error('[Triage] Failed to auto-close ticket', [
                 'ticket_id' => $ticket->id,
-                'error' => $e->getMessage(),
+                'error' => ErrorSummary::of($e),
             ]);
 
             return null;
