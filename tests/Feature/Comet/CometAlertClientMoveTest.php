@@ -527,7 +527,7 @@ class CometAlertClientMoveTest extends TestCase
         $tries = 0;
         Alert::creating(function () use (&$tries): void {
             if (++$tries === 1) {
-                throw new QueryException('test', 'insert', [], new \PDOException('Deadlock found'));
+                throw new QueryException('test', 'insert', [], new \PDOException('Duplicate entry'));
             }
         });
 

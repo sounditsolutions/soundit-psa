@@ -74,6 +74,9 @@ use Illuminate\Support\Facades\Log;
  */
 class CometAlertService
 {
+    /** How often one transaction is started when the database ends it as a deadlock. */
+    private const DEADLOCK_TRIES = 3;
+
     public function __construct(
         private readonly AlertService $alertService,
     ) {}
@@ -196,11 +199,15 @@ class CometAlertService
      * now-existing row through the locked update path instead of 500ing.
      * $seriesKey is the plain key: a row under a second key is only made while
      * the plain row exists and is locked, so only the plain key can be raced.
+     *
+     * A locking read that finds no row locks the gap where it would be, so an
+     * event of a neighbouring series that inserts there can deadlock with this
+     * one. The database rolls one of the two back, and it is run again.
      */
     private function withSeriesRow(string $seriesKey, \Closure $apply): CometJobEventOutcome
     {
         try {
-            return DB::transaction($apply);
+            return DB::transaction($apply, self::DEADLOCK_TRIES);
         } catch (QueryException $e) {
             $rowNowExists = Alert::where('source', AlertSource::Comet)
                 ->where('source_alert_id', $seriesKey)
@@ -210,7 +217,7 @@ class CometAlertService
                 throw $e;
             }
 
-            return DB::transaction($apply);
+            return DB::transaction($apply, self::DEADLOCK_TRIES);
         }
     }
 

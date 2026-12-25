@@ -89,14 +89,14 @@ class CometAlertClientLockNativeTest extends TestCase
     }
 
     /** @return string the disposition and the client number of the alert used */
-    private function send(int $status, int $after): string
+    private function send(int $status, int $after, string $vault = 'vault-1'): string
     {
         $job = new \Comet\BackupJobDetail;
         $job->GUID = (string) Str::uuid();
         $job->Username = 'example-backup-user';
         $job->DeviceID = 'dev-1';
         $job->SourceGUID = 'item-1';
-        $job->DestinationGUID = 'vault-1';
+        $job->DestinationGUID = $vault;
         $job->Classification = \Comet\Def::JOB_CLASSIFICATION_BACKUP;
         $job->Status = $status;
         $job->StartTime = self::T0 + $after - 60;
@@ -264,6 +264,24 @@ class CometAlertClientLockNativeTest extends TestCase
         $this->assertSame('moved', $this->childResult($pid));
         $this->assertSame($event === 'fails' ? "alert_created {$this->new->id}" : 'no_open_alert none', $parent);
         $this->assertGreaterThan(1.0, $waited, 'The event must have waited for the lock');
+        $this->assertSame($before, $this->row($first));
+    }
+
+    /**
+     * One series of a moved device needs its second alert while another series of
+     * it fails for the first time. Each has locked the gap the other inserts into,
+     * so the database ends one of them, and that one must be run again.
+     */
+    public function test_a_deadlock_with_a_neighbouring_series_loses_no_failure_native_mariadb(): void
+    {
+        $first = $this->firstAlert($this->device($this->new));
+        $before = $this->row($first);
+
+        $pid = $this->childHoldsAfter('dev-1:item-1:vault-2:backup', fn () => $this->send(\Comet\Def::JOB_STATUS_FAILED_ERROR, 100, 'vault-2'));
+        [$parent] = $this->timed(fn () => $this->fails(200));
+
+        $this->assertSame(["alert_created {$this->new->id}", "alert_created {$this->new->id}"], [$this->childResult($pid), $parent]);
+        $this->assertSame(3, Alert::count());
         $this->assertSame($before, $this->row($first));
     }
 
