@@ -10,6 +10,7 @@ use App\Models\Asset;
 use App\Models\Setting;
 use App\Services\AlertService;
 use App\Support\CometConfig;
+use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -74,6 +75,8 @@ use Illuminate\Support\Facades\Log;
  */
 class CometAlertService
 {
+    use DetectsConcurrencyErrors;
+
     /** How often one transaction is started when the database ends it as a deadlock. */
     private const DEADLOCK_TRIES = 3;
 
@@ -202,13 +205,18 @@ class CometAlertService
      *
      * A locking read that finds no row locks the gap where it would be, so an
      * event of a neighbouring series that inserts there can deadlock with this
-     * one. The database rolls one of the two back, and it is run again.
+     * one. The database rolls one of the two back, and it is run again. When the
+     * last try also ends that way the exception goes to the caller.
      */
     private function withSeriesRow(string $seriesKey, \Closure $apply): CometJobEventOutcome
     {
         try {
             return DB::transaction($apply, self::DEADLOCK_TRIES);
         } catch (QueryException $e) {
+            if ($this->causedByConcurrencyError($e)) {
+                throw $e;
+            }
+
             $rowNowExists = Alert::where('source', AlertSource::Comet)
                 ->where('source_alert_id', $seriesKey)
                 ->exists();

@@ -10,8 +10,11 @@ use App\Models\Asset;
 use App\Models\Client;
 use App\Models\Setting;
 use App\Services\Comet\CometAlertService;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\DatabaseTruncation;
+use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -88,8 +91,7 @@ class CometAlertClientLockNativeTest extends TestCase
         return (array) DB::table('alerts')->where('id', $alert->id)->first();
     }
 
-    /** @return string the disposition and the client number of the alert used */
-    private function send(int $status, int $after, string $vault = 'vault-1'): string
+    private function job(int $status, int $after, string $vault = 'vault-1'): array
     {
         $job = new \Comet\BackupJobDetail;
         $job->GUID = (string) Str::uuid();
@@ -101,7 +103,14 @@ class CometAlertClientLockNativeTest extends TestCase
         $job->Status = $status;
         $job->StartTime = self::T0 + $after - 60;
         $job->EndTime = self::T0 + $after;
-        $outcome = app(CometAlertService::class)->handleJobCompleted($job->toArray(false));
+
+        return $job->toArray(false);
+    }
+
+    /** @return string the disposition and the client number of the alert used */
+    private function send(int $status, int $after, string $vault = 'vault-1'): string
+    {
+        $outcome = app(CometAlertService::class)->handleJobCompleted($this->job($status, $after, $vault));
 
         return $outcome->disposition->value.' '.($outcome->alert?->client_id ?? 'none');
     }
@@ -282,6 +291,35 @@ class CometAlertClientLockNativeTest extends TestCase
 
         $this->assertSame(["alert_created {$this->new->id}", "alert_created {$this->new->id}"], [$this->childResult($pid), $parent]);
         $this->assertSame(3, Alert::count());
+        $this->assertSame($before, $this->row($first));
+    }
+
+    /** The deadlock is thrown by the test, at each insert of the second alert. */
+    public function test_a_failure_that_deadlocks_three_times_is_logged_and_answered_with_500_native_mariadb(): void
+    {
+        $first = $this->firstAlert($this->device($this->new));
+        $before = $this->row($first);
+        Setting::setEncrypted('comet_webhook_key', 'test-key');
+        $tries = 0;
+        Alert::creating(function () use (&$tries): void {
+            $tries++;
+            throw new QueryException('test', 'insert', [], new \PDOException('Deadlock found when trying to get lock'));
+        });
+        $errors = [];
+        Event::listen(function (MessageLogged $line) use (&$errors): void {
+            if ($line->level === 'error') {
+                $errors[] = $line->message;
+            }
+        });
+
+        $response = $this->withHeaders(['Authorization' => 'Bearer test-key'])->postJson('/api/webhooks/comet', [
+            'Type' => \Comet\Def::SEVT_JOB_COMPLETED, 'Data' => $this->job(\Comet\Def::JOB_STATUS_FAILED_ERROR, 100),
+        ]);
+
+        $response->assertStatus(500)->assertJsonPath('status', 'error');
+        $this->assertSame(3, $tries);
+        $this->assertSame(['[Comet Webhook] Error processing webhook'], $errors);
+        $this->assertSame(1, Alert::count());
         $this->assertSame($before, $this->row($first));
     }
 
