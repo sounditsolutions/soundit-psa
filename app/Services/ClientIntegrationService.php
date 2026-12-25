@@ -193,6 +193,11 @@ class ClientIntegrationService
                 abort(409, "This {$config['label']} entity is already mapped to another client.");
             }
 
+            $held = ClientMappingSave::heldByRemovedClient($vendor, [$castId]);
+            if ($held !== null) {
+                abort(409, $held);
+            }
+
             // #2010: a Control D mapping written by the onboarding writers (a `bound`
             // intent exists) is never re-pointed from here, and an org a bound intent
             // or a soft-deleted client owns is never handed to another client.

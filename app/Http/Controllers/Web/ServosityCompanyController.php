@@ -5,11 +5,11 @@ namespace App\Http\Controllers\Web;
 use App\Http\Controllers\Controller;
 use App\Models\Client;
 use App\Models\License;
+use App\Services\ClientMappingSave;
 use App\Services\Servosity\ServosityClient;
 use App\Services\Servosity\ServosityClientException;
 use App\Support\ServosityConfig;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 
 class ServosityCompanyController extends Controller
 {
@@ -52,7 +52,7 @@ class ServosityCompanyController extends Controller
     {
         $mappings = $request->input('mappings', []);
 
-        DB::transaction(function () use ($mappings) {
+        $error = (new ClientMappingSave('servosity', array_keys(array_filter($mappings))))->run(function (ClientMappingSave $links) use ($mappings) {
             $previouslyMapped = Client::whereNotNull('servosity_company_id')->pluck('id');
 
             // Clear existing mappings
@@ -61,7 +61,7 @@ class ServosityCompanyController extends Controller
             // Apply new mappings
             foreach ($mappings as $companyId => $clientId) {
                 if ($clientId) {
-                    Client::where('id', $clientId)->update(['servosity_company_id' => (int) $companyId]);
+                    $links->write($clientId, ['servosity_company_id' => (int) $companyId]);
                 }
             }
 
@@ -69,6 +69,10 @@ class ServosityCompanyController extends Controller
             $unmapped = $previouslyMapped->diff($stillMapped);
             License::deactivateForClients($unmapped, 'servosity');
         });
+
+        if ($error !== null) {
+            return redirect()->route('settings.servosity-companies.index')->with('error', $error);
+        }
 
         $mapped = collect($mappings)->filter()->count();
 
@@ -105,6 +109,7 @@ class ServosityCompanyController extends Controller
             ->keyBy(fn ($c) => mb_strtolower($c->name));
 
         $matched = 0;
+        $held = [];
 
         foreach ($companies as $company) {
             $companyId = $company['id'] ?? null;
@@ -122,6 +127,11 @@ class ServosityCompanyController extends Controller
             $matchedClient = $clientsByName->get(mb_strtolower($companyName));
 
             if ($matchedClient) {
+                if ($refusal = ClientMappingSave::heldByRemovedClient('servosity', [$companyId])) {
+                    $held[] = $refusal;
+
+                    continue;
+                }
                 Client::where('id', $matchedClient->id)->update(['servosity_company_id' => (int) $companyId]);
                 // Remove from lookup so the same client isn't matched twice
                 $clientsByName->forget(mb_strtolower($companyName));
@@ -134,6 +144,7 @@ class ServosityCompanyController extends Controller
             : 'No new matches found. Companies may need manual mapping.';
 
         return redirect()->route('settings.servosity-companies.index')
-            ->with($matched > 0 ? 'success' : 'info', $message);
+            ->with($matched > 0 ? 'success' : 'info', $message)
+            ->with('error', implode(' ', $held) ?: null);
     }
 }

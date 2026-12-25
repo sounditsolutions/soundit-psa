@@ -1,0 +1,271 @@
+<?php
+
+namespace Tests\Feature\Integrations;
+
+use App\Models\Client;
+use App\Models\Setting;
+use App\Models\User;
+use App\Services\AppRiver\AppRiverClient;
+use App\Services\Printix\PrintixClient;
+use App\Services\Qbo\QboClient;
+use App\Services\Servosity\ServosityClient;
+use App\Services\Zorus\ZorusClient;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Testing\TestResponse;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
+use Tests\TestCase;
+
+/** A vendor number that a removed client still holds is refused with a sentence. */
+class NumberOfRemovedClientTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const NAME = 'Example <b>Gone</b> & Co';
+
+    private const SENTENCE = 'This number is still held by a removed client ('.self::NAME.'). It was not saved.';
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Http::preventStrayRequests();
+    }
+
+    /** @return array<string, array{string, string, string, string}> route prefix, column, held number, other number */
+    public static function pages(): array
+    {
+        return [
+            'mesh' => ['settings.mesh-customers', 'mesh_customer_id', 'mesh-7', 'mesh-1'],
+            'cipp' => ['settings.cipp-tenants', 'cipp_tenant_domain', 'seven.example', 'one.example'],
+            'zorus' => ['settings.zorus-customers', 'zorus_customer_id', 'zorus-7', 'zorus-1'],
+            'servosity' => ['settings.servosity-companies', 'servosity_company_id', '7', '1'],
+            'stripe' => ['settings.stripe-customers', 'stripe_customer_id', 'cus_7', 'cus_1'],
+            'qbo' => ['settings.qbo-clients', 'qbo_customer_id', '7', '1'],
+            'appriver' => ['settings.appriver-customers', 'appriver_customer_id', 'river-7', 'river-1'],
+            'printix' => ['settings.printix-tenants', 'printix_tenant_id', 'printix-7', 'printix-1'],
+        ];
+    }
+
+    /** @return array<string, array{string, string, string}> vendor, column, held number */
+    public static function links(): array
+    {
+        return array_map(fn (array $page) => [$page[1], $page[2]],
+            array_diff_key(self::pages(), ['appriver' => 0, 'printix' => 0]));
+    }
+
+    private function removedHolder(string $column, string $number): Client
+    {
+        $client = Client::factory()->create(['name' => self::NAME]);
+        $client->forceFill([$column => $number])->saveQuietly();
+        $client->delete();
+
+        return $client;
+    }
+
+    private function linkedClient(string $column, string $number): Client
+    {
+        $client = Client::factory()->create();
+        $client->forceFill([$column => $number])->saveQuietly();
+
+        return $client;
+    }
+
+    /** @param  array<int|string, int|string>  $clientByNumber */
+    private function save(string $route, array $clientByNumber): TestResponse
+    {
+        $mappings = $route !== 'settings.qbo-clients' ? $clientByNumber : array_map(
+            fn ($clientId) => ['client_id' => $clientId, 'display_name' => 'New name'], $clientByNumber);
+
+        return $this->actingAs(User::factory()->create())->post(route($route.'.update'), ['mappings' => $mappings]);
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function rows(): array
+    {
+        return DB::table('clients')->orderBy('id')->get()->map(fn ($row) => (array) $row)->all();
+    }
+
+    #[DataProvider('pages')]
+    public function test_the_mapping_page_saves_nothing_and_says_who_holds_the_number(string $route, string $column, string $held, string $other): void
+    {
+        $this->removedHolder($column, $held);
+        $linked = $this->linkedClient($column, $other);
+        $new = Client::factory()->create();
+        $before = $this->rows();
+        Log::spy();
+
+        // The first row would unmap a client, so a check made after the emptying shows.
+        $this->save($route, [$other => '', $held => $new->id])
+            ->assertRedirect(route($route.'.index'))->assertSessionHas('error', self::SENTENCE)->assertSessionMissing('success');
+        $this->assertSame($before, $this->rows());
+
+        $this->save($route, [$other => $linked->id, $held => $new->id])->assertSessionHas('error', self::SENTENCE);
+        $this->assertSame($before, $this->rows());
+        Log::shouldNotHaveReceived('error');
+    }
+
+    #[DataProvider('pages')]
+    public function test_a_row_without_a_client_does_not_block_the_save(string $route, string $column, string $held, string $other): void
+    {
+        $removed = $this->removedHolder($column, $held);
+        $new = Client::factory()->create();
+
+        $this->save($route, [$held => '', $other => $new->id])->assertSessionHas('success')->assertSessionMissing('error');
+
+        $this->assertEquals($other, DB::table('clients')->where('id', $new->id)->value($column));
+        $this->assertEquals($held, DB::table('clients')->where('id', $removed->id)->value($column));
+    }
+
+    /** The unique index refuses the second client when the check did not see the first. */
+    #[DataProvider('pages')]
+    public function test_a_number_taken_after_the_check_gives_the_sentence_and_not_a_500(string $route, string $column, string $held, string $other): void
+    {
+        $linked = $this->linkedClient($column, $other);
+        $new = Client::factory()->create(['name' => 'Example New']);
+        $late = Client::factory()->create(['name' => self::NAME, 'deleted_at' => now()]);
+        DB::listen(function ($query) use ($column, $held, $late): void {
+            if (preg_match('/^update .clients. set .'.$column.'. = \?.* where .'.$column.'. is not null/', $query->sql)) {
+                DB::table('clients')->where('id', $late->id)->update([$column => $held]);
+            }
+        });
+
+        $this->save($route, [$other => $linked->id, $held => $new->id])->assertRedirect(route($route.'.index'))
+            ->assertSessionHas('error', 'Nothing was saved. One of the links could not be written. Client: Example New');
+
+        $this->assertEquals($other, DB::table('clients')->where('id', $linked->id)->value($column));
+        $this->assertNull(DB::table('clients')->where('id', $new->id)->value($column));
+    }
+
+    /** MariaDB reads '7x' as 7 when a text column is compared with a number. */
+    public function test_a_removed_client_with_a_number_that_only_starts_the_same_does_not_block(): void
+    {
+        $this->removedHolder('qbo_customer_id', '7x');
+        $new = Client::factory()->create();
+
+        $this->save('settings.qbo-clients', ['7' => $new->id])->assertSessionHas('success')->assertSessionMissing('error');
+
+        $this->assertSame('7', $new->fresh()->qbo_customer_id);
+    }
+
+    public function test_the_page_shows_the_name_of_the_removed_client_escaped(): void
+    {
+        $qbo = \Mockery::mock(QboClient::class);
+        $qbo->shouldReceive('isConnected')->andReturn(true);
+        $qbo->shouldReceive('query')->andReturn(['QueryResponse' => ['Customer' => [['Id' => '7', 'DisplayName' => 'Example Seven']]]]);
+        $this->app->instance(QboClient::class, $qbo);
+        $this->removedHolder('qbo_customer_id', '7');
+
+        $this->followingRedirects()->save('settings.qbo-clients', ['7' => Client::factory()->create()->id])
+            ->assertOk()->assertSee(self::SENTENCE)->assertDontSee('<b>Gone</b>', false);
+    }
+
+    #[DataProvider('links')]
+    public function test_the_client_page_link_is_refused(string $column, string $held): void
+    {
+        config(['app.debug' => false]);
+        $vendor = $this->dataName();
+        $this->removedHolder($column, $held);
+        $new = Client::factory()->create();
+        $before = $this->rows();
+
+        $response = $this->actingAs(User::factory()->create())
+            ->post(route('clients.integrations.link', [$new, $vendor]), ['entity_id' => $held, 'display_name' => 'New name']);
+
+        $response->assertStatus(409)->assertSee(self::SENTENCE)->assertDontSee('<b>Gone</b>', false);
+        $this->assertSame(self::SENTENCE, $response->exception->getMessage());
+        $this->assertSame($before, $this->rows());
+    }
+
+    #[DataProvider('links')]
+    public function test_the_client_page_link_of_a_free_number_is_saved(string $column, string $held): void
+    {
+        $new = Client::factory()->create();
+
+        $this->actingAs(User::factory()->create())
+            ->post(route('clients.integrations.link', [$new, $this->dataName()]), ['entity_id' => $held])
+            ->assertRedirect(route('clients.show', $new));
+
+        $this->assertEquals($held, DB::table('clients')->where('id', $new->id)->value($column));
+    }
+
+    public function test_a_number_of_a_live_client_keeps_its_own_words(): void
+    {
+        config(['app.debug' => false]);
+        $this->linkedClient('zorus_customer_id', 'zorus-7');
+
+        $this->actingAs(User::factory()->create())
+            ->post(route('clients.integrations.link', [Client::factory()->create(), 'zorus']), ['entity_id' => 'zorus-7'])
+            ->assertStatus(409)->assertSee('This Zorus entity is already mapped to another client.');
+    }
+
+    /** @return array<string, array{string, string, string}> route prefix, column, number */
+    public static function pagesWithoutTheRefusal(): array
+    {
+        return [
+            'ninja' => ['settings.ninja-orgs', 'ninja_org_id', '7'],
+            'tactical' => ['settings.tactical-sites', 'tactical_site_id', 'Seven|Main'],
+            'level' => ['settings.level-groups', 'level_group_id', '7'],
+        ];
+    }
+
+    #[DataProvider('pagesWithoutTheRefusal')]
+    public function test_a_vendor_whose_number_is_not_unique_still_saves_it(string $route, string $column, string $held): void
+    {
+        $this->removedHolder($column, $held);
+        $new = Client::factory()->create();
+
+        $this->save($route, [$held => $new->id])->assertSessionHas('success')->assertSessionMissing('error');
+
+        $this->assertEquals($held, DB::table('clients')->where('id', $new->id)->value($column));
+    }
+
+    /** @return array<string, array{string, string, string, class-string, string, array<string, mixed>}> */
+    public static function autoMatches(): array
+    {
+        return [
+            'zorus' => ['settings.zorus-customers', 'zorus_customer_id', 'zorus-', ZorusClient::class, 'searchCustomers', ['uuid', 'name']],
+            'servosity' => ['settings.servosity-companies', 'servosity_company_id', '', ServosityClient::class, 'getCompanies', ['id', 'name']],
+            'appriver' => ['settings.appriver-customers', 'appriver_customer_id', 'river-', AppRiverClient::class, 'getCustomers', ['CustomerId', 'Name']],
+            'printix' => ['settings.printix-tenants', 'printix_tenant_id', 'printix-', PrintixClient::class, 'getTenants', ['id', 'tenant_name']],
+        ];
+    }
+
+    /** @param  array{string, string}  $keys */
+    #[DataProvider('autoMatches')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function test_auto_match_leaves_the_held_number_and_saves_the_rest(string $route, string $column, string $prefix, string $class, string $method, array $keys): void
+    {
+        foreach (['servosity_api_token', 'zorus_api_key', 'appriver_client_id', 'appriver_client_secret', 'appriver_access_token',
+            'printix_client_id', 'printix_client_secret'] as $name) {
+            Setting::setEncrypted($name, 'synthetic');
+        }
+        Setting::setValue('printix_partner_id', 'synthetic');
+        Setting::setValue('servosity_totp_enrollment_id', 'synthetic');
+
+        $answer = array_map(fn (array $row) => array_combine($keys, $row) + ['CustomerType' => 'Resold'],
+            [[$prefix.'7', 'Example Seven'], [$prefix.'8', 'Example Eight'], [$prefix.'9', 'Example Nobody']]);
+        // Three of these controllers build their client with `new`, so the class itself is replaced.
+        $double = \Mockery::mock($class === AppRiverClient::class ? $class : 'overload:'.$class);
+        if ($class === AppRiverClient::class) {
+            $double = \Mockery::mock($class)->makePartial();
+            $this->app->bind($class, fn () => $double);
+        }
+        $double->shouldReceive($method)->andReturn($answer);
+
+        $this->removedHolder($column, $prefix.'7');
+        $this->removedHolder($column, $prefix.'9');
+        $seven = Client::factory()->create(['name' => 'Example Seven', 'is_active' => true]);
+        $eight = Client::factory()->create(['name' => 'Example Eight', 'is_active' => true]);
+
+        $this->actingAs(User::factory()->create())->post(route($route.'.auto-match'))
+            ->assertRedirect(route($route.'.index'))->assertSessionHas('success')->assertSessionHas('error', self::SENTENCE);
+
+        $this->assertNull(DB::table('clients')->where('id', $seven->id)->value($column));
+        $this->assertEquals($prefix.'8', DB::table('clients')->where('id', $eight->id)->value($column));
+    }
+}

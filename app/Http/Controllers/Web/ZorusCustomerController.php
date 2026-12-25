@@ -5,11 +5,11 @@ namespace App\Http\Controllers\Web;
 use App\Http\Controllers\Controller;
 use App\Models\Client;
 use App\Models\License;
+use App\Services\ClientMappingSave;
 use App\Services\Zorus\ZorusClient;
 use App\Services\Zorus\ZorusClientException;
 use App\Support\ZorusConfig;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 
 class ZorusCustomerController extends Controller
 {
@@ -59,7 +59,7 @@ class ZorusCustomerController extends Controller
     {
         $mappings = $request->input('mappings', []);
 
-        DB::transaction(function () use ($mappings) {
+        $error = (new ClientMappingSave('zorus', array_keys(array_filter($mappings))))->run(function (ClientMappingSave $links) use ($mappings) {
             $previouslyMapped = Client::whereNotNull('zorus_customer_id')->pluck('id');
 
             // Clear existing mappings
@@ -68,7 +68,7 @@ class ZorusCustomerController extends Controller
             // Apply new mappings
             foreach ($mappings as $customerUuid => $clientId) {
                 if ($clientId) {
-                    Client::where('id', $clientId)->update(['zorus_customer_id' => $customerUuid]);
+                    $links->write($clientId, ['zorus_customer_id' => $customerUuid]);
                 }
             }
 
@@ -76,6 +76,10 @@ class ZorusCustomerController extends Controller
             $unmapped = $previouslyMapped->diff($stillMapped);
             License::deactivateForClients($unmapped, 'zorus');
         });
+
+        if ($error !== null) {
+            return redirect()->route('settings.zorus-customers.index')->with('error', $error);
+        }
 
         $mapped = collect($mappings)->filter()->count();
 
@@ -118,6 +122,7 @@ class ZorusCustomerController extends Controller
             ->keyBy(fn ($c) => mb_strtolower($c->name));
 
         $matched = 0;
+        $held = [];
 
         foreach ($customers as $customer) {
             $customerUuid = $customer['uuid'] ?? null;
@@ -135,6 +140,11 @@ class ZorusCustomerController extends Controller
             $matchedClient = $clientsByName->get(mb_strtolower($customerName));
 
             if ($matchedClient) {
+                if ($refusal = ClientMappingSave::heldByRemovedClient('zorus', [$customerUuid])) {
+                    $held[] = $refusal;
+
+                    continue;
+                }
                 Client::where('id', $matchedClient->id)->update(['zorus_customer_id' => $customerUuid]);
                 $clientsByName->forget(mb_strtolower($customerName));
                 $matched++;
@@ -146,6 +156,7 @@ class ZorusCustomerController extends Controller
             : 'No new matches found. Customers may need manual mapping.';
 
         return redirect()->route('settings.zorus-customers.index')
-            ->with($matched > 0 ? 'success' : 'info', $message);
+            ->with($matched > 0 ? 'success' : 'info', $message)
+            ->with('error', implode(' ', $held) ?: null);
     }
 }
