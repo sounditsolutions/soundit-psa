@@ -175,6 +175,25 @@ class RemovedClientAlertTest extends TestCase
         return array_diff_key(self::sources(), ['comet' => null]);
     }
 
+    /** Two runs end with the removed client and the third with a key that is taken. All count towards one bound. */
+    public function test_a_comet_event_is_run_three_times_also_when_its_key_is_taken(): void
+    {
+        $this->storedAlert(AlertSource::Comet, Client::factory()->create(), $this->device($this->client));
+        $this->client->delete();
+        $before = $this->table('alerts');
+        $runs = 0;
+        Alert::creating(function () use (&$runs): void {
+            if (++$runs === 3) {
+                throw new QueryException('test', 'insert', [], new \PDOException('Duplicate entry'));
+            }
+        });
+
+        $this->assertSame('500 error', $this->raise(AlertSource::Comet));
+
+        $this->assertSame(3, $runs);
+        $this->assertSame($before, $this->table('alerts'));
+    }
+
     /** The database has ended the outer transaction too, so only its owner may start again. */
     public function test_a_deadlock_inside_an_outer_transaction_is_not_run_again(): void
     {

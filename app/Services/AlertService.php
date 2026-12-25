@@ -31,7 +31,8 @@ class AlertService
     /**
      * Run $write in a transaction, and again from the start when the database ends
      * it as a deadlock or refuseRemovedClient() refuses it. Both count towards the
-     * same WRITE_TRIES; the last exception goes to the caller.
+     * same WRITE_TRIES, and so does any other exception $runAgain accepts; the last
+     * exception goes to the caller.
      *
      * $write must read the device itself, before anything else it reads without a
      * lock: on MariaDB the first plain SELECT of a transaction fixes what later
@@ -40,19 +41,25 @@ class AlertService
      * @template T
      *
      * @param  \Closure(): T  $write
+     * @param  (\Closure(\Throwable): bool)|null  $runAgain
      * @return T
      */
-    public function transaction(\Closure $write): mixed
+    public function transaction(\Closure $write, ?\Closure $runAgain = null): mixed
     {
         for ($try = 1; ; $try++) {
             try {
                 return DB::transaction($write);
             } catch (\Throwable $e) {
-                // DeadlockException: an outer transaction was open, and the database has ended that one too.
-                $again = $e instanceof AlertClientRemovedException
-                    || ($this->causedByConcurrencyError($e) && ! $e instanceof DeadlockException);
+                if ($try >= self::WRITE_TRIES) {
+                    throw $e;
+                }
 
-                if (! $again || $try >= self::WRITE_TRIES) {
+                // DeadlockException: an outer transaction was open, and the database has ended that one too.
+                $again = $this->causedByConcurrencyError($e)
+                    ? ! $e instanceof DeadlockException
+                    : $e instanceof AlertClientRemovedException || ($runAgain !== null && $runAgain($e));
+
+                if (! $again) {
                     throw $e;
                 }
             }

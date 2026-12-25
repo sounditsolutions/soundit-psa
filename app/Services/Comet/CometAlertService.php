@@ -10,7 +10,6 @@ use App\Models\Asset;
 use App\Models\Setting;
 use App\Services\AlertService;
 use App\Support\CometConfig;
-use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -62,7 +61,7 @@ use Illuminate\Support\Facades\Log;
  * - each series' read-decide-write runs in a transaction that first takes
  *   lockForUpdate() on the plain row, also when another row of the series is
  *   the one used (no-op on SQLite, real row lock on MariaDB), and the create
- *   race under the unique (source, source_alert_id) key is retried once as an
+ *   race under the unique (source, source_alert_id) key is run again as an
  *   update.
  *
  * Every drop path is deliberate and visible: unrouteable payloads log at
@@ -75,8 +74,6 @@ use Illuminate\Support\Facades\Log;
  */
 class CometAlertService
 {
-    use DetectsConcurrencyErrors;
-
     public function __construct(
         private readonly AlertService $alertService,
     ) {}
@@ -202,7 +199,7 @@ class CometAlertService
      * plain row under lockForUpdate(), so two parallel deliveries cannot both
      * act on the same stale watermark. When NO row exists there is nothing to
      * lock — two parallel first-failures can race the insert, the unique
-     * (source, source_alert_id) key fails the loser, and one retry takes the
+     * (source, source_alert_id) key fails the loser, and the next run takes the
      * now-existing row through the locked update path instead of 500ing.
      * $seriesKey is the plain key: a row under a second key is only made while
      * the plain row exists and is locked, so only the plain key can be raced.
@@ -216,23 +213,8 @@ class CometAlertService
      */
     private function withSeriesRow(string $seriesKey, \Closure $apply): CometJobEventOutcome
     {
-        try {
-            return $this->alertService->transaction($apply);
-        } catch (QueryException $e) {
-            if ($this->causedByConcurrencyError($e)) {
-                throw $e;
-            }
-
-            $rowNowExists = Alert::where('source', AlertSource::Comet)
-                ->where('source_alert_id', $seriesKey)
-                ->exists();
-
-            if (! $rowNowExists) {
-                throw $e;
-            }
-
-            return $this->alertService->transaction($apply);
-        }
+        return $this->alertService->transaction($apply, fn (\Throwable $e): bool => $e instanceof QueryException
+            && Alert::where('source', AlertSource::Comet)->where('source_alert_id', $seriesKey)->exists());
     }
 
     /**
