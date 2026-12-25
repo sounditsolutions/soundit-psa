@@ -43,7 +43,7 @@ class TechnicianReplyDrafter
         // Fail-closed context build (v2): ContextBuilder touches many integration
         // accessors that can throw; never let a context-build error crash the job.
         try {
-            $context = ContextBuilder::buildForTicket($ticket, skipNotes: true);
+            $context = ContextBuilder::buildForTicket($ticket, skipNotes: true, withholdCheckOutput: true);
             $conversation = ContextBuilder::buildConversationContext($ticket, 20, false);
         } catch (\Throwable $e) {
             Log::warning('[Technician] Context build failed; using minimal context', [

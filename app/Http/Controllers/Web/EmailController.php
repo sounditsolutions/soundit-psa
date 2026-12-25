@@ -12,6 +12,7 @@ use App\Models\Email;
 use App\Models\Person;
 use App\Models\Ticket;
 use App\Models\User;
+use App\Rules\StrictEmailAddress;
 use App\Services\EmailService;
 use App\Services\Graph\GraphClientException;
 use App\Services\PersonService;
@@ -447,10 +448,15 @@ class EmailController extends Controller
             return back()->with('error', 'A client must be selected.');
         }
 
-        $person = DB::transaction(function () use ($validated, $email, $clientId) {
+        $person = DB::transaction(function () use ($request, $validated, $email, $clientId) {
             $existing = Person::where('client_id', $clientId)
                 ->whereEmailMatch($validated['email'])
                 ->first();
+
+            // A new contact's address meets the person form's rule. Linking an existing contact writes no address.
+            if ($existing === null) {
+                $request->validate(['email' => [new StrictEmailAddress]]);
+            }
 
             $person = $existing ?? $this->personService->createPerson([
                 'client_id' => $clientId,

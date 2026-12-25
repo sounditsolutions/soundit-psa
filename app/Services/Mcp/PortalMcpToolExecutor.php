@@ -130,7 +130,7 @@ class PortalMcpToolExecutor
             ->all();
 
         return array_merge($this->ticketSummary($ticket), $ticket->categoryFields(), [
-            'description' => $this->clean($ticket->description, 3000),
+            'description' => $this->clean($ticket->client_description, 3000),
             'notes' => $notes,
         ]);
     }
@@ -144,7 +144,7 @@ class PortalMcpToolExecutor
         }
 
         $query = $this->ticketScope()
-            ->search($term)
+            ->clientSearch($term)
             ->orderByDesc('updated_at');
 
         return $this->paginatedTicketList(

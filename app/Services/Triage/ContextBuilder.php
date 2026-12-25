@@ -2,6 +2,7 @@
 
 namespace App\Services\Triage;
 
+use App\Enums\AlertSource;
 use App\Enums\NoteType;
 use App\Enums\WhoType;
 use App\Enums\WikiPageKind;
@@ -12,6 +13,7 @@ use App\Services\AttachmentService;
 use App\Services\Comet\CometClient;
 use App\Services\Comet\CometJobService;
 use App\Services\Wiki\Mining\WikiRedactor;
+use App\Support\CheckOutput;
 use App\Support\WikiConfig;
 use Illuminate\Support\Facades\Log;
 
@@ -52,8 +54,10 @@ class ContextBuilder
      *                                        AFTER $skipNotes so the positional LessonCapture caller never shifts;
      *                                        the situationContextEnabled() gate is re-checked below, so the section
      *                                        stays byte-absent unless BOTH the caller opts in AND the flag is on.
+     * @param  bool  $withholdCheckOutput  Leave out what a Tactical check printed: in the ticket's description,
+     *                                     in Tactical alert messages and in the telemetry block (client-facing drafts)
      */
-    public static function buildForTicket(Ticket $ticket, bool $skipNotes = false, bool $includeClientSituation = false): string
+    public static function buildForTicket(Ticket $ticket, bool $skipNotes = false, bool $includeClientSituation = false, bool $withholdCheckOutput = false): string
     {
         // Degrade, never throw (r1 diff:14): staff-facing callers such as AssistantService do
         // not catch, and a form ticket must not crash them. Nothing of the ticket is returned.
@@ -80,7 +84,7 @@ class ContextBuilder
         $sections = [];
 
         // Ticket info
-        $sections[] = self::buildTicketSection($ticket);
+        $sections[] = self::buildTicketSection($ticket, $withholdCheckOutput);
 
         // Client info
         if ($ticket->client) {
@@ -109,7 +113,7 @@ class ContextBuilder
 
         // Asset info
         if ($ticket->assets->isNotEmpty()) {
-            $sections[] = self::buildAssetSection($ticket);
+            $sections[] = self::buildAssetSection($ticket, $withholdCheckOutput);
         }
 
         // Recent notes (unless caller provides separate conversation context)
@@ -273,7 +277,7 @@ class ContextBuilder
         $attachmentService = app(AttachmentService::class);
 
         // Ticket description + client context as text
-        $descText = self::buildTicketSection($ticket);
+        $descText = self::buildTicketSection($ticket, withholdCheckOutput: false);
         if ($ticket->client) {
             $descText .= "\n\n".self::buildClientSection($ticket);
         }
@@ -342,9 +346,9 @@ class ContextBuilder
         return $blocks;
     }
 
-    private static function buildTicketSection(Ticket $ticket): string
+    private static function buildTicketSection(Ticket $ticket, bool $withholdCheckOutput): string
     {
-        $body = $ticket->description ?? '';
+        $body = ($withholdCheckOutput ? $ticket->client_description : $ticket->description) ?? '';
         if (strlen($body) > self::MAX_TICKET_BODY) {
             $body = substr($body, 0, self::MAX_TICKET_BODY)."\n[TRUNCATED]";
         }
@@ -625,7 +629,7 @@ class ContextBuilder
         return implode("\n", $lines);
     }
 
-    private static function buildAssetSection(Ticket $ticket): string
+    private static function buildAssetSection(Ticket $ticket, bool $withholdCheckOutput): string
     {
         $lines = ['## Linked Assets'];
 
@@ -695,7 +699,11 @@ class ContextBuilder
             if ($activeAlerts->count() > 0) {
                 $info .= ' | Active Alerts: '.$activeAlerts->count();
                 foreach ($activeAlerts->take(3) as $alert) {
-                    $info .= "\n  - [{$alert->severity->label()}] {$alert->title}: ".mb_substr($alert->message ?? '', 0, 200);
+                    $message = $alert->message ?? '';
+                    if ($withholdCheckOutput && $alert->source === AlertSource::Tactical) {
+                        $message = CheckOutput::cut($message);
+                    }
+                    $info .= "\n  - [{$alert->severity->label()}] {$alert->title}: ".mb_substr($message, 0, 200);
                 }
             }
 
@@ -722,7 +730,7 @@ class ContextBuilder
 
                     // P5: token-budgeted, redacted, injection-fenced Tactical telemetry (replaces the
                     // un-timed inline live-check). Provider owns the bounded read + freshness contract.
-                    $block = app(\App\Services\Tactical\TacticalContextProvider::class)->forAsset($asset);
+                    $block = app(\App\Services\Tactical\TacticalContextProvider::class)->forAsset($asset, withholdCheckOutput: $withholdCheckOutput);
                     if ($block !== null) {
                         $info .= "\n".$block->text;
                     }

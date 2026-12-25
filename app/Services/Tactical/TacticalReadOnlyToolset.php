@@ -125,6 +125,66 @@ class TacticalReadOnlyToolset
 
     private const CHANGED_FIELDS_MAX = 30;
 
+    private const TASK_COMMAND_WITHHELD = '[task command withheld]';
+
+    private const TASK_SCRIPT_ARGS_WITHHELD = '[task script args withheld]';
+
+    /** @var array<int, string> */
+    private const DEVICE_TASK_FIELDS = [
+        'id',
+        'name',
+        'status',
+        'agent',
+        'policy',
+        'custom_field',
+        'assigned_check',
+        'check_name',
+        'enabled',
+        'continue_on_error',
+        'collector_all_output',
+        'alert_severity',
+        'email_alert',
+        'text_alert',
+        'dashboard_alert',
+        'task_type',
+        'win_task_name',
+        'schedule',
+        'run_time_date',
+        'expire_date',
+        'daily_interval',
+        'run_time_bit_weekdays',
+        'weekly_interval',
+        'run_time_minute',
+        'monthly_days_of_month',
+        'monthly_months_of_year',
+        'monthly_weeks_of_month',
+        'task_repetition_duration',
+        'task_repetition_interval',
+        'stop_task_at_duration_end',
+        'random_task_delay',
+        'remove_if_not_scheduled',
+        'run_asap_after_missed',
+        'task_instance_policy',
+        'created_by',
+        'created_time',
+        'modified_by',
+        'modified_time',
+    ];
+
+    /** @var array<int, string> */
+    private const DEVICE_TASK_RESULT_FIELDS = [
+        'id',
+        'agent',
+        'task',
+        'retcode',
+        'execution_time',
+        'last_run',
+        'status',
+        'sync_status',
+        'run_status',
+        'locked_at',
+    ];
+
     /** A longer text is withheld whole: it is never cut before it is checked for secrets. */
     private const LOG_TEXT_MAX = 100000;
 
@@ -341,7 +401,7 @@ class TacticalReadOnlyToolset
             ],
             [
                 'name' => 'tactical_get_device_tasks',
-                'description' => 'Read task history/status for one Tactical-linked device of the PSA client.',
+                'description' => 'Read the tasks of one Tactical-linked device of the PSA client: name, schedule, state and last result. Commands, script arguments, environment values and task output are withheld.',
                 'input_schema' => [
                     'type' => 'object',
                     'properties' => [
@@ -874,7 +934,7 @@ class TacticalReadOnlyToolset
         }
 
         $mapped = array_map(
-            fn (array $task): array => $this->redactSensitiveKeys($task),
+            fn (array $task): array => $this->mapDeviceTask($task),
             array_slice($rows, 0, $limit),
         );
 
@@ -883,6 +943,76 @@ class TacticalReadOnlyToolset
             'count' => count($mapped),
             'tasks' => $mapped,
         ];
+    }
+
+    /**
+     * Only the fields named here are passed on. A field Tactical adds later stays
+     * out until it is added to a list.
+     *
+     * @return array<string, mixed>
+     */
+    private function mapDeviceTask(array $task): array
+    {
+        $row = $this->scalarFields($task, self::DEVICE_TASK_FIELDS);
+
+        $actions = $task['actions'] ?? null;
+        if (is_array($actions)) {
+            $row['actions_count'] = count($actions);
+            $row['actions'] = array_map($this->mapDeviceTaskAction(...), array_values($actions));
+        }
+
+        $result = $task['task_result'] ?? null;
+        if (is_array($result)) {
+            $row['task_result'] = $this->scalarFields($result, self::DEVICE_TASK_RESULT_FIELDS);
+            foreach (['stdout', 'stderr'] as $stream) {
+                if (array_key_exists($stream, $result)) {
+                    $row['task_result'][$stream.'_withheld'] = ! in_array($result[$stream], [null, ''], true);
+                }
+            }
+        }
+
+        return $row;
+    }
+
+    /**
+     * The command and the script arguments show the same marks tactical_get_task
+     * shows for them.
+     *
+     * @return array<string, mixed>
+     */
+    private function mapDeviceTaskAction(mixed $action): array
+    {
+        $type = is_array($action) && is_string($action['type'] ?? null) ? mb_strtolower($action['type']) : null;
+
+        if ($type === 'cmd') {
+            return ['type' => 'cmd'] + $this->scalarFields($action, ['shell', 'timeout']) + [
+                'command' => self::TASK_COMMAND_WITHHELD,
+            ];
+        }
+
+        if ($type === 'script') {
+            return ['type' => 'script'] + $this->scalarFields($action, ['script', 'name', 'timeout']) + [
+                'script_args' => self::TASK_SCRIPT_ARGS_WITHHELD,
+                'script_args_count' => is_array($action['script_args'] ?? null) ? count($action['script_args']) : null,
+                'env_vars_count' => is_array($action['env_vars'] ?? null) ? count($action['env_vars']) : null,
+            ];
+        }
+
+        return ['type' => 'unrecognised', 'details_withheld' => true];
+    }
+
+    /**
+     * The named fields that are present and hold a single value or null.
+     *
+     * @param  array<int, string>  $fields
+     * @return array<string, mixed>
+     */
+    private function scalarFields(array $row, array $fields): array
+    {
+        return array_filter(
+            array_intersect_key($row, array_flip($fields)),
+            fn (mixed $value): bool => $value === null || is_scalar($value),
+        );
     }
 
     private function getEndpointInsight(array $input, int $clientId): array
