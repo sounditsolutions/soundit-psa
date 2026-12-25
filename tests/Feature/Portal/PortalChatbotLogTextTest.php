@@ -24,7 +24,10 @@ use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
-/** A failure in the portal chat leaves none of the error's text in the log, and the client reads the same words. */
+/**
+ * A failed lookup and a failed AI call in the portal chat leave none of the
+ * error's text in the log. Other failures there are not covered here.
+ */
 class PortalChatbotLogTextTest extends TestCase
 {
     use RefreshDatabase;
@@ -103,7 +106,7 @@ class PortalChatbotLogTextTest extends TestCase
         $this->assertSame(['error' => 'That lookup could not be completed.'], json_decode(end($messages)['content'][0]['content'], true));
     }
 
-    /** @return array<string, array{Response|ConnectException, string}> what the AI service answers, what is logged */
+    /** @return array<string, array{Response|\Throwable, string}> what the AI service answers, what is logged */
     public static function aiErrors(): array
     {
         return [
@@ -115,11 +118,12 @@ class PortalChatbotLogTextTest extends TestCase
                 new ConnectException(self::TEXT, new Request('POST', 'https://ai.example.test'), new \RuntimeException(self::TEXT)),
                 ConnectException::class,
             ],
+            'other error: class' => [new \RuntimeException(self::TEXT), \RuntimeException::class],
         ];
     }
 
     #[DataProvider('aiErrors')]
-    public function test_a_failed_ai_call_logs_the_class_and_the_status(Response|ConnectException $answer, string $logged): void
+    public function test_a_failed_ai_call_logs_the_class_and_the_status(Response|\Throwable $answer, string $logged): void
     {
         $this->chat($answer)
             ->assertStatus(422)
@@ -132,7 +136,7 @@ class PortalChatbotLogTextTest extends TestCase
         ]);
     }
 
-    private function chat(Response|ConnectException ...$answers): TestResponse
+    private function chat(Response|\Throwable ...$answers): TestResponse
     {
         $stack = HandlerStack::create(new MockHandler($answers));
         $stack->push(Middleware::history($this->sent));
