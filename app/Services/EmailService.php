@@ -2460,13 +2460,14 @@ PROMPT;
     }
 
     /**
-     * Send a new email (not a reply) via Graph API.
+     * Send a new email (not a reply) via Graph API. With $waitOnRateLimit false, a 429 fails the
+     * send at once instead of waiting and trying again.
      */
-    public function sendNew(string $to, string $subject, string $bodyText, ?string $toName = null, ?array $cc = null, ?int $userId = null, array $redact = [], string $redactLabel = '[signing link]'): Email
+    public function sendNew(string $to, string $subject, string $bodyText, ?string $toName = null, ?array $cc = null, ?int $userId = null, array $redact = [], string $redactLabel = '[signing link]', bool $waitOnRateLimit = true): Email
     {
         $mailbox = Setting::getValue('graph_mailbox');
         if (! $mailbox) {
-            throw new GraphClientException('No mailbox configured (graph_mailbox setting is empty).');
+            throw new \App\Services\Graph\GraphMailboxMissingException('No mailbox configured (graph_mailbox setting is empty).');
         }
 
         $bodyHtml = $this->buildHtmlBody($bodyText, $userId);
@@ -2488,7 +2489,11 @@ PROMPT;
             ], $cc);
         }
 
-        $this->graphClient->post("users/{$mailbox}/sendMail", $payload);
+        if ($waitOnRateLimit) {
+            $this->graphClient->post("users/{$mailbox}/sendMail", $payload);
+        } else {
+            $this->graphClient->postWithoutRateLimitWait("users/{$mailbox}/sendMail", $payload);
+        }
 
         $resolved = $this->resolveRecipient(strtolower(trim($to)));
 

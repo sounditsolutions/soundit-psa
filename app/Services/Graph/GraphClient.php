@@ -102,6 +102,15 @@ class GraphClient
     }
 
     /**
+     * post() for a caller that must not wait: a 429 is thrown at once, whatever Retry-After says.
+     * The one retry after a 401 stays.
+     */
+    public function postWithoutRateLimitWait(string $endpoint, array $data): array
+    {
+        return $this->request('POST', $endpoint, ['json' => $data], waitOnRateLimit: false);
+    }
+
+    /**
      * Make an authenticated PATCH request to the Graph API.
      */
     public function patch(string $endpoint, array $data): array
@@ -459,11 +468,11 @@ class GraphClient
 
     /**
      * Execute an authenticated request with automatic token retry on 401
-     * and rate-limit backoff on 429.
+     * and, unless $waitOnRateLimit is false, rate-limit backoff on 429.
      */
-    private function request(string $method, string $endpoint, array $options = []): array
+    private function request(string $method, string $endpoint, array $options = [], bool $waitOnRateLimit = true): array
     {
-        $response = $this->authenticatedRequest($method, $endpoint, $options);
+        $response = $this->authenticatedRequest($method, $endpoint, $options, waitOnRateLimit: $waitOnRateLimit);
 
         $body = (string) $response->getBody();
 
@@ -551,9 +560,9 @@ class GraphClient
     /**
      * Core authenticated request with token retry on 401 and rate-limit backoff on 429.
      * Returns the raw Guzzle response. $logFailure false skips throwFromGuzzle's error record
-     * for a caller that reports the failure itself.
+     * for a caller that reports the failure itself. $waitOnRateLimit false throws a 429 at once.
      */
-    private function authenticatedRequest(string $method, string $endpoint, array $options = [], bool $logFailure = true): \Psr\Http\Message\ResponseInterface
+    private function authenticatedRequest(string $method, string $endpoint, array $options = [], bool $logFailure = true, bool $waitOnRateLimit = true): \Psr\Http\Message\ResponseInterface
     {
         // #6023 / #6120: the bearer is held in the local $token only. At each send (the first,
         // the 401 retry with the refreshed token and every 429 retry) it is set on a PSR-7
@@ -624,7 +633,7 @@ class GraphClient
                 }
 
                 // Back off and retry on 429 (rate limited)
-                if ($statusCode === 429 && $attempt < $maxRetries) {
+                if ($statusCode === 429 && $waitOnRateLimit && $attempt < $maxRetries) {
                     $waitSeconds = self::backoffSeconds((string) $e->getResponse()?->getHeaderLine('Retry-After'), $attempt);
 
                     // #5672 / C-56: status, attempt and wait only. The endpoint is never logged:
