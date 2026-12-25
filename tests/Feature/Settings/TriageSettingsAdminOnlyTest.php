@@ -6,10 +6,11 @@ use App\Enums\UserRole;
 use App\Models\Setting;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
-/** One switch on this form starts triage on every new ticket, so only an admin may post it. */
+/** Only an admin may save the AI triage settings. Other staff see the card and its state, not the form. */
 class TriageSettingsAdminOnlyTest extends TestCase
 {
     use RefreshDatabase;
@@ -108,20 +109,33 @@ class TriageSettingsAdminOnlyTest extends TestCase
     #[DataProvider('nonAdmins')]
     public function test_the_page_shows_a_non_admin_the_state_but_not_the_form(UserRole $role): void
     {
-        $this->actingAs($this->user($role))->get(route('settings.integrations'))
-            ->assertOk()
-            ->assertSee('AI Ticket Triage')
-            ->assertSee('id="triage-admin-only"', false)
-            ->assertDontSee(route('settings.integrations.triage.update'), false)
-            ->assertDontSee('name="triage_', false);
+        $user = $this->user($role);
+
+        foreach (['' => 'Disabled', '1' => 'Enabled'] as $stored => $badge) {
+            Setting::setValue('triage_enabled', (string) $stored);
+
+            $html = $this->actingAs($user)->get(route('settings.integrations'))
+                ->assertOk()
+                ->assertSee('id="triage-admin-only"', false)
+                ->assertDontSee(route('settings.integrations.triage.update', absolute: false), false)
+                ->assertDontSee('name="triage_', false)
+                ->getContent();
+
+            $card = Str::before(Str::after($html, 'AI Ticket Triage'), 'id="triage-admin-only"');
+            preg_match_all('/<span class="badge[^>]*>([^<]*)</', $card, $badges);
+            $this->assertSame([$badge], $badges[1]);
+        }
     }
 
     public function test_the_page_shows_an_admin_the_form(): void
     {
-        $this->actingAs($this->user(UserRole::Admin))->get(route('settings.integrations'))
+        $page = $this->actingAs($this->user(UserRole::Admin))->get(route('settings.integrations'))
             ->assertOk()
             ->assertSee(route('settings.integrations.triage.update'), false)
-            ->assertSee('name="triage_enabled"', false)
             ->assertDontSee('id="triage-admin-only"', false);
+
+        foreach (array_keys(self::STORED) as $field) {
+            $page->assertSee('name="'.$field.'"', false);
+        }
     }
 }

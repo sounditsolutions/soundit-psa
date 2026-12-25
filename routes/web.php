@@ -643,7 +643,7 @@ Route::middleware('auth')->group(function () {
     // Settings — Ticket Automation
     Route::post('/settings/integrations/tickets', [IntegrationsController::class, 'updateTicketSettings'])->name('settings.integrations.tickets.update');
 
-    // Settings — AI Triage. Admin only: one switch here starts triage on every new ticket.
+    // Settings — AI Triage. Admin only.
     Route::post('/settings/integrations/triage', [IntegrationsController::class, 'updateTriage'])->middleware('admin')->name('settings.integrations.triage.update');
 
     // Settings — AI Assistant
