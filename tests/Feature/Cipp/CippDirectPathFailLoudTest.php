@@ -242,7 +242,8 @@ class CippDirectPathFailLoudTest extends TestCase
             $result = $executor->execute('cipp_list_conditional_access_policies', []);
 
             $this->assertArrayHasKey('error', $result, "{$label} did not surface the queue-backed read as an error");
-            $this->assertStringContainsString('Still loading data for all tenants', $result['error'], "{$label} lost the upstream reason");
+            // Triage's AI gets a fixed sentence without CIPP's text; the assistant's AI still gets the reason.
+            $this->assertStringContainsString($label === 'triage' ? 'cipp_list_conditional_access_policies failed. Kind: other. This is not an empty result.' : 'Still loading data for all tenants', $result['error'], $label);
             $this->assertSame([], array_values(array_diff(array_keys($result), ['error'])), "{$label} returned rows alongside the error");
         }
     }
