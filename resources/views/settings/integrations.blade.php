@@ -3173,7 +3173,11 @@
                         <div class="alert alert-danger small py-2 mb-2" role="alert" id="appriver-login-dropped">
                             <i class="bi bi-exclamation-triangle me-1"></i>
                             The AppRiver login has dropped, so the daily license sync cannot run and seat counts will go stale.
+                            @if(auth()->user()?->isAdmin())
                             Reconnect below. An alert is open in the Alerts Hub until you do.
+                            @else
+                            An administrator can reconnect it here. An alert is open in the Alerts Hub until then.
+                            @endif
                         </div>
                         @endif
                         @if(auth()->user()?->isAdmin())
@@ -3722,6 +3726,18 @@
                     </button>
                 </form>
                 @else
+                <p class="text-muted small mb-1">Auto-create tickets from inbound emails: {{ $emailAutoTicket ? 'on' : 'off' }}.</p>
+                @if ($emailTriageUnwatched)
+                <div class="alert alert-warning d-flex gap-2 mb-2" role="alert">
+                    <i class="bi bi-exclamation-triangle-fill flex-shrink-0 mt-1"></i>
+                    <div>
+                        <strong>Nobody is triaging inbound email.</strong>
+                        Auto-ticketing is off, and no AI technician is being notified about emails that
+                        arrive. Inbound support email still lands in PSA, but it creates no ticket and
+                        reaches no agent. An administrator can turn on automatic tickets here.
+                    </div>
+                </div>
+                @endif
                 @include('settings._admin-only')
                 @endif
 

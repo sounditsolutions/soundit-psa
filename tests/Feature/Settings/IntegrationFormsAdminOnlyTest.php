@@ -3,6 +3,7 @@
 namespace Tests\Feature\Settings;
 
 use App\Enums\UserRole;
+use App\Http\Middleware\RequireAdmin;
 use App\Models\Setting;
 use App\Models\TeamsPersona;
 use App\Models\User;
@@ -47,8 +48,9 @@ class IntegrationFormsAdminOnlyTest extends TestCase
     ];
 
     /**
-     * What a non-admin may still post under the Integrations settings. A new route is behind the
-     * admin check or is added here by someone who decided it may stay open.
+     * The saving routes under the Integrations settings that have no admin check of their own. A
+     * line says so where the function itself refuses a non-admin. A new route is behind the admin
+     * check or is added here by someone who decided it may stay open.
      */
     private const OPEN = [
         // On/off switches and how a feature behaves.
@@ -364,6 +366,80 @@ class IntegrationFormsAdminOnlyTest extends TestCase
         Setting::setValue('technician_kill_switch', '0');
         $this->signIn(UserRole::Tech);
         $this->page()->assertSee('Engage emergency stop')->assertSee('data-stop-release-admin', false);
+        $this->signIn(UserRole::Admin);
+        $this->page()->assertSee('Engage emergency stop')->assertDontSee('data-stop-release-admin', false);
+    }
+
+    /** @param array<string, string> $stored */
+    #[DataProvider('states')]
+    public function test_the_page_tells_a_non_admin_the_stored_state(array $stored, string $sentence): void
+    {
+        foreach (self::STATE_KEYS as $key) {
+            Setting::where('key', $key)->delete();
+        }
+        foreach ($stored as $key => $value) {
+            Setting::setValue($key, $value);
+        }
+
+        $this->signIn(UserRole::Tech);
+        $this->page()->assertSee($sentence);
+    }
+
+    private const STATE_KEYS = ['qbo_auto_push_invoices', 'stripe_auto_push_invoices', 'tactical_alert_min_severity', 'comet_alert_enabled',
+        'auto_transcribe_calls', 'auto_transcribe_min_seconds', 'portal_enabled', 'portal_shop_enabled', 'portal_chatbot_enabled', 'email_auto_ticket'];
+
+    public static function states(): array
+    {
+        return [
+            'QuickBooks on' => [['qbo_auto_push_invoices' => '1'], 'Auto-push draft invoices to QBO: on.'],
+            'QuickBooks off' => [['qbo_auto_push_invoices' => '0'], 'Auto-push draft invoices to QBO: off.'],
+            'Stripe on' => [['stripe_auto_push_invoices' => '1'], 'Auto-push draft invoices to Stripe: on.'],
+            'Stripe off' => [['stripe_auto_push_invoices' => '0'], 'Auto-push draft invoices to Stripe: off.'],
+            'Tactical errors' => [['tactical_alert_min_severity' => 'error'], 'Alert ticket threshold: Error only.'],
+            'Tactical warnings' => [['tactical_alert_min_severity' => 'warning'], 'Alert ticket threshold: Warning + Error.'],
+            'Tactical all' => [['tactical_alert_min_severity' => 'info'], 'Alert ticket threshold: All (incl. Info).'],
+            'Comet on' => [['comet_alert_enabled' => '1'], 'Create alerts for failed backup jobs: on.'],
+            'Comet off' => [['comet_alert_enabled' => '0'], 'Create alerts for failed backup jobs: off.'],
+            'transcription on' => [['auto_transcribe_calls' => '1', 'auto_transcribe_min_seconds' => '45'], 'Auto-transcribe calls with recordings: on. Minimum duration: 45 seconds.'],
+            'portal, nothing stored' => [[], 'Client portal: off. Product shop: off. AI chatbot: off.'],
+            'portal on' => [['portal_enabled' => '1'], 'Client portal: on. Product shop: off. AI chatbot: off.'],
+            'chatbot on' => [['portal_chatbot_enabled' => '1'], 'Client portal: off. Product shop: off. AI chatbot: on.'],
+            'email tickets on' => [['email_auto_ticket' => '1'], 'Auto-create tickets from inbound emails: on.'],
+            'email tickets off' => [['email_auto_ticket' => '0'], 'Auto-create tickets from inbound emails: off.'],
+        ];
+    }
+
+    public function test_every_role_is_warned_when_nobody_triages_inbound_email(): void
+    {
+        $warning = 'Nobody is triaging inbound email.';
+        foreach (UserRole::cases() as $role) {
+            $this->signIn($role);
+            $admin = $role === UserRole::Admin;
+
+            Setting::setValue('email_auto_ticket', '0');
+            $html = $this->page()->getContent();
+            $this->assertSame(1, substr_count($html, $warning), $role->value);
+            $this->assertSame($admin ? 1 : 0, substr_count($html, 'Fix this by either re-enabling'), $role->value);
+            $this->assertSame($admin ? 0 : 1, substr_count($html, 'An administrator can turn on'), $role->value);
+
+            Setting::setValue('email_auto_ticket', '1');
+            $this->page()->assertDontSee($warning);
+        }
+    }
+
+    public function test_a_dropped_appriver_login_tells_each_role_what_it_can_do(): void
+    {
+        Setting::setValue('appriver_connected_at', '2026-01-01 00:00:00');
+
+        $this->signIn(UserRole::Admin);
+        $this->page()->assertSee('Reconnect below. An alert is open in the Alerts Hub until you do.')
+            ->assertDontSee('An administrator can reconnect it here.');
+        foreach (self::nonAdminRoles() as [$role]) {
+            $this->signIn($role);
+            $this->page()->assertSee('The AppRiver login has dropped')
+                ->assertSee('An administrator can reconnect it here. An alert is open in the Alerts Hub until then.')
+                ->assertDontSee('Reconnect below');
+        }
     }
 
     public function test_every_saving_route_is_for_admins_or_on_the_open_list(): void
@@ -373,7 +449,7 @@ class IntegrationFormsAdminOnlyTest extends TestCase
             if (! str_starts_with($route->uri(), 'settings/integrations') || ! array_intersect($route->methods(), ['POST', 'PUT', 'PATCH', 'DELETE'])) {
                 continue;
             }
-            if (! in_array('admin', $route->gatherMiddleware(), true)) {
+            if (! $this->isForAdmins($route)) {
                 $open[] = $route->getName() ?? $route->uri();
             }
         }
@@ -386,7 +462,7 @@ class IntegrationFormsAdminOnlyTest extends TestCase
         $open = [];
         foreach (Route::getRoutes() as $route) {
             if (str_starts_with($route->uri(), 'settings/integrations') && in_array('GET', $route->methods(), true)
-                && ! in_array('admin', $route->gatherMiddleware(), true)) {
+                && ! $this->isForAdmins($route)) {
                 $open[] = $route->getName() ?? $route->uri();
             }
         }
@@ -410,6 +486,14 @@ class IntegrationFormsAdminOnlyTest extends TestCase
         $this->assertSame([], array_filter(array_intersect_key($routes, $saving), fn (array $found) => count($found) > 1));
     }
 
+    /** The router's own answer, so an admin check a route switches off again does not count. */
+    private function isForAdmins(\Illuminate\Routing\Route $route): bool
+    {
+        $this->app->make(\Illuminate\Contracts\Http\Kernel::class); // It gives the router the name 'admin'.
+
+        return in_array(RequireAdmin::class, Route::gatherRouteMiddleware($route), true);
+    }
+
     private function page(): \Illuminate\Testing\TestResponse
     {
         return $this->get(route('settings.integrations'))->assertOk();
@@ -428,7 +512,7 @@ class IntegrationFormsAdminOnlyTest extends TestCase
     {
         TeamsPersona::create(['persona_key' => 'gus', 'display_name' => 'Gus', 'bot_app_id' => 'app', 'tenant_id' => 'tenant', 'bot_client_secret' => 'stored', 'conversation_refs' => ['conversation_id' => 'conv'], 'enabled' => true]);
         $actions = '/<form[^>]*action="([^"]+)"/s';
-        $tests = '/id="test-([a-z]+)-btn"/';
+        $tests = '/id="test-([a-z0-9-]+)-btn"/';
 
         Setting::setValue('portal_shop_enabled', '1');
         $this->signIn(UserRole::Admin);
@@ -439,7 +523,7 @@ class IntegrationFormsAdminOnlyTest extends TestCase
 
         $adminOnly = [];
         foreach (Route::getRoutes() as $route) {
-            if (in_array('admin', $route->gatherMiddleware(), true) && ! str_contains($route->uri(), '{')) {
+            if ($this->isForAdmins($route) && ! str_contains($route->uri(), '{')) {
                 $adminOnly[] = url($route->uri());
             }
         }
@@ -460,10 +544,11 @@ class IntegrationFormsAdminOnlyTest extends TestCase
         $response->assertSee('An administrator sets this.')
             ->assertSee('Auto-push draft invoices to QBO: off.')
             ->assertSee('Auto-push draft invoices to Stripe: off.')
-            ->assertSee('Alert ticket threshold: ')
-            ->assertSee('Create alerts for failed backup jobs: ')
             ->assertSee('Auto-transcribe calls with recordings: off. Minimum duration: 30 seconds.')
             ->assertSee('Client portal: off. Product shop: on. AI chatbot: off.');
+
+        $this->assertStringNotContainsString('data-admin-only', $admin);
+        $this->assertStringNotContainsString('An administrator sets this', $admin);
 
         // The extra forms on a connected card are gone too, not only its first one.
         foreach (['name="auto_push_invoices"', 'name="alert_min_severity"', 'name="comet_alert_enabled"', 'name="auto_transcribe"', 'name="generate_webhook_key"'] as $field) {
@@ -487,11 +572,14 @@ class IntegrationFormsAdminOnlyTest extends TestCase
             'level_install_account_token', 'servosity_totp_secret', 'cipp_mcp_client_secret', 'tactical_webhook_key',
             'hdb_api_key', 'huntress_api_key', 'huntress_api_secret', 'huntress_user_api_key', 'huntress_user_api_secret',
             'huntress_webhook_signing_secret', 'autoelevate_api_key', 'benjipays_api_key', 'litsrmm_api_key',
-            'litsrmm_webhook_secret', 'powerdmarc_api_key', 'technician_teams_webhook_url'];
+            'litsrmm_webhook_secret', 'powerdmarc_api_key', 'technician_teams_webhook_url',
+            'appriver_access_token', 'appriver_refresh_token', 'cipp_mcp_oauth_token', 'cipp_mcp_connector_refresh_token'];
         foreach ($secrets as $key) {
             // The ScreenConnect secret is the one stored in plain text.
             $key === 'screenconnect_webhook_secret' ? Setting::setValue($key, 'marker-'.$key) : Setting::setEncrypted($key, 'marker-'.$key);
         }
+
+        TeamsPersona::create(['persona_key' => 'gus', 'display_name' => 'Gus', 'bot_app_id' => 'app', 'tenant_id' => 'tenant', 'bot_client_secret' => 'marker-persona', 'enabled' => true]);
 
         $this->signIn(UserRole::Admin);
         $admin = $this->page()->getContent();
@@ -502,7 +590,7 @@ class IntegrationFormsAdminOnlyTest extends TestCase
 
         $this->signIn($role);
         $html = $this->page()->getContent();
-        foreach ($secrets as $key) {
+        foreach ([...$secrets, 'persona'] as $key) {
             $this->assertStringNotContainsString('marker-'.$key, $html, $key);
         }
         // Comet, ScreenConnect and Plivo each say that a value is set.
