@@ -100,7 +100,7 @@ class ContactResolverClientTest extends TestCase
         return $resolution;
     }
 
-    /** Every name, address and computer name that the test has stored, whoever it belongs to. */
+    /** The names and email address of every person, and the names on every device and client, in the test's database. */
     private function assertNoPrivateTextAboveDebug(): void
     {
         $private = Person::withTrashed()->get(['first_name', 'last_name', 'email'])->map->getAttributes()
@@ -371,7 +371,7 @@ class ContactResolverClientTest extends TestCase
         $this->assertSame(['dana@example.test'], array_keys($looked));
     }
 
-    /** What staff do while the step runs, with and without a match before the AI step. */
+    /** What staff do after the pipeline has loaded the ticket, with and without a match before the AI step. */
     #[DataProvider('staffChanges')]
     public function test_a_staff_change_ends_the_step_without_an_ai_call(string $change, bool $emailMatches): void
     {
@@ -636,8 +636,8 @@ class ContactResolverClientTest extends TestCase
         return $rows;
     }
 
-    /** The whole text is compared, so a computer name can only come in by changing this test. */
-    public function test_the_ai_prompt_holds_only_made_up_computer_names(): void
+    /** Both texts sent to the AI are compared whole, for one ticket. */
+    public function test_the_ai_prompt_has_exactly_these_example_computer_names(): void
     {
         Setting::setValue('triage_stage_contact_allcaps', '');
         config(['services.ai.api_key' => 'test-value']);
@@ -653,13 +653,11 @@ class ContactResolverClientTest extends TestCase
 
         $this->assertCount(2, $prompts);
         $this->assertSame('You are a hostname extraction assistant.', $prompts[0]);
-        [$instructions, $ticketText] = explode("TICKET TEXT:\n", $prompts[1], 2);
         $this->assertSame(
             'Extract the computer hostname or device name from this IT support ticket text. '
             .'Look for the machine name that the ticket is about (e.g. DESKTOP-ABC123, MAPLE, BLUEBIRD, ACCOUNTING, PC42, etc.).'
-            ."\n\nRespond with ONLY the hostname in uppercase, or NONE if no hostname is found.\n\n",
-            $instructions,
+            ."\n\nRespond with ONLY the hostname in uppercase, or NONE if no hostname is found.\n\nTICKET TEXT:\nplease look\nit is slow",
+            $prompts[1],
         );
-        $this->assertStringContainsString('it is slow', $ticketText);
     }
 }
