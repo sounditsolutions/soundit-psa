@@ -249,6 +249,8 @@ class StaffTacticalAdminToolExecutor
 
     private const TASK_SCRIPT_ARGS_AUDIT_PLACEHOLDER = '[task script args withheld]';
 
+    private const POLICY_TASK_RESULT_NOTE = 'This is a policy task. Tactical keeps its results per device, not on the task. For the last result on one device, use tactical_get_device_tasks for that device.';
+
     private const POLICY_DESC_PLACEHOLDER = '[policy description withheld]';
 
     /**
@@ -2130,7 +2132,12 @@ class StaffTacticalAdminToolExecutor
 
         $this->auditAttempt($tool, 'executed', null, $contentHash, "Read Tactical task '{$resolved['task_name']}' with action payloads redacted.", $actorLabel);
 
-        return ['success' => true, 'task' => $this->mapTaskForResponse($task)];
+        $response = ['success' => true, 'task' => $this->mapTaskForResponse($task)];
+        if ($this->positiveInteger($task['policy'] ?? null) !== null) {
+            $response['task_result_note'] = self::POLICY_TASK_RESULT_NOTE;
+        }
+
+        return $response;
     }
 
     /** @return array<string, mixed> */
