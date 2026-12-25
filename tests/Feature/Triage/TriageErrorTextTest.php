@@ -155,7 +155,7 @@ class TriageErrorTextTest extends TestCase
         $this->assertSame(0, DB::table('failed_jobs')->count());
     }
 
-    /** With two jobs waiting, a worker that goes on would take the second one too. */
+    /** With two jobs waiting, a worker that goes on would take the second one too. No memory limit: that would stop it as well. */
     #[DataProvider('lostConnections')]
     public function test_the_worker_stops_only_after_a_lost_connection(string $text, int $jobsRun): void
     {
@@ -172,7 +172,7 @@ class TriageErrorTextTest extends TestCase
         }
         $this->log = [];
 
-        $this->artisan('queue:work', ['connection' => 'database', '--max-jobs' => 2, '--stop-when-empty' => true, '--sleep' => 0]);
+        $this->artisan('queue:work', ['connection' => 'database', '--max-jobs' => 2, '--memory' => 0, '--stop-when-empty' => true, '--sleep' => 0]);
 
         $this->assertSame($jobsRun, $runs);
         $this->assertNoErrorText();
