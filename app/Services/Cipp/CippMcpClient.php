@@ -75,7 +75,7 @@ class CippMcpClient
         }
 
         if ($response->failed()) {
-            throw new CippClientException("CIPP MCP {$toolName} failed: HTTP {$response->status()} ".mb_substr($response->body(), 0, 500));
+            throw new CippClientException("CIPP MCP {$toolName} failed: HTTP {$response->status()} ".mb_substr($response->body(), 0, 500), httpStatus: $response->status(), signInCode: CippClient::signInErrorCode($response->body()));
         }
 
         return $this->decodeJsonRpcPayload((string) $response->body());
@@ -98,7 +98,8 @@ class CippMcpClient
      *   - a reply that is not a JSON-RPC object throws;
      *   - a reply carrying a JSON-RPC error throws;
      *   - shape: no object result;
-     *   - error: isError is set to anything but false, whatever the body says;
+     *   - error: isError is set to anything but false, whatever the body says; if
+     *     its first text holds a sign-in code, it throws with that code instead;
      *   - shape: no content list (a JSON array), or an empty one;
      *   - blocks: the content is a list of more than one block (ExecMCP adds a
      *     second block for a non-empty Metadata, its paging cursor);
@@ -117,7 +118,7 @@ class CippMcpClient
         }
 
         if ($response->failed()) {
-            throw new CippClientException("CIPP MCP {$toolName} failed: HTTP {$response->status()}", $response->status());
+            throw new CippClientException("CIPP MCP {$toolName} failed: HTTP {$response->status()}", $response->status(), httpStatus: $response->status(), signInCode: CippClient::signInErrorCode($response->body()));
         }
 
         // Decoded with JSON objects kept as objects, so a JSON list is told apart
@@ -138,7 +139,8 @@ class CippMcpClient
         }
 
         if (property_exists($decoded, 'error')) {
-            throw new CippClientException('CIPP MCP JSON-RPC error');
+            $message = is_string($decoded->error) ? $decoded->error : ($decoded->error->message ?? null);
+            throw new CippClientException('CIPP MCP JSON-RPC error', signInCode: is_string($message) ? CippClient::signInErrorCode($message) : null);
         }
 
         $result = $decoded->result ?? null;
@@ -147,6 +149,12 @@ class CippMcpClient
         }
 
         if (property_exists($result, 'isError') && $result->isError !== false) {
+            $text = is_array($result->content ?? null) ? ($result->content[0]->text ?? null) : null;
+            $signInCode = is_string($text) ? CippClient::signInErrorCode($text) : null;
+            if ($signInCode !== null) {
+                throw new CippClientException('CIPP MCP tool error', signInCode: $signInCode);
+            }
+
             return ['text' => null, 'fault' => 'error'];
         }
 
@@ -590,7 +598,7 @@ class CippMcpClient
             $message = is_array($decoded['error'])
                 ? (string) ($decoded['error']['message'] ?? json_encode($decoded['error']))
                 : (string) $decoded['error'];
-            throw new CippClientException('CIPP MCP JSON-RPC error: '.$message);
+            throw new CippClientException('CIPP MCP JSON-RPC error: '.$message, signInCode: CippClient::signInErrorCode($message));
         }
 
         $result = $decoded['result'] ?? $decoded;
@@ -671,7 +679,7 @@ class CippMcpClient
         // the message decodes into pseudo-rows that read as a false-empty
         // result downstream (psa-3twu).
         if (($result['isError'] ?? false) === true) {
-            throw new CippClientException('CIPP MCP tool error: '.mb_substr($text !== null && $text !== '' ? $text : 'no error detail provided', 0, 500));
+            throw new CippClientException('CIPP MCP tool error: '.mb_substr($text !== null && $text !== '' ? $text : 'no error detail provided', 0, 500), signInCode: CippClient::signInErrorCode((string) $text));
         }
 
         if ($text !== null) {

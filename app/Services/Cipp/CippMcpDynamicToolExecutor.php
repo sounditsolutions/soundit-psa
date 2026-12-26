@@ -131,13 +131,7 @@ class CippMcpDynamicToolExecutor
                 'error' => $e->getMessage(),
             ]);
 
-            return [
-                'error' => 'CIPP catalog query failed: '.$this->textSanitizer->sanitize(
-                    'CIPP catalog query error',
-                    mb_substr($e->getMessage(), 0, 200),
-                    200,
-                ),
-            ];
+            return ['error' => CippToolContract::failureForModel($toolName, $e)];
         }
 
         $rows = $this->normalizeRows($rows);

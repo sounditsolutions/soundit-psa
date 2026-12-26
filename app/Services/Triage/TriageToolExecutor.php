@@ -27,6 +27,7 @@ use App\Services\Tactical\TacticalPlatform;
 use App\Services\Wiki\HandlesWikiTools;
 use App\Services\Wiki\Mining\WikiRedactor;
 use App\Support\ControlDConfig;
+use App\Support\ErrorSummary;
 use App\Support\PaginatesTicketLists;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
@@ -48,6 +49,9 @@ class TriageToolExecutor
     // Read by HandlesWikiTools; always set from the ticket (triage wiki scope is never global-only).
     protected int $clientId;
 
+    /** The tool being run, for the sentence a failure gives the AI. */
+    private string $tool = '';
+
     public function __construct(Ticket $ticket)
     {
         if (! $ticket->client_id) {
@@ -63,6 +67,8 @@ class TriageToolExecutor
      */
     public function execute(string $toolName, array $input): mixed
     {
+        $this->tool = $toolName;
+
         if ($this->ticket->isUnverifiedContactIntake()) {
             return ['error' => 'Unverified contact intake.'];
         }
@@ -168,6 +174,27 @@ class TriageToolExecutor
 
             default => ['error' => "Unknown tool: {$toolName}"],
         };
+    }
+
+    /**
+     * execute() for the triage loop: an error that escapes a tool is logged as
+     * triage's and reaches the AI as a fixed sentence.
+     */
+    public function executeForTriage(string $toolName, array $input): mixed
+    {
+        try {
+            return $this->execute($toolName, $input);
+        } catch (\Throwable $e) {
+            return $this->toolFailed('[Triage] Tool failed', ['tool' => $toolName], $e);
+        }
+    }
+
+    /** @return array{error: string} */
+    private function toolFailed(string $logMessage, array $context, \Throwable $e): array
+    {
+        Log::warning($logMessage, $context + ['error' => ErrorSummary::of($e)]);
+
+        return ['error' => ErrorSummary::forModel($this->tool, $e)];
     }
 
     // ── PSA Tools ──
@@ -676,9 +703,7 @@ class TriageToolExecutor
         try {
             $results = app(NinjaClient::class)->get('/v2/devices/search', ['q' => $query, 'limit' => $limit]);
         } catch (\Throwable $e) {
-            Log::warning('[Triage] NinjaRMM search failed', ['error' => $e->getMessage()]);
-
-            return ['error' => 'NinjaRMM search failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return $this->toolFailed('[Triage] NinjaRMM search failed', [], $e);
         }
 
         // Search endpoint wraps results: {"query": "...", "devices": [...]}
@@ -706,9 +731,7 @@ class TriageToolExecutor
         try {
             return app(NinjaClient::class)->getDeviceDetail($deviceId);
         } catch (\Throwable $e) {
-            Log::warning('[Triage] NinjaRMM device query failed', ['device_id' => $deviceId, 'error' => $e->getMessage()]);
-
-            return ['error' => 'NinjaRMM query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return $this->toolFailed('[Triage] NinjaRMM device query failed', ['device_id' => $deviceId], $e);
         }
     }
 
@@ -726,9 +749,7 @@ class TriageToolExecutor
         try {
             return app(NinjaClient::class)->get("/v2/device/{$deviceId}/{$subResource}");
         } catch (\Throwable $e) {
-            Log::warning('[Triage] NinjaRMM sub-resource query failed', ['device_id' => $deviceId, 'sub' => $subResource, 'error' => $e->getMessage()]);
-
-            return ['error' => 'NinjaRMM query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return $this->toolFailed('[Triage] NinjaRMM sub-resource query failed', ['device_id' => $deviceId, 'sub' => $subResource], $e);
         }
     }
 
@@ -759,9 +780,7 @@ class TriageToolExecutor
         try {
             return app(LevelClient::class)->getDevice($deviceId);
         } catch (\Throwable $e) {
-            Log::warning('[Triage] Level device query failed', ['device_id' => $deviceId, 'error' => $e->getMessage()]);
-
-            return ['error' => 'Level query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return $this->toolFailed('[Triage] Level device query failed', ['device_id' => $deviceId], $e);
         }
     }
 
@@ -806,6 +825,12 @@ class TriageToolExecutor
         return '[Triage]';
     }
 
+    /** Replaces the trait's method, which logs the error's text and keeps two of the PSA's own sentences. */
+    private function cippFailure(string $endpoint, \Throwable $e): array
+    {
+        return $this->toolFailed('[Triage] CIPP query failed', ['endpoint' => $endpoint], $e);
+    }
+
     // ── Control D Tools ──
 
     private function controldGetDevices(): array
@@ -825,9 +850,7 @@ class TriageToolExecutor
             $client = app()->make(ControlDClient::class, ['config' => ['api_key' => ControlDConfig::get('api_key')]]);
             $devices = $client->getDevices($orgId);
         } catch (\Throwable $e) {
-            Log::warning('[Triage] Control D device query failed', ['error' => $e->getMessage()]);
-
-            return ['error' => 'Control D query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return $this->toolFailed('[Triage] Control D device query failed', [], $e);
         }
 
         return array_map(fn ($d) => [
@@ -883,10 +906,10 @@ class TriageToolExecutor
         $startTime = $endTime->copy()->subHours($hours);
 
         try {
-            $analyticsClient = new ControlDAnalyticsClient(
-                ControlDConfig::get('api_key'),
-                ControlDConfig::get('stats_endpoint'),
-            );
+            $analyticsClient = app()->make(ControlDAnalyticsClient::class, [
+                'apiKey' => ControlDConfig::get('api_key'),
+                'statsEndpoint' => ControlDConfig::get('stats_endpoint'),
+            ]);
 
             $queries = $analyticsClient->getActivityLog(
                 $orgId,
@@ -895,9 +918,7 @@ class TriageToolExecutor
                 $endpointId,
             );
         } catch (\Throwable $e) {
-            Log::warning('[Triage] Control D analytics query failed', ['error' => $e->getMessage()]);
-
-            return ['error' => 'Control D analytics query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return $this->toolFailed('[Triage] Control D analytics query failed', [], $e);
         }
 
         return array_map(fn ($q) => [
@@ -980,9 +1001,7 @@ class TriageToolExecutor
         try {
             $agent = app(TacticalClient::class)->getAgent($resolved['agent_id']);
         } catch (\Throwable $e) {
-            Log::warning('[Triage] Tactical device query failed', ['hostname' => $hostname, 'error' => $e->getMessage()]);
-
-            return ['error' => 'Tactical query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return $this->toolFailed('[Triage] Tactical device query failed', ['asset_id' => $resolved['tactical_asset']->asset_id], $e);
         }
 
         // Format uptime from boot_time (shared mapper — amendment E)
@@ -1044,9 +1063,7 @@ class TriageToolExecutor
         try {
             $checks = app(TacticalClient::class)->getAgentChecks($resolved['agent_id']);
         } catch (\Throwable $e) {
-            Log::warning('[Triage] Tactical checks query failed', ['hostname' => $hostname, 'error' => $e->getMessage()]);
-
-            return ['error' => 'Tactical query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return $this->toolFailed('[Triage] Tactical checks query failed', ['asset_id' => $resolved['tactical_asset']->asset_id], $e);
         }
 
         // psa-0pb9m: envelope instead of a bare list — same idiom as the MCP
@@ -1108,9 +1125,7 @@ class TriageToolExecutor
         try {
             $agent = app(TacticalClient::class)->getAgent($resolved['agent_id']);
         } catch (\Throwable $e) {
-            Log::warning('[Triage] Tactical network query failed', ['hostname' => $hostname, 'error' => $e->getMessage()]);
-
-            return ['error' => 'Tactical query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return $this->toolFailed('[Triage] Tactical network query failed', ['asset_id' => $resolved['tactical_asset']->asset_id], $e);
         }
 
         // Shared IP-enabled-adapter mapping (the storage/network asset panels reuse
@@ -1133,9 +1148,7 @@ class TriageToolExecutor
         try {
             $payload = app(TacticalClient::class)->getSoftware($resolved['agent_id']);
         } catch (\Throwable $e) {
-            Log::warning('[Triage] Tactical software query failed', ['hostname' => $hostname, 'error' => $e->getMessage()]);
-
-            return ['error' => 'Tactical query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return $this->toolFailed('[Triage] Tactical software query failed', ['asset_id' => $resolved['tactical_asset']->asset_id], $e);
         }
 
         // The inventory rows arrive wrapped as {id, agent, software: [...]}.
@@ -1173,9 +1186,7 @@ class TriageToolExecutor
         try {
             $agent = app(TacticalClient::class)->getAgent($resolved['agent_id']);
         } catch (\Throwable $e) {
-            Log::warning('[Triage] Tactical services query failed', ['hostname' => $hostname, 'error' => $e->getMessage()]);
-
-            return ['error' => 'Tactical query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return $this->toolFailed('[Triage] Tactical services query failed', ['asset_id' => $resolved['tactical_asset']->asset_id], $e);
         }
 
         $services = collect($agent['services'] ?? []);
@@ -1226,9 +1237,7 @@ class TriageToolExecutor
         try {
             $agent = app(TacticalClient::class)->getAgent($resolved['agent_id']);
         } catch (\Throwable $e) {
-            Log::warning('[Triage] Tactical disks query failed', ['hostname' => $hostname, 'error' => $e->getMessage()]);
-
-            return ['error' => 'Tactical query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return $this->toolFailed('[Triage] Tactical disks query failed', ['asset_id' => $resolved['tactical_asset']->asset_id], $e);
         }
 
         // Logical volumes — getAgent `disks` total/used/free are FORMATTED STRINGS
@@ -1493,7 +1502,7 @@ class TriageToolExecutor
 
         if (! $result->isOk()) {
             Log::warning('[Triage] Tactical diagnostic did not succeed', [
-                'hostname' => $hostname,
+                'asset_id' => $asset->id,
                 'diagnostic' => $diagnostic,
                 'status' => $result->status,
             ]);

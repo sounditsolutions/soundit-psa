@@ -435,7 +435,7 @@ class TacticalWithheldTextEveryRowTest extends TestCase
 
         $this->assertSame(['/agents/agent-1/checks/'], $this->requests);
         $this->assertTrue($response->json('result.isError'));
-        $this->assertStringContainsString($error, (string) $response->json('result.content.0.text'));
+        $this->assertStringContainsString(self::CHECKS.' failed. '.$error.' This is not an empty result.', (string) $response->json('result.content.0.text'));
         $this->assertSame([], $this->textIn((string) $response->getContent()));
         $this->assertStringContainsString('Tactical checks query failed', $lines);
         $this->assertSame([], $this->textIn($lines));
@@ -462,7 +462,7 @@ class TacticalWithheldTextEveryRowTest extends TestCase
         [$response, $answer] = $this->read(self::DIAGNOSIS);
 
         $this->assertContains($path, $this->requests);
-        $this->assertSame(['count' => 0, $part => [], 'error' => 'Tactical query failed: '.$error], $answer[$part]);
+        $this->assertSame(['count' => 0, $part => [], 'error' => "tactical_get_device_{$part} failed. {$error} This is not an empty result."], $answer[$part]);
         $this->assertSame([], $this->textIn($response));
         $this->assertStringContainsString("Tactical {$part} query failed", $lines);
         $this->assertSame([], $this->textIn($lines));
@@ -473,8 +473,8 @@ class TacticalWithheldTextEveryRowTest extends TestCase
     public static function waysToFail(): array
     {
         return [
-            'an error answer' => ['an error answer', 'Tactical API error (HTTP 503)'],
-            'no answer' => ['no answer', 'Tactical API error (transport failure)'],
+            'an error answer' => ['an error answer', 'Kind: other. HTTP status: 503.'],
+            'no answer' => ['no answer', 'Kind: other.'],
         ];
     }
 

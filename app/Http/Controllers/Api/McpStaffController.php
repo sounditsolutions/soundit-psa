@@ -18,8 +18,13 @@ use App\Services\Chet\ChetDataSurfaceTools;
 use App\Services\Chet\OperatorBridgeTextSanitizer;
 use App\Services\Chet\OperatorBridgeToolExecutor;
 use App\Services\Chet\OperatorBridgeTools;
+use App\Services\Cipp\CippClientException;
 use App\Services\Cipp\CippMcpDynamicToolExecutor;
 use App\Services\Cipp\CippMcpToolRelay;
+use App\Services\Cipp\CippWriteHttpException;
+use App\Services\Cipp\CippWriteNotSentException;
+use App\Services\Cipp\CippWriteUnconfirmedException;
+use App\Services\Level\LevelClientException;
 use App\Services\Mcp\StaffCalendarToolExecutor;
 use App\Services\Mcp\StaffCippAdminToolExecutor;
 use App\Services\Mcp\StaffCippWriteToolExecutor;
@@ -33,11 +38,14 @@ use App\Services\Mcp\StaffPsaTaxonomyToolExecutor;
 use App\Services\Mcp\StaffPsaVendorToolExecutor;
 use App\Services\Mcp\StaffTacticalActionToolExecutor;
 use App\Services\Mcp\StaffTacticalAdminToolExecutor;
+use App\Services\Ninja\NinjaClientException;
 use App\Services\Signals\SignalNudgeNotice;
 use App\Services\Tactical\Actions\ActionRedactor;
+use App\Services\Tactical\TacticalClientException;
 use App\Services\Technician\Scheduled\ExecuteAt;
 use App\Services\Technician\Scheduled\ScheduledClock;
 use App\Support\CippConfig;
+use App\Support\ErrorSummary;
 use App\Support\McpInputSchema;
 use App\Support\McpStaffToken;
 use App\Support\McpToolInstructions;
@@ -1775,13 +1783,29 @@ class McpStaffController extends Controller
                 'jsonrpc' => '2.0',
                 'id' => $id,
                 'result' => [
-                    'content' => [['type' => 'text', 'text' => 'Tool execution failed: '.$e->getMessage()]],
+                    'content' => [['type' => 'text', 'text' => $this->failureText((string) $name, $e)]],
                     'isError' => true,
                 ],
             ]);
         } finally {
             $request->attributes->remove(\App\Services\Mcp\TicketToolActivityContext::class);
         }
+    }
+
+    /**
+     * What the caller is told when an error escapes a tool: a fixed sentence for a
+     * failed NinjaRMM, Level, Tactical or CIPP call, the error's text for any other
+     * class. The CIPP write classes keep their text, which can say that a change may
+     * have been made.
+     */
+    private function failureText(string $tool, \Throwable $e): string
+    {
+        $vendor = $e instanceof NinjaClientException || $e instanceof LevelClientException
+            || $e instanceof TacticalClientException || $e instanceof CippClientException;
+        $write = $e instanceof CippWriteHttpException || $e instanceof CippWriteNotSentException
+            || $e instanceof CippWriteUnconfirmedException;
+
+        return $vendor && ! $write ? ErrorSummary::forModel($tool, $e) : 'Tool execution failed: '.$e->getMessage();
     }
 
     private function error(mixed $id, int $code, string $message): JsonResponse

@@ -46,6 +46,9 @@ use App\Services\Wiki\HandlesWikiTools;
 use App\Services\Wiki\WikiAddFactTool;
 use App\Services\Wiki\WikiPageAuthoringTool;
 use App\Support\CippConfig;
+use App\Support\ErrorSummary;
+use App\Support\LevelConfig;
+use App\Support\NinjaConfig;
 use App\Support\PaginatesTicketLists;
 use App\Support\RequiredTicketStatus;
 use Illuminate\Support\Facades\DB;
@@ -83,6 +86,9 @@ class AssistantToolExecutor
 
     private ?string $tokenLabel;
 
+    /** The tool being run, for the sentence a failure gives the AI. */
+    private string $tool = '';
+
     public function __construct(?Ticket $ticket = null, ?int $clientId = null, ?int $userId = null, ?string $actorLabel = null, ?string $tokenLabel = null)
     {
         $this->ticket = $ticket;
@@ -100,6 +106,8 @@ class AssistantToolExecutor
 
     public function execute(string $toolName, array $input): mixed
     {
+        $this->tool = $toolName;
+
         if ($this->ticket?->isUnverifiedContactIntake()) {
             return ['error' => 'Unverified contact intake.'];
         }
@@ -1264,7 +1272,7 @@ class AssistantToolExecutor
         } catch (\Throwable $e) {
             Log::warning('[Assistant] Ticket creation failed', ['error' => $e->getMessage()]);
 
-            return ['error' => 'Failed to create ticket: '.mb_substr($e->getMessage(), 0, 200)];
+            return ['error' => ErrorSummary::forModel('create_ticket', $e)];
         }
     }
 
@@ -3529,6 +3537,17 @@ class AssistantToolExecutor
         );
     }
 
+    /**
+     * A failed NinjaRMM or Level read, for the AI. A switched-off integration is the
+     * PSA's own refusal and is named; anything else is the fixed sentence.
+     *
+     * @return array{error: string}
+     */
+    private function rmmFailure(bool $enabled, string $vendor, \Throwable $e): array
+    {
+        return ['error' => $enabled ? ErrorSummary::forModel($this->tool, $e) : "{$vendor} integration is switched off"];
+    }
+
     // ── NinjaRMM Tools ──
 
     private function ninjaSearchDevices(array $input): array
@@ -3554,7 +3573,7 @@ class AssistantToolExecutor
         } catch (\Throwable $e) {
             Log::warning('[Assistant] NinjaRMM search failed', ['error' => $e->getMessage()]);
 
-            return ['error' => 'NinjaRMM search failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return $this->rmmFailure(NinjaConfig::isEnabled(), 'NinjaRMM', $e);
         }
 
         // Search endpoint wraps results: {"query": "...", "devices": [...]}
@@ -3584,7 +3603,7 @@ class AssistantToolExecutor
         } catch (\Throwable $e) {
             Log::warning('[Assistant] NinjaRMM device query failed', ['device_id' => $deviceId, 'error' => $e->getMessage()]);
 
-            return ['error' => 'NinjaRMM query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return $this->rmmFailure(NinjaConfig::isEnabled(), 'NinjaRMM', $e);
         }
     }
 
@@ -3604,7 +3623,7 @@ class AssistantToolExecutor
         } catch (\Throwable $e) {
             Log::warning('[Assistant] NinjaRMM sub-resource query failed', ['device_id' => $deviceId, 'sub' => $subResource, 'error' => $e->getMessage()]);
 
-            return ['error' => 'NinjaRMM query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return $this->rmmFailure(NinjaConfig::isEnabled(), 'NinjaRMM', $e);
         }
     }
 
@@ -3637,7 +3656,7 @@ class AssistantToolExecutor
         } catch (\Throwable $e) {
             Log::warning('[Assistant] Level device query failed', ['device_id' => $deviceId, 'error' => $e->getMessage()]);
 
-            return ['error' => 'Level query failed: '.mb_substr($e->getMessage(), 0, 200)];
+            return $this->rmmFailure(LevelConfig::isEnabled(), 'Level', $e);
         }
     }
 

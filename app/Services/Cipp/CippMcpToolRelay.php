@@ -90,7 +90,7 @@ class CippMcpToolRelay
 
     public function __construct(
         private readonly CippMcpClient $client,
-        private readonly ChetDataSurfaceTextSanitizer $textSanitizer,
+        ChetDataSurfaceTextSanitizer $textSanitizer,
         ?CippToolContract $contract = null,
     ) {
         $this->contract = $contract ?? new CippToolContract($textSanitizer);
@@ -165,13 +165,7 @@ class CippMcpToolRelay
                 'error' => $e->getMessage(),
             ]);
 
-            return [
-                'error' => 'CIPP query failed: '.$this->textSanitizer->sanitize(
-                    'CIPP query error',
-                    mb_substr($e->getMessage(), 0, 200),
-                    200,
-                ),
-            ];
+            return ['error' => CippToolContract::failureForModel($toolName, $e)];
         }
 
         // Shaping — projection, filtering, fencing — is a property of CIPP's response,
@@ -184,8 +178,8 @@ class CippMcpToolRelay
      * cipp_list_service_health_issues over the relay. It alone reads the reply
      * through callToolReply(), which reports how the reply arrived, because its
      * contract refuses anything but one text block holding a JSON list; every
-     * other tool takes callTool() exactly as before. A failure answers with status
-     * and class only, as the direct leg does.
+     * other tool takes callTool() exactly as before. A failure answers with a fixed
+     * sentence, as the direct leg does.
      *
      * @param  array{tool: string, arguments: array<string, mixed>}  $prepared
      * @return array<string, mixed>

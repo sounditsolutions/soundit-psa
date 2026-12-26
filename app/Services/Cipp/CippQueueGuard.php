@@ -59,6 +59,13 @@ namespace App\Services\Cipp;
  */
 class CippQueueGuard
 {
+    private const NOT_DATA = 'CIPP returned a queue-backed result instead of data';
+
+    private const STILL_LOADING = ' This is NOT an empty result — the tenant data is still loading upstream, so the answer is unknown. Retry once the queue completes.';
+
+    /** What an AI outside triage is told: the exception's words without CIPP's queue message. */
+    public const FOR_MODEL = self::NOT_DATA.'.'.self::STILL_LOADING;
+
     /**
      * @param  array<int|string, mixed>  $data
      *
@@ -76,8 +83,8 @@ class CippQueueGuard
 
         if ($marker !== null) {
             throw new CippClientException(
-                'CIPP returned a queue-backed result instead of data: '.$marker.
-                ' This is NOT an empty result — the tenant data is still loading upstream, so the answer is unknown. Retry once the queue completes.'
+                self::NOT_DATA.': '.$marker.self::STILL_LOADING,
+                stillLoading: true,
             );
         }
     }

@@ -2,6 +2,7 @@
 
 namespace App\Services\Cipp;
 
+use App\Support\ErrorSummary;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -29,6 +30,9 @@ use Illuminate\Support\Facades\Log;
  */
 trait HandlesCippTools
 {
+    /** The CIPP tool being run, for the sentence a failure gives the AI. */
+    private string $cippTool = '';
+
     /** The PSA client the CIPP call is scoped to — sourced differently per executor. */
     abstract protected function cippScopeClient(): ?\App\Models\Client;
 
@@ -83,6 +87,8 @@ trait HandlesCippTools
      */
     private function cippDispatch(string $toolName, array $input, callable $direct): array
     {
+        $this->cippTool = $toolName;
+
         $refusal = CippToolContract::unanswerable($toolName, $input);
         if ($refusal !== null) {
             return ['error' => $refusal];
@@ -121,8 +127,7 @@ trait HandlesCippTools
             $failure = $this->cippFailure($toolName, $clientError);
 
             // cippFailure() logs the failure for every tool. The service health tool
-            // answers with class only, never the exception's text; every other tool
-            // answers as before.
+            // adds that the issues are unknown.
             return $toolName === CippToolContract::SERVICE_HEALTH_TOOL ? CippToolContract::serviceHealthFailure($clientError) : $failure;
         }
 
@@ -139,7 +144,7 @@ trait HandlesCippTools
      * api/ListServiceHealthIssues with TenantFilter = the resolved tenant and no
      * other parameter (never Open or UseReportDB; issue_id is applied to the reply).
      * The reply body is judged as received, before it is decoded, by the shared
-     * contract; a failure answers with status and class only, including when the
+     * contract; a failure answers with a fixed sentence, including when the
      * REST client cannot be built (see cippDispatch()).
      */
     private function cippListServiceHealthIssues(array $input): array
@@ -153,7 +158,7 @@ trait HandlesCippTools
             try {
                 $reply = app(CippClient::class)->getDecoded('api/ListServiceHealthIssues', ['TenantFilter' => $tenantDomain], $deadline);
             } catch (\Throwable $e) {
-                // Status and class only to the caller, never the exception's text.
+                // A fixed sentence to the caller, never the exception's text.
                 Log::warning($this->cippLogPrefix().' CIPP query failed', ['endpoint' => 'api/ListServiceHealthIssues', 'exception' => $e::class, 'error' => mb_substr($e->getMessage(), 0, 500)]);
 
                 return CippToolContract::serviceHealthFailure($e);
@@ -321,15 +326,16 @@ trait HandlesCippTools
             $sanitizer = app(\App\Services\Chet\ChetDataSurfaceTextSanitizer::class);
 
             // CIPP's own failure reason (Invoke-ListMessageTrace.ps1:198-202) is an
-            // answer of "unknown", never "no mail": report it, do not shape a 0.
-            // It is upstream text (Graph / Exchange errors can echo addresses), so fenced.
+            // answer of "unknown", never "no mail": report the failure, do not shape a 0.
+            // The reason is upstream text (Graph / Exchange errors can echo addresses), so
+            // only the status and a sign-in code go to the AI.
             if (is_string($metadata['Error'] ?? null) && trim($metadata['Error']) !== '') {
                 Log::warning($this->cippLogPrefix().' CIPP message trace reported an error', ['endpoint' => 'api/ListMessageTrace']);
 
-                return [
-                    'error' => 'CIPP could not run the message trace; this is NOT an empty result. CIPP said: '
-                        .$sanitizer->sanitize($contract->fieldLabel('cipp_list_message_trace', 'Metadata.Error'), $metadata['Error'], 500),
-                ];
+                return ['error' => ErrorSummary::forModel('cipp_list_message_trace', new CippClientException(
+                    httpStatus: $trace['status'] ?? null,
+                    signInCode: $trace['signInCode'] ?? null,
+                ))];
             }
 
             // The client-side sender/recipient re-filter (Message Trace upstream
@@ -419,7 +425,7 @@ trait HandlesCippTools
             'error' => $e->getMessage(),
         ]);
 
-        return ['error' => 'CIPP query failed: '.mb_substr($e->getMessage(), 0, 200)];
+        return ['error' => CippToolContract::failureForModel($this->cippTool, $e)];
     }
 
     /**

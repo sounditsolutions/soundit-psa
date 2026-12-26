@@ -3,6 +3,7 @@
 namespace App\Services\Ai;
 
 use App\Support\AiConfig;
+use App\Support\ErrorSummary;
 use GuzzleHttp\Client as GuzzleClient;
 use Illuminate\Support\Facades\Log;
 
@@ -86,7 +87,7 @@ class AiClient
             return str_starts_with(strtoupper(trim($response->text)), 'YES');
         } catch (\Throwable $e) {
             Log::warning('[AiClient] confirmYesNo failed, defaulting to NO', [
-                'error' => $e->getMessage(),
+                'error' => ErrorSummary::of($e),
             ]);
 
             return false;
@@ -366,10 +367,10 @@ class AiClient
                         $resultStr = substr($resultStr, 0, 50_000)."\n\n[TRUNCATED — result exceeded 50,000 characters]";
                     }
                 } catch (\Throwable $e) {
-                    $resultStr = json_encode(['error' => $e->getMessage()]);
+                    $resultStr = json_encode(['error' => ErrorSummary::forModel($toolName, $e)]);
                     Log::warning('[AiClient] Tool execution failed', [
                         'tool' => $toolName,
-                        'error' => $e->getMessage(),
+                        'error' => ErrorSummary::of($e),
                     ]);
                 }
 
@@ -460,10 +461,11 @@ class AiClient
                 'json' => $body,
             ]);
         } catch (\GuzzleHttp\Exception\ClientException $e) {
-            $responseBody = (string) $e->getResponse()->getBody();
+            $error = json_decode((string) $e->getResponse()->getBody(), true)['error'] ?? null;
             Log::error('[AiClient] Anthropic API error', [
                 'status' => $e->getResponse()->getStatusCode(),
-                'body' => $responseBody,
+                'error_type' => self::errorWord($error['type'] ?? null),
+                'error_code' => self::errorWord($error['code'] ?? null),
                 'message_count' => count($messages),
                 'tool_count' => count($tools),
             ]);
@@ -511,6 +513,12 @@ class AiClient
             stopReason: $data['stop_reason'] ?? 'end_turn',
             toolCalls: $toolCalls,
         );
+    }
+
+    /** A type or code from the service's error, never a sentence: its message can quote what we sent. */
+    private static function errorWord(mixed $value): string|int|null
+    {
+        return is_int($value) || (is_string($value) && preg_match('/\A[A-Za-z0-9_.-]{1,64}\z/', $value)) ? $value : null;
     }
 
     private function callOpenAi(
@@ -626,7 +634,7 @@ class AiClient
         }
 
         Log::warning('[AiClient] Failed to parse JSON from AI response', [
-            'response_preview' => substr($text, 0, 200),
+            'response_length' => strlen($text),
         ]);
 
         throw new \RuntimeException('Failed to parse JSON from AI response');
