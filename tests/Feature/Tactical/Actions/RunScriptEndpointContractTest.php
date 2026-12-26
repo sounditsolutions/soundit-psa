@@ -54,9 +54,9 @@ class RunScriptEndpointContractTest extends TestCase
         $legacyOutput = (string) ($scriptResults['stdout'] ?? '').(string) ($scriptResults['stderr'] ?? '');
 
         return [
-            new Response(200, [], json_encode([['id' => 10, 'script' => 4242, 'script_results' => ['retcode' => 0]]])),
+            new Response(200, [], json_encode(['count' => 1, 'results' => [['id' => 10, 'script' => 4242, 'script_results' => ['retcode' => 0]]]])),
             new Response(200, [], json_encode($legacyOutput)),
-            new Response(200, [], json_encode([['id' => 11, 'script' => 4242, 'script_results' => $scriptResults]])),
+            new Response(200, [], json_encode(['count' => 1, 'results' => [['id' => 11, 'script' => 4242, 'script_results' => $scriptResults]]])),
         ];
     }
 
