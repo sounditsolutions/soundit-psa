@@ -19,9 +19,10 @@ class ContactResolver
     /**
      * Attempt to resolve and link the correct client/contact for a ticket.
      *
-     * When something is written, or when the step ends because the stored ticket
+     * When a match is accepted, or when the step ends because the stored ticket
      * was changed, the attributes of $ticket are replaced by the stored ones and
      * its loaded relations are dropped. Unsaved changes on $ticket are then lost.
+     * When the stored ticket was deleted, $ticket stays as it was.
      */
     public static function resolve(Ticket $ticket, ?AiClient $ai = null): ?ContactResolution
     {
@@ -310,8 +311,8 @@ class ContactResolver
      *
      * Every strategy ends here. The stored ticket is read under a lock, then the
      * person, the device and a contact the ticket already has are read again and the
-     * check uses those rows. They are not locked themselves, so a change to them
-     * between this read and the commit is not seen. After a deadlock or a lock wait
+     * check uses those rows. These reads take no lock, so a change to them between
+     * this read and the commit is not seen. After a deadlock or a lock wait timeout
      * these rows are read again and the write is tried once more, unless a caller
      * has a transaction open: then the error goes to that caller.
      *
