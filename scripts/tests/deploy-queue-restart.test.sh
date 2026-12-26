@@ -50,6 +50,7 @@ S
 cat >"$STUB/chown" <<'S'
 #!/bin/bash
 echo "chown $*" >>"$CASE/log"
+exit "${CHOWN_RC:-0}"
 S
 cat >"$STUB/sleep" <<'S'
 #!/bin/bash
@@ -163,7 +164,7 @@ is_rc 75
 is_live
 count log 'sleep 2' 45
 has log "$OWN"
-has err "no new start of q.service was seen. Last start read: $(stamp $((ASKED - 900))), state: active."
+has err "the script saw no new start of q.service that it could read. Last start text: $(stamp $((ASKED - 900))), state: active."
 has out '=== Deploy complete ==='
 last err "$LIVE and the deploy is finished; do not deploy again or roll back for this. Only the background worker was not seen to restart and run"
 
@@ -182,7 +183,28 @@ has err "q.service started again ($(stamp $((ASKED + 7)))), but the script did n
 hasnt err 'no new start'
 last err 'was not seen to restart and run'
 
-# The same while it is still starting.
+# Nor is one that has stopped: "inactive" is not "active".
+new_case stopped "$NAMED"
+echo "inactive|$(stamp $((ASKED + 7)))" >"$CASE/reads"
+run
+is_rc 75
+has err 'State read with that start: inactive.'
+
+# The old worker is active on one read, the new start has failed on the next.
+new_case old-active-new-failed "$NAMED"
+{ echo "active|$(stamp $((ASKED - 900)))"; echo "failed|$(stamp $((ASKED + 7)))"; } >"$CASE/reads"
+run
+is_rc 75
+has err 'State read with that start: failed.'
+
+# One new start with two states: the warning shows the last one.
+new_case starts-then-fails "$NAMED"
+{ echo "activating|$(stamp $((ASKED + 7)))"; echo "failed|$(stamp $((ASKED + 7)))"; } >"$CASE/reads"
+run
+is_rc 75
+has err 'State read with that start: failed.'
+
+# A service that is still starting is not proof either.
 new_case still-starting "$NAMED"
 echo "activating|$(stamp $((ASKED + 7)))" >"$CASE/reads"
 run
@@ -235,20 +257,27 @@ run
 is_rc 0
 count log 'sleep 2' 1
 
+# Only start texts that date(1) cannot read: the warning says that it could read none.
+new_case odd-only "$NAMED"
+echo 'active|Xyz 2027-01-15 08:00:07 XQZ' >"$CASE/reads"
+run
+is_rc 75
+has err 'the script saw no new start of q.service that it could read. Last start text: Xyz 2027-01-15 08:00:07 XQZ, state: active.'
+
 # No start time at all (an unknown service name). An empty text is midnight today
 # to date(1), so the clock here is long past: midnight today would be a later start.
 new_case no-start "$NAMED"
 echo 'active|' >"$CASE/reads"
 FIXED_NOW=1000000000 run
 is_rc 75
-has err 'Last start read: none'
+has err 'Last start text: none'
 
 # systemctl itself fails.
 new_case no-systemctl "$NAMED"
 run
 is_rc 75
 has log "$OWN"
-has err 'Last start read: none, state: unknown.'
+has err 'Last start text: none, state: unknown.'
 
 # queue:restart fails: every later step still runs, and there is nothing to wait for.
 new_case ask-fails "$NAMED"
@@ -260,6 +289,12 @@ has log "$OWN"
 hasnt log systemctl
 has err "'php artisan queue:restart' failed"
 last err "$LIVE"
+
+# queue:restart fails and then a later step does too: that step's own code is kept.
+new_case ask-fails-chown-fails "$NAMED"
+PHP_FAILS_ON=queue:restart CHOWN_RC=3 run
+is_rc 3
+hasnt err "$LIVE"
 
 # No service name: the worker is still asked, nothing is checked, and it is said twice.
 new_case no-name
