@@ -196,7 +196,7 @@ class InvoiceRunLockTest extends TestCase
 
         $this->actingAs(User::factory()->create())->post(route('profiles.generate', $this->profile))
             ->assertRedirect(route('profiles.show', $this->profile))
-            ->assertSessionHas('warning', 'Skipped: The profile was changed at the same moment. No invoice was made. Check the profile, then generate again if it is still due.');
+            ->assertSessionHas('warning', "Skipped: The profile's run date, contract or active setting changed after this run was started. No invoice was made. Check the profile, then generate again if it is still due.");
     }
 
     public function test_the_command_names_a_changed_profile(): void

@@ -331,7 +331,7 @@ class RecurringProfileController extends Controller
         if ($result['status'] === 'skipped') {
             $reason = match ($result['reason']) {
                 'exists' => 'Invoice already exists for this date.',
-                'profile_changed' => 'The profile was changed at the same moment. No invoice was made. Check the profile, then generate again if it is still due.',
+                'profile_changed' => "The profile's run date, contract or active setting changed after this run was started. No invoice was made. Check the profile, then generate again if it is still due.",
                 default => 'Nothing to bill.',
             };
 
