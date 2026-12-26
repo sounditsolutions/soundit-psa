@@ -99,8 +99,8 @@ PROMPT;
             'client_id' => $client->id,
             'week' => $report['week_start']->toDateString(),
             'expires' => $expires->getTimestamp(),
-            // The page reads only the totals from `data`. The markdown holds its
-            // own ticket table, so the rows are not kept a second time here.
+            // The page reads only summary figures from `data`. The markdown holds
+            // its own ticket table, so the rows are not kept a second time here.
             'data' => Arr::except($report['data'], ['tickets']),
             'markdown' => $report['markdown'],
         ];

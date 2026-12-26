@@ -233,19 +233,32 @@ class ClientReportSendsShownTextTest extends TestCase
         $this->assertSame($this->pageText($after), $this->sent[1]['body']);
     }
 
+    public function test_the_button_sends_what_is_shown_when_another_page_opened_before_the_page_after_a_send(): void
+    {
+        $response = $this->press($this->form($this->open()))->assertSessionHas('success');
+        $this->open($this->clientWithContact('Other Corp', 'other@example.test'));
+
+        $after = $this->get($response->headers->get('Location'))->assertOk()->assertDontSee(self::REPLACED);
+
+        // The button still sends what the page shows, not the earlier text.
+        $this->assertStringContainsString('AI answer number 3 ', $this->pageText($after));
+        $this->press($this->form($after))->assertSessionHas('success');
+        $this->assertSame($this->pageText($after), $this->sent[1]['body']);
+    }
+
     public function test_the_page_shows_a_kept_text_only_for_its_own_client_and_week(): void
     {
         $id = $this->form($this->open())['shown'];
         $other = $this->clientWithContact('Other Corp', 'other@example.test');
 
         $page = $this->withSession(['weekly_report_shown' => $id])->open($other);
-        $this->assertStringContainsString('AI answer number 2 ', $this->pageText($page));
+        $this->assertStringContainsString('AI answer number 2 ', $this->pageText($page->assertSee(self::REPLACED)));
 
         $page = $this->withSession(['weekly_report_shown' => $id])->open(week: '2026-03-09');
-        $this->assertStringContainsString('AI answer number 3 ', $this->pageText($page));
+        $this->assertStringContainsString('AI answer number 3 ', $this->pageText($page->assertSee(self::REPLACED)));
 
         $page = $this->withSession(['weekly_report_shown' => $id])->open();
-        $this->assertStringContainsString('AI answer number 1 ', $this->pageText($page));
+        $this->assertStringContainsString('AI answer number 1 ', $this->pageText($page->assertDontSee(self::REPLACED)));
     }
 
     public function test_the_cache_drops_the_kept_texts_after_thirty_minutes(): void
@@ -255,7 +268,10 @@ class ClientReportSendsShownTextTest extends TestCase
         $key = 'client-weekly-reports-shown:'.$this->user->id;
         $this->assertCount(1, Cache::get($key));
 
-        $this->travel(31)->minutes();
+        $this->travel(30 * 60 - 1)->seconds();
+        $this->assertCount(1, Cache::get($key));
+
+        $this->travel(1)->seconds();
         $this->assertNull(Cache::get($key));
     }
 

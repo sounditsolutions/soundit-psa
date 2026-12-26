@@ -23,9 +23,12 @@ class ClientReportController extends Controller
      * Render the weekly report page for a client. An optional `?week=YYYY-MM-DD`
      * query param selects any day within the target week (defaults to the
      * current week). The report is kept on the server under an id, so that
-     * {@see email()} can send this text. After an email attempt with a kept
-     * report the page shows that report again. If it is no longer kept by then,
-     * a new one is built and the page says so.
+     * {@see email()} can send this text. An email attempt with a kept report
+     * leaves its id in the session for the next request only. When that request
+     * is this page, it shows the kept report again, or, if the report is no longer
+     * kept by then, builds a new one and says so. When another request of the
+     * session comes first, for example from a second tab, this page builds a new
+     * report without saying so.
      */
     public function show(Request $request, Client $client)
     {
