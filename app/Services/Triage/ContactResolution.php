@@ -15,15 +15,13 @@ class ContactResolution
         public readonly string $method = 'unknown',
     ) {}
 
+    /** Stored with the triage run: the ids and the method, no names. */
     public function toArray(): array
     {
         return [
             'person_id' => $this->person?->id,
-            'person_name' => $this->person?->full_name,
             'client_id' => $this->client?->id,
-            'client_name' => $this->client?->name,
             'asset_id' => $this->asset?->id,
-            'asset_hostname' => $this->asset?->hostname,
             'method' => $this->method,
         ];
     }
