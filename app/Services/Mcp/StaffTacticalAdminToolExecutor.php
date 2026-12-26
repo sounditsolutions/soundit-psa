@@ -2091,7 +2091,7 @@ class StaffTacticalAdminToolExecutor
             return ['error' => $guard['error']];
         }
 
-        $unsupported = array_diff(array_keys($arguments), self::CHECK_SELECTOR_FIELDS, ['confirm_check_name']);
+        $unsupported = array_diff(array_keys($arguments), self::CHECK_SELECTOR_FIELDS, ['confirm_check_name', 'confirm_task_count']);
         $resolved = $unsupported !== []
             ? ['error' => 'Not accepted by tactical_delete_check: '.implode(', ', $unsupported).'.']
             : $this->resolvedCheck($tool, $arguments, $clientId, $actorLabel);
@@ -2101,6 +2101,18 @@ class StaffTacticalAdminToolExecutor
                 $resolved['error'] = 'Tactical gave no name and no readable_desc for this check, so the typed name cannot be compared. Nothing was sent.';
             } elseif ($typed === null || strcasecmp($typed, $resolved['name']) !== 0) {
                 $resolved['error'] = "The typed check name does not match this Tactical check. The name compared is the check's name in Tactical or, when that is empty, its readable_desc. Nothing was sent.";
+            }
+        }
+        // on_delete=SET_NULL on AutomatedTask.assigned_check (autotasks/models.py).
+        $tasks = $resolved['check']['assignedtasks'] ?? null;
+        $taskCount = is_array($tasks) && array_is_list($tasks) ? count($tasks) : null;
+        if (! isset($resolved['error'])) {
+            $typedCount = $arguments['confirm_task_count'] ?? null;
+            $countGiven = array_key_exists('confirm_task_count', $arguments);
+            if ($taskCount === null) {
+                $resolved['error'] = 'Tactical did not say readably how many tasks are assigned to this check. Nothing was sent.';
+            } elseif (($countGiven || $taskCount > 0) && $typedCount !== $taskCount && $typedCount !== (string) $taskCount) {
+                $resolved['error'] = "{$taskCount} task(s) are assigned to this check. Deleting it leaves them in Tactical without a check, so a task that runs when this check fails is no longer started by it. To delete the check, repeat the call with confirm_task_count {$taskCount}. Nothing was sent.";
             }
         }
         $targetClientId = array_key_exists('client_id', $resolved) ? $resolved['client_id'] : $clientId;
@@ -2134,14 +2146,9 @@ class StaffTacticalAdminToolExecutor
             null => "{$sent}, and the list could not be read afterwards. It is not known whether the check is gone. Read the list before trying again.",
         };
 
-        // on_delete=SET_NULL on AutomatedTask.assigned_check (autotasks/models.py).
-        $tasks = $resolved['check']['assignedtasks'] ?? null;
-        $taskCount = is_array($tasks) && array_is_list($tasks) ? count($tasks) : null;
-        $taskNote = match ($taskCount) {
-            0 => '',
-            null => ' Tactical did not say readably whether tasks were assigned to this check. Deleting a check leaves its tasks in place without a check.',
-            default => " Before the delete, {$taskCount} task(s) were assigned to this check. Deleting a check leaves its tasks in place without a check, so a task that runs when this check fails is no longer started by it.",
-        };
+        $taskNote = $taskCount === 0
+            ? ''
+            : " Before the delete, {$taskCount} task(s) were assigned to this check. Deleting a check leaves its tasks in place without a check, so a task that runs when this check fails is no longer started by it.";
         $this->auditAttempt($tool, $gone === true ? 'executed' : 'executed_unverified', $targetClientId, $contentHash, "{$resolved['label']}. {$message}{$taskNote}", $actorLabel);
 
         return array_filter([
@@ -2150,7 +2157,7 @@ class StaffTacticalAdminToolExecutor
             'verified_gone' => $gone === true,
             'check_id' => $checkId,
             'check_name' => $this->redactor->redactString($resolved['name']),
-            'assigned_tasks' => $taskCount ?? 'unknown',
+            'assigned_tasks' => $taskCount,
             'message' => $message.$taskNote,
         ], fn (mixed $value): bool => $value !== null);
     }
@@ -7428,9 +7435,10 @@ class StaffTacticalAdminToolExecutor
     {
         return self::tool(
             'tactical_delete_check',
-            'Delete one Tactical check from a verified automation policy or PSA-derived agent using DELETE checks/{id}/. This cannot be undone. A policy check disappears from every device that gets it from the policy, so it is refused when an agent is named: name the policy and type its name. For an agent check, type the hostname. The check name must be typed too. Tasks assigned to the check stay in Tactical without a check; the answer gives their number. The answer says the check is gone only when the list read afterwards no longer has it.',
+            'Delete one Tactical check from a verified automation policy or PSA-derived agent using DELETE checks/{id}/. This cannot be undone. A policy check disappears from every device that gets it from the policy, so it is refused when an agent is named: name the policy and type its name. For an agent check, type the hostname. The check name must be typed too. Tasks assigned to the check stay in Tactical without a check: when there are any, the call is refused with their number, and deletes only when repeated with that number in confirm_task_count. It is also refused when their number cannot be read. The answer says the check is gone only when the list read afterwards no longer has it.',
             array_merge(self::reasonProperties(), self::checkSelectorProperties(), [
                 'confirm_check_name' => ['type' => 'string', 'description' => "Typed check name: the check's name in Tactical or, when that is empty, its readable_desc."],
+                'confirm_task_count' => ['type' => 'integer', 'description' => 'Typed number of tasks assigned to the check. Needed only when there are any; the refusal gives the number.'],
             ]),
             ['reason', 'check_id', 'confirm_check_name'],
         );

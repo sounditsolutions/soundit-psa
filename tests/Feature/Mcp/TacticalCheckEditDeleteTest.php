@@ -366,23 +366,90 @@ class TacticalCheckEditDeleteTest extends TestCase
         $this->assertRefused($this->callTool(self::DELETE, $this->agentCheck(32, ['confirm_check_name' => 'x'])), 'no name and no readable_desc');
     }
 
-    public function test_assigned_tasks_are_counted_in_the_answer(): void
+    /** @param array<string, mixed> $more */
+    private function deleteWithTasks(int $tasks, array $more = []): TestResponse
     {
-        $this->checks[31]['assignedtasks'] = [['id' => 1], ['id' => 2]];
-        $answer = $this->ok($this->callTool(self::DELETE, $this->agentCheck(31, ['confirm_check_name' => 'Update check'])));
+        $this->checks[31]['assignedtasks'] = array_map(fn (int $id): array => ['id' => $id], $tasks === 0 ? [] : range(1, $tasks));
 
+        return $this->callTool(self::DELETE, $this->agentCheck(31, $more + ['confirm_check_name' => 'Update check']));
+    }
+
+    public function test_a_check_with_tasks_is_not_deleted_until_their_number_is_typed(): void
+    {
+        $this->assertRefused($this->deleteWithTasks(2), '2 task(s) are assigned to this check');
+        $this->assertStringContainsString('confirm_task_count', $this->lastAudit()->summary);
+        $this->assertArrayHasKey(31, $this->checks);
+
+        $answer = $this->ok($this->deleteWithTasks(2, ['confirm_task_count' => 2]));
+
+        $this->assertSame([['DELETE', 'checks/31', null]], $this->writes);
+        $this->assertTrue($answer['verified_gone']);
         $this->assertSame(2, $answer['assigned_tasks']);
         $this->assertStringContainsString('2 task(s) were assigned to this check', $answer['message']);
         $this->assertStringContainsString('2 task(s) were assigned', $this->lastAudit()->summary);
     }
 
-    public function test_unreadable_assigned_tasks_are_not_counted_as_none(): void
+    /** @return array<string, array{0: mixed}> */
+    public static function wrongTaskCounts(): array
     {
-        unset($this->checks[31]['assignedtasks']);
-        $answer = $this->ok($this->callTool(self::DELETE, $this->agentCheck(31, ['confirm_check_name' => 'Update check'])));
+        return [
+            'lower' => [1], 'higher' => [3], 'zero' => [0], 'null' => [null], 'empty' => [''], 'yes' => [true],
+            'words' => ['two'], 'fraction' => [2.5], 'number then text' => ['2 tasks'], 'list' => [[2]],
+        ];
+    }
 
-        $this->assertSame('unknown', $answer['assigned_tasks']);
-        $this->assertStringContainsString('did not say readably whether tasks were assigned', $answer['message']);
+    #[DataProvider('wrongTaskCounts')]
+    public function test_a_wrong_number_of_tasks_is_refused(mixed $typed): void
+    {
+        $this->assertRefused($this->deleteWithTasks(2, ['confirm_task_count' => $typed]), '2 task(s) are assigned to this check');
+    }
+
+    public function test_a_number_of_tasks_that_changed_is_refused_with_the_new_number(): void
+    {
+        $this->assertRefused($this->deleteWithTasks(2), '2 task(s) are assigned to this check');
+        $this->assertRefused($this->deleteWithTasks(3, ['confirm_task_count' => 2]), '3 task(s) are assigned to this check');
+        $this->assertRefused($this->deleteWithTasks(0, ['confirm_task_count' => 2]), '0 task(s) are assigned to this check');
+    }
+
+    public function test_a_check_of_a_policy_needs_the_number_of_tasks_too(): void
+    {
+        $this->checks[41]['assignedtasks'] = [['id' => 1]];
+
+        $this->assertRefused($this->callTool(self::DELETE, $this->policyCheck(41, ['confirm_check_name' => 'Policy check'])), '1 task(s) are assigned to this check');
+        $this->ok($this->callTool(self::DELETE, $this->policyCheck(41, ['confirm_check_name' => 'Policy check', 'confirm_task_count' => 1])));
+        $this->assertArrayNotHasKey(41, $this->checks);
+    }
+
+    public function test_the_number_of_tasks_can_be_typed_as_text(): void
+    {
+        $this->assertSame(2, $this->ok($this->deleteWithTasks(2, ['confirm_task_count' => '2']))['assigned_tasks']);
+    }
+
+    public function test_a_check_without_tasks_can_be_deleted_with_the_number_zero(): void
+    {
+        $this->assertSame(0, $this->ok($this->deleteWithTasks(0, ['confirm_task_count' => 0]))['assigned_tasks']);
+    }
+
+    /** @return array<string, array{0: mixed}> */
+    public static function unreadableTasks(): array
+    {
+        return ['missing' => ['missing'], 'null' => [null], 'text' => ['2'], 'number' => [2], 'object' => [['id' => 1]]];
+    }
+
+    #[DataProvider('unreadableTasks')]
+    public function test_a_check_whose_tasks_cannot_be_read_is_not_deleted(mixed $tasks): void
+    {
+        $this->checks[31]['assignedtasks'] = $tasks;
+        if ($tasks === 'missing') {
+            unset($this->checks[31]['assignedtasks']);
+        }
+
+        foreach ([[], ['confirm_task_count' => 0], ['confirm_task_count' => 1]] as $typed) {
+            $this->assertRefused(
+                $this->callTool(self::DELETE, $this->agentCheck(31, $typed + ['confirm_check_name' => 'Update check'])),
+                'did not say readably how many tasks are assigned',
+            );
+        }
     }
 
     public function test_an_empty_list_after_the_delete_counts_only_with_a_404_for_the_check(): void
