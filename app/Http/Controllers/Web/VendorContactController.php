@@ -2,13 +2,13 @@
 
 namespace App\Http\Controllers\Web;
 
+use App\Http\Controllers\Concerns\SendsVendorSavesBack;
 use App\Http\Controllers\Controller;
 use App\Models\Vendor;
 use App\Models\VendorContact;
 use App\Services\Vendors\VendorService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Validation\ValidationException;
 
 /**
  * The vendor contact form and its Deactivate and Reactivate buttons. Admin routes with
@@ -17,6 +17,8 @@ use Illuminate\Validation\ValidationException;
  */
 class VendorContactController extends Controller
 {
+    use SendsVendorSavesBack;
+
     private const FIELDS = ['name', 'role', 'email', 'phone'];
 
     public function __construct(private readonly VendorService $vendors) {}
@@ -28,11 +30,7 @@ class VendorContactController extends Controller
 
     public function store(Request $request, Vendor $vendor): RedirectResponse
     {
-        try {
-            $this->vendors->createContact($vendor, $request->only(self::FIELDS));
-        } catch (ValidationException $e) {
-            throw $e->redirectTo(route('vendors.contacts.create', $vendor));
-        }
+        $this->orBackTo(route('vendors.contacts.create', $vendor), fn () => $this->vendors->createContact($vendor, $request->only(self::FIELDS)));
 
         return redirect()->route('vendors.show', $vendor)->with('success', 'Contact added.');
     }
@@ -49,11 +47,7 @@ class VendorContactController extends Controller
         if ($request->input('is_active') === $request->input('is_active_was')) {
             unset($input['is_active']);
         }
-        try {
-            $this->vendors->updateContact($contact, $input);
-        } catch (ValidationException $e) {
-            throw $e->redirectTo(route('vendors.contacts.edit', [$vendor, $contact]));
-        }
+        $this->orBackTo(route('vendors.contacts.edit', [$vendor, $contact]), fn () => $this->vendors->updateContact($contact, $input));
 
         return redirect()->route('vendors.show', $vendor)->with('success', 'Changes saved.');
     }
@@ -71,12 +65,8 @@ class VendorContactController extends Controller
     private function setActive(Vendor $vendor, VendorContact $contact, bool $active, string $done): RedirectResponse
     {
         $page = route('vendors.show', $vendor);
-        try {
-            $this->vendors->updateContact($contact, ['is_active' => $active]);
-        } catch (ValidationException $e) {
-            // Its own bag, so the vendor page shows the refusal under this contact's row.
-            throw $e->errorBag('contact-'.$contact->id)->redirectTo($page);
-        }
+        // Its own bag, so the vendor page shows the refusal under this contact's row.
+        $this->orBackTo($page, fn () => $this->vendors->updateContact($contact, ['is_active' => $active]), 'contact-'.$contact->id);
 
         return redirect($page)->with('success', $done);
     }
