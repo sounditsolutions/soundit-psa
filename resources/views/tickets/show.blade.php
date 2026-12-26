@@ -62,7 +62,7 @@
 
                 <div id="descriptionView" class="{{ $descriptionEditOpen ? 'd-none' : '' }}">
                     @if($ticket->rendered_description)
-                        <div class="note-body">{!! $ticket->rendered_description !!}</div>
+                        <div class="note-body">{!! App\Helpers\StaffPagePictures::filter($ticket->rendered_description) !!}</div>
                     @else
                         <p class="text-muted small fst-italic mb-0">No description.</p>
                     @endif
@@ -124,7 +124,7 @@
                             <span class="badge bg-info ms-2">AI-drafted · review</span>
                         @endif
                     </label>
-                    <div class="note-body">{!! App\Helpers\MarkdownRenderer::render($ticket->resolution) !!}</div>
+                    <div class="note-body">{!! App\Helpers\StaffPagePictures::filter(App\Helpers\MarkdownRenderer::render($ticket->resolution)) !!}</div>
                 </div>
             </div>
         @endif
@@ -218,7 +218,7 @@
                                     <div class="small text-muted mt-1">{{ $item->notes }}</div>
                                 @endif
                                 @if($item->call_summary)
-                                    <div class="small mt-1">{!! App\Helpers\MarkdownRenderer::render($item->call_summary) !!}</div>
+                                    <div class="small mt-1">{!! App\Helpers\StaffPagePictures::filter(App\Helpers\MarkdownRenderer::render($item->call_summary)) !!}</div>
                                 @endif
                             </div>
                         </div>
@@ -269,7 +269,7 @@
                                                     </span>
                                                 @endif
                                             </div>
-                                            <div class="note-body">{!! $note->rendered_body !!}</div>
+                                            <div class="note-body">{!! App\Helpers\StaffPagePictures::filter($note->rendered_body) !!}</div>
                                             @if($note->attachments->where('is_inline', false)->isNotEmpty())
                                                 <div class="mt-2">
                                                     @foreach($note->attachments->where('is_inline', false) as $att)
@@ -320,7 +320,7 @@
                                             <i class="bi bi-chevron-down me-1"></i>Show full analysis
                                         </a>
                                         <div class="collapse" id="aiNote{{ $note->id }}">
-                                            <div class="small mt-2 p-2 bg-light rounded note-body">{!! $note->rendered_body !!}</div>
+                                            <div class="small mt-2 p-2 bg-light rounded note-body">{!! App\Helpers\StaffPagePictures::filter($note->rendered_body) !!}</div>
                                         </div>
                                     @endif
                                     @if($note->attachments->where('is_inline', false)->isNotEmpty())
@@ -440,7 +440,7 @@
                                             @endif
                                         </div>
                                     @endif
-                                    <div class="small note-body">{!! $note->rendered_body !!}</div>
+                                    <div class="small note-body">{!! App\Helpers\StaffPagePictures::filter($note->rendered_body) !!}</div>
                                     @if($note->attachments->where('is_inline', false)->isNotEmpty())
                                         <div class="mt-2">
                                             @foreach($note->attachments->where('is_inline', false) as $att)
@@ -567,7 +567,7 @@
                                         <div class="mb-3">
                                             <label class="form-label small text-muted">AI Summary</label>
                                             <div class="small p-2 bg-light rounded" style="max-height: 150px; overflow-y: auto;">
-                                                {!! App\Helpers\MarkdownRenderer::render($item->call_summary) !!}
+                                                {!! App\Helpers\StaffPagePictures::filter(App\Helpers\MarkdownRenderer::render($item->call_summary)) !!}
                                             </div>
                                         </div>
                                     @endif

@@ -3,6 +3,7 @@
 namespace App\Services\Tactical\Actions;
 
 use App\Services\ControlD\ControlDProvisioning;
+use App\Services\Wiki\Mining\RedactedText;
 use App\Services\Wiki\Mining\WikiRedactor;
 
 /**
@@ -261,7 +262,9 @@ class ActionRedactor
     /** Run a single string value through the secret-shape patterns. */
     public function redactString(string $value): string
     {
-        return $this->wiki->redact($value);
+        // Callers store the result, and other code later fences or scans it, so an
+        // instruction phrase is not left with only its first word hidden.
+        return RedactedText::redact($this->wiki, $value);
     }
 
     /**
@@ -318,7 +321,7 @@ class ActionRedactor
 
         // WikiRedactor (keyword-adjacent shapes) + the stricter output-path
         // backstop for bare credentials a script may print.
-        $clean = $this->redactOutputSecrets($this->redactString($output));
+        $clean = $this->redactWithBackstop($output);
 
         if ($truncated) {
             $clean .= "\n…[truncated]";
@@ -376,7 +379,27 @@ class ActionRedactor
         }
 
         // WikiRedactor (keyword-adjacent) + the bare-credential output backstop.
-        return $this->redactOutputSecrets($this->redactString($command));
+        return $this->redactWithBackstop($command);
+    }
+
+    /**
+     * WikiRedactor, then the audit-output-only secret backstop (see OUTPUT_SECRET_PATTERNS). The backstop's
+     * matches are also found in the text before WikiRedactor changes it: in "access_token: Bearer <tok>" it
+     * hides the word Bearer as the value, and pattern A would then not find the token. An engine error on
+     * that search returns an empty string.
+     */
+    private function redactWithBackstop(string $text): string
+    {
+        $matches = [];
+        foreach (array_keys(self::OUTPUT_SECRET_PATTERNS) as $pattern) {
+            $found = RedactedText::overlappingMatches($pattern, $text);
+            if ($found === null) {
+                return '';
+            }
+            array_push($matches, ...$found);
+        }
+
+        return $this->redactOutputSecrets(RedactedText::hideCut($text, $this->redactString($text), $matches));
     }
 
     /** Apply the audit-output-only secret backstop (see OUTPUT_SECRET_PATTERNS). */

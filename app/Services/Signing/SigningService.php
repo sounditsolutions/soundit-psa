@@ -2,6 +2,7 @@
 
 namespace App\Services\Signing;
 
+use App\Enums\QuantityType;
 use App\Models\AgreementTemplate;
 use App\Models\Contract;
 use App\Models\SignableDocument;
@@ -211,15 +212,25 @@ class SigningService
         });
     }
 
+    /** The product's volume rate card as a line freezes it, or null where billing would not read it for that line. */
+    public static function volumeCard(?array $bands, ?QuantityType $basis, ?Sku $sku): ?array
+    {
+        if (TieredPricing::normalize($bands ?? []) !== [] || ! PricingModelOverride::volumeRateCardApplies($basis, $sku)) {
+            return null;
+        }
+
+        return $sku->backupStorageTiers->map(fn ($tier) => [
+            'up_to_gb' => $tier->up_to_gb, 'unit_price' => $tier->unit_price,
+        ])->all();
+    }
+
     private function renderedLine(\App\Models\ContractLine $line): array
     {
         $attributes = $line->attributesToArray();
         $sku = $line->sku_id ? Sku::find($line->sku_id) : null;
-        if (TieredPricing::normalize($line->pricing_tiers ?? []) === []
-            && PricingModelOverride::volumeRateCardApplies($line->quantity_type, $sku)) {
-            $attributes['sku_volume_tiers'] = $sku->backupStorageTiers->map(fn ($tier) => [
-                'up_to_gb' => $tier->up_to_gb, 'unit_price' => $tier->unit_price,
-            ])->all();
+        $card = self::volumeCard($line->pricing_tiers, $line->quantity_type, $sku);
+        if ($card !== null) {
+            $attributes['sku_volume_tiers'] = $card;
         }
 
         return $attributes;
@@ -394,46 +405,12 @@ class SigningService
      */
     private function changeOrderChain(Contract $contract): array
     {
-        $documents = SignableDocument::query()->where('contract_id', $contract->id)->whereIn('kind', ['agreement', 'change_order'])
-            ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
-        $agreements = $documents->filter(fn (SignableDocument $document) => $document->kind === 'agreement' && $document->isFinal());
-        if ($agreements->isEmpty()) {
-            throw new ChangeOrderRefused('chain_no_final_agreement', 'This contract has no final agreement to change. An agreement is final once the client has signed it and, if that agreement needs a countersignature, it has been countersigned.');
-        }
-        if ($agreements->count() > 1) {
-            throw new ChangeOrderRefused('chain_second_final_agreement', 'This contract has more than one signed agreement, so it is not clear which one to change.');
-        }
-        $changeOrders = $documents->where('kind', 'change_order');
-        $finals = $changeOrders->filter(fn (SignableDocument $document) => $document->isFinal());
-        foreach ($finals as $final) {
-            // Only this contract's agreements and change orders are in $documents.
-            $parent = $documents->get($final->parent_document_id);
-            if ($parent === null || $parent->status === 'void') {
-                throw new ChangeOrderRefused('chain_broken_link', 'Change order '.$final->version.' does not point to a usable agreement or change order on this contract.');
-            }
-            if (! $parent->isFinal()) {
-                throw new ChangeOrderRefused('chain_parent_not_final', 'Change order '.$final->version.' is final, but the document it changes is not.');
-            }
-        }
-        // Final or open: a void change order takes no place in the chain.
-        $live = $changeOrders->reject(fn (SignableDocument $document) => $document->status === 'void');
-        if ($live->countBy('parent_document_id')->max() > 1) {
-            throw new ChangeOrderRefused('chain_fork', 'Two change orders change the same document, so it is not clear which one comes next.');
-        }
-        $agreement = $agreements->first();
-        $last = $agreement;
-        $reached = 0;
-        while (($next = $finals->firstWhere('parent_document_id', $last->id)) !== null) {
-            $last = $next;
-            $reached++;
-        }
-        if ($reached !== $finals->count()) {
-            throw new ChangeOrderRefused('chain_orphan_final', 'A final change order does not lead back to the signed agreement.');
-        }
-        if ($live->count() > $finals->count()) {
+        $chain = ChangeOrderChain::locked($contract->id);
+        $finals = $chain->finals();
+        if ($chain->hasOpen()) {
             throw new ChangeOrderRefused('change_order_open', 'Another change order is still open. Void it first.');
         }
 
-        return [$agreement, $last];
+        return [$finals[0], $finals[count($finals) - 1]];
     }
 }
