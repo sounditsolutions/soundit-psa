@@ -13,13 +13,15 @@ use Illuminate\Database\Query\Grammars\SQLiteGrammar;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Tests\TestCase;
 
 /**
  * An invoice run prices the profile as it is stored when the run holds its locks,
  * not as the caller read it. SQLite has no row locks, so these tests hand the run
- * a profile that was read before a change. InvoiceRunLockNativeTest has the same
- * races on two MariaDB connections.
+ * a profile that was read before a change. InvoiceRunLockNativeTest runs four races
+ * on two MariaDB connections: a run and an apply in both orders, two runs, and a
+ * staff save during a run.
  */
 class InvoiceRunLockTest extends TestCase
 {
@@ -115,10 +117,29 @@ class InvoiceRunLockTest extends TestCase
         $read = $this->read();
         $this->profile->update($change($this));
         $stored = DB::table('recurring_invoice_profiles')->find($this->profile->id);
+        $logged = [];
+        Log::listen(function ($event) use (&$logged): void {
+            $logged[] = [$event->level, $event->message, $event->context];
+        });
 
         $this->assertSame(['status' => 'skipped', 'invoice' => null, 'reason' => 'profile_changed'], $this->runFor($read));
         $this->assertSame(0, Invoice::withTrashed()->count());
         $this->assertEquals($stored, DB::table('recurring_invoice_profiles')->find($this->profile->id));
+        $this->assertSame([['warning', '[Billing] Skipped profile {id}: its date, contract or active flag is not the one this run was given', ['id' => $this->profile->id]]], $logged);
+    }
+
+    public function test_a_second_run_after_one_with_nothing_to_bill_does_not_bill_the_next_period(): void
+    {
+        $this->profile->update(['skip_zero_invoices' => true]);
+        $this->profile->lines()->update(['fixed_quantity' => 0]);
+        [$first, $second] = [$this->read(), $this->read()];
+
+        $this->assertSame('nothing_to_bill', $this->runFor($first)['reason']);
+        $this->profile->lines()->update(['fixed_quantity' => 2]);
+
+        $this->assertSame(['status' => 'skipped', 'invoice' => null, 'reason' => 'profile_changed'], $this->runFor($second));
+        $this->assertSame(0, Invoice::withTrashed()->count());
+        $this->assertSame('2026-09-01', $this->profile->fresh()->next_run_date->toDateString());
     }
 
     public function test_a_profile_that_was_already_inactive_still_bills_when_a_caller_asks(): void
@@ -130,7 +151,8 @@ class InvoiceRunLockTest extends TestCase
 
     public function test_the_contract_the_profile_and_the_lines_are_the_first_reads_locked_and_in_that_order(): void
     {
-        $read = $this->read();
+        // Nothing loaded: a relation loaded before the locks would then be read here.
+        $read = RecurringInvoiceProfile::findOrFail($this->profile->id);
         $connection = DB::connection();
         $original = $connection->getQueryGrammar();
         // SQLite omits FOR UPDATE; record the lock flag the query carried at compile time.

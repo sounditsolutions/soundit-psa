@@ -504,7 +504,7 @@ class BillingService
             if (! $profile->next_run_date->isSameDay($invoiceDate)
                 || (int) $profile->contract_id !== (int) $contract->id
                 || ($wasActive && ! $profile->is_active)) {
-                Log::warning('[Billing] Skipped profile {id}: it changed while its run was starting', ['id' => $profile->id]);
+                Log::warning('[Billing] Skipped profile {id}: its date, contract or active flag is not the one this run was given', ['id' => $profile->id]);
 
                 return ['status' => 'skipped', 'invoice' => null, 'reason' => 'profile_changed'];
             }
