@@ -30,7 +30,7 @@ class AttachmentPictureRouteTest extends TestCase
         $this->assertSame($html, StaffPagePictures::filter($html));
     }
 
-    /** [address of the route, conditions on its parameters, a picture address that it answers] */
+    /** [address of the route, conditions on its parameters, a picture address that matches it] */
     public static function routesOfThatForm(): array
     {
         return [
@@ -64,6 +64,7 @@ class AttachmentPictureRouteTest extends TestCase
             'condition that ends the search before a fourth part' => ['attachments/{attachment}/{name}/copy', ['name' => '\w+?(*ACCEPT)'], '/attachments/1/a.png'],
             'two optional parameters in a fourth part' => ['attachments/{attachment}/{name}/{size?}.{format?}', [], '/attachments/1/a.png'],
             'two optional parameters without a sign between them' => ['attachments/{attachment}/{name}/{size?}{format?}', [], '/attachments/1/a.png'],
+            'condition with a tilde in a set' => ['{area}/{id}/{name}', ['area' => '[a~]ttachments'], '/attachments/1/a.png'],
             'condition in the address' => ['attachments/{path<.+>}', [], '/attachments/1/a.png'],
             'default in the address' => ['attachments/{attachment}/{name}/{size?full}', [], '/attachments/1/a.png'],
         ];
@@ -76,7 +77,7 @@ class AttachmentPictureRouteTest extends TestCase
 
         $picture = '<img src="'.$address.'">';
         $this->assertSame($picture, StaffPagePictures::filter($picture), 'The picture rule does not keep the example address.');
-        $this->assertTrue($route->matches(Request::create($address)), 'The example address does not reach the route.');
+        $this->assertTrue($route->matches(Request::create($address)), 'The example address does not match the route.');
         $this->assertSame(['attachments.show', 'second'], $this->reachableRoutes());
     }
 
@@ -87,27 +88,35 @@ class AttachmentPictureRouteTest extends TestCase
         $this->assertSame(['attachments.show', 'attachments/{attachment}/restore'], $this->reachableRoutes());
     }
 
-    public function test_routes_of_another_form_are_not_counted(): void
+    public function test_other_routes_are_not_counted(): void
     {
-        Route::post('attachments/{attachment}/{name}', fn () => '');
-        Route::get('attachments/{attachment}', fn () => '');
-        Route::get('attachments/{attachment}/{name}/copy', fn () => '');
-        Route::get('attachments/list/{name}', fn () => '');
-        Route::get('files/{id}/{name}', fn () => '');
-        Route::get('{area}/{id}/{name}', fn () => '')->where('area', 'files|pictures');
-        Route::get('files/{path}', fn () => '')->where('path', '.*');
-        Route::get('files/{name}', fn () => '')->where('name', '[^/]+');
-        Route::get('~files/{id}/{name}', fn () => '');
-        Route::get('attachments/{attachment}/{name}/{size}.{format?}', fn () => '');
-        Route::get('attachments/{attachment}/{name}/{!size?}', fn () => '');
-        Route::get('attachments/{id}', fn () => '')->where('id', '[0-9]+');
-        Route::get('attachments/{key}', fn () => '')->where('key', '(?:[A-Za-z0-9_-]{8,64}|\d+)');
+        $others = [
+            Route::post('attachments/{attachment}/{name}', fn () => ''),
+            Route::get('attachments/{attachment}', fn () => ''),
+            Route::get('attachments/{attachment}/{name}/copy', fn () => ''),
+            Route::get('attachments/list/{name}', fn () => ''),
+            Route::get('files/{id}/{name}', fn () => ''),
+            Route::get('{area}/{id}/{name}', fn () => '')->where('area', 'files|pictures'),
+            Route::get('files/{path}', fn () => '')->where('path', '.*'),
+            Route::get('files/{name}', fn () => '')->where('name', '[^/]+'),
+            Route::get('~files/{id}/{name}', fn () => ''),
+            Route::get('attachments/{attachment}/{name}/{size}.{format?}', fn () => ''),
+            Route::get('attachments/{attachment}/{name}/{!size?}', fn () => ''),
+            Route::get('attachments/{id}', fn () => '')->where('id', '[0-9]+'),
+            Route::get('attachments/{key}', fn () => '')->where('key', '(?:[A-Za-z0-9_-]{8,64}|\d+)'),
+        ];
 
+        foreach ($others as $route) {
+            foreach (['a.png', 'copy', 'restore', '2'] as $name) {
+                $this->assertFalse($route->matches(Request::create('/attachments/1/'.$name)), $route->uri().' matches '.$name);
+            }
+        }
         $this->assertSame(['attachments.show'], $this->reachableRoutes());
     }
 
     /**
-     * The GET routes that this search does not rule out for a picture address. The domain of a route is not read.
+     * The GET routes that this search does not rule out for a picture address. The domain of a route is not
+     * compared, but a condition on a parameter in it is read by hasOpenCondition() like any other.
      *
      * @return list<string> the name of each route, or its address when it has no name
      */
@@ -138,8 +147,8 @@ class AttachmentPictureRouteTest extends TestCase
 
     /**
      * Whether the parts of a route's address can fill "attachments", a number and a file name, from $filled on.
-     * A parameter whose condition is not plain (see isPlain) is taken to accept a slash. Only the first part's
-     * condition is tried on its text: a parameter in another part is taken to fit.
+     * A parameter whose condition is not plain (see isPlain) is taken to accept a slash. A condition is tried
+     * on a text only where a part has to give "attachments": a parameter for the number or the name is taken to fit.
      */
     private function reaches(array $parts, SymfonyRoute $route, int $filled): bool
     {
@@ -148,7 +157,8 @@ class AttachmentPictureRouteTest extends TestCase
         }
 
         $part = array_shift($parts);
-        // Symfony can leave out a last part when each parameter in it has a default. "{!name}" is never left out.
+        // Symfony can leave out last parts made of parameters with a default. This search leaves out any part whose
+        // parameters all have a default, also where Symfony does not. "{!name}" is never left out.
         preg_match_all('/\{([^}]+)\}/', $part, $names);
         $isOptional = $names[1] !== [] && collect($names[1])->every(fn (string $name) => $route->hasDefault($name));
         if ($isOptional && $this->reaches($parts, $route, $filled)) {
@@ -164,7 +174,7 @@ class AttachmentPictureRouteTest extends TestCase
             if (str_starts_with($piece, '{')) {
                 $condition = $route->getRequirement(trim($piece, '{!}'));
                 $isPlain = $isPlain && ($condition === null || $this->isPlain($condition));
-                $pattern .= '(?:'.($condition ?? '[^/]+').')';
+                $pattern .= '(?:'.str_replace('~', '\~', $condition ?? '[^/]+').')';
             } else {
                 $pattern .= preg_quote($piece, '~');
             }
