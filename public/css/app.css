@@ -158,6 +158,29 @@ h1, h2, h3, h4, h5, h6 {
     color: rgba(255, 255, 255, 0.75) !important;
 }
 
+/* A .btn-outline-secondary in the navy bar is a quieter white, on a faint white wash on hover, focus
+   and press. It keeps its own grey in a bar with a bg-* class, and on or in the light surfaces listed
+   here when they sit inside a bar. */
+.card-header:not([class*="bg-"]) .btn-outline-secondary:not(
+    .card-header :is([class*="bg-"], .dropdown-menu, .modal, .alert, .list-group-item, .input-group-text),
+    .card-header :is([class*="bg-"], .dropdown-menu, .modal, .alert, .list-group-item, .input-group-text) *
+) {
+    --bs-btn-color: rgba(255, 255, 255, 0.75);
+    --bs-btn-border-color: rgba(255, 255, 255, 0.5);
+    --bs-btn-hover-bg: rgba(255, 255, 255, 0.1);
+    --bs-btn-hover-border-color: rgba(255, 255, 255, 0.75);
+    --bs-btn-focus-shadow-rgb: 254, 209, 54;
+    --bs-btn-active-bg: rgba(255, 255, 255, 0.2);
+    --bs-btn-active-border-color: #fff;
+    --bs-btn-disabled-color: rgba(255, 255, 255, 0.75);
+    --bs-btn-disabled-border-color: rgba(255, 255, 255, 0.5);
+}
+
+/* The title is navy in a bar that one of these classes makes light. */
+.card-header:is(.bg-white, .bg-light, .bg-opacity-10) {
+    color: var(--primary);
+}
+
 /* ── Tables ── */
 .thead-brand th {
     background: var(--primary);
