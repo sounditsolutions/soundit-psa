@@ -7,11 +7,11 @@ use App\Models\Client;
 use App\Models\License;
 use App\Services\Cipp\CippClient;
 use App\Services\Cipp\CippClientException;
+use App\Services\ClientMappingSave;
 use App\Support\CippConfig;
 use Illuminate\Contracts\Cache\Repository as CacheInterface;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\DB;
 
 class CippTenantController extends Controller
 {
@@ -65,7 +65,7 @@ class CippTenantController extends Controller
         $mappings = $request->input('mappings', []);
         $groups = $request->input('groups', []);
 
-        DB::transaction(function () use ($mappings, $groups) {
+        $error = (new ClientMappingSave('cipp', array_keys(array_filter($mappings))))->run(function (ClientMappingSave $links) use ($mappings, $groups) {
             $previouslyMapped = Client::whereNotNull('cipp_tenant_domain')->pluck('id');
 
             Client::whereNotNull('cipp_tenant_domain')->update([
@@ -75,7 +75,7 @@ class CippTenantController extends Controller
 
             foreach ($mappings as $tenantDomain => $clientId) {
                 if ($clientId) {
-                    Client::where('id', $clientId)->update([
+                    $links->write($clientId, [
                         'cipp_tenant_domain' => $tenantDomain,
                         'cipp_sync_group_id' => $groups[$tenantDomain] ?? null,
                     ]);
@@ -86,6 +86,10 @@ class CippTenantController extends Controller
             $unmapped = $previouslyMapped->diff($stillMapped);
             License::deactivateForClients($unmapped, 'cipp_m365');
         });
+
+        if ($error !== null) {
+            return redirect()->route('settings.cipp-tenants.index')->with('error', $error);
+        }
 
         $mapped = collect($mappings)->filter()->count();
 

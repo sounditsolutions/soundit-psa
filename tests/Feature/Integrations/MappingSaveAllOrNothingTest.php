@@ -1,0 +1,334 @@
+<?php
+
+namespace Tests\Feature\Integrations;
+
+use App\Models\Client;
+use App\Models\License;
+use App\Models\LicenseType;
+use App\Models\User;
+use Illuminate\Database\Events\TransactionCommitted;
+use Illuminate\Database\Events\TransactionRolledBack;
+use Illuminate\Database\QueryException;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Testing\TestResponse;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\TestCase;
+
+/** The QuickBooks, Ninja and Tactical mapping pages save every link or none. */
+class MappingSaveAllOrNothingTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const SENTENCE = 'Nothing was saved. One of the links could not be written.';
+
+    private const NOT_KNOWN = 'It is not known whether the links were saved. Reload this page and check them.';
+
+    /** @var list<MessageLogged> */
+    private array $logged = [];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Http::preventStrayRequests();
+        Event::listen(MessageLogged::class, function (MessageLogged $line): void {
+            $this->logged[] = $line;
+        });
+    }
+
+    /** @return array<string, array{string, string, string, list<string>}> vendor, route prefix, column, numbers */
+    public static function pages(): array
+    {
+        return [
+            'qbo' => ['qbo', 'settings.qbo-clients', 'qbo_customer_id', ['101', '102', '103']],
+            'ninja' => ['ninja', 'settings.ninja-orgs', 'ninja_org_id', ['201', '202', '203']],
+            'tactical' => ['tactical', 'settings.tactical-sites', 'tactical_site_id', ['One|Main', 'Two|Main', 'Three|Main']],
+        ];
+    }
+
+    /**
+     * @param  list<string>  $numbers
+     * @return list<Client>
+     */
+    private function linked(string $vendor, string $column, array $numbers): array
+    {
+        return array_map(function (string $number) use ($vendor, $column): Client {
+            $client = Client::factory()->create(['name' => 'Example '.$number]);
+            $client->forceFill([$column => $number] + ($vendor === 'qbo' ? ['qbo_display_name' => 'Shown '.$number] : []))->saveQuietly();
+
+            return $client;
+        }, $numbers);
+    }
+
+    /** @param  array<int|string, int|string>  $clientByNumber */
+    private function save(string $vendor, string $route, array $clientByNumber): TestResponse
+    {
+        $mappings = $vendor !== 'qbo' ? $clientByNumber : array_map(
+            fn ($clientId) => ['client_id' => $clientId, 'display_name' => 'New name'], $clientByNumber);
+
+        return $this->actingAs(User::factory()->create())->post(route($route.'.update'), ['mappings' => $mappings]);
+    }
+
+    /** @return array<int, string|null> number by client id */
+    private function links(string $column): array
+    {
+        return DB::table('clients')->orderBy('id')->pluck($column, 'id')->map(fn ($n) => $n === null ? null : (string) $n)->all();
+    }
+
+    private function ninjaLicense(Client $client): License
+    {
+        $type = LicenseType::firstOrCreate(['vendor' => 'ninjaone', 'name' => 'Example Backup'], ['is_active' => true]);
+
+        return License::create(['license_type_id' => $type->id, 'client_id' => $client->id, 'quantity' => 4, 'status' => 'active']);
+    }
+
+    /** Throws instead of running the nth query that matches; a database error unless told otherwise. */
+    private function failQuery(string $pattern, int $nth = 1, ?\Throwable $with = null): void
+    {
+        DB::connection()->beforeExecuting(function (string $sql, array $bindings) use ($pattern, &$nth, $with): void {
+            if (preg_match($pattern, str_replace('`', '"', $sql)) && --$nth === 0) {
+                $previous = new \PDOException('synthetic failure');
+                $previous->errorInfo = ['HY000', 1205, 'synthetic failure'];
+                throw $with ?? new QueryException('testing', $sql, $bindings, $previous);
+            }
+        });
+    }
+
+    private function writeOf(string $column): string
+    {
+        return '/^update "clients" set "'.$column.'" = \?.* where "id" = \?/';
+    }
+
+    public function test_a_number_of_a_removed_client_does_not_empty_the_quickbooks_links(): void
+    {
+        $clients = $this->linked('qbo', 'qbo_customer_id', ['101', '102', '103']);
+        $removed = Client::factory()->create(['name' => 'Example Removed', 'qbo_customer_id' => '7']);
+        $removed->delete();
+        $new = Client::factory()->create();
+        $links = $this->links('qbo_customer_id');
+        $names = $this->links('qbo_display_name');
+
+        $response = $this->save('qbo', 'settings.qbo-clients',
+            ['7' => $new->id, '101' => $clients[0]->id, '102' => $clients[1]->id, '103' => $clients[2]->id]);
+
+        $this->assertSame(3, Client::whereNotNull('qbo_customer_id')->count());
+        $this->assertSame($links, $this->links('qbo_customer_id'));
+        $this->assertSame($names, $this->links('qbo_display_name'));
+        $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionMissing('success')
+            ->assertSessionHas('error', 'This number is still held by a removed client (Example Removed). It was not saved.');
+    }
+
+    /** @param  list<string>  $numbers */
+    #[DataProvider('pages')]
+    public function test_a_write_that_fails_halfway_leaves_every_link(string $vendor, string $route, string $column, array $numbers): void
+    {
+        $clients = $this->linked($vendor, $column, $numbers);
+        $license = $this->ninjaLicense($clients[2]);
+        $links = $this->links($column);
+        $names = $this->links('qbo_display_name');
+
+        // The first two swap their numbers and the third is unmapped. The second write fails.
+        $this->failQuery($this->writeOf($column), 2);
+        $response = $this->save($vendor, $route, [$numbers[0] => $clients[1]->id, $numbers[1] => $clients[0]->id, $numbers[2] => '']);
+
+        $this->assertSame($links, $this->links($column));
+        $this->assertSame($names, $this->links('qbo_display_name'));
+        $this->assertSame([4, 'active'], [$license->fresh()->quantity, $license->fresh()->status]);
+        $response->assertRedirect(route($route.'.index'))->assertSessionMissing('success')
+            ->assertSessionHas('error', self::SENTENCE.' Client: '.$clients[0]->name);
+
+        $this->assertCount(1, $this->logged);
+        $this->assertSame(['error', '[ClientLinks] Mapping page save ended with a database error'], [$this->logged[0]->level, $this->logged[0]->message]);
+        $this->assertSame([
+            'exception' => QueryException::class, 'sqlstate' => 'HY000', 'driver_code' => 1205,
+            'vendor' => $vendor, 'client_id' => $clients[0]->id,
+        ], $this->logged[0]->context);
+    }
+
+    /** @param  list<string>  $numbers */
+    #[DataProvider('pages')]
+    public function test_no_client_is_named_when_the_emptying_fails(string $vendor, string $route, string $column, array $numbers): void
+    {
+        $clients = $this->linked($vendor, $column, $numbers);
+        $links = $this->links($column);
+
+        $this->failQuery('/^update "clients" set .* where "'.$column.'" is not null/');
+        $response = $this->save($vendor, $route, [$numbers[0] => $clients[1]->id]);
+
+        $response->assertRedirect(route($route.'.index'))->assertSessionHas('error', self::SENTENCE);
+        $this->assertSame($links, $this->links($column));
+        $this->assertCount(1, $this->logged);
+        $this->assertNull($this->logged[0]->context['client_id']);
+    }
+
+    public function test_a_failed_license_write_leaves_the_ninja_links(): void
+    {
+        $clients = $this->linked('ninja', 'ninja_org_id', ['201', '202']);
+        $license = $this->ninjaLicense($clients[1]);
+        $links = $this->links('ninja_org_id');
+
+        $this->failQuery('/^update "licenses"/');
+        $response = $this->save('ninja', 'settings.ninja-orgs', ['201' => $clients[0]->id, '202' => '']);
+
+        $this->assertSame($links, $this->links('ninja_org_id'));
+        $this->assertSame([4, 'active'], [$license->fresh()->quantity, $license->fresh()->status]);
+        $response->assertRedirect(route('settings.ninja-orgs.index'))->assertSessionHas('error', self::SENTENCE);
+    }
+
+    public function test_the_sentence_is_given_when_the_client_name_cannot_be_read(): void
+    {
+        $clients = $this->linked('qbo', 'qbo_customer_id', ['101']);
+
+        $this->failQuery($this->writeOf('qbo_customer_id'));
+        $this->failQuery('/^select "name" from "clients" where "clients"."id" = /');
+        $response = $this->save('qbo', 'settings.qbo-clients', ['101' => $clients[0]->id]);
+
+        $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', self::SENTENCE);
+        $this->assertCount(1, $this->logged);
+        $this->assertSame($clients[0]->id, $this->logged[0]->context['client_id']);
+    }
+
+    public function test_an_error_that_is_not_from_the_database_is_not_hidden_while_the_name_is_read(): void
+    {
+        $clients = $this->linked('qbo', 'qbo_customer_id', ['101']);
+
+        $this->failQuery($this->writeOf('qbo_customer_id'));
+        $this->failQuery('/^select "name" from "clients" where "clients"."id" = /', 1, new \LogicException('synthetic programming error'));
+
+        $this->save('qbo', 'settings.qbo-clients', ['101' => $clients[0]->id])->assertStatus(500)->assertSessionMissing('error');
+    }
+
+    /** @param  list<string>  $numbers */
+    #[DataProvider('pages')]
+    public function test_an_error_after_the_commit_does_not_say_that_nothing_was_saved(string $vendor, string $route, string $column, array $numbers): void
+    {
+        $clients = $this->linked($vendor, $column, $numbers);
+        Event::listen(TransactionCommitted::class, fn () => throw new \PDOException('synthetic lost answer'));
+
+        $response = $this->save($vendor, $route, [$numbers[0] => $clients[1]->id, $numbers[1] => $clients[0]->id]);
+
+        $this->assertSame([$numbers[1], $numbers[0], null], array_values($this->links($column)));
+        $response->assertRedirect(route($route.'.index'))->assertSessionMissing('success')->assertSessionHas('error', self::NOT_KNOWN);
+        // The error has no database code, and its text is not logged in place of one.
+        $this->assertCount(1, $this->logged);
+        $this->assertSame(['error', '[ClientLinks] Mapping page save ended with a database error'], [$this->logged[0]->level, $this->logged[0]->message]);
+        $this->assertSame([
+            'exception' => \PDOException::class, 'sqlstate' => 0, 'driver_code' => null, 'vendor' => $vendor, 'client_id' => null,
+        ], $this->logged[0]->context);
+    }
+
+    public function test_an_error_after_the_undo_does_not_say_that_nothing_was_saved(): void
+    {
+        $clients = $this->linked('qbo', 'qbo_customer_id', ['101']);
+        $this->failQuery($this->writeOf('qbo_customer_id'));
+        Event::listen(TransactionRolledBack::class, fn () => throw new \PDOException('synthetic error after the undo'));
+
+        $response = $this->save('qbo', 'settings.qbo-clients', ['101' => $clients[0]->id]);
+
+        $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', self::NOT_KNOWN);
+        $this->assertCount(1, $this->logged);
+        $this->assertSame($clients[0]->id, $this->logged[0]->context['client_id']);
+    }
+
+    public function test_nothing_was_saved_when_the_transaction_cannot_start(): void
+    {
+        $clients = $this->linked('qbo', 'qbo_customer_id', ['101']);
+        $links = $this->links('qbo_customer_id');
+        DB::connection()->beforeStartingTransaction(fn () => throw new \PDOException('synthetic failed start'));
+
+        $response = $this->save('qbo', 'settings.qbo-clients', ['102' => $clients[0]->id]);
+
+        $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', self::SENTENCE);
+        $this->assertSame($links, $this->links('qbo_customer_id'));
+        $this->assertCount(1, $this->logged);
+        $this->assertSame([
+            'exception' => \PDOException::class, 'sqlstate' => 0, 'driver_code' => null, 'vendor' => 'qbo', 'client_id' => null,
+        ], $this->logged[0]->context);
+    }
+
+    public function test_a_failed_query_after_the_commit_does_not_say_that_nothing_was_saved(): void
+    {
+        $clients = $this->linked('qbo', 'qbo_customer_id', ['101']);
+        Event::listen(TransactionCommitted::class, fn () => throw new QueryException('testing', 'select 1', [], new \PDOException('synthetic failure')));
+
+        $response = $this->save('qbo', 'settings.qbo-clients', ['102' => $clients[0]->id]);
+
+        $this->assertSame('102', $this->links('qbo_customer_id')[$clients[0]->id]);
+        $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', self::NOT_KNOWN);
+    }
+
+    public function test_nothing_was_saved_when_a_write_ends_with_a_plain_database_error(): void
+    {
+        $clients = $this->linked('qbo', 'qbo_customer_id', ['101']);
+        $links = $this->links('qbo_customer_id');
+        $this->failQuery($this->writeOf('qbo_customer_id'), 1, new \PDOException('synthetic failure'));
+
+        $response = $this->save('qbo', 'settings.qbo-clients', ['102' => $clients[0]->id]);
+
+        $response->assertRedirect(route('settings.qbo-clients.index'))
+            ->assertSessionHas('error', self::SENTENCE.' Client: '.$clients[0]->name);
+        $this->assertSame($links, $this->links('qbo_customer_id'));
+    }
+
+    public function test_no_client_is_named_for_a_client_id_that_is_not_a_number(): void
+    {
+        $clients = $this->linked('qbo', 'qbo_customer_id', ['101']);
+
+        $this->failQuery($this->writeOf('qbo_customer_id'));
+        $response = $this->save('qbo', 'settings.qbo-clients', ['101' => $clients[0]->id.'x']);
+
+        $response->assertSessionHas('error', self::SENTENCE);
+        $this->assertNull($this->logged[0]->context['client_id']);
+    }
+
+    /** @param  list<string>  $numbers */
+    #[DataProvider('pages')]
+    public function test_an_error_that_is_not_from_the_database_is_not_hidden(string $vendor, string $route, string $column, array $numbers): void
+    {
+        $clients = $this->linked($vendor, $column, $numbers);
+        $links = $this->links($column);
+
+        $this->failQuery($this->writeOf($column), 2, new \LogicException('synthetic programming error'));
+        $response = $this->save($vendor, $route, [$numbers[0] => $clients[1]->id, $numbers[1] => $clients[0]->id]);
+
+        $response->assertStatus(500)->assertSessionMissing('error');
+        $this->assertSame($links, $this->links($column));
+        $this->assertCount(1, $this->logged);
+        $this->assertSame('synthetic programming error', $this->logged[0]->message);
+    }
+
+    /** @param  list<string>  $numbers */
+    #[DataProvider('pages')]
+    public function test_a_save_that_works_moves_keeps_and_unmaps(string $vendor, string $route, string $column, array $numbers): void
+    {
+        $clients = $this->linked($vendor, $column, $numbers);
+        $new = Client::factory()->create();
+        $kept = $this->ninjaLicense($clients[0]);
+        $dropped = $this->ninjaLicense($clients[2]);
+
+        $response = $this->save($vendor, $route, [$numbers[0] => $clients[0]->id, $numbers[1] => $new->id, $numbers[2] => '']);
+
+        $said = ['qbo' => 'Saved 2 QBO customer mapping(s).', 'ninja' => 'Saved 2 organization mapping(s).', 'tactical' => 'Saved 2 site mapping(s).'];
+        $response->assertRedirect(route($route.'.index'))->assertSessionHas('success', $said[$vendor])->assertSessionMissing('error');
+        $ids = [$clients[0]->id, $clients[1]->id, $clients[2]->id, $new->id];
+        $this->assertSame(array_combine($ids, [$numbers[0], null, null, $numbers[1]]), $this->links($column));
+        if ($vendor === 'qbo') {
+            $this->assertSame(array_combine($ids, ['New name', null, null, 'New name']), $this->links('qbo_display_name'));
+        }
+        $this->assertSame([4, 'active'], [$kept->fresh()->quantity, $kept->fresh()->status]);
+        $this->assertSame($vendor === 'ninja' ? [0, 'suspended'] : [4, 'active'], [$dropped->fresh()->quantity, $dropped->fresh()->status]);
+        $this->assertSame([], $this->logged);
+    }
+
+    public function test_an_empty_save_unmaps_every_quickbooks_client(): void
+    {
+        $this->linked('qbo', 'qbo_customer_id', ['101', '102']);
+
+        $this->save('qbo', 'settings.qbo-clients', ['101' => '', '102' => ''])->assertSessionHas('success', 'Saved 0 QBO customer mapping(s).');
+
+        $this->assertSame(0, Client::whereNotNull('qbo_customer_id')->orWhereNotNull('qbo_display_name')->count());
+    }
+}

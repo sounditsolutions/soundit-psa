@@ -7,8 +7,8 @@ use App\Models\Client;
 use App\Models\License;
 use App\Services\AppRiver\AppRiverClient;
 use App\Services\AppRiver\AppRiverClientException;
+use App\Services\ClientMappingSave;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 
 class AppRiverCustomerController extends Controller
 {
@@ -51,7 +51,7 @@ class AppRiverCustomerController extends Controller
     {
         $mappings = $request->input('mappings', []);
 
-        DB::transaction(function () use ($mappings) {
+        $error = (new ClientMappingSave('appriver', array_keys(array_filter($mappings))))->run(function (ClientMappingSave $links) use ($mappings) {
             $previouslyMapped = Client::whereNotNull('appriver_customer_id')->pluck('id');
 
             // Clear existing mappings
@@ -60,7 +60,7 @@ class AppRiverCustomerController extends Controller
             // Apply new mappings
             foreach ($mappings as $customerId => $clientId) {
                 if ($clientId) {
-                    Client::where('id', $clientId)->update(['appriver_customer_id' => $customerId]);
+                    $links->write($clientId, ['appriver_customer_id' => $customerId]);
                 }
             }
 
@@ -68,6 +68,10 @@ class AppRiverCustomerController extends Controller
             $unmapped = $previouslyMapped->diff($stillMapped);
             License::deactivateForClients($unmapped, 'appriver');
         });
+
+        if ($error !== null) {
+            return redirect()->route('settings.appriver-customers.index')->with('error', $error);
+        }
 
         $mapped = collect($mappings)->filter()->count();
 
@@ -102,6 +106,7 @@ class AppRiverCustomerController extends Controller
             ->keyBy(fn ($c) => mb_strtolower($c->name));
 
         $matched = 0;
+        $held = [];
 
         foreach ($customers as $customer) {
             $customerId = $customer['CustomerId'] ?? null;
@@ -130,6 +135,11 @@ class AppRiverCustomerController extends Controller
             $matchedClient = $clientsByName->get(mb_strtolower($customerName));
 
             if ($matchedClient) {
+                if ($refusal = ClientMappingSave::heldByRemovedClient('appriver', [$customerId])) {
+                    $held[] = $refusal;
+
+                    continue;
+                }
                 Client::where('id', $matchedClient->id)->update(['appriver_customer_id' => $customerId]);
                 $clientsByName->forget(mb_strtolower($customerName));
                 $matched++;
@@ -141,6 +151,7 @@ class AppRiverCustomerController extends Controller
             : 'No new matches found. Customers may need manual mapping.';
 
         return redirect()->route('settings.appriver-customers.index')
-            ->with($matched > 0 ? 'success' : 'info', $message);
+            ->with($matched > 0 ? 'success' : 'info', $message)
+            ->with('error', implode(' ', $held) ?: null);
     }
 }

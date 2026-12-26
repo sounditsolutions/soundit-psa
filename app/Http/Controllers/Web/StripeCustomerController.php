@@ -4,12 +4,12 @@ namespace App\Http\Controllers\Web;
 
 use App\Http\Controllers\Controller;
 use App\Models\Client;
+use App\Services\ClientMappingSave;
 use App\Services\Stripe\StripeClient;
 use App\Services\Stripe\StripeClientException;
 use App\Services\Stripe\StripeSyncService;
 use App\Support\StripeConfig;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 
 class StripeCustomerController extends Controller
 {
@@ -46,15 +46,19 @@ class StripeCustomerController extends Controller
     {
         $mappings = $request->input('mappings', []);
 
-        DB::transaction(function () use ($mappings) {
+        $error = (new ClientMappingSave('stripe', array_keys(array_filter($mappings))))->run(function (ClientMappingSave $links) use ($mappings) {
             Client::whereNotNull('stripe_customer_id')->update(['stripe_customer_id' => null]);
 
             foreach ($mappings as $stripeId => $clientId) {
                 if ($clientId) {
-                    Client::where('id', $clientId)->update(['stripe_customer_id' => $stripeId]);
+                    $links->write($clientId, ['stripe_customer_id' => $stripeId]);
                 }
             }
         });
+
+        if ($error !== null) {
+            return redirect()->route('settings.stripe-customers.index')->with('error', $error);
+        }
 
         $mapped = collect($mappings)->filter()->count();
 
