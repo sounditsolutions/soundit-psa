@@ -22,6 +22,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 /** Which pictures the wiki pages load. The rule itself: Tests\Unit\Helpers\StaffPagePicturesTest. */
@@ -41,15 +42,19 @@ class WikiPagePicturesTest extends TestCase
 
     private Client $client;
 
+    /** @var list<string> The img tags of the empty search screen, read before a test stores anything. */
+    private array $menuPictures;
+
     protected function setUp(): void
     {
         parent::setUp();
         Http::preventStrayRequests();
-        Http::fake();
         Storage::fake('local');
         Setting::setValue('wiki_enabled', '1');
 
         $this->staff = User::factory()->create()->refresh();
+        $this->menuPictures = $this->imgTags($this->show(route('wiki.search')));
+        $this->app['auth']->forgetGuards();
         $this->client = Client::factory()->create();
     }
 
@@ -80,7 +85,7 @@ class WikiPagePicturesTest extends TestCase
 
     public function test_every_way_a_page_is_opened(): void
     {
-        $global = $this->wikiPage(['slug' => 'runbooks/setup', 'kind' => WikiPageKind::Runbook, 'body_md' => "## Accounts\n\n".self::LOGO."\n\n## Hardware\n\nLaptop.\n"]);
+        $global = $this->wikiPage(['slug' => 'runbooks/setup', 'kind' => WikiPageKind::Runbook, 'body_md' => "## Accounts\n\nGlobal text ".self::LOGO."\n\n## Hardware\n\nLaptop.\n"]);
         $address = route('clients.wiki.show', [$this->client, 'runbooks/setup']);
 
         $this->assertFiltered(1, $this->show(route('wiki.show', 'runbooks/setup')), 'a global page');
@@ -88,11 +93,46 @@ class WikiPagePicturesTest extends TestCase
 
         $this->wikiPage([
             'slug' => 'runbooks/setup', 'kind' => WikiPageKind::Deviation, 'parent_page_id' => $global->id,
-            'body_md' => "## Hardware\n\n".self::LOGO."\n",
+            'body_md' => "## Hardware\n\nClient text ".self::LOGO."\n",
         ], $this->client);
 
         $this->assertFiltered(2, $this->show($address), 'the client page, merged with the global page');
-        $this->assertFiltered(1, $this->show($address.'?merged=0'), 'the client page alone');
+        $alone = $this->show($address.'?merged=0');
+        $this->assertFiltered(1, $alone, 'the client page alone');
+        $this->assertStringContainsString('Client text '.self::LOGO_LINK, $alone);
+        $this->assertStringNotContainsString('Global text ', $alone);
+    }
+
+    public function test_the_layout_of_a_page_stays(): void
+    {
+        $this->wikiPage(['slug' => 'network', 'title' => 'Network']);
+        $global = $this->wikiPage(['slug' => 'runbooks/setup', 'kind' => WikiPageKind::Runbook, 'body_md' => implode("\n\n", [
+            '## Accounts', '### Mail', 'Use `net user` and see [[network|the network]].',
+            "```\nping <host>\n  two\n```", "| Port | Use |\n|---|---|\n| 1 | Uplink |", "- one\n- two", '## Hardware', 'Laptop.',
+        ])."\n"]);
+        $this->wikiPage([
+            'slug' => 'runbooks/setup', 'kind' => WikiPageKind::Deviation, 'parent_page_id' => $global->id,
+            'body_md' => "## Hardware\n\nDesktop.\n",
+        ], $this->client);
+
+        $address = route('clients.wiki.show', [$this->client, 'runbooks/setup']);
+        $layout = [
+            '<h2>Accounts</h2>', '<h3>Mail</h3>', '<h2>Hardware</h2>',
+            '<code>net user</code>', '<a href="'.route('wiki.show', 'network').'">the network</a>',
+            "ping &lt;host&gt;\n  two\n</code></pre>",
+            '<table>', '<th>Port</th>', '<td>Uplink</td>', '</table>', '<li>two</li>',
+        ];
+
+        foreach ([
+            'the global page' => [route('wiki.show', 'runbooks/setup'), [...$layout, '<p>Laptop.</p>']],
+            'the client page, merged with the global page' => [$address, [...$layout, '<em>Client deviation</em>', '<p>Desktop.</p>']],
+            'the client page alone' => [$address.'?merged=0', ['<h2>Hardware</h2>', '<p>Desktop.</p>']],
+        ] as $place => [$opened, $parts]) {
+            $shown = $this->show($opened);
+            foreach ($parts as $part) {
+                $this->assertStringContainsString($part, $shown, $place);
+            }
+        }
     }
 
     // ── The ways a program writes a page ──
@@ -175,6 +215,38 @@ class WikiPagePicturesTest extends TestCase
                 $this->assertStringContainsString($text.e(self::PIXEL), $shown, $name);
             }
         }
+        $history = $this->show(route('wiki.history', $page));
+        $this->assertSame(2, substr_count($history, '>+ '.e(self::PIXEL)), 'both added lines of the history');
+    }
+
+    public function test_the_other_texts_around_a_page_show_a_picture_as_plain_text(): void
+    {
+        $this->client->update(['name' => 'Client '.self::PIXEL]);
+        $slug = 'slug <img src=slug.png>';
+        $anchor = 'part <img src=part.png>';
+        $page = $this->wikiPage(['slug' => $slug, 'title' => 'Notes'], $this->client);
+        $this->fact($page, 'One server.', ['section_anchor' => $anchor]);
+        $this->wikiPage(['slug' => 'shared', 'title' => 'Shared']);
+        $name = 'Client '.e(self::PIXEL);
+
+        $shown = $this->show(route('clients.wiki.show', [$this->client, $slug]));
+        $this->assertNoPicture($shown, 'client page');
+        $this->assertStringContainsString($name.' — Wiki</a>', $shown);
+        $this->assertStringContainsString(e($slug).' · '.$name, preg_replace('/\s+/', ' ', $shown));
+        $this->assertStringContainsString('>'.e(Str::headline($anchor)).': 1 unverified<', $shown);
+
+        foreach ([
+            'global page, opened at a client' => [route('clients.wiki.show', [$this->client, 'shared']), [$name.' — Wiki</a>', '· '.$name]],
+            'list' => [route('clients.wiki.index', $this->client), ['>'.$name.' — Wiki</h1>', '>'.e($slug).'</span>']],
+            'search' => [route('wiki.search', ['q' => 'Notes', 'client_id' => $this->client->id]), ['— '.$name.'</h1>', '>'.$name.' · '.e($slug).'</span>']],
+            'new page' => [route('wiki.create', ['client_id' => $this->client->id]), [$name.'</h1>']],
+        ] as $screen => [$address, $texts]) {
+            $shown = $this->show($address);
+            $this->assertNoPicture($shown, $screen);
+            foreach ($texts as $text) {
+                $this->assertStringContainsString($text, $shown, $screen);
+            }
+        }
     }
 
     // ── Helpers ──
@@ -214,12 +286,17 @@ class WikiPagePicturesTest extends TestCase
         $this->assertNoPicture($shown, $place);
     }
 
-    /** The only pictures on the page are the two logos of the menu. */
+    /** The page has the same img tags as $menuPictures. */
     private function assertNoPicture(string $shown, string $place = ''): void
     {
-        preg_match_all('~<img\b[^>]*~i', $shown, $pictures);
-        $logos = array_filter($pictures[0], fn (string $picture): bool => str_contains($picture, 'class="sidebar-logo-'));
-        $this->assertCount(2, $logos, $place);
-        $this->assertSame([], array_values(array_diff($pictures[0], $logos)), $place);
+        $this->assertSame($this->menuPictures, $this->imgTags($shown), $place);
+    }
+
+    /** @return list<string> */
+    private function imgTags(string $html): array
+    {
+        preg_match_all('~<img\b[^>]*~i', $html, $tags);
+
+        return $tags[0];
     }
 }
