@@ -519,13 +519,15 @@ else
   QUEUE_NEW_START=""
   for _try in $(seq 0 45); do
     [ "$_try" = 0 ] || sleep 2
-    QUEUE_STATE="$(systemctl show -p ActiveState --value -- "$QUEUE_SERVICE" 2>/dev/null)" || QUEUE_STATE=""
+    # The start first, then the state: the state shown with a start is never older than it.
     QUEUE_START="$(TZ=UTC LC_ALL=C systemctl show -p ExecMainStartTimestamp --value -- "$QUEUE_SERVICE" 2>/dev/null)" || QUEUE_START=""
+    QUEUE_STATE="$(systemctl show -p ActiveState --value -- "$QUEUE_SERVICE" 2>/dev/null)" || QUEUE_STATE=""
     # An empty text would read as midnight today, so it is refused before date sees it.
     [ -n "$QUEUE_START" ] || continue
     QUEUE_START_S="$(date -d "$QUEUE_START" +%s 2>/dev/null)" || continue
     [ "$QUEUE_START_S" -gt "$QUEUE_ASKED_AT" ] || continue
     QUEUE_NEW_START="$QUEUE_START"
+    QUEUE_NEW_STATE="$QUEUE_STATE"
     if [ "$QUEUE_STATE" = active ]; then
       QUEUE_NOT_RESTARTED=0
       echo "  Queue worker started again at $(date -u -d "@$QUEUE_START_S" +%Y-%m-%dT%H:%M:%SZ) (restart asked at $(date -u -d "@$QUEUE_ASKED_AT" +%Y-%m-%dT%H:%M:%SZ))."
@@ -533,7 +535,7 @@ else
     fi
   done
   if [ "$QUEUE_NOT_RESTARTED" = 1 ] && [ -n "$QUEUE_NEW_START" ]; then
-    echo "  WARNING: $QUEUE_SERVICE started again ($QUEUE_NEW_START) but was not active when it was read. Last state read: ${QUEUE_STATE:-unknown}." >&2
+    echo "  WARNING: $QUEUE_SERVICE started again ($QUEUE_NEW_START), but no read showed a new start together with an active service. State read with that start: ${QUEUE_NEW_STATE:-unknown}." >&2
   elif [ "$QUEUE_NOT_RESTARTED" = 1 ]; then
     echo "  WARNING: no new start of $QUEUE_SERVICE was seen. Last start read: ${QUEUE_START:-none}, state: ${QUEUE_STATE:-unknown}." >&2
   fi

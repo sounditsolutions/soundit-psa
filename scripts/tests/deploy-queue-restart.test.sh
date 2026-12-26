@@ -5,7 +5,7 @@
 # Every case runs a COPY of deploy.sh against a scratch "server": a stub `ssh`
 # hands the remote command to a local shell, as sshd does, so the real remote part
 # runs in a scratch checkout. php, composer, chown, systemctl and sleep are stubs
-# that write one line each to a log; `date +%s` is a fixed clock. No case can reach
+# that write their calls to a log; `date +%s` is a fixed clock. No case can reach
 # a real host, a real service or a real database.
 #
 # Run from anywhere:
@@ -61,14 +61,14 @@ if [ "$#" -eq 1 ] && [ "$1" = +%s ]; then echo "$FIXED_NOW"; exit 0; fi
 exec "$REAL_DATE" "$@"
 S
 # systemctl answers from "$CASE/reads": one "state|start text" line per try, the
-# last line repeated. The ActiveState question comes first in a try and moves on.
+# last line repeated. The start question comes first in a try and moves on.
 cat >"$STUB/systemctl" <<'S'
 #!/bin/bash
 echo "systemctl $*" >>"$CASE/log"
 echo "arguments $#" >>"$CASE/log"
 [ -f "$CASE/reads" ] || exit 1
 n="$(cat "$CASE/n" 2>/dev/null || echo 0)"
-case "$*" in *ActiveState*) n=$((n + 1)); echo "$n" >"$CASE/n" ;; esac
+case "$*" in *ExecMainStartTimestamp*) n=$((n + 1)); echo "$n" >"$CASE/n" ;; esac
 line="$(sed -n "${n}p" "$CASE/reads")"
 [ -n "$line" ] || line="$(tail -n 1 "$CASE/reads")"
 case "$*" in
@@ -158,7 +158,7 @@ hasnt out 'NOT CHECKED'
 # The old worker goes on: 90 seconds of waiting, then exit 75 in plain words.
 new_case not-seen "$NAMED"
 echo "active|$(stamp $((ASKED - 900)))" >"$CASE/reads"
-run
+QUEUE_NEW_START=left-over run
 is_rc 75
 is_live
 count log 'sleep 2' 45
@@ -178,7 +178,7 @@ new_case not-active "$NAMED"
 echo "failed|$(stamp $((ASKED + 7)))" >"$CASE/reads"
 run
 is_rc 75
-has err "q.service started again ($(stamp $((ASKED + 7)))) but was not active when it was read. Last state read: failed."
+has err "q.service started again ($(stamp $((ASKED + 7)))), but no read showed a new start together with an active service. State read with that start: failed."
 hasnt err 'no new start'
 last err 'was not seen to restart and run'
 
@@ -187,7 +187,29 @@ new_case still-starting "$NAMED"
 echo "activating|$(stamp $((ASKED + 7)))" >"$CASE/reads"
 run
 is_rc 75
-has err 'Last state read: activating.'
+has err 'State read with that start: activating.'
+
+# It is still starting on one read and active on the next: the wait goes on.
+new_case starts-slowly "$NAMED"
+{ echo "activating|$(stamp $((ASKED + 7)))"; echo "active|$(stamp $((ASKED + 9)))"; } >"$CASE/reads"
+run
+is_rc 0
+count log 'sleep 2' 1
+
+# A new start is read once and no start after it: the warning keeps that start and
+# the state that was read with it.
+new_case start-lost "$NAMED"
+{ echo "activating|$(stamp $((ASKED + 7)))"; echo 'active|'; } >"$CASE/reads"
+run
+is_rc 75
+has err "q.service started again ($(stamp $((ASKED + 7)))), but no read showed a new start together with an active service. State read with that start: activating."
+
+# A new start whose state cannot be read.
+new_case no-state "$NAMED"
+echo "|$(stamp $((ASKED + 7)))" >"$CASE/reads"
+run
+is_rc 75
+has err 'State read with that start: unknown.'
 
 # A start text that date(1) cannot read is skipped, and the wait goes on.
 new_case odd-text "$NAMED"
@@ -255,11 +277,12 @@ is_rc 1
 hasnt err "$LIVE"
 
 # The name reaches the server as one word and is not run by the server's shell.
-new_case odd-name 'DEPLOY_QUEUE_SERVICE="q w'"'"'; touch ran-as-code #"'
+ODD='q w'"'"'; touch ran-as-code #$(touch ran-as-code)'
+new_case odd-name "DEPLOY_QUEUE_SERVICE=$(printf '%q' "$ODD")"
 echo "active|$(stamp $((ASKED + 7)))" >"$CASE/reads"
 run
 is_rc 0
-has log 'systemctl show -p ActiveState --value -- q w'"'"'; touch ran-as-code #'
+has log "systemctl show -p ActiveState --value -- $ODD"
 count log 'arguments 6' 2
 if [ -z "$(find "$CASE" -name ran-as-code)" ]; then ok; else bad 'the service name ran as code'; fi
 
