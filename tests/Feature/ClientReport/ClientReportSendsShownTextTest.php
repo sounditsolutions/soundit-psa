@@ -246,11 +246,26 @@ class ClientReportSendsShownTextTest extends TestCase
         $this->assertSame($this->pageText($after), $this->sent[1]['body']);
     }
 
+    public function test_a_second_email_attempt_before_the_page_replaces_the_report_it_shows(): void
+    {
+        $first = $this->open();
+        $second = $this->open();
+        $response = $this->press($this->form($first))->assertSessionHas('success');
+        $this->press($this->form($second))->assertSessionHas('success');
+
+        $after = $this->get($response->headers->get('Location'))->assertOk()->assertDontSee(self::REPLACED);
+
+        $this->assertSame($this->pageText($second), $this->pageText($after));
+        $this->assertSame($this->form($second), $this->form($after));
+        $this->assertSame(2, $this->aiCalls);
+    }
+
     public function test_the_page_shows_a_kept_text_only_for_its_own_client_and_week(): void
     {
         $id = $this->form($this->open())['shown'];
         $other = $this->clientWithContact('Other Corp', 'other@example.test');
 
+        // The id in the session is not tied to a page, so these two pages show the notice too.
         $page = $this->withSession(['weekly_report_shown' => $id])->open($other);
         $this->assertStringContainsString('AI answer number 2 ', $this->pageText($page->assertSee(self::REPLACED)));
 
