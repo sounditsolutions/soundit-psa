@@ -399,10 +399,11 @@ class PowerDmarcDomainController extends Controller
      * A key that was replaced or removed while the reads ran gets no result: the
      * row is locked and compared with the key that was tested before it is written.
      *
-     * A failed read is described by its HTTP status when it has an error status,
-     * and otherwise as no answer or one that could not be read. The exception text
-     * is not repeated: it can quote the request URL and the start of the vendor's
-     * body.
+     * A failed read is described by the HTTP status PowerDmarcClient reports with
+     * it, if any, and otherwise as no answer or one that could not be read. That
+     * status need not be an error: an answer cut off after a 200 reads "failed
+     * (HTTP 200)". The exception text is not repeated: it can quote the request
+     * URL and the start of the vendor's body.
      *
      * Admin-gated in routes (RequireAdmin) like updateKeys: this signs an
      * outbound call with the stored credential, writes verified_at, and its
@@ -494,8 +495,9 @@ class PowerDmarcDomainController extends Controller
     /**
      * Run one read for testKey() and say how it ended. Never throws.
      *
-     * The status is the exception's code, which PowerDmarcClient copies from
-     * the HTTP response (0 when there was none). It is never matched in the
+     * The status is the code of a PowerDmarcClientException: that of the HTTP
+     * response when the request itself failed with one, and otherwise 0, as for
+     * a timeout or an answer without `data`. It is never matched in the
      * exception text, where a domain id of 403 would look like a refusal.
      *
      * `data` must be a list of rows, as the vendor's spec shapes both reads.

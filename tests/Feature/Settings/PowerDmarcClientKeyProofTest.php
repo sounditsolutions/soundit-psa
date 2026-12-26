@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Services\PowerDmarc\PowerDmarcClient;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Exception\RequestException;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
@@ -90,6 +91,7 @@ class PowerDmarcClientKeyProofTest extends TestCase
             'words' => new Response(200, [], '{"data":["denied"]}'),
             'other 403' => new \RuntimeException('not an answer from PowerDMARC', 403),
             '429' => new Response(429, ['Retry-After' => '0'], '{}'),
+            'cut off' => new RequestException('transfer closed', new Request('GET', 'x'), new Response(200)),
             'timeout' => new ConnectException('timed out', new Request('GET', 'x')),
             default => new Response((int) $kind, [], '{"message":"no"}'),
         };
@@ -148,6 +150,7 @@ class PowerDmarcClientKeyProofTest extends TestCase
             'not accepted as valid' => [['health', '422'], false, true, $say($kept, 'failed (HTTP 422)', 'passed')],
             'rate limited' => [['health', '429', '429', '429'], false, true, $say($kept, 'failed (HTTP 429)', 'passed')],
             'timeout' => [['health', 'timeout'], false, true, $say($kept, $unread, 'passed')],
+            'cut off after a 200' => [['health', 'cut off'], false, true, $say($kept, 'failed (HTTP 200)', 'passed')],
             'no data key' => [['health', 'drift'], false, true, $say($kept, $unread, 'passed')],
             'null data' => [['health', 'null'], false, true, $say($kept, $unread, 'passed')],
             'data is an object' => [['health', 'object'], false, true, $say($kept, $unread, 'passed')],
@@ -248,18 +251,33 @@ class PowerDmarcClientKeyProofTest extends TestCase
         );
     }
 
-    public function test_a_mark_set_during_the_test_is_the_one_the_reply_speaks_of(): void
+    /** @return array<string, array{0: ?string, 1: ?string, 2: string, 3: string}> */
+    public static function marksChangedDuringTheTest(): array
+    {
+        $mark = '2026-12-01 09:00:00';
+
+        // [mark at the start, mark when the result is written, aggregate answer, start of the reply]
+        return [
+            'set, then refused' => [null, $mark, '403', 'Key not verified. Its earlier Verified mark was removed. DMARC '],
+            'cleared, then refused' => [$mark, null, '403', 'Key not verified. DMARC '],
+            'set, then failed' => [null, $mark, '500', 'This test did not confirm the key. Its earlier Verified mark was kept. DMARC '],
+            'cleared, then failed' => [$mark, null, '500', 'This test did not confirm the key. DMARC '],
+        ];
+    }
+
+    #[DataProvider('marksChangedDuringTheTest')]
+    public function test_a_mark_changed_during_the_test_is_the_one_the_reply_speaks_of(?string $before, ?string $during, string $answer, string $reply): void
     {
         $client = $this->mappedClient();
-        $this->storeKey($client);
-        $this->bindClientReturning([self::answer('health'), function () use ($client) {
-            ClientPowerdmarcKey::where('client_id', $client->id)->firstOrFail()->update(['verified_at' => '2026-12-01 09:00:00']);
+        $this->storeKey($client, $before);
+        $this->bindClientReturning([self::answer('health'), function () use ($client, $during, $answer) {
+            ClientPowerdmarcKey::where('client_id', $client->id)->firstOrFail()->update(['verified_at' => $during]);
 
-            return self::answer('403');
+            return self::answer($answer);
         }]);
 
-        $this->assertStringStartsWith('Key not verified. Its earlier Verified mark was removed. ', $this->runTest($client)['message']);
-        $this->assertNull($this->verifiedAt($client));
+        $this->assertStringStartsWith($reply, $this->runTest($client)['message']);
+        $this->assertSame($answer === '403' ? null : $during, $this->verifiedAt($client));
     }
 
     public function test_the_row_is_locked_before_the_mark_is_written(): void
@@ -367,14 +385,15 @@ class PowerDmarcClientKeyProofTest extends TestCase
         return $rows;
     }
 
-    /** @return list<string> the paragraphs and steps between the section heading and the form */
+    /** @return list<string> all text between the section heading and the form, one entry per element or list step */
     private function sectionText(\DOMXPath $page): array
     {
         $out = [];
-        $heading = '//h4[normalize-space()="Per-Client API Keys"]/parent::div';
-        foreach ($page->query("{$heading}/following-sibling::p | {$heading}/following-sibling::ol/li") as $node) {
+        $between = '//h4[normalize-space()="Per-Client API Keys"]/parent::div/following-sibling::node()[following-sibling::form]';
+        foreach ($page->query("{$between}[self::text() or self::*][not(self::ol)] | {$between}[self::ol]/node()") as $node) {
             $out[] = self::squash($node->textContent);
         }
+        $out = array_values(array_filter($out, fn ($text) => $text !== ''));
 
         return $out;
     }
@@ -432,7 +451,7 @@ class PowerDmarcClientKeyProofTest extends TestCase
         $this->assertSame([['Acme Co', 'Set — not verified', '••••••••']], $this->keyRows($this->page(partner: true)));
     }
 
-    public function test_the_section_text_is_exact_on_a_partner_and_a_direct_account(): void
+    public function test_the_text_above_the_keys_form_is_exact_on_a_partner_and_a_direct_account(): void
     {
         $this->seedTable();
         $intro = "The account-level key on the Integrations page lists the domains above. If it is a partner (MSSP) key, PowerDMARC does not let it read a customer's aggregate reports, so each client needs a token from its own PowerDMARC customer account. A client with a key below uses it for domain status, aggregate reports and the DNS timeline. ";
