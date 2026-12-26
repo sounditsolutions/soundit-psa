@@ -317,7 +317,6 @@ class AssetMatcher
         Log::info('[Triage] Asset linked to ticket', [
             'ticket_id' => $ticket->id,
             'asset_id' => $asset->id,
-            'hostname' => $asset->hostname,
             'method' => $method,
         ]);
     }
