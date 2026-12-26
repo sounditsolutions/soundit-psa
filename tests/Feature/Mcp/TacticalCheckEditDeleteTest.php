@@ -302,6 +302,26 @@ class TacticalCheckEditDeleteTest extends TestCase
         $this->assertSame('blocked', $this->lastAudit()->result_status);
     }
 
+    /** @return array<string, array{0: array<string, mixed>}> */
+    public static function valuesThatAreNotFalse(): array
+    {
+        return ['a number' => [['email_alert' => 0]], 'null' => [['email_alert' => null]], 'missing' => [[]]];
+    }
+
+    #[DataProvider('valuesThatAreNotFalse')]
+    public function test_a_missing_or_odd_live_value_is_not_taken_for_the_value_asked_for(array $live): void
+    {
+        unset($this->checks[31]['email_alert']);
+        $this->checks[31] += $live;
+        $this->writeActs = false;
+        $answer = $this->ok($this->callTool(self::UPDATE, $this->agentCheck(31, ['email_alert' => false])));
+
+        $this->assertSame([['PUT', 'checks/31', ['email_alert' => false]]], $this->writes);
+        $this->assertFalse($answer['success']);
+        $this->assertSame(['email_alert'], $answer['differing_fields']);
+        $this->assertSame('unknown', $answer['check']['email_alert']);
+    }
+
     // Delete
 
     public function test_a_delete_is_answered_as_gone_after_the_list_was_read_again(): void
@@ -375,6 +395,33 @@ class TacticalCheckEditDeleteTest extends TestCase
     }
 
     /** @return array<string, array{0: \Closure}> */
+    public static function answersThatAreNo404(): array
+    {
+        return [
+            'an error' => [fn (): PromiseInterface => self::respond('busy', 500)],
+            'JSON text' => [fn (): PromiseInterface => self::respond('ok')],
+            'no answer' => [fn (RequestInterface $request): PromiseInterface => self::timeout($request)],
+        ];
+    }
+
+    #[DataProvider('answersThatAreNo404')]
+    public function test_an_empty_list_and_no_404_for_the_check_do_not_count_as_gone(\Closure $check): void
+    {
+        $this->readsAfter = [self::AGENT_LIST => fn (): PromiseInterface => self::respond([]), 'checks/31' => $check];
+        $answer = $this->ok($this->callTool(self::DELETE, $this->agentCheck(31, ['confirm_check_name' => 'Update check'])));
+
+        $this->assertFalse($answer['verified_gone']);
+        $this->assertStringContainsString('It is not known whether the check is gone.', $answer['message']);
+    }
+
+    public function test_an_empty_list_before_a_change_is_told_apart_from_a_list_without_the_check(): void
+    {
+        $this->checks = [];
+
+        $this->assertRefused($this->callTool(self::UPDATE, $this->agentCheck(31, ['run_interval' => 900])), 'Tactical gave no checks for agent PC-01, so check id 31 could not be verified.');
+    }
+
+    /** @return array<string, array{0: \Closure}> */
     public static function unreadableLists(): array
     {
         return [
@@ -382,6 +429,9 @@ class TacticalCheckEditDeleteTest extends TestCase
             'JSON text' => [fn (): PromiseInterface => self::respond('ok')],
             'an object' => [fn (): PromiseInterface => self::respond(['results' => []])],
             'a row without an id' => [fn (): PromiseInterface => self::respond([['name' => 'Other']])],
+            'an object with a check in it' => [fn (): PromiseInterface => self::respond(['31' => ['id' => 31, 'agent' => 5, 'policy' => null]])],
+            'an object with another check in it' => [fn (): PromiseInterface => self::respond(['32' => ['id' => 32, 'agent' => 5, 'policy' => null]])],
+            'a good row and one without an id' => [fn (): PromiseInterface => self::respond([['id' => 32, 'agent' => 5, 'policy' => null], ['name' => 'Other']])],
             'a row that is no check' => [fn (): PromiseInterface => self::respond(['x'])],
             'an error' => [fn (): PromiseInterface => self::respond('busy', 500)],
             'no answer' => [fn (RequestInterface $request): PromiseInterface => self::timeout($request)],
@@ -660,6 +710,26 @@ class TacticalCheckEditDeleteTest extends TestCase
         $kept = $this->text($response).json_encode(TechnicianActionLog::all()).json_encode(McpAuditLog::all());
         $this->assertStringNotContainsString('zebra', $kept);
         $this->assertStringContainsString('script_args (2, withheld)', $this->lastAudit()->summary);
+    }
+
+    public function test_a_missing_severity_is_unknown_and_an_empty_one_is_null(): void
+    {
+        $this->checks[31]['alert_severity'] = null;
+        $this->assertNull($this->ok($this->callTool(self::UPDATE, $this->agentCheck(31, ['run_interval' => 900])))['check']['alert_severity']);
+
+        unset($this->checks[31]['alert_severity']);
+        $this->assertSame('unknown', $this->ok($this->callTool(self::UPDATE, $this->agentCheck(31, ['run_interval' => 1800])))['check']['alert_severity']);
+    }
+
+    public function test_a_credential_in_a_check_name_is_hidden(): void
+    {
+        $this->checks[31]['name'] = 'Check password=Example-Pass-7431';
+        $edit = $this->callTool(self::UPDATE, $this->agentCheck(31, ['run_interval' => 900]));
+        $delete = $this->callTool(self::DELETE, $this->agentCheck(31, ['confirm_check_name' => 'Check password=Example-Pass-7431']));
+
+        $this->assertStringContainsString('[REDACTED', $this->ok($edit)['check']['name']);
+        $this->assertStringContainsString('[REDACTED', $this->ok($delete)['check_name']);
+        $this->assertStringNotContainsString('Example-Pass-7431', $this->text($edit).$this->text($delete).json_encode(TechnicianActionLog::all()).json_encode(McpAuditLog::all()));
     }
 
     public function test_malformed_values_are_not_shown_as_off(): void
