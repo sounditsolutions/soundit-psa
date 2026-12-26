@@ -42,7 +42,7 @@ class WikiPagePicturesTest extends TestCase
 
     private Client $client;
 
-    /** @var list<string> The img tags of the empty search screen, read before a test stores anything. */
+    /** @var list<string> The img tags of the empty search screen, read before a test stores a client or a wiki page. */
     private array $menuPictures;
 
     protected function setUp(): void
@@ -54,6 +54,9 @@ class WikiPagePicturesTest extends TestCase
 
         $this->staff = User::factory()->create()->refresh();
         $this->menuPictures = $this->imgTags($this->show(route('wiki.search')));
+        foreach ($this->menuPictures as $picture) {
+            $this->assertStringContainsString('src="'.asset('images').'/', $picture, 'a picture on every screen');
+        }
         $this->app['auth']->forgetGuards();
         $this->client = Client::factory()->create();
     }
@@ -124,14 +127,15 @@ class WikiPagePicturesTest extends TestCase
         ];
 
         foreach ([
-            'the global page' => [route('wiki.show', 'runbooks/setup'), [...$layout, '<p>Laptop.</p>']],
-            'the client page, merged with the global page' => [$address, [...$layout, '<em>Client deviation</em>', '<p>Desktop.</p>']],
-            'the client page alone' => [$address.'?merged=0', ['<h2>Hardware</h2>', '<p>Desktop.</p>']],
-        ] as $place => [$opened, $parts]) {
+            'the global page' => [route('wiki.show', 'runbooks/setup'), [...$layout, '<p>Laptop.</p>'], '<p>Desktop.</p>'],
+            'the client page, merged with the global page' => [$address, [...$layout, '<em>Client deviation</em>', '<p>Desktop.</p>'], '<p>Laptop.</p>'],
+            'the client page alone' => [$address.'?merged=0', ['<h2>Hardware</h2>', '<p>Desktop.</p>'], '<h2>Accounts</h2>'],
+        ] as $place => [$opened, $parts, $absent]) {
             $shown = $this->show($opened);
             foreach ($parts as $part) {
                 $this->assertStringContainsString($part, $shown, $place);
             }
+            $this->assertStringNotContainsString($absent, $shown, $place);
         }
     }
 
@@ -236,7 +240,7 @@ class WikiPagePicturesTest extends TestCase
         $this->assertStringContainsString('>'.e(Str::headline($anchor)).': 1 unverified<', $shown);
 
         foreach ([
-            'global page, opened at a client' => [route('clients.wiki.show', [$this->client, 'shared']), [$name.' — Wiki</a>', '· '.$name]],
+            'global page, opened at a client' => [route('clients.wiki.show', [$this->client, 'shared']), [$name.' — Wiki</a>', '· '.$name, '· shared']],
             'list' => [route('clients.wiki.index', $this->client), ['>'.$name.' — Wiki</h1>', '>'.e($slug).'</span>']],
             'search' => [route('wiki.search', ['q' => 'Notes', 'client_id' => $this->client->id]), ['— '.$name.'</h1>', '>'.$name.' · '.e($slug).'</span>']],
             'new page' => [route('wiki.create', ['client_id' => $this->client->id]), [$name.'</h1>']],
