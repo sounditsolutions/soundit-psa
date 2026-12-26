@@ -72,6 +72,14 @@ class RunScriptActionTest extends TestCase
         $this->action->validateParams(['tactical_script_id' => 201, 'timeout' => 99999]);
     }
 
+    public function test_validate_takes_600_seconds_and_refuses_601(): void
+    {
+        $this->assertSame(600, $this->action->validateParams(['tactical_script_id' => 201, 'timeout' => 600])['timeout']);
+
+        $this->expectException(InvalidActionParams::class);
+        $this->action->validateParams(['tactical_script_id' => 201, 'timeout' => 601]);
+    }
+
     public function test_validate_normalizes_a_simple_arg_string(): void
     {
         $params = $this->action->validateParams([
