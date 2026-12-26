@@ -446,11 +446,12 @@ class BillingApplyOnSign
     }
 
     /**
-     * Billing reads the product's volume card as it is now, and must not use a card
-     * the client never signed. So where the change order added a line, or changed a
+     * Stricter than the price needs: ProfileValues::of() writes the signed price of
+     * a storage line onto the line, so a card that moved later does not change what
+     * an applied line bills. Where the change order added a line, or changed a
      * line's rate, rate bands, quantity basis or card, the signed card must be the
-     * card billing would use for that line today; a line signed with no card passes
-     * only while billing would use none. volumeCard() reads the bands, the basis and
+     * one volumeCard() gives for that line today; a line signed with no card passes
+     * only while it gives none. It reads the line's signed bands and basis and
      * the product; compare() has refused a line whose product changed. Not checked:
      * unchanged and removed lines, and a changed line where none of those four
      * changed.
@@ -515,10 +516,11 @@ class BillingApplyOnSign
     }
 
     /**
-     * What a change order writes at signing: the changed fields of the changed
-     * lines, on the profile row its parent's line pairs with. Only the values
+     * What a change order writes at signing: on each changed line, the values
+     * ProfileValues::of() gives differently for it than for its parent's line, on
+     * the profile row the parent's line pairs with. Only the values
      * ProfileValues::of() names are compared. One that differs from the parent's
-     * refuses the whole apply when the change order changed a field of the same
+     * refuses the whole apply when the change order changes a value of the same
      * DRIFT_GROUPS group on that line; any other is left alone and listed. Any
      * other hand edit is kept and not listed. An edited product or quantity basis
      * refuses in pair(), and so does an edited description on a line that
@@ -535,8 +537,9 @@ class BillingApplyOnSign
         $leftAlone = [];
         foreach ($pairs as [$line, $row]) {
             $change = $changed[(int) $line['sort_order']] ?? null;
-            $fields = $change['fields'] ?? [];
             $signed = ProfileValues::of($line);
+            // By value, not by the document's field names: a new flat rate on a storage line also changes the bands that hold it.
+            $fields = $change === null ? [] : $this->differences(ProfileValues::of($change['becomes']), $signed);
             $drift = $this->differences($signed, $row);
             foreach (self::DRIFT_GROUPS as $group) {
                 foreach (array_intersect($group, array_keys($drift)) as $field) {

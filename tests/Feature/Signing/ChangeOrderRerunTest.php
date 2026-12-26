@@ -732,8 +732,8 @@ class ChangeOrderRerunTest extends TestCase
         return ['at signing' => [true], 're-run' => [false]];
     }
 
-    /** Why such lines are refused: billing prices such a line from the product's card, not from its own rate. */
-    public function test_billing_prices_a_line_signed_with_no_card_from_the_card_the_product_has_now(): void
+    /** The refusals above are stricter than the price needs: once applied, such a line keeps its signed rate. */
+    public function test_a_line_applied_with_no_card_keeps_its_signed_rate_when_the_product_gets_one(): void
     {
         $sku = $this->storage(null);
         $this->assertRerunApplies($this->addedStorageLine($sku));
@@ -742,7 +742,7 @@ class ChangeOrderRerunTest extends TestCase
             ->where('description', 'Example storage')->map(fn (array $line) => [(float) $line['quantity'], (float) $line['unit_price']])->values()->all();
         $this->assertSame([[100.0, 2.0]], $price());
         $sku->backupStorageTiers()->create(['up_to_gb' => null, 'unit_price' => '0.60']);
-        $this->assertSame([[100.0, 0.6]], $price());
+        $this->assertSame([[100.0, 2.0]], $price());
     }
 
     /** The facts INSTALL states about change_unappliable_volume_tiers: it refuses, a newer change order cannot be applied, and it cannot be voided. */
@@ -775,7 +775,7 @@ class ChangeOrderRerunTest extends TestCase
         $this->assertStringEndsWith(
             ' If it refuses with billing_run_due, a billing run is due for the profile; a profile more than one billing cycle behind keeps refusing until billing has caught up.'
             .' If it refuses with change_unappliable_volume_tiers, the product\'s volume rate card is no longer the one the client signed. This command will not apply it, and billing stays as it was. Do not change the product\'s card to make it pass: the card is shared, and every client billed from it would be billed from the old card. A new change order cannot be applied while this one is unapplied, and a final document cannot be voided, so this needs a developer.'
-            ." It refuses with the same code when the change order added a line, or changed a line's rate, rate bands, quantity basis or volume rate card, and that line was signed with no volume rate card but billing would now price it from the product's card, a card the client never signed. Do not remove the product's card to make it pass: every other client billed from it would lose it. This needs a developer too. |\n",
+            ." It refuses with the same code when the change order added a backup-storage line, or changed the rate, rate bands, quantity basis or volume rate card of one, and that line has no rate bands of its own and was signed with no volume rate card but the product has one now, a card the client never signed. Do not remove the product's card to make it pass: every other client billed from it would lose it. This needs a developer too. |\n",
             $rows[0],
         );
     }
