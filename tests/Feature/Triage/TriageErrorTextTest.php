@@ -22,7 +22,11 @@ use Illuminate\Support\Facades\Log;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
-/** A failed triage step leaves the error's class, and a database error's codes, but none of its text. */
+/**
+ * What TriagePipeline logs and stores for a failure, and what the catch in RunTriagePipeline logs and
+ * throws, holds the error's class, and a database error's codes, but none of its text. An error in the
+ * job's first step, which locks the ticket, and the log lines of other triage classes can still hold it.
+ */
 class TriageErrorTextTest extends TestCase
 {
     use RefreshDatabase;
@@ -62,12 +66,21 @@ class TriageErrorTextTest extends TestCase
         return new QueryException('mysql', 'update people set first_name = ?, email = ?', ['Dana', 'dana@example.test'], $cause);
     }
 
+    /** The only errors the framework wraps in a DeadlockException are deadlocks and the like. */
+    private static function deadlock(): DeadlockException
+    {
+        $cause = new \PDOException('SQLSTATE[40001]: 1213 Deadlock found for Dana');
+        $cause->errorInfo = ['40001', 1213, 'Deadlock found for Dana'];
+
+        return new DeadlockException('Deadlock for Dana', 0, new QueryException('mysql', 'update people set first_name = ?', ['Dana'], $cause));
+    }
+
     /** @return array<string, array{\Throwable, string, string}> the error, how it is logged, and its short form in the stored line */
     public static function errors(): array
     {
         return [
             'a database error' => [self::databaseError(), self::DATABASE_ERROR, 'QueryException 23000/1062'],
-            'a deadlock in a nested transaction' => [new DeadlockException('Deadlock for Dana', 0, self::databaseError()), self::DATABASE_ERROR, 'QueryException 23000/1062'],
+            'a deadlock in a nested transaction' => [self::deadlock(), QueryException::class.' 40001/1213', 'QueryException 40001/1213'],
             'another error' => [new \DomainException('No answer for Dana, dana@example.test'), \DomainException::class, 'DomainException'],
         ];
     }
@@ -193,7 +206,7 @@ class TriageErrorTextTest extends TestCase
         ];
     }
 
-    /** The worker asks the bound check, so the job has to ask the same one. */
+    /** The worker asks the bound check about the error it gets, so the job has to ask the same one about its own error, not about the previous one. */
     public function test_the_job_asks_the_check_the_worker_uses(): void
     {
         $this->app->instance(LostConnectionDetector::class, new class implements LostConnectionDetector
@@ -203,7 +216,7 @@ class TriageErrorTextTest extends TestCase
                 return str_contains($e->getMessage(), 'proxy closed');
             }
         });
-        $this->mock(TriagePipeline::class)->shouldReceive('run')->andThrow(new \PDOException('proxy closed for Dana'));
+        $this->mock(TriagePipeline::class)->shouldReceive('run')->andThrow(new \PDOException('proxy closed for Dana', 0, new \LogicException('another text')));
         $job = (new RunTriagePipeline($this->ticket->id))->withFakeQueueInteractions();
 
         try {
@@ -225,10 +238,15 @@ class TriageErrorTextTest extends TestCase
         $this->assertSame(QueryException::class.' 40001/1213', TriagePipeline::describeError(new DeadlockException('Dana', 0, new DeadlockException('Dana', 0, $query))));
         $this->assertSame(DeadlockException::class, TriagePipeline::describeError(new DeadlockException('Dana')));
         $this->assertSame(\PDOException::class, TriagePipeline::describeError(new \PDOException('Dana')));
-        // A failed connection has a code, but no list of codes.
+        // A refused connection has a list of codes, like a failed query.
         $refused = new \PDOException('Dana', 2002);
-        $this->assertSame(\PDOException::class.' 2002', TriagePipeline::describeError($refused));
-        $this->assertSame(QueryException::class.' 2002', TriagePipeline::describeError(new QueryException('mariadb', 'select 1', [], $refused)));
+        $refused->errorInfo = ['HY000', 2002, 'Dana'];
+        $this->assertSame(\PDOException::class.' HY000/2002', TriagePipeline::describeError($refused));
+        $this->assertSame(QueryException::class.' HY000/2002', TriagePipeline::describeError(new QueryException('mariadb', 'select 1', [], $refused)));
+        // Without a list, the error's own code is shown.
+        $noList = new \PDOException('Dana', 2002);
+        $this->assertSame(\PDOException::class.' 2002', TriagePipeline::describeError($noList));
+        $this->assertSame(QueryException::class.' 2002', TriagePipeline::describeError(new QueryException('mariadb', 'select 1', [], $noList)));
         // The code of an ordinary error is not a database code.
         $this->assertSame(\RuntimeException::class, TriagePipeline::describeError(new \RuntimeException('Dana', 529)));
     }
