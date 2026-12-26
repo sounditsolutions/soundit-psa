@@ -3,11 +3,12 @@
 @section('title', 'Alerts Relay Matrix')
 
 @section('content')
+@php($canEdit = (bool) auth()->user()?->isAdmin())
 <div class="container-fluid py-4">
     <div class="d-flex justify-content-between align-items-center mb-3">
         <div>
             <h1 class="h3 mb-1">Alerts Relay Matrix</h1>
-            <p class="text-muted mb-0">Choose which alert types relay to each MCP token, and which also fire a nudge. Relayed alerts queue for the token to poll; “also-nudge” types additionally piggyback a notice onto the agent’s next tool call.</p>
+            <p class="text-muted mb-0">@if($canEdit)Choose which alert types relay to each MCP token, and which also fire a nudge. @endif Relayed alerts queue for the token to poll; “also-nudge” types additionally piggyback a notice onto the agent’s next tool call.</p>
         </div>
         <a class="btn btn-outline-secondary btn-sm" href="{{ route('settings.alerts.index') }}">
             <i class="bi bi-arrow-left me-1"></i>Alerts Hub
@@ -21,9 +22,13 @@
         <div class="alert alert-danger">{{ session('error') }}</div>
     @endif
 
+    @unless ($canEdit)
+        @include('settings._admin-only')
+    @endunless
+
     @if (empty($tokens))
         <div class="alert alert-info">
-            No active MCP tokens yet. Mint a token on the MCP Tokens page to give the matrix a column to relay to.
+            No active MCP tokens yet.{{ $canEdit ? ' Mint a token on the MCP Tokens page to give the matrix a column to relay to.' : '' }}
         </div>
     @else
         <div class="table-responsive border rounded" style="overflow-x: auto;">
@@ -60,7 +65,9 @@
                                             <span class="badge bg-light text-muted border">not routable</span>
                                         @endunless
                                     </div>
-                                    @if ($routable)
+                                    @if ($routable && ! $canEdit)
+                                        <span class="badge ms-2 {{ $globallyOff ? 'bg-secondary' : 'bg-success' }}">{{ $globallyOff ? 'Disabled' : 'Enabled' }}</span>
+                                    @elseif ($routable)
                                         <form method="POST" action="{{ route('settings.alerts.matrix.type-toggle') }}" class="ms-2">
                                             @csrf
                                             <input type="hidden" name="type_key" value="{{ $type['key'] }}">
@@ -79,6 +86,15 @@
                                 <td class="text-center">
                                     @if (! $routable)
                                         <span class="text-muted">—</span>
+                                    @elseif (! $canEdit)
+                                        @if ($cell['relayed'])
+                                            <span class="badge bg-success">Relay</span>
+                                            @if ($cell['nudge'])
+                                                <span class="badge bg-warning text-dark" title="Also-nudge active"><i class="bi bi-bell-fill" aria-hidden="true"></i><span class="visually-hidden">Also-nudge active</span></span>
+                                            @endif
+                                        @else
+                                            <span class="small text-muted">Not relaying</span>
+                                        @endif
                                     @else
                                         <form method="POST" action="{{ route('settings.alerts.matrix.relay') }}" class="d-inline">
                                             @csrf

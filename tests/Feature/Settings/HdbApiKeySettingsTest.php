@@ -62,7 +62,7 @@ class HdbApiKeySettingsTest extends TestCase
     {
         Setting::setEncrypted('hdb_api_key', 'synthetic-api-key');
         $this->actingAs(User::factory()->tech()->create());
-        $this->save(['hdb_api_key_clear' => '1', 'hdb_api_key' => 'synthetic-replacement']);
+        $this->post(route('settings.integrations.t2t.update'), ['hdb_api_key_clear' => '1', 'hdb_api_key' => 'synthetic-replacement'])->assertForbidden();
         $this->assertSame('synthetic-api-key', HdbApiConfig::apiKey());
         $this->postJson(route('settings.integrations.hdb-api.test'))->assertForbidden();
         $this->get(route('settings.integrations'))->assertOk()->assertDontSee('name="hdb_api_key"', false);
@@ -142,7 +142,8 @@ class HdbApiKeySettingsTest extends TestCase
         foreach ([User::factory()->create(), User::factory()->tech()->create()] as $user) {
             $this->actingAs($user);
             foreach ([array_fill_keys(array_keys($values), ''), array_fill_keys(array_keys($values), 'replacement'), []] as $input) {
-                $this->save($input);
+                $response = $this->post(route('settings.integrations.t2t.update'), $input);
+                $user->isAdmin() ? $response->assertRedirect() : $response->assertForbidden();
                 $this->assertSame($snapshot, Setting::whereIn('key', array_keys($values))->orderBy('key')->get()->toArray());
             }
         }
