@@ -26,7 +26,6 @@ class VerifyT2TApiKey
         Log::debug('[T2T] Incoming request', [
             'method' => $request->method(),
             'url' => $request->fullUrl(),
-            'headers' => collect($request->headers->all())->map(fn ($v) => $v[0] ?? $v)->except(['cookie'])->all(),
             'ip' => $request->ip(),
         ]);
 
