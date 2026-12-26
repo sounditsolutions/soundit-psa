@@ -311,7 +311,7 @@ class TieredPricingBillingTest extends TestCase
             'billing_period' => 'monthly',
             'billing_day' => 1,
             'payment_terms_days' => 30,
-            'next_run_date' => '2026-08-01',
+            'next_run_date' => '2026-08-01', 'opened_next_run_date' => '2026-08-01',
             'lines' => [
                 [
                     'description' => 'Managed Services',
@@ -336,7 +336,7 @@ class TieredPricingBillingTest extends TestCase
             'billing_period' => 'monthly',
             'billing_day' => 1,
             'payment_terms_days' => 30,
-            'next_run_date' => '2026-08-01',
+            'next_run_date' => '2026-08-01', 'opened_next_run_date' => '2026-08-01',
             'lines' => [
                 [
                     'description' => 'Managed Services',

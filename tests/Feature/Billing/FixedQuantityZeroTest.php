@@ -434,7 +434,7 @@ class FixedQuantityZeroTest extends TestCase
             'billing_period' => 'monthly',
             'billing_day' => 1,
             'payment_terms_days' => 30,
-            'next_run_date' => '2026-08-01',
+            'next_run_date' => '2026-08-01', 'opened_next_run_date' => '2026-08-01',
             'lines' => [[
                 'id' => $line->id,
                 'description' => 'Fixed line 0',
@@ -461,7 +461,7 @@ class FixedQuantityZeroTest extends TestCase
             'billing_period' => 'monthly',
             'billing_day' => 1,
             'payment_terms_days' => 30,
-            'next_run_date' => '2026-08-01',
+            'next_run_date' => '2026-08-01', 'opened_next_run_date' => '2026-08-01',
             'lines' => [[
                 'id' => $line->id,
                 'description' => 'Line 0',

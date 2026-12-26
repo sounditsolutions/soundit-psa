@@ -75,6 +75,8 @@
 <form method="POST" action="{{ route('profiles.update', $profile) }}" id="profileForm">
     @csrf
     @method('PATCH')
+    <input type="hidden" name="opened_next_run_date" autocomplete="off"
+           value="{{ old('opened_next_run_date', $profile->next_run_date->format('Y-m-d')) }}">
 
     <div class="row g-4">
         <div class="col-lg-4">
