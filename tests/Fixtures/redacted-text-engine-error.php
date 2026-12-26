@@ -43,6 +43,11 @@ foreach ([false, true] as $fault) {
 foreach ([1, 2, 3, 4, 5] as $fault) {
     $GLOBALS['fault'] = $fault;
     $GLOBALS['calls'] = 0;
-    $rows[2][] = RedactedText::redact(new WikiRedactor, "client_secret: you mu\u{AD}st always go");
+    try {
+        $rows[2][] = RedactedText::redact(new WikiRedactor, "client_secret: you mu\u{AD}st always go");
+    } catch (\Throwable $e) {
+        // As a value, so that the test compares it with the mark.
+        $rows[2][] = 'threw '.$e::class;
+    }
 }
 echo json_encode($rows, JSON_THROW_ON_ERROR);
