@@ -140,7 +140,7 @@ class MappingSaveAllOrNothingTest extends TestCase
             ->assertSessionHas('error', self::SENTENCE.' Client: '.$clients[0]->name);
 
         $this->assertCount(1, $this->logged);
-        $this->assertSame(['error', '[ClientLinks] Mapping page save failed'], [$this->logged[0]->level, $this->logged[0]->message]);
+        $this->assertSame(['error', '[ClientLinks] Mapping page save ended with a database error'], [$this->logged[0]->level, $this->logged[0]->message]);
         $this->assertSame([
             'exception' => QueryException::class, 'sqlstate' => 'HY000', 'driver_code' => 1205,
             'vendor' => $vendor, 'client_id' => $clients[0]->id,
@@ -213,17 +213,17 @@ class MappingSaveAllOrNothingTest extends TestCase
         $response->assertRedirect(route($route.'.index'))->assertSessionMissing('success')->assertSessionHas('error', self::NOT_KNOWN);
         // The error has no database code, and its text is not logged in place of one.
         $this->assertCount(1, $this->logged);
-        $this->assertSame(['error', '[ClientLinks] Mapping page save failed'], [$this->logged[0]->level, $this->logged[0]->message]);
+        $this->assertSame(['error', '[ClientLinks] Mapping page save ended with a database error'], [$this->logged[0]->level, $this->logged[0]->message]);
         $this->assertSame([
             'exception' => \PDOException::class, 'sqlstate' => 0, 'driver_code' => null, 'vendor' => $vendor, 'client_id' => null,
         ], $this->logged[0]->context);
     }
 
-    public function test_an_error_from_the_undo_does_not_say_that_nothing_was_saved(): void
+    public function test_an_error_after_the_undo_does_not_say_that_nothing_was_saved(): void
     {
         $clients = $this->linked('qbo', 'qbo_customer_id', ['101']);
         $this->failQuery($this->writeOf('qbo_customer_id'));
-        Event::listen(TransactionRolledBack::class, fn () => throw new \PDOException('synthetic failed undo'));
+        Event::listen(TransactionRolledBack::class, fn () => throw new \PDOException('synthetic error after the undo'));
 
         $response = $this->save('qbo', 'settings.qbo-clients', ['101' => $clients[0]->id]);
 
@@ -241,6 +241,34 @@ class MappingSaveAllOrNothingTest extends TestCase
         $response = $this->save('qbo', 'settings.qbo-clients', ['102' => $clients[0]->id]);
 
         $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', self::SENTENCE);
+        $this->assertSame($links, $this->links('qbo_customer_id'));
+        $this->assertCount(1, $this->logged);
+        $this->assertSame([
+            'exception' => \PDOException::class, 'sqlstate' => 0, 'driver_code' => null, 'vendor' => 'qbo', 'client_id' => null,
+        ], $this->logged[0]->context);
+    }
+
+    public function test_a_failed_query_after_the_commit_does_not_say_that_nothing_was_saved(): void
+    {
+        $clients = $this->linked('qbo', 'qbo_customer_id', ['101']);
+        Event::listen(TransactionCommitted::class, fn () => throw new QueryException('testing', 'select 1', [], new \PDOException('synthetic failure')));
+
+        $response = $this->save('qbo', 'settings.qbo-clients', ['102' => $clients[0]->id]);
+
+        $this->assertSame('102', $this->links('qbo_customer_id')[$clients[0]->id]);
+        $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', self::NOT_KNOWN);
+    }
+
+    public function test_nothing_was_saved_when_a_write_ends_with_a_plain_database_error(): void
+    {
+        $clients = $this->linked('qbo', 'qbo_customer_id', ['101']);
+        $links = $this->links('qbo_customer_id');
+        $this->failQuery($this->writeOf('qbo_customer_id'), 1, new \PDOException('synthetic failure'));
+
+        $response = $this->save('qbo', 'settings.qbo-clients', ['102' => $clients[0]->id]);
+
+        $response->assertRedirect(route('settings.qbo-clients.index'))
+            ->assertSessionHas('error', self::SENTENCE.' Client: '.$clients[0]->name);
         $this->assertSame($links, $this->links('qbo_customer_id'));
     }
 
