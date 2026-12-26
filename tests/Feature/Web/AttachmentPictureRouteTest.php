@@ -41,6 +41,7 @@ class AttachmentPictureRouteTest extends TestCase
             'optional part after the file name' => ['attachments/{attachment}/{name}/{size?}', [], '/attachments/1/a.png'],
             'part of the file name' => ['attachments/{attachment}/{name}.png', [], '/attachments/1/a.png'],
             'one parameter for the rest' => ['attachments/{path}', ['path' => '.*'], '/attachments/1/a.png'],
+            'condition with a dot on the file name' => ['attachments/{id}/{name}', ['name' => '.*'], '/attachments/1/a.png'],
             'rest with a written slash' => ['attachments/{path}', ['path' => '[0-9]+/copy'], '/attachments/1/copy'],
             'parameter first' => ['{area}/{id}/{name}', [], '/attachments/1/a.png'],
             'everything' => ['{path}', ['path' => '.*'], '/attachments/1/a.png'],
@@ -56,8 +57,13 @@ class AttachmentPictureRouteTest extends TestCase
             'condition that closes its group' => ['attachments/{path}', ['path' => '[0-9]+)|(x'], '/attachments/1/copy'],
             'condition that ends the search' => ['attachments/{path}', ['path' => '[0-9]+(*ACCEPT)'], '/attachments/1/copy'],
             'condition that looks ahead' => ['{area}/{id}/{name}', ['area' => 'attachments(?=/)'], '/attachments/1/a.png'],
-            'condition with an anchor' => ['a{area}/{id}/{name}', ['area' => '^ttachments$'], '/attachments/1/a.png'],
-            'condition with a tilde' => ['{area}/{id}/{name}', ['area' => '[^~]+'], '/attachments/1/a.png'],
+            'anchors at both ends, which Symfony removes' => ['a{area}/{id}/{name}', ['area' => '^ttachments$'], '/attachments/1/a.png'],
+            'condition that closes its group after a fixed part' => ['files/{name}', ['name' => 'x)|(.*'], '/attachments/1/a.png'],
+            'condition that closes its group after an escaped bracket' => ['files/{name}', ['name' => '\[x)|(.*|]d'], '/attachments/1/a.png'],
+            'condition that closes its group in a fourth part' => ['attachments/{attachment}/{name}/{size}', ['size' => 'x)|(.*'], '/attachments/1/a.png'],
+            'condition that ends the search before a fourth part' => ['attachments/{attachment}/{name}/copy', ['name' => '\w+?(*ACCEPT)'], '/attachments/1/a.png'],
+            'two optional parameters in a fourth part' => ['attachments/{attachment}/{name}/{size?}.{format?}', [], '/attachments/1/a.png'],
+            'two optional parameters without a sign between them' => ['attachments/{attachment}/{name}/{size?}{format?}', [], '/attachments/1/a.png'],
             'condition in the address' => ['attachments/{path<.+>}', [], '/attachments/1/a.png'],
             'default in the address' => ['attachments/{attachment}/{name}/{size?full}', [], '/attachments/1/a.png'],
         ];
@@ -89,13 +95,22 @@ class AttachmentPictureRouteTest extends TestCase
         Route::get('attachments/list/{name}', fn () => '');
         Route::get('files/{id}/{name}', fn () => '');
         Route::get('{area}/{id}/{name}', fn () => '')->where('area', 'files|pictures');
+        Route::get('files/{path}', fn () => '')->where('path', '.*');
+        Route::get('files/{name}', fn () => '')->where('name', '[^/]+');
+        Route::get('~files/{id}/{name}', fn () => '');
+        Route::get('attachments/{attachment}/{name}/{size}.{format?}', fn () => '');
+        Route::get('attachments/{attachment}/{name}/{!size?}', fn () => '');
         Route::get('attachments/{id}', fn () => '')->where('id', '[0-9]+');
         Route::get('attachments/{key}', fn () => '')->where('key', '(?:[A-Za-z0-9_-]{8,64}|\d+)');
 
         $this->assertSame(['attachments.show'], $this->reachableRoutes());
     }
 
-    /** @return list<string> the name of each GET route that a picture address can reach, or its address when it has no name */
+    /**
+     * The GET routes that this search does not rule out for a picture address. The domain of a route is not read.
+     *
+     * @return list<string> the name of each route, or its address when it has no name
+     */
     private function reachableRoutes(): array
     {
         return collect(Route::getRoutes()->getRoutes())
@@ -104,15 +119,27 @@ class AttachmentPictureRouteTest extends TestCase
                 $compiled = $route->toSymfonyRoute();
 
                 return in_array('GET', $route->methods(), true)
-                    && $this->reaches(explode('/', trim($compiled->getPath(), '/')), $compiled, 0);
+                    && ($this->hasOpenCondition($compiled) || $this->reaches(explode('/', trim($compiled->getPath(), '/')), $compiled, 0));
             })
             ->map(fn (RouteItem $route) => $route->getName() ?? $route->uri())
             ->values()->all();
     }
 
     /**
+     * Whether a condition may act outside its own parameter, as "x)|(.*" or "(*ACCEPT)" does. Such a route is
+     * counted whatever its address is. A condition stays inside when it is plain (see isPlain) after a letter
+     * takes the place of each dot and of each set without a bracket or a backslash in it.
+     */
+    private function hasOpenCondition(SymfonyRoute $route): bool
+    {
+        return collect($route->getRequirements())
+            ->contains(fn (string $condition) => ! $this->isPlain(preg_replace('~\.|\[[^][\\\\]+\]~', 'x', $condition)));
+    }
+
+    /**
      * Whether the parts of a route's address can fill "attachments", a number and a file name, from $filled on.
-     * In doubt the answer is yes: a condition rules out "attachments" or a slash only when it is plain (see isPlain).
+     * A parameter whose condition is not plain (see isPlain) is taken to accept a slash. Only the first part's
+     * condition is tried on its text: a parameter in another part is taken to fit.
      */
     private function reaches(array $parts, SymfonyRoute $route, int $filled): bool
     {
@@ -121,7 +148,9 @@ class AttachmentPictureRouteTest extends TestCase
         }
 
         $part = array_shift($parts);
-        $isOptional = preg_match('/^\{([^!}]+)\}$/', $part, $name) && $route->hasDefault($name[1]);
+        // Symfony can leave out a last part when each parameter in it has a default. "{!name}" is never left out.
+        preg_match_all('/\{([^}]+)\}/', $part, $names);
+        $isOptional = $names[1] !== [] && collect($names[1])->every(fn (string $name) => $route->hasDefault($name));
         if ($isOptional && $this->reaches($parts, $route, $filled)) {
             return true;
         }
@@ -142,7 +171,6 @@ class AttachmentPictureRouteTest extends TestCase
         }
 
         $fits = match (true) {
-            ! $isPlain => true,
             $filled === 0 => preg_match('~^'.$pattern.'$~', 'attachments') === 1,
             str_contains($part, '{') => true,
             default => $filled === 2 || ctype_digit($part),
@@ -164,7 +192,7 @@ class AttachmentPictureRouteTest extends TestCase
     /**
      * Whether a condition is made only of letters, digits, "_", "-", \d, \w, sets of these, "|", closed groups
      * and repetitions. None of these accepts a slash. Any other condition may accept one. A set with "--" is
-     * not plain: the second "-" can start a range that has the slash in it.
+     * not plain: the first "-" can start a range that has the slash in it.
      */
     private function isPlain(string $condition): bool
     {
