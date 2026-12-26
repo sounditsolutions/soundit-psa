@@ -178,7 +178,7 @@ class SignedStoragePriceTest extends TestCase
             'description' => 'Example', 'quantity_type' => 'per_backup_storage_gb', 'unit_price' => '2.00', 'pricing_tiers' => null, 'is_taxable' => false,
             'sku_id' => null, 'sku_volume_tiers' => [['up_to_gb' => null, 'unit_price' => '0.50']],
         ]);
-        $this->assertEquals([0.5, [['up_to' => null, 'unit_price' => 0.5]], 'volume'], [$values['unit_price'], $values['pricing_tiers'], $values['pricing_mode']]);
+        $this->assertSame([0.5, [['up_to' => null, 'unit_price' => 0.5]], 'volume'], [$values['unit_price'], $values['pricing_tiers'], $values['pricing_mode']]);
     }
 
     /** Any card the product form can store bills the same from the line as from the product. */
@@ -245,6 +245,8 @@ class SignedStoragePriceTest extends TestCase
         }
         $before = $this->profileLines();
         $this->assertSame('refused:frozen_volume_card_unusable', $this->billing()->afterFinal($change->fresh(), null));
+        $this->assertSame($before, $this->profileLines());
+        $this->assertSame('refused:frozen_volume_card_unusable', $this->billing()->rerun($change->fresh(), $this->admin)['status']);
         $this->assertSame($before, $this->profileLines());
     }
 
