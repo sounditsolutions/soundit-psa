@@ -97,7 +97,8 @@ class PowerDmarcDomainController extends Controller
         }
 
         // Per-client API keys (ops 440/442): the operational clients, plus any
-        // client that has a mapped domain or already holds a key. A mapped
+        // client that has a mapped domain or already holds a key. A soft-deleted
+        // client counts as unmapped here, so it is listed only for its key. A mapped
         // client that has left the operational scope can still need a key for its
         // reports, and a key on such a client must stay visible, or it could
         // never be cleared or rotated. withTrashed() because SOFT-DELETING a client
@@ -113,7 +114,8 @@ class PowerDmarcDomainController extends Controller
                 ->concat(Client::withTrashed()->whereIn('id', $missingKeyClientIds->all())->get(['id', 'name']));
         }
 
-        // Clients with a mapped domain first, then the rest; by name in each group.
+        // Clients with a mapped domain first, then the rest (soft-deleted clients
+        // among them); by name in each group.
         $isMapped = $mappedClientIds->flip();
         $keyClients = $keyClients
             ->sort(fn ($a, $b) => ($isMapped->has($b->id) <=> $isMapped->has($a->id)) ?: strcasecmp($a->name, $b->name))
@@ -397,8 +399,10 @@ class PowerDmarcDomainController extends Controller
      * A key that was replaced or removed while the reads ran gets no result: the
      * row is locked and compared with the key that was tested before it is written.
      *
-     * A failed read is described by its HTTP status. The exception text is not
-     * repeated: it quotes the request URL and the start of the vendor's body.
+     * A failed read is described by its HTTP status when it has an error status,
+     * and otherwise as no answer or one that could not be read. The exception text
+     * is not repeated: it can quote the request URL and the start of the vendor's
+     * body.
      *
      * Admin-gated in routes (RequireAdmin) like updateKeys: this signs an
      * outbound call with the stored credential, writes verified_at, and its

@@ -144,6 +144,8 @@ class PowerDmarcClientKeyProofTest extends TestCase
             'refused 403, health passed' => [['health', '403'], false, false, $say($removed, 'refused (HTTP 403)', 'passed', ' '.self::STEPS)],
             'refused 401, health refused' => [['401', '401'], false, false, $say($removed, 'refused (HTTP 401)', 'refused (HTTP 401)', ' '.self::STEPS)],
             'server error' => [['health', '500'], false, true, $say($kept, 'failed (HTTP 500)', 'passed')],
+            'not found' => [['health', '404'], false, true, $say($kept, 'failed (HTTP 404)', 'passed')],
+            'not accepted as valid' => [['health', '422'], false, true, $say($kept, 'failed (HTTP 422)', 'passed')],
             'rate limited' => [['health', '429', '429', '429'], false, true, $say($kept, 'failed (HTTP 429)', 'passed')],
             'timeout' => [['health', 'timeout'], false, true, $say($kept, $unread, 'passed')],
             'no data key' => [['health', 'drift'], false, true, $say($kept, $unread, 'passed')],
@@ -244,6 +246,20 @@ class PowerDmarcClientKeyProofTest extends TestCase
             $replaced ? [['client-jwt-8', '2026-12-01 09:00:00']] : [],
             ClientPowerdmarcKey::get()->map(fn ($row) => [$row->api_key, $row->verified_at?->toDateTimeString()])->all(),
         );
+    }
+
+    public function test_a_mark_set_during_the_test_is_the_one_the_reply_speaks_of(): void
+    {
+        $client = $this->mappedClient();
+        $this->storeKey($client);
+        $this->bindClientReturning([self::answer('health'), function () use ($client) {
+            ClientPowerdmarcKey::where('client_id', $client->id)->firstOrFail()->update(['verified_at' => '2026-12-01 09:00:00']);
+
+            return self::answer('403');
+        }]);
+
+        $this->assertStringStartsWith('Key not verified. Its earlier Verified mark was removed. ', $this->runTest($client)['message']);
+        $this->assertNull($this->verifiedAt($client));
     }
 
     public function test_the_row_is_locked_before_the_mark_is_written(): void
@@ -416,7 +432,7 @@ class PowerDmarcClientKeyProofTest extends TestCase
         $this->assertSame([['Acme Co', 'Set — not verified', '••••••••']], $this->keyRows($this->page(partner: true)));
     }
 
-    public function test_the_section_says_only_what_the_vendor_said(): void
+    public function test_the_section_text_is_exact_on_a_partner_and_a_direct_account(): void
     {
         $this->seedTable();
         $intro = "The account-level key on the Integrations page lists the domains above. If it is a partner (MSSP) key, PowerDMARC does not let it read a customer's aggregate reports, so each client needs a token from its own PowerDMARC customer account. A client with a key below uses it for domain status, aggregate reports and the DNS timeline. ";

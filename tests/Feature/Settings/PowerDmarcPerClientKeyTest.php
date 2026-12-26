@@ -258,6 +258,22 @@ class PowerDmarcPerClientKeyTest extends TestCase
         }
     }
 
+    public function test_only_a_401_or_403_answer_gets_the_credential_hint(): void
+    {
+        $client = Client::factory()->create();
+        ClientPowerdmarcDomain::create(['client_id' => $client->id, 'powerdmarc_domain_id' => 7, 'domain_name' => 'acme.com']);
+        // Another status, then an error with code 403 that is not an answer from PowerDMARC.
+        $this->bindClientReturning([new Response(404, [], '{}'), new \RuntimeException('not an answer', 403)]);
+
+        $result = app(PowerDmarcReadOnlyToolset::class)
+            ->execute('powerdmarc_get_domain_status', ['client_id' => $client->id]);
+
+        foreach (['records', 'health'] as $part) {
+            $this->assertNotSame('', $result[$part]['error']);
+            $this->assertStringNotContainsString('This call used', $result[$part]['error']);
+        }
+    }
+
     public function test_an_auth_refusal_names_the_credential_that_was_used(): void
     {
         $client = Client::factory()->create();
