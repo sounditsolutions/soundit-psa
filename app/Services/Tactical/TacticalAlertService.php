@@ -345,6 +345,10 @@ class TacticalAlertService
                 ->where('source_alert_id', $fallbackId)
                 ->whereIn('status', [\App\Enums\AlertStatus::Active, \App\Enums\AlertStatus::Acknowledged, \App\Enums\AlertStatus::Ticketed])
                 ->first();
+
+            if ($alert && ! $this->senderMayResolveByName($alert, $agentId)) {
+                return null;
+            }
         }
 
         if (! $alert) {
@@ -389,6 +393,39 @@ class TacticalAlertService
         ]);
 
         return $alert;
+    }
+
+    /**
+     * A host name and a check name do not prove the client: two clients can each
+     * have a "SERVER01" with the same check. So an alert found by name is resolved
+     * only when it has no client, or when the sending device has the same one.
+     * Log lines hold numbers only.
+     */
+    private function senderMayResolveByName(Alert $alert, ?string $agentId): bool
+    {
+        $senderClientId = $agentId
+            ? TacticalAsset::where('agent_id', $agentId)->first()?->asset?->client_id
+            : null;
+
+        if (AlertService::belongsToOtherClient($alert, $senderClientId)) {
+            Log::warning('[Tactical Alert] Resolved event refused: its client is not the alert client; alert left open', [
+                'source' => AlertSource::Tactical->value,
+                'alert_id' => $alert->id,
+                'alert_client_id' => $alert->client_id,
+                'incoming_client_id' => $senderClientId,
+            ]);
+
+            return false;
+        }
+
+        if ($alert->client_id === null && $senderClientId !== null) {
+            Log::info('[Tactical Alert] Alert with no client is resolved by a device that has one', [
+                'alert_id' => $alert->id,
+                'incoming_client_id' => $senderClientId,
+            ]);
+        }
+
+        return true;
     }
 
     /**
