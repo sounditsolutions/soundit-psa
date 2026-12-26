@@ -290,7 +290,6 @@ class TriagePipeline
         return [
             'matched' => true,
             'asset_id' => $asset->id,
-            'hostname' => $asset->hostname,
             'method' => 'auto_match',
         ];
     }
