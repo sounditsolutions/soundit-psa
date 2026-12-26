@@ -62,6 +62,7 @@ class VendorSaveStoppedTest extends TestCase
             'timeout in a nested transaction' => [self::nested($timeout), 1205],
             'deadlock' => [$deadlock, 1213],
             'deadlock in two nested transactions' => [self::nested(self::nested($deadlock)), 1213],
+            'deadlock from the commit, which Laravel does not wrap in a QueryException' => [$deadlock->getPrevious(), 1213],
         ];
     }
 
@@ -110,7 +111,7 @@ class VendorSaveStoppedTest extends TestCase
             $this->logged = [];
             $this->$method($url, $input)->assertStatus(500)->assertDontSee(self::SENTENCE)->assertDontSee(self::ADDRESS_END);
             $this->assertCount(1, $this->logged, $name);
-            $this->assertStringStartsWith("error A vendor save met a database error ({$codes})", $this->logged[0], $name);
+            $this->assertStringStartsWith("error A vendor save met a database error ({$codes}). userId=", $this->logged[0], $name);
             $this->assertStringNotContainsString(self::ADDRESS_END, $this->logged[0], $name);
             $this->get($page)->assertOk()->assertDontSee(self::SENTENCE);
         }

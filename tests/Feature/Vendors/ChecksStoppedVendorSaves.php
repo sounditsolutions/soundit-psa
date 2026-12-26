@@ -15,7 +15,7 @@ trait ChecksStoppedVendorSaves
 {
     private const SENTENCE = 'Nothing was saved. Another change was in progress at the same time. Send it again.';
 
-    /** Every address here ends in this. None is longer than 15 characters, so a stack trace with arguments shows them whole. */
+    /** Every address here ends in this. */
     private const ADDRESS_END = '@v.example';
 
     /** @var array<int, string> every log record, with its context and the whole exception chain */
@@ -64,9 +64,13 @@ trait ChecksStoppedVendorSaves
 
     private function captureLogs(): void
     {
-        // Stack traces with their arguments, whatever this machine's php.ini says.
-        $ignored = ini_set('zend.exception_ignore_args', '0');
-        $this->beforeApplicationDestroyed(fn () => ini_set('zend.exception_ignore_args', $ignored));
+        // Whatever this machine's php.ini says: an exception made from here on keeps its arguments, and
+        // a printed stack trace shows up to 1000 characters of each text argument.
+        foreach (['zend.exception_ignore_args' => '0', 'zend.exception_string_param_max_len' => '1000'] as $setting => $value) {
+            $old = ini_set($setting, $value);
+            $this->assertNotFalse($old, $setting);
+            $this->beforeApplicationDestroyed(fn () => ini_set($setting, $old));
+        }
         Event::listen(MessageLogged::class, function (MessageLogged $entry): void {
             $line = "{$entry->level} {$entry->message}";
             foreach ($entry->context as $key => $value) {
