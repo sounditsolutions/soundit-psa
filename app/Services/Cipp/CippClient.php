@@ -319,8 +319,8 @@ class CippClient
      * response's body carries a non-empty Metadata.Error string, whatever its HTTP
      * status (not only the 500 above), it is returned as metadata (rows []) so the
      * caller can tell the failure from a silent 0. Beside it, status is the HTTP
-     * status and signInCode the AADSTS code in the answer, if any. Any other failure
-     * rethrows unchanged.
+     * status and signInCode the AADSTS code in Metadata.Error, if any: the rows can
+     * hold one too, in a mail's subject. Any other failure rethrows unchanged.
      *
      * @return array{rows: array<int|string, mixed>, metadata: array<string, mixed>, status?: int, signInCode?: ?string}
      *
@@ -344,7 +344,7 @@ class CippClient
                 throw $e;
             }
 
-            return ['rows' => [], 'metadata' => $error, 'status' => $e->getCode(), 'signInCode' => $e->signInCode];
+            return ['rows' => [], 'metadata' => $error, 'status' => $e->getCode(), 'signInCode' => self::signInErrorCode($error['Error'])];
         }
 
         // Decoded twice, for the reason readList() gives: assoc mode turns `{}` into
@@ -574,8 +574,9 @@ class CippClient
 
     /**
      * The first AADSTS code in a CIPP answer (REST or ExecMCP), without any other
-     * part of the text. Null when there is none, when the first one is not 4 to 16
-     * digits, when it is part of a longer word, or when it ends past the bound.
+     * part of the text. One that follows an ASCII letter, digit or underscore is
+     * passed over. Null when there is none, or when the first one is not 4 to 16
+     * digits, is followed by such a character, or ends past the bound.
      */
     public static function signInErrorCode(string $answer): ?string
     {
@@ -586,7 +587,7 @@ class CippClient
                 ? $match[0][0] : null;
     }
 
-    /** @return array{string, ?string} status, class and codes as text; the sign-in code in CIPP's answer */
+    /** @return array{string, ?string} status, class and codes as text; the sign-in code in the answer */
     private static function failureDetail(GuzzleException $e): array
     {
         $detail = $e->getCode().' '.class_basename($e);

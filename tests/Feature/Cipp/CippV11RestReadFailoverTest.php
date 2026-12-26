@@ -209,8 +209,8 @@ class CippV11RestReadFailoverTest extends TestCase
 
     /**
      * The failover is for sign-in failures ONLY. Once ExecMCP has actually run the
-     * query, its error is CIPP's answer and must reach the caller, not be papered
-     * over by asking again somewhere else.
+     * query, the caller must be told that it failed; it is not papered over by asking
+     * again somewhere else.
      */
     public function test_an_exec_mcp_error_after_sign_in_is_not_failed_over(): void
     {

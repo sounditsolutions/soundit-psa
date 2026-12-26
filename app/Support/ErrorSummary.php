@@ -17,10 +17,10 @@ use GuzzleHttp\Exception\RequestException;
  */
 final class ErrorSummary
 {
-    /** CIPP answered, and its answer holds a Microsoft sign-in code: CIPP's own sign-in needs the repair. */
+    /** CIPP's answer holds a Microsoft sign-in code. Whose sign-in it is about is not known here. */
     private const CIPP_REPORTED = 'sign-in error reported by CIPP';
 
-    /** The PSA got no token for CIPP: the PSA's CIPP credentials need the repair. */
+    /** The PSA got no token for CIPP's REST API, for any reason: refused, no answer in time, or an answer without a token. */
     private const CIPP_SIGN_IN = "the PSA's own sign-in to CIPP failed";
 
     /** For a log line: the class, a database error's codes, and the HTTP status of a vendor or AI call. */

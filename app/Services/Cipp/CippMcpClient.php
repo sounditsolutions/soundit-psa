@@ -679,7 +679,9 @@ class CippMcpClient
         // the message decodes into pseudo-rows that read as a false-empty
         // result downstream (psa-3twu).
         if (($result['isError'] ?? false) === true) {
-            throw new CippClientException('CIPP MCP tool error: '.mb_substr($text !== null && $text !== '' ? $text : 'no error detail provided', 0, 500), signInCode: CippClient::signInErrorCode((string) $text));
+            // A failed message trace is an envelope: the code comes from CIPP's reason, not from its rows.
+            $reason = json_decode((string) $text, true)['Metadata']['Error'] ?? null;
+            throw new CippClientException('CIPP MCP tool error: '.mb_substr($text !== null && $text !== '' ? $text : 'no error detail provided', 0, 500), signInCode: CippClient::signInErrorCode(is_string($reason) ? $reason : (string) $text));
         }
 
         if ($text !== null) {

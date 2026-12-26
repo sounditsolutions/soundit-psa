@@ -42,7 +42,12 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Support\CreatesMappedTacticalAgents;
 use Tests\TestCase;
 
-/** Outside triage, a failed vendor call or an error that escapes a tool gives the AI a fixed sentence. */
+/**
+ * What the AI is told outside triage when a NinjaRMM, Level or Tactical read fails, when
+ * the assistant cannot create a ticket, and when an error escapes a tool. Over staff MCP,
+ * only an escaped client error of a vendor gives the fixed sentence; escaped() has the
+ * classes that keep their text.
+ */
 class FailedToolAnswerTest extends TestCase
 {
     use CreatesMappedTacticalAgents;
@@ -233,6 +238,31 @@ class FailedToolAnswerTest extends TestCase
             $this->assertSame(['error' => 'NinjaRMM integration is switched off'], $this->assistant($tool, $input));
         }
         $this->assertSame(['error' => 'Level integration is switched off'], $this->assistant('level_get_device', ['device_id' => 'lvl-1']));
+    }
+
+    /** Each vendor has its own switch. */
+    public function test_the_other_integration_being_off_changes_nothing(): void
+    {
+        Setting::setValue('level_enabled', '0');
+        foreach (['ninja_search_devices' => ['query' => 'x'], 'ninja_get_device' => ['device_id' => 41], 'ninja_get_device_volumes' => ['device_id' => 41]] as $tool => $input) {
+            $this->ninja(500);
+            $this->assertAnswer("{$tool} failed. Kind: other. HTTP status: 500.", $this->assistant($tool, $input));
+        }
+
+        Setting::setValue('level_enabled', '1');
+        Setting::setValue('ninja_enabled', '0');
+        $this->app->instance(LevelClient::class, new LevelClient(['api_key' => 'synthetic', 'handler' => $this->handler(500)]));
+        $this->assertAnswer('level_get_device failed. Kind: other. HTTP status: 500.', $this->assistant('level_get_device', ['device_id' => 'lvl-1']));
+    }
+
+    /** One executor serves every call of a conversation. */
+    public function test_a_second_tool_of_one_executor_is_named(): void
+    {
+        $executor = new AssistantToolExecutor($this->ticket, userId: $this->user->id);
+        foreach (['ninja_get_device', 'ninja_get_device_volumes'] as $tool) {
+            $this->ninja(500);
+            $this->assertAnswer("{$tool} failed. Kind: other. HTTP status: 500.", $executor->execute($tool, ['device_id' => 41]));
+        }
     }
 
     public function test_an_offline_tactical_agent_keeps_our_sentence(): void

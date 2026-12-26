@@ -35,7 +35,11 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Psr\Http\Message\StreamInterface;
 use Tests\TestCase;
 
-/** What an AI is told when a CIPP read failed: a fixed sentence, with the bare sign-in code when CIPP's answer holds one. */
+/**
+ * What an AI is told when a CIPP read failed: never CIPP's text. Most failures give a
+ * fixed sentence, some with the bare sign-in code; the cases below show which keep the
+ * PSA's own words.
+ */
 class CippFailedReadAnswerTest extends TestCase
 {
     use RefreshDatabase;
@@ -156,7 +160,7 @@ class CippFailedReadAnswerTest extends TestCase
         }
     }
 
-    /** The code stands past the 500 characters that the exception's own text keeps. */
+    /** The code stands after 800 other characters. For two of the three, the exception's own text keeps only 500. */
     #[DataProvider('execMcpFailures')]
     public function test_the_code_is_read_before_the_answer_is_cut(string $how, ?int $status): void
     {
@@ -171,6 +175,8 @@ class CippFailedReadAnswerTest extends TestCase
         return [
             'two codes give the first' => ['AADSTS700003 AADSTS900001', 'AADSTS700003'],
             'inside a longer word, before' => ['xAADSTS700003', null],
+            'inside a longer word, then a bare one' => ['xAADSTS700003 AADSTS900001', 'AADSTS900001'],
+            'a longer word first ends the search' => ['AADSTS700003x AADSTS900001', null],
             'inside a longer word, after' => ['AADSTS700003x', null],
             'underscore after' => ['AADSTS700003_1', null],
             'too few digits' => ['AADSTS123', null],
@@ -209,7 +215,7 @@ class CippFailedReadAnswerTest extends TestCase
         return ['the read fails' => [true, 0], 'the rewind after it fails' => [false, 2]];
     }
 
-    /** An answer that could not be read to its end gives no code. */
+    /** No code when reading the answer fails, or when rewinding it afterwards fails. */
     #[DataProvider('brokenBodies')]
     public function test_an_answer_that_cannot_be_read_gives_no_code(bool $readFails, int $failingRewind): void
     {
@@ -293,9 +299,29 @@ class CippFailedReadAnswerTest extends TestCase
     /** A mail's subject can hold a code too; only CIPP's reason is searched. */
     public function test_a_code_in_a_traced_mail_is_not_the_reason(): void
     {
-        $this->rest(new Response(200, [], json_encode(['Results' => [['Subject' => 'AADSTS900001']], 'Metadata' => ['Error' => self::TEXT]])));
+        $body = fn (string $reason): string => json_encode(['Results' => [['Subject' => 'AADSTS900001']], 'Metadata' => ['Error' => $reason]]);
 
+        foreach ([200 => '', 500 => ' HTTP status: 500.'] as $status => $tail) {
+            $this->rest(new Response($status, [], $body(self::TEXT)));
+            $this->assertAnswer("cipp_list_message_trace failed. Kind: other.{$tail} This is not an empty result.", $this->ask('assistant', 'cipp_list_message_trace'));
+            $this->rest(new Response($status, [], $body(self::WITH_CODE)));
+            $this->assertAnswer("cipp_list_message_trace failed. Kind: sign-in error reported by CIPP.{$tail} Code: AADSTS700003. This is not an empty result.", $this->ask('assistant', 'cipp_list_message_trace'));
+        }
+
+        $this->relay($this->execMcpAnswer('tool', $body(self::TEXT)));
         $this->assertAnswer('cipp_list_message_trace failed. Kind: other. This is not an empty result.', $this->ask('assistant', 'cipp_list_message_trace'));
+        $this->relay($this->execMcpAnswer('tool', $body(self::WITH_CODE)));
+        $this->assertAnswer('cipp_list_message_trace failed. Kind: sign-in error reported by CIPP. Code: AADSTS700003. This is not an empty result.', $this->ask('assistant', 'cipp_list_message_trace'));
+    }
+
+    /** One executor serves every call of a conversation. */
+    public function test_a_second_tool_of_one_executor_is_named(): void
+    {
+        $executor = new AssistantToolExecutor($this->ticket->fresh());
+        foreach (['cipp_list_users', 'cipp_list_audit_logs'] as $tool) {
+            $this->rest(new Response(500, [], self::TEXT));
+            $this->assertAnswer("{$tool} failed. Kind: other. HTTP status: 500. This is not an empty result.", $executor->execute($tool, [])['error']);
+        }
     }
 
     /** ExecMCP keeps the envelope of a failed trace as the text of an isError answer. */
@@ -321,6 +347,10 @@ class CippFailedReadAnswerTest extends TestCase
             $this->relay($this->execMcpAnswer($how, self::WITH_CODE));
             $this->assertAnswer($reported.($status ? " HTTP status: {$status}." : '').' Code: AADSTS700003. This is not an empty result.'.$unknown, $this->serviceHealth());
         }
+
+        // The code stands after 800 other characters.
+        $this->relay($this->execMcpAnswer('http', str_repeat('padding ', 100).self::WITH_CODE));
+        $this->assertAnswer($reported.' HTTP status: 500. Code: AADSTS700003. This is not an empty result.'.$unknown, $this->serviceHealth());
 
         $this->relay($this->execMcpAnswer('tool', self::TEXT));
         $this->assertAnswer("CIPP's MCP relay marked its reply as an error, so the reply is not read.".$unknown, $this->serviceHealth());

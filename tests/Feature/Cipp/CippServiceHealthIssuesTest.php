@@ -586,7 +586,7 @@ class CippServiceHealthIssuesTest extends TestCase
         }
     }
 
-    // ── Round 2: only a JSON list is a list; failures give status and class only ──
+    // ── Round 2: only a JSON list is a list; failures give a fixed sentence ──
 
     /** ExecMCP answering with this JSON-RPC body (encoded unless a string), as an SSE event. */
     private function relayRaw(mixed $jsonRpc, int $status = 200): void
@@ -618,7 +618,7 @@ class CippServiceHealthIssuesTest extends TestCase
     }
 
     #[DataProvider('directHttpFailures')]
-    public function test_a_direct_http_failure_gives_status_and_class_only(int $status): void
+    public function test_a_direct_http_failure_gives_the_fixed_sentence_with_its_status(int $status): void
     {
         $this->restResponder = fn () => Http::response(self::VENDOR_TEXT, $status);
         $result = $this->callTool();
@@ -627,7 +627,7 @@ class CippServiceHealthIssuesTest extends TestCase
         $this->assertNoVendorText($result);
     }
 
-    public function test_a_direct_connection_failure_gives_class_only(): void
+    public function test_a_direct_connection_failure_gives_the_fixed_sentence(): void
     {
         $this->restConnectFailure = 'Failed to connect: Connection refused '.self::VENDOR_TEXT;
         $result = $this->callTool();
@@ -655,7 +655,7 @@ class CippServiceHealthIssuesTest extends TestCase
     }
 
     #[DataProvider('relayHttpFailures')]
-    public function test_a_relay_http_failure_gives_status_and_class_only(int $status): void
+    public function test_a_relay_http_failure_gives_the_fixed_sentence_with_its_status(int $status): void
     {
         $this->enableRelay();
         $this->relayResponder = fn () => Http::response(self::VENDOR_TEXT, $status);
@@ -666,7 +666,7 @@ class CippServiceHealthIssuesTest extends TestCase
         $this->assertSame([], $this->restCalls());
     }
 
-    public function test_a_relay_json_rpc_error_gives_class_only(): void
+    public function test_a_relay_json_rpc_error_gives_the_fixed_sentence(): void
     {
         $this->enableRelay();
         $this->relayRaw(['jsonrpc' => '2.0', 'id' => 1, 'error' => ['code' => -32000, 'message' => self::VENDOR_TEXT]]);
@@ -676,7 +676,7 @@ class CippServiceHealthIssuesTest extends TestCase
         $this->assertNoVendorText($result);
     }
 
-    public function test_a_relay_connection_failure_gives_class_only(): void
+    public function test_a_relay_connection_failure_gives_the_fixed_sentence(): void
     {
         $this->enableRelay();
         $this->relayResponder = fn ($request) => $this->curlFailure($request, 7, 'Failed to connect: Connection refused '.self::VENDOR_TEXT);
@@ -988,30 +988,28 @@ class CippServiceHealthIssuesTest extends TestCase
     }
 
     /** The REST client cannot be built: its binding throws, or its readDeadline() does, with vendor-like text. */
-    private function breakRestClient(string $how): string
+    private function breakRestClient(string $how): void
     {
         if ($how === 'build') {
             $this->app->bind(CippClient::class, fn () => throw new DecryptException(self::VENDOR_TEXT.' cipp_client_secret'));
 
-            return 'DecryptException';
+            return;
         }
 
         $rest = \Mockery::mock(CippClient::class);
         $rest->shouldReceive('readDeadline')->andThrow(new \RuntimeException(self::VENDOR_TEXT.' readDeadline'));
         $rest->shouldNotReceive('get', 'getDecoded');
         $this->app->instance(CippClient::class, $rest);
-
-        return 'RuntimeException';
     }
 
     #[DataProvider('restClientCannotBeBuilt')]
-    public function test_a_rest_client_that_cannot_be_built_answers_with_class_only(string $how, bool $relay): void
+    public function test_a_rest_client_that_cannot_be_built_answers_with_the_fixed_sentence(string $how, bool $relay): void
     {
         if ($relay) {
             $this->enableRelay();
             $this->relayResponder = fn () => Http::response(self::VENDOR_TEXT, 401);
         }
-        $class = $this->breakRestClient($how);
+        $this->breakRestClient($how);
         $result = $this->callTool();
 
         $this->assertSame(['error' => self::failed().self::NOT_EMPTY], $result);

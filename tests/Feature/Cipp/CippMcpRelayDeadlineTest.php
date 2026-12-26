@@ -425,7 +425,7 @@ class CippMcpRelayDeadlineTest extends TestCase
         $this->assertCount(1, $this->sentTo('/api/ExecMCP'));
     }
 
-    public function test_a_non_timeout_relay_connection_failure_keeps_the_query_failed_path(): void
+    public function test_a_non_timeout_relay_connection_failure_is_not_called_a_deadline(): void
     {
         $client = $this->configureBoth();
         $this->bindRest([]);
@@ -439,7 +439,7 @@ class CippMcpRelayDeadlineTest extends TestCase
         $this->assertSame([], $this->restHistory);
     }
 
-    public function test_a_relay_http_error_keeps_the_query_failed_path(): void
+    public function test_a_relay_http_error_is_not_called_a_deadline(): void
     {
         $client = $this->configureBoth();
         $this->bindRest([]);
