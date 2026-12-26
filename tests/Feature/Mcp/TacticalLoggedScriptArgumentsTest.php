@@ -113,7 +113,7 @@ class TacticalLoggedScriptArgumentsTest extends TestCase
     }
 
     #[DataProvider('toolsAndFields')]
-    public function test_a_list_is_logged_without_the_value_behind_a_flag_and_without_an_object(string $tool, string $field): void
+    public function test_a_list_is_logged_without_the_value_behind_a_flag_and_with_the_count_of_an_object(string $tool, string $field): void
     {
         $this->clientThatMayBeCalled();
 
@@ -129,7 +129,7 @@ class TacticalLoggedScriptArgumentsTest extends TestCase
         $this->app->instance(TacticalClient::class, $tactical);
     }
 
-    /** These calls send a wrong type; the tests that use this look at the audit row only. */
+    /** These calls send a wrong type or a field the tool does not read; the tests that use this look at the audit row only. */
     private function clientThatMayBeCalled(): void
     {
         $tactical = Mockery::mock(TacticalClient::class);

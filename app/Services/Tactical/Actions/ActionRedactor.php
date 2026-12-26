@@ -38,7 +38,7 @@ class ActionRedactor
      */
     private const FLAG_IN_TEXT = '~(?:(?<![\w./\\\\-])-|(?<![^\s"\'])/)[\w./\\\\-]*?'.self::SENSITIVE_WORDS.'[\w./\\\\-]*+["\']?(?:\s++|[=:,])?~i';
 
-    /** For redactArgumentList(): the short password flags p and pw behind -, -- or /, in any case, which hold no sensitive word. */
+    /** For redactArgumentList(): the short password flags p and pw behind -, -- or /, in any case, which hold no sensitive word. They start at the same places as in FLAG_IN_TEXT. */
     private const SHORT_FLAG_IN_TEXT = '~(?:(?<![\w./\\\\-])--?|(?<![^\s"\'])/)pw?(?![\w./\\\\-])["\']?(?:\s++|[=:,])?~i';
 
     /** The "-Flag=value" form as redactArgv() reads it: a sensitive word anywhere before the first "=". */
@@ -99,7 +99,8 @@ class ActionRedactor
      * `['steps' => [['cmd' => …]]]`) is NOT redacted at all: the list goes to
      * redactArgv(), which keeps an array element as it is, so nothing in that
      * `cmd` is redacted, not even the `-Flag <secret>` form. An `args` or
-     * `script_args` list is the exception: redactScriptArguments() reads it. redactArgv() and
+     * `script_args` list at the top level or nested in associative arrays goes to
+     * redactScriptArguments() instead. redactArgv() and
      * redactString(), and so every other params value including a script's
      * arguments, do not apply them: a code passed as a script argument is not
      * covered by P or C.
@@ -306,8 +307,9 @@ class ActionRedactor
      * arrays recursively, scalar strings via WikiRedactor. A `cmd` value is an
      * opaque ad-hoc command line (RunCommandAction) — it goes through the stronger
      * command-shape layer (glued `-p`, `net user`, bare tokens) that WikiRedactor
-     * alone misses (amendment B1/B2). An `args` or `script_args` value, the name in
-     * any case, goes through redactScriptArguments(). Other structure (and non-string scalars) preserved.
+     * alone misses (amendment B1/B2). An `args` or `script_args` value at the
+     * top level or nested in associative arrays, the name in any case, goes through
+     * redactScriptArguments(). Other structure (and non-string scalars) preserved.
      *
      * Audit-boundary only: the bus calls this in audit() AFTER execute(), so the
      * executed command is never altered — only the persisted params row is scrubbed.

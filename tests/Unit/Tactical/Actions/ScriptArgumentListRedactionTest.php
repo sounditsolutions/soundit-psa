@@ -103,6 +103,8 @@ class ScriptArgumentListRedactionTest extends TestCase
             'short flag, one text' => [['/p:Synthetic1x', 'install /pw Synthetic2x', '-P=Synthetic3x', '"-p" Synthetic4x'], ["/p:{$m}", "install /pw {$m}", "-P={$m}", "\"-p\" {$m}"]],
             'short flag, a slash behind a quote, one text' => [['install "/p" Synthetic1x', "@('/pw','Synthetic2x')"], ["install \"/p\" {$m}", "@('/pw',{$m}"]],
             'short flag and a comma, one text' => [['-p,Synthetic1x', 'install'], ["-p,{$m}", 'install']],
+            'short dash flag behind a mark, one text' => [['(-p Synthetic1x)', 'x=-p Synthetic2x', 'a,--pw Synthetic3x', 'a|-P Synthetic4x'], ["(-p {$m}", "x=-p {$m}", "a,--pw {$m}", "a|-P {$m}"]],
+            'short slash flag behind a tab or a line break, one text' => [["install\t/p Synthetic1x", "install\n/pw Synthetic2x"], ["install\t/p {$m}", "install\n/pw {$m}"]],
             'flag last' => [['-Mode', 'install', '-Password'], ['-Mode', 'install', '-Password']],
             'nothing' => [[], []],
         ];
@@ -204,7 +206,7 @@ class ScriptArgumentListRedactionTest extends TestCase
         }
 
         $this->assertGreaterThan(500, count($this->compare($lists, $read, $plainSwap)[1]), 'control: the plain swap must show values that are hidden today');
-        $this->assertGreaterThan(500, count($this->compare($lists, $auditLog, $read)[1]), 'control: the script reads show values that the audit log hides today');
+        $this->assertGreaterThan(500, count($this->compare($lists, $auditLog, $read)[1]), 'control: the script reads show values that the earlier audit log rule hid');
     }
 
     /** The same for the arguments sent as one text, and for a list in `script_args`, as redactParams() logs them. */
@@ -225,6 +227,17 @@ class ScriptArgumentListRedactionTest extends TestCase
         [$hidden, $shown] = $this->compare($lists, fn (array $list): array => $redactor->redactArgv($list), $newList);
         $this->assertGreaterThan(5000, $hidden);
         $this->assertSame([], array_slice($shown, 0, 5));
+    }
+
+    public function test_the_name_of_logged_arguments_is_read_in_any_case(): void
+    {
+        foreach (['args', 'ARGS', 'Args', 'script_args', 'SCRIPT_ARGS', 'Script_Args'] as $name) {
+            $logged = fn (mixed $arguments): array => (new ActionRedactor)->redactParams([$name => $arguments]);
+
+            $this->assertSame([$name => ['-UserPrompt', self::MARK, self::MARK]], $logged(['-UserPrompt', '-Password', 'Synthetic1x']));
+            $this->assertSame([$name => '/p:'.self::MARK], $logged('/p:Synthetic1x'));
+            $this->assertSame([$name => ['count' => 1, 'note' => '[only the number of entries is kept]']], $logged(['a' => 'Synthetic1x']));
+        }
     }
 
     public function test_objects_in_logged_arguments_are_kept_as_a_count_only(): void
