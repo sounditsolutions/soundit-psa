@@ -3,6 +3,7 @@
 namespace App\Services\Tactical\Actions;
 
 use App\Services\Tactical\TacticalClient;
+use Illuminate\Support\Str;
 
 /**
  * Run a curated-library Tactical script as a bus action (spec §5.1).
@@ -24,8 +25,13 @@ class RunScriptAction implements TacticalAction
 
     private const TIMEOUT_DEFAULT = 120;
 
+    /** How many characters of the arguments summary() shows. */
+    private const SHOWN_MAX = 1000;
+
+    /** @param  string|null  $scriptName  only for the summaries; it is not part of the params */
     public function __construct(
         private readonly ActionRedactor $redactor = new ActionRedactor,
+        private readonly ?string $scriptName = null,
     ) {}
 
     public function key(): string
@@ -70,14 +76,81 @@ class RunScriptAction implements TacticalAction
         ];
     }
 
+    /**
+     * The script and its arguments, for staff who decide on the run. The arguments
+     * are shown as ActionRedactor::redactParams() keeps them, and cut after that.
+     * What is said about them stands in front of them.
+     */
     public function summary(array $params): string
     {
-        $args = $params['args'] ?? [];
-        $argList = is_array($args) ? $args : [];
-        $redactedArgs = implode(' ', $this->redactor->redactArgv($argList));
-        $scriptId = $params['tactical_script_id'] ?? '?';
+        return $this->scriptLine($params)."\n".$this->argumentsLine($params['args'] ?? '');
+    }
 
-        return trim("Run library script #{$scriptId} {$redactedArgs}");
+    /** The same script line, and only whether there are arguments. For text that is sent out. */
+    public function summaryWithoutArguments(array $params): string
+    {
+        $arguments = $params['args'] ?? null;
+
+        return $this->scriptLine($params).match (true) {
+            $this->isEmpty($arguments) => "\nno arguments",
+            is_string($arguments), is_array($arguments) => "\nthere are arguments",
+            default => '',
+        };
+    }
+
+    /** @param  array<string, mixed>  $params */
+    private function scriptLine(array $params): string
+    {
+        $name = Str::squish((string) $this->scriptName);
+
+        return 'Run library script #'.($params['tactical_script_id'] ?? '?').' ('.($name !== '' ? $name : 'name not available').')';
+    }
+
+    private function argumentsLine(mixed $arguments): string
+    {
+        if ($this->isEmpty($arguments)) {
+            return 'no arguments';
+        }
+
+        try {
+            $kept = $this->redactor->redactParams(['args' => $arguments])['args'];
+        } catch (\Throwable) {
+            $kept = null;
+        }
+        $shown = $this->asText($kept);
+        if ($shown === null) {
+            return 'the arguments could not be shown';
+        }
+
+        $words = implode('; ', array_filter([
+            $kept !== $arguments ? 'some values are hidden' : null,
+            mb_strlen($shown) > self::SHOWN_MAX ? 'arguments cut after '.self::SHOWN_MAX.' characters' : null,
+        ]));
+
+        return 'Arguments'.($words !== '' ? " ({$words})" : '').': '.mb_substr($shown, 0, self::SHOWN_MAX);
+    }
+
+    private function isEmpty(mixed $arguments): bool
+    {
+        return $arguments === [] || (is_string($arguments) && trim($arguments) === '');
+    }
+
+    /** A text, or a list of texts and numbers joined by spaces; null for any other form. */
+    private function asText(mixed $arguments): ?string
+    {
+        if (is_string($arguments)) {
+            return $arguments;
+        }
+        if (! is_array($arguments) || ! array_is_list($arguments)) {
+            return null;
+        }
+        foreach ($arguments as $argument) {
+            if (! is_string($argument) && ! is_int($argument) && ! is_float($argument)) {
+                return null;
+            }
+        }
+
+        return implode(' ', $arguments);
     }
 
     public function execute(TacticalClient $client, string $agentId, array $params): TacticalActionResult

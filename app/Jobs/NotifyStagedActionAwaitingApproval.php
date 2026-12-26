@@ -3,7 +3,10 @@
 namespace App\Jobs;
 
 use App\Enums\TechnicianRunState;
+use App\Models\TacticalScript;
 use App\Models\TechnicianRun;
+use App\Services\Tactical\Actions\ActionRedactor;
+use App\Services\Tactical\Actions\RunScriptAction;
 use App\Services\Technician\Notify\OperatorNotifier;
 use App\Support\StagedActionLabels;
 use Illuminate\Bus\Queueable;
@@ -24,6 +27,9 @@ use Illuminate\Queue\SerializesModels;
  * open the cockpit, which is the owner-dependency this exists to remove. So the body
  * carries the client, the ticket, the action type, and the ACTUAL proposed content.
  * The cockpit link is the fallback for the full view, not the decision surface.
+ *
+ * A held script run is the exception: this text goes to Teams and to email, so it names
+ * the script and says only whether there are arguments. The arguments are on the cockpit card.
  *
  * WHAT IT MUST NEVER CARRY: a credential. proposed_meta holds the encrypted execution
  * payload, so this deliberately projects named fields rather than dumping meta — and a
@@ -69,7 +75,7 @@ class NotifyStagedActionAwaitingApproval implements ShouldQueue
             "Awaiting your approval: {$actionLabel}",
             '',
             'What it will do:',
-            trim((string) $run->proposed_content) !== '' ? trim((string) $run->proposed_content) : '(no proposed content recorded)',
+            $this->whatItWillDo($run),
             '',
             $this->reasonLine($run),
             '',
@@ -79,11 +85,6 @@ class NotifyStagedActionAwaitingApproval implements ShouldQueue
         $notifier->notify($subject, $body);
     }
 
-    /**
-     * The stage-time `reason` is what the agent recorded as the ask. Surfaced as-is —
-     * this job does NOT summarise or rewrite it (no AI step); making that first line
-     * decision-grade is the agent's job, not the notifier's.
-     */
     private function isAwaitingApproval(TechnicianRun $run): bool
     {
         $state = $run->state;
@@ -93,6 +94,34 @@ class NotifyStagedActionAwaitingApproval implements ShouldQueue
             : $state === TechnicianRunState::AwaitingApproval->value;
     }
 
+    private function isScriptRun(TechnicianRun $run): bool
+    {
+        return $run->action_type === 'tactical_stage_script';
+    }
+
+    private function whatItWillDo(TechnicianRun $run): string
+    {
+        if (! $this->isScriptRun($run)) {
+            return trim((string) $run->proposed_content) !== '' ? trim((string) $run->proposed_content) : '(no proposed content recorded)';
+        }
+
+        // Built from the stored fields: proposed_content holds the arguments and the reason as written.
+        $meta = is_array($run->proposed_meta) ? $run->proposed_meta : [];
+        $params = is_array($meta['redacted_params'] ?? null) ? $meta['redacted_params'] : [];
+        $name = TacticalScript::query()->where('tactical_script_id', $params['tactical_script_id'] ?? null)->value('name');
+        $redactor = app(ActionRedactor::class);
+        $hostname = trim((string) ($meta['asset_hostname'] ?? ''));
+
+        return ($hostname !== '' ? $redactor->redactString('Run script on '.$hostname) : 'Run script')
+            .': '.(new RunScriptAction($redactor, $name))->summaryWithoutArguments($params);
+    }
+
+    /**
+     * The stage-time `reason` is what the agent recorded as the ask. This job does NOT
+     * summarise or rewrite it (no AI step); making that first line decision-grade is the
+     * agent's job, not the notifier's. For a held script run it goes through the hiding
+     * rules for script arguments, because the reason can repeat one.
+     */
     private function reasonLine(TechnicianRun $run): ?string
     {
         $meta = is_array($run->proposed_meta) ? $run->proposed_meta : [];
@@ -104,6 +133,19 @@ class NotifyStagedActionAwaitingApproval implements ShouldQueue
 
         $first = $reasons[0] ?? null;
 
-        return is_string($first) && trim($first) !== '' ? 'Why: '.trim($first) : null;
+        if (! is_string($first) || trim($first) === '') {
+            return null;
+        }
+
+        return 'Why: '.($this->isScriptRun($run) ? $this->hidden(trim($first)) : trim($first));
+    }
+
+    private function hidden(string $reason): string
+    {
+        try {
+            return app(ActionRedactor::class)->redactParams(['args' => $reason])['args'];
+        } catch (\Throwable) {
+            return 'the reason could not be shown';
+        }
     }
 }

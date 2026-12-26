@@ -2,14 +2,18 @@
 
 namespace Tests\Unit\Tactical\Actions;
 
+use App\Services\Tactical\Actions\ActionRedactor;
 use App\Services\Tactical\Actions\InvalidActionParams;
 use App\Services\Tactical\Actions\RunScriptAction;
 use App\Services\Tactical\TacticalClient;
+use App\Services\Wiki\Mining\WikiRedactor;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Response;
+use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Psr\Http\Message\RequestInterface;
 use Tests\TestCase;
 
@@ -214,6 +218,84 @@ class RunScriptActionTest extends TestCase
         $summary = $this->action->summary($params);
 
         $this->assertStringNotContainsString('supersecretvalue123', $summary);
+    }
+
+    public function test_summary_shows_a_list_of_arguments(): void
+    {
+        $action = new RunScriptAction(new ActionRedactor, 'Deploy App');
+
+        $this->assertSame(
+            "Run library script #201 (Deploy App)\nArguments: -Mode install 5",
+            $action->summary(['tactical_script_id' => 201, 'args' => ['-Mode', 'install', 5]]),
+        );
+        $this->assertSame(
+            "Run library script #201 (Deploy App)\nArguments (some values are hidden): -Password [REDACTED:credential]",
+            $action->summary(['tactical_script_id' => 201, 'args' => ['-Password', 'Synthetic1x']]),
+        );
+        $this->assertSame(
+            "Run library script #201 (Deploy App)\nno arguments",
+            $action->summary(['tactical_script_id' => 201, 'args' => []]),
+        );
+        $this->assertSame(
+            "Run library script #201 (Deploy App)\nno arguments",
+            $action->summary(['tactical_script_id' => 201, 'args' => '  ']),
+        );
+    }
+
+    public function test_summary_keeps_the_script_name_on_one_line(): void
+    {
+        $this->assertSame(
+            "Run library script #201 (Deploy App)\nno arguments",
+            (new RunScriptAction(new ActionRedactor, "Deploy\n App"))->summary(['tactical_script_id' => 201]),
+        );
+    }
+
+    public function test_the_summary_for_text_that_is_sent_out_names_no_argument(): void
+    {
+        $action = new RunScriptAction(new ActionRedactor, 'Deploy App');
+        $text = fn (mixed $arguments): string => method_exists($action, 'summaryWithoutArguments')
+            ? $action->summaryWithoutArguments(['tactical_script_id' => 201, 'args' => $arguments])
+            : $action->summary(['tactical_script_id' => 201, 'args' => $arguments]);
+
+        $this->assertSame("Run library script #201 (Deploy App)\nthere are arguments", $text(['-Mode', 'install']));
+        $this->assertSame("Run library script #201 (Deploy App)\nthere are arguments", $text('-Mode install'));
+        $this->assertSame("Run library script #201 (Deploy App)\nno arguments", $text([]));
+    }
+
+    /** @return array<string, array{mixed}> */
+    public static function argumentsOfAnotherForm(): array
+    {
+        return [
+            'object' => [['mode' => 'Synthetic1x']],
+            'object in a list' => [['-Mode', ['a' => 'Synthetic1x']]],
+            'list in a list' => [['-Mode', ['Synthetic1x']]],
+            'true in a list' => [['-Mode', true]],
+            'number' => [12345],
+            'false' => [false],
+        ];
+    }
+
+    #[DataProvider('argumentsOfAnotherForm')]
+    public function test_summary_says_when_the_arguments_cannot_be_shown(mixed $arguments): void
+    {
+        try {
+            $summary = $this->action->summary(['tactical_script_id' => 201, 'args' => $arguments]);
+        } catch (\ErrorException $e) {
+            $summary = $e->getMessage();
+        }
+
+        $this->assertSame("Run library script #201 (name not available)\nthe arguments could not be shown", $summary);
+    }
+
+    public function test_summary_shows_no_arguments_when_hiding_throws(): void
+    {
+        $redactor = Mockery::mock(ActionRedactor::class, [new WikiRedactor])->makePartial();
+        $redactor->shouldReceive('redactParams')->once()->andThrow(new \RuntimeException('Synthetic1x'));
+
+        $this->assertSame(
+            "Run library script #201 (Deploy App)\nthe arguments could not be shown",
+            (new RunScriptAction($redactor, 'Deploy App'))->summary(['tactical_script_id' => 201, 'args' => '-Password Synthetic1x']),
+        );
     }
 
     public function test_shell_metacharacters_stay_inside_one_quoted_token(): void
