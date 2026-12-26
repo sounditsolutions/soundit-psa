@@ -10,14 +10,18 @@ use App\Services\Printix\PrintixClient;
 use App\Services\Qbo\QboClient;
 use App\Services\Servosity\ServosityClient;
 use App\Services\Zorus\ZorusClient;
+use Illuminate\Database\Events\TransactionCommitted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
 
 /** A vendor number that a removed client still holds is refused with a sentence. */
@@ -50,7 +54,7 @@ class NumberOfRemovedClientTest extends TestCase
         ];
     }
 
-    /** @return array<string, array{string, string, string}> vendor, column, held number */
+    /** @return array<string, array{string, string}> column, held number; the key is the vendor */
     public static function links(): array
     {
         return array_map(fn (array $page) => [$page[1], $page[2]],
@@ -122,7 +126,7 @@ class NumberOfRemovedClientTest extends TestCase
 
     /** The unique index refuses the second client when the check did not see the first. */
     #[DataProvider('pages')]
-    public function test_a_number_taken_after_the_check_gives_the_sentence_and_not_a_500(string $route, string $column, string $held, string $other): void
+    public function test_a_number_taken_after_the_check_says_that_nothing_was_saved(string $route, string $column, string $held, string $other): void
     {
         $linked = $this->linkedClient($column, $other);
         $new = Client::factory()->create(['name' => 'Example New']);
@@ -138,6 +142,44 @@ class NumberOfRemovedClientTest extends TestCase
 
         $this->assertEquals($other, DB::table('clients')->where('id', $linked->id)->value($column));
         $this->assertNull(DB::table('clients')->where('id', $new->id)->value($column));
+    }
+
+    public function test_an_error_from_the_commit_after_a_refusal_says_that_nothing_was_saved(): void
+    {
+        $this->removedHolder('qbo_customer_id', '7');
+        $new = Client::factory()->create();
+        $before = $this->rows();
+        Event::listen(TransactionCommitted::class, fn () => throw new \PDOException('synthetic lost answer'));
+
+        $this->save('settings.qbo-clients', ['7' => $new->id])
+            ->assertSessionHas('error', 'Nothing was saved. One of the links could not be written.');
+
+        $this->assertSame($before, $this->rows());
+    }
+
+    public function test_with_two_held_numbers_the_removed_client_with_the_lowest_id_is_named(): void
+    {
+        $this->removedHolder('qbo_customer_id', '9');
+        Client::factory()->create(['name' => 'Example Later', 'qbo_customer_id' => '7'])->delete();
+        $new = Client::factory()->count(2)->create();
+
+        $this->save('settings.qbo-clients', ['7' => $new[0]->id, '9' => $new[1]->id])->assertSessionHas('error', self::SENTENCE);
+    }
+
+    #[DataProvider('pages')]
+    public function test_the_numbers_are_checked_as_text_inside_the_transaction(string $route, string $column, string $held, string $other): void
+    {
+        $outside = DB::transactionLevel();
+        $checks = [];
+        DB::listen(function ($query) use ($column, &$checks): void {
+            if (preg_match('/^select .name. from .clients. .*.'.$column.'. in \(/', $query->sql)) {
+                $checks[] = [$query->bindings, DB::transactionLevel()];
+            }
+        });
+
+        $this->save($route, [$held => Client::factory()->create()->id])->assertSessionHas('success');
+
+        $this->assertSame([[[$held], $outside + 1]], $checks);
     }
 
     /** MariaDB reads '7x' as 7 when a text column is compared with a number. */
@@ -192,6 +234,34 @@ class NumberOfRemovedClientTest extends TestCase
         $this->assertEquals($held, DB::table('clients')->where('id', $new->id)->value($column));
     }
 
+    /** @return array<string, array{string, string}> column, number; the key is the vendor */
+    public static function linksWithoutTheRefusal(): array
+    {
+        return ['ninja' => ['ninja_org_id', '7'], 'level' => ['level_group_id', '7'], 'comet' => ['comet_group_id', '7']];
+    }
+
+    #[DataProvider('linksWithoutTheRefusal')]
+    public function test_the_client_page_link_saves_a_number_that_is_not_unique(string $column, string $held): void
+    {
+        $this->removedHolder($column, $held);
+        $new = Client::factory()->create();
+
+        $this->actingAs(User::factory()->create())
+            ->post(route('clients.integrations.link', [$new, $this->dataName()]), ['entity_id' => $held])
+            ->assertRedirect(route('clients.show', $new));
+
+        $this->assertEquals($held, DB::table('clients')->where('id', $new->id)->value($column));
+    }
+
+    public function test_a_409_without_a_text_gets_the_general_one(): void
+    {
+        config(['app.debug' => false]);
+        Route::middleware('web')->get('/synthetic-409', fn () => abort(409));
+
+        $this->get('/synthetic-409')->assertStatus(409)->assertSee('This request could not be completed.');
+        $this->actingAs(User::factory()->create())->get('/synthetic-409')->assertStatus(409)->assertSee('This request could not be completed.');
+    }
+
     public function test_a_number_of_a_live_client_keeps_its_own_words(): void
     {
         config(['app.debug' => false]);
@@ -223,7 +293,7 @@ class NumberOfRemovedClientTest extends TestCase
         $this->assertEquals($held, DB::table('clients')->where('id', $new->id)->value($column));
     }
 
-    /** @return array<string, array{string, string, string, class-string, string, array<string, mixed>}> */
+    /** @return array<string, array{string, string, string, class-string, string, array{string, string}}> */
     public static function autoMatches(): array
     {
         return [
@@ -267,5 +337,30 @@ class NumberOfRemovedClientTest extends TestCase
 
         $this->assertNull(DB::table('clients')->where('id', $seven->id)->value($column));
         $this->assertEquals($prefix.'8', DB::table('clients')->where('id', $eight->id)->value($column));
+    }
+
+    /** @param  list<string>  $held */
+    #[TestWith([['7', '9'], 'info', 2])]
+    #[TestWith([[], 'success', 0])]
+    public function test_auto_match_tells_of_each_held_number_and_of_none(array $held, string $flash, int $sentences): void
+    {
+        foreach (['appriver_client_id', 'appriver_client_secret', 'appriver_access_token'] as $name) {
+            Setting::setEncrypted($name, 'synthetic');
+        }
+        $double = \Mockery::mock(AppRiverClient::class)->makePartial();
+        $double->shouldReceive('getCustomers')->andReturn(array_map(
+            fn (string $id) => ['CustomerId' => $id, 'Name' => 'Example '.$id, 'CustomerType' => 'Resold'], ['7', '9']));
+        $this->app->bind(AppRiverClient::class, fn () => $double);
+        foreach (['7', '9'] as $id) {
+            Client::factory()->create(['name' => 'Example '.$id, 'is_active' => true]);
+        }
+        foreach ($held as $id) {
+            $this->removedHolder('appriver_customer_id', $id);
+        }
+
+        $response = $this->actingAs(User::factory()->create())->post(route('settings.appriver-customers.auto-match'))->assertSessionHas($flash);
+
+        $this->assertSame($sentences === 0 ? null : implode(' ', array_fill(0, $sentences, self::SENTENCE)), session('error'));
+        $this->assertSame(2 - $sentences, Client::whereNotNull('appriver_customer_id')->count());
     }
 }

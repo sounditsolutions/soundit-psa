@@ -76,7 +76,7 @@ jobs:
       # apply, a rate edit against an apply, two generates, a generate against an
       # apply, and a product saved with a new volume card against an apply.
       # The last five save the QuickBooks mapping page and read the links on a second
-      # connection. In two, a link cannot be written, and every link is as before. In
+      # connection. In two, nothing is saved, and every link is as before. In
       # three, the outcome is not known: the commit fails after the links are stored, or
       # the connection is lost at the commit or during the writes.
       - name: Run lock-order tests in both move directions, the asset-merge trigger leg, the line-pricing row lock, the change-order locks, the vendor-link ticket lock, the vendor address lock, and the QuickBooks mapping save
