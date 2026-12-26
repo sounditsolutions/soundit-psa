@@ -754,7 +754,8 @@ class BillingApplyOnSign
     /**
      * Compare stored rows by value: JSON round-trip, scalars as strings. Whatever
      * reads as a number is compared as one, to six decimals, in every column: a
-     * description edited from "365" to "365.0" counts as unchanged. Without
+     * description edited from "365" to "365.0" counts as unchanged. Rate bands
+     * are one text and are compared as stored, numbers inside included. Without
      * updated_at: restoring a later document moves it and puts every value back.
      */
     private static function normal(array $row): array

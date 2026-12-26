@@ -67,7 +67,7 @@
     <div class="col-lg-8">
         <div class="card">
             <div class="card-body report-body">
-                {!! \App\Helpers\MarkdownRenderer::render($report['markdown']) !!}
+                {!! App\Helpers\StaffPagePictures::filter(App\Helpers\MarkdownRenderer::render($report['markdown'])) !!}
             </div>
         </div>
     </div>

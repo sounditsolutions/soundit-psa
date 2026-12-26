@@ -3,6 +3,7 @@
 namespace App\Services\Chet;
 
 use App\Services\Technician\PromptFence;
+use App\Services\Wiki\Mining\RedactedText;
 use App\Services\Wiki\Mining\WikiRedactor;
 
 class ChetDataSurfaceTextSanitizer
@@ -35,7 +36,7 @@ class ChetDataSurfaceTextSanitizer
         $text = is_scalar($value) ? (string) $value : '';
         $text = $this->promptFence->normalizeUntrusted($text);
 
-        return mb_substr($this->redactor->redact($text), 0, $maxChars);
+        return mb_substr(RedactedText::redact($this->redactor, $text), 0, $maxChars);
     }
 
     /**
