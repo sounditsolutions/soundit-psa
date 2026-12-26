@@ -502,56 +502,28 @@ class TacticalScriptOutcomeUnknownTest extends TestCase
         $this->assertSame(2, $this->postCount());
     }
 
+    /** The new row can be another run of the same script, so it is not read. */
     #[DataProvider('proxyErrors')]
-    public function test_a_proxy_error_uses_the_return_code_of_the_new_history_row(int $status): void
+    public function test_a_proxy_error_is_outcome_unknown_when_the_history_has_a_new_row_with_a_return_code(int $status): void
     {
         $f = $this->fixture();
         $this->bindClient([
             $this->historyPage([['id' => 10, 'script' => 201]]),
             new Response($status, [], ''),
             $this->historyPage([
-                ['id' => 11, 'script' => 201, 'script_results' => ['stdout' => 'disk is fine', 'stderr' => '', 'retcode' => 3]],
+                ['id' => 11, 'script' => 201, 'script_results' => ['stdout' => 'disk is fine', 'stderr' => '', 'retcode' => 0]],
                 ['id' => 10, 'script' => 201],
             ]),
         ]);
 
         $result = $this->dispatch($f['asset']);
 
-        $this->assertSame('ok', $result->status);
-        $this->assertSame(3, $result->retcode);
-        $this->assertSame('disk is fine', $result->stdout);
-    }
-
-    /** @return array<string, array{list<array<string, mixed>>}> */
-    public static function historyWithoutThisRun(): array
-    {
-        $done = ['stdout' => 'done', 'stderr' => '', 'retcode' => 0];
-
-        return [
-            'no new row' => [[['id' => 10, 'script' => 201, 'script_results' => $done]]],
-            'two new rows' => [[['id' => 12, 'script' => 201, 'script_results' => $done], ['id' => 11, 'script' => 201, 'script_results' => $done]]],
-            'a new row of another script' => [[['id' => 11, 'script' => 202, 'script_results' => $done]]],
-            'a new row with no result yet' => [[['id' => 11, 'script' => 201, 'script_results' => null]]],
-        ];
-    }
-
-    /** @param list<array<string, mixed>> $rows */
-    #[DataProvider('historyWithoutThisRun')]
-    public function test_a_proxy_error_with_no_history_row_that_shows_this_run_is_outcome_unknown(array $rows): void
-    {
-        $f = $this->fixture();
-        $this->bindClient([$this->historyPage([['id' => 10, 'script' => 201]]), new Response(504, [], ''), ...array_fill(0, 4, $this->historyPage($rows))]);
-
-        $this->assertSame('outcome_unknown', $this->dispatch($f['asset'])->status);
-    }
-
-    public function test_a_proxy_error_whose_later_history_read_fails_is_outcome_unknown(): void
-    {
-        $f = $this->fixture();
-        $this->bindClient([$this->historyPage([['id' => 10, 'script' => 201]]), new Response(504, [], ''), new Response(500, [], '')]);
-
-        $this->assertSame('outcome_unknown', $this->dispatch($f['asset'])->status);
-        $this->assertCount(3, $this->history);
+        $this->assertSame('outcome_unknown', $result->status);
+        $this->assertNull($result->retcode);
+        $this->assertSame(self::SENTENCE, $result->message);
+        $this->assertStringNotContainsString('disk is fine', (string) TacticalActionLog::sole()->output);
+        $this->assertSame(['GET', 'POST'], array_map(fn (array $sent): string => $sent['request']->getMethod(), $this->history));
+        $this->assertSame('blocked', $this->dispatch($f['asset'])->status);
     }
 
     #[DataProvider('proxyErrors')]
@@ -584,15 +556,22 @@ class TacticalScriptOutcomeUnknownTest extends TestCase
         $this->assertSame(1, $this->postCount());
     }
 
-    public function test_a_500_on_the_send_stays_an_error_and_does_not_read_the_history_again(): void
+    /** @return array<string, array{int}> */
+    public static function otherServerErrors(): array
+    {
+        return ['HTTP 500' => [500], 'HTTP 501' => [501], 'HTTP 505' => [505], 'HTTP 520' => [520], 'HTTP 521' => [521], 'HTTP 522' => [522], 'HTTP 523' => [523]];
+    }
+
+    #[DataProvider('otherServerErrors')]
+    public function test_another_server_error_on_the_send_stays_an_error(int $status): void
     {
         $f = $this->fixture();
-        $this->bindClient([$this->historyPage([['id' => 10, 'script' => 201]]), new Response(500, [], '')]);
+        $this->bindClient([$this->historyPage([['id' => 10, 'script' => 201]]), new Response($status, [], '')]);
 
         $result = $this->dispatch($f['asset']);
 
         $this->assertSame('error', $result->status);
-        $this->assertSame('Tactical API error (HTTP 500)', $result->message);
+        $this->assertSame("Tactical API error (HTTP {$status})", $result->message);
         $this->assertCount(2, $this->history);
     }
 

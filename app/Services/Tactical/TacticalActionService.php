@@ -31,8 +31,9 @@ use Illuminate\Support\Str;
  *                  STRUCTURED signal (M2): transport failure ⇒ `offline`,
  *                  except a run_command timeout after the request was sent
  *                  ⇒ `outcome_unknown` (#3971), and a run_script that was
- *                  sent and got no answer likewise (#8354); HTTP error
- *                  (401/403/404/5xx) ⇒ `error`
+ *                  sent and got no answer, or a proxy's error answer (502,
+ *                  503, 504, 524), likewise (#8354, #9581); every other HTTP
+ *                  error (401/403/404/5xx) ⇒ `error`
  *   6. audit     — write exactly ONE immutable, redacted TacticalActionLog row
  *                  on EVERY path, with a correlation id
  *   7. return    — the normalized result (never an unhandled exception)
