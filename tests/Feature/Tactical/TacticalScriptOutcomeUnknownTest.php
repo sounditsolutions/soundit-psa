@@ -170,6 +170,37 @@ class TacticalScriptOutcomeUnknownTest extends TestCase
         $this->assertSame('done', $result->stdout);
     }
 
+    /** @return array<string, array{bool, Response|\Throwable}> whether the paged address answers, and the read after the send */
+    public static function laterReadsThatShowNothing(): array
+    {
+        $word = new Response(200, [], '"timeout"');
+
+        return [
+            'a bare word from the paged address' => [true, $word],
+            'a bare word from the old address' => [false, $word],
+            'HTTP 500' => [true, new Response(500, [], '')],
+            'timed out' => [true, new ConnectException('cURL error 28', new Request('GET', 'x'), null, ['errno' => 28, 'request_size' => 100])],
+        ];
+    }
+
+    #[DataProvider('laterReadsThatShowNothing')]
+    public function test_a_later_history_read_that_shows_nothing_is_outcome_unknown_with_one_audit_row(bool $paged, Response|\Throwable $later): void
+    {
+        $f = $this->fixture();
+        $before = $paged ? [$this->answer(['count' => 0, 'results' => []])] : [new Response(404, [], ''), $this->answer([])];
+        $this->bindClient([...$before, $this->answer('real output'), $later]);
+
+        try {
+            $status = $this->dispatch($f['asset'])->status;
+        } catch (\Throwable $e) {
+            $status = $e::class;
+        }
+
+        $this->assertSame('outcome_unknown', $status);
+        $this->assertSame([['outcome_unknown', 'real output']], TacticalActionLog::get()->map(fn ($row): array => [$row->result_status, $row->output])->all());
+        $this->assertSame([...array_fill(0, count($before), 'GET'), 'POST', 'GET'], array_map(fn (array $h): string => $h['request']->getMethod(), $this->history));
+    }
+
     /** @return array<string, array{string}> */
     public static function natsMarkers(): array
     {
@@ -206,6 +237,15 @@ class TacticalScriptOutcomeUnknownTest extends TestCase
         $this->bindClient([$this->noHistory(), new Response(400, [], '"Unable to contact the agent"')]);
 
         $this->assertSame('offline', $this->dispatch($f['asset'])->status);
+    }
+
+    public function test_a_400_that_only_says_timeout_is_not_offline(): void
+    {
+        $f = $this->fixture();
+        $this->bindClient([$this->noHistory(), new Response(400, [], '"timeout"')]);
+
+        $this->assertSame('error', $this->dispatch($f['asset'])->status);
+        $this->assertSame('error', TacticalActionLog::sole()->result_status);
     }
 
     public function test_a_403_whose_text_names_natsdown_stays_an_error(): void
@@ -355,7 +395,7 @@ class TacticalScriptOutcomeUnknownTest extends TestCase
         $first = $this->decoded($this->callTool('tactical_run_script', $f));
         $this->assertSame(self::SENTENCE, $first['error']);
         $this->assertSame('outcome_unknown', $first['tactical_status']);
-        $this->assertSame('disk is fine', $first['stdout']);
+        $this->assertSame('disk is fine', $first['stdout'] ?? null);
         $this->assertSame(1, TechnicianActionLog::where('result_status', 'outcome_unknown')->count());
 
         $again = $this->decoded($this->callTool('tactical_run_script', $f));
@@ -397,9 +437,12 @@ class TacticalScriptOutcomeUnknownTest extends TestCase
         $this->assertSame(TechnicianRunState::Done, $run->fresh()->state);
         $this->assertNull($run->fresh()->queued_at);
         $this->assertSame(0, TechnicianRun::where('state', TechnicianRunState::QueuedOffline->value)->count());
+        $statuses = TechnicianActionLog::where('run_id', $run->id)->pluck('result_status')->all();
+        $this->assertContains('outcome_unknown', $statuses);
+        $this->assertNotContains('executed', $statuses);
 
         $again = $this->decoded($this->callTool('tactical_stage_script', $f));
-        $this->assertSame('blocked', $again['tactical_status']);
+        $this->assertSame('blocked', $again['tactical_status'] ?? null);
         $this->assertStringEndsWith('This refusal ends Mar 3, 2026 10:01 AM UTC.', $again['error']);
     }
 
