@@ -97,12 +97,12 @@ class ScannerUrlPolicyTest extends TestCase
 
     public function test_every_scan_pattern_engine_error_is_a_credential_violation(): void
     {
-        $this->assertEngineErrors('scan', 17);
+        $this->assertEngineErrors('scan', 20);
     }
 
     public function test_every_redact_pattern_engine_error_withholds_the_whole_text(): void
     {
-        $this->assertEngineErrors('redact', 9);
+        $this->assertEngineErrors('redact', 12);
     }
 
     private function assertEngineErrors(string $method, int $count): void

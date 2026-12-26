@@ -2156,8 +2156,12 @@ class McpStaffController extends Controller
         $redacted = app(ActionRedactor::class)->redactParams($args);
 
         if ($tool === 'post_to_operator' && isset($redacted['message']) && is_string($redacted['message'])) {
-            $redacted['message'] = app(OperatorBridgeTextSanitizer::class)
-                ->sanitizeForPrompt($redacted['message'], '[message detail withheld - unsafe content]');
+            $bridge = app(OperatorBridgeTextSanitizer::class);
+            $withheld = '[message detail withheld - unsafe content]';
+            // The message as received is checked too: redaction can hide a part of what the check looks for.
+            $redacted['message'] = $bridge->sanitizeForPromptWithMeta($args['message'], $withheld, PHP_INT_MAX)['withheld']
+                ? $withheld
+                : $bridge->sanitizeForPrompt($redacted['message'], $withheld);
         }
 
         if ($tool === 'add_ticket_note') {
@@ -2165,7 +2169,7 @@ class McpStaffController extends Controller
         }
 
         if ($this->isCippWriteTool((string) $tool)) {
-            return $this->auditCippWriteArguments($redacted);
+            return $this->auditCippWriteArguments($redacted, $args);
         }
 
         if ($tool === 'wiki_add_fact') {
@@ -3013,8 +3017,12 @@ class McpStaffController extends Controller
         return $safe;
     }
 
-    /** @return array<string, mixed> */
-    private function auditCippWriteArguments(array $arguments): array
+    /**
+     * @param  array<string, mixed>  $arguments  redacted
+     * @param  array<string, mixed>  $received  as received, with the same keys
+     * @return array<string, mixed>
+     */
+    private function auditCippWriteArguments(array $arguments, array $received): array
     {
         $safe = [];
 
@@ -3045,7 +3053,10 @@ class McpStaffController extends Controller
             }
 
             if ($normalized === 'reason' && is_scalar($value)) {
-                $safe['reason'] = $this->safeCippWriteReasonForAudit((string) $value, $arguments);
+                $safe['reason'] = $this->safeCippWriteReasonForAudit(
+                    StaffCippWriteToolExecutor::hideCutReasonParts((string) $received[$key], (string) $value, $received),
+                    $arguments,
+                );
             }
 
             if ($normalized === 'external_smtp' && is_scalar($value)) {
