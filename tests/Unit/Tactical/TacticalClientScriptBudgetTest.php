@@ -291,6 +291,15 @@ class TacticalClientScriptBudgetTest extends TestCase
         $this->assertSame('/agents/v2/AGENT-1/history/?page_size=25', $this->path(2));
     }
 
+    /** #9581: the caller gets the proxy's error, not an empty answer. */
+    public function test_a_proxy_error_on_the_send_is_thrown_when_the_history_shows_no_result(): void
+    {
+        $e = $this->failureOf(fn () => $this->run201([$this->page([$this->row(10)]), new Response(504, [], ''), ...array_fill(0, 4, $this->page([$this->row(10)]))]));
+
+        $this->assertSame(504, $e->statusCode());
+        $this->assertCount(6, $this->history);
+    }
+
     public function test_two_new_rows_from_the_old_address_give_no_return_code(): void
     {
         $rows = fn (int ...$ids): Response => new Response(200, [], (string) json_encode(array_map(fn (int $id): array => $this->row($id), $ids)));

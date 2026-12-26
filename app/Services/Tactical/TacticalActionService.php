@@ -163,9 +163,10 @@ class TacticalActionService
                 $result = TacticalActionResult::outcomeUnknown(
                     'Tactical did not answer before the timeout after the request was sent; the action may have run. Check the device before retrying.'
                 );
-            } elseif ($this->isRunScript($action) && ($e->sentWithoutAnswer() || $this->isNatsMarker($e))) {
+            } elseif ($this->isRunScript($action) && ($e->sentWithoutAnswer() || $e->isProxyError() || $this->isNatsMarker($e))) {
                 // #8354: a script that was sent is never `offline`, which the approval
-                // path queues to run again.
+                // path queues to run again. #9581: after a proxy's error answer it is not
+                // `error` either, which sets no hold.
                 $result = TacticalActionResult::outcomeUnknown(RunScriptAction::OUTCOME_UNKNOWN_MESSAGE);
             } elseif ($this->isAgentOffline($e)) {
                 $result = TacticalActionResult::offline('Tactical agent is unreachable (offline)');

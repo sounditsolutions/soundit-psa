@@ -142,6 +142,16 @@ class TacticalClientException extends RuntimeException
     }
 
     /**
+     * #9581: the status is one a proxy gives when it has no usable answer from the
+     * server behind it: 502, 503, 504 or Cloudflare's 524. It does not show whether
+     * the request reached Tactical. HTTP 500 is not one of them.
+     */
+    public function isProxyError(): bool
+    {
+        return in_array($this->statusCode, [502, 503, 504, 524], true);
+    }
+
+    /**
      * The HTTP status code when the failure carried a response, else null.
      */
     public function statusCode(): ?int

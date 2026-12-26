@@ -901,6 +901,9 @@ class TacticalClient
      * and the reserve leave, and each later read may use what is still left. A
      * history read that fails or runs out of time never discards the POST's answer:
      * that answer is returned as it came.
+     *
+     * #9581: after a proxy's error answer to the POST the history is read by the same
+     * rule. When it gives no result, the POST's exception is thrown.
      */
     public function runScript(string $agentId, int $scriptId, ?array $args = null, int $timeout = 120): mixed
     {
@@ -945,17 +948,31 @@ class TacticalClient
         // share. The POST then gets what is left, never less than one second.
         $postTimeout = min($postTimeout, max(1.0, $deadline - $this->clockSeconds()));
 
-        $raw = $this->post("agents/{$agentId}/runscript/", $body, $postTimeout);
-
-        if ($before === null) {
-            return $raw;
-        }
-
+        $raw = null;
+        $proxyError = null;
         try {
-            return $this->waitForScriptHistoryResult($agentId, $scriptId, $before['ids'] === [] ? 0 : max($before['ids']), $paged, $raw, $deadline) ?? $raw;
-        } catch (TacticalClientException) {
-            return $raw;
+            $raw = $this->post("agents/{$agentId}/runscript/", $body, $postTimeout);
+        } catch (TacticalClientException $e) {
+            if (! $e->isProxyError()) {
+                throw $e;
+            }
+            $proxyError = $e;
         }
+
+        $result = null;
+        if ($before !== null) {
+            try {
+                $result = $this->waitForScriptHistoryResult($agentId, $scriptId, $before['ids'] === [] ? 0 : max($before['ids']), $paged, $raw, $deadline);
+            } catch (TacticalClientException) {
+                // The POST's answer, or its error, stands.
+            }
+        }
+
+        if ($result === null && $proxyError !== null) {
+            throw $proxyError;
+        }
+
+        return $result ?? $raw;
     }
 
     /**
