@@ -43,10 +43,11 @@
         <div class="alert alert-danger w-100 mb-0" role="alert">
             <i class="bi bi-exclamation-triangle me-1"></i>
             The linked MCP token <code>{{ $destination->mcp_token_label ?: '(none)' }}</code> is revoked or no longer exists.
-            No agent can poll this destination — pick an active token below or disable it.
+            No agent can poll this destination{{ auth()->user()?->isAdmin() ? ' — pick an active token below or disable it.' : '.' }}
         </div>
     @endif
 
+    @if(auth()->user()?->isAdmin())
     <div class="d-flex align-items-center gap-2">
         <form method="POST" action="{{ route('settings.alerts.destinations.test', $destination) }}" class="d-inline">
             @csrf
@@ -61,6 +62,7 @@
             </button>
         </form>
     </div>
+    @endif
 </div>
 
 <div class="row g-4">
@@ -70,6 +72,7 @@
                 <i class="bi bi-sliders me-2"></i>Config
             </div>
             <div class="card-body">
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.alerts.destinations.update', $destination) }}">
                     @csrf
                     @method('PUT')
@@ -78,6 +81,9 @@
                         <i class="bi bi-check-lg me-1"></i>Save
                     </button>
                 </form>
+                @else
+                @include('settings._admin-only')
+                @endif
             </div>
         </div>
     </div>

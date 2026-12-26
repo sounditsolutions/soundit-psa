@@ -1808,10 +1808,10 @@ lane. Every route under Settings → MCP Tokens that mutates a token (mint,
 rename, grant, trust flags, directive, activate, pause, resume, regenerate, revoke,
 signal-destination link/unlink) is Admin-only (B4.2); the token list and token pages stay
 readable by any staff user. That gate covers those routes and nothing else — it is not a
-claim that no non-Admin can touch a token's wiring. In particular the Alerts Hub
-destination form (Settings → Alerts → destinations) is reachable by any staff user and
-still writes a destination's `mcp_token_label`, so it can link, re-point or clear a
-destination against a live token; B4.2 does not change that and it is tracked separately.
+claim that no non-Admin can touch a token's wiring. The Alerts Hub (Settings → Alerts)
+has its own check: creating, changing, switching or testing a destination, creating,
+changing or switching a route, and every change in the relay matrix are Admin-only; the
+overview, the matrix and the destination and route pages stay readable by any staff user.
 What the token lane's authority actually rests on — the ai_actor flag and the tool
 grants — is Admin-only. The staging token's id is
 sealed into the held proposal and re-checked at approval (a token whose ai_actor flag
