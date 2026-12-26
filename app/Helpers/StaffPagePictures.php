@@ -17,7 +17,7 @@ namespace App\Helpers;
  */
 class StaffPagePictures
 {
-    /** Tags that are copied, but an input of the type image is a picture. A name with a colon or a hyphen is copied too. */
+    /** Tags that are copied, but an input whose type this class reads as image is a picture. A name with a colon or a hyphen is copied too. */
     private const TAGS = [
         'a', 'abbr', 'acronym', 'address', 'article', 'aside', 'b', 'bdi', 'bdo', 'big', 'blockquote',
         'body', 'br', 'button', 'caption', 'center', 'cite', 'code', 'col', 'colgroup', 'dd', 'del',
