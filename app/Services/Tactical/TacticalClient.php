@@ -41,6 +41,25 @@ class TacticalClient
      */
     private const CMD_TIMEOUT_CAP_S = 45.0;
 
+    /**
+     * #8354: seconds one runScript() call may take in all: the first history
+     * read, the POST and the later history reads. Under the 60s described above,
+     * so the caller still has time to write its audit row.
+     */
+    private const SCRIPT_BUDGET_S = 55.0;
+
+    /** #8354: part of the script budget the first history read leaves for the later ones. */
+    private const SCRIPT_HISTORY_RESERVE_S = 5.0;
+
+    /**
+     * #8354: a later history read is not started with less than this left of the budget,
+     * nor the old address before the POST with less than this left of the first read's time.
+     */
+    private const SCRIPT_HISTORY_MIN_S = 0.5;
+
+    /** Rows asked for on a page of the paged history address (#8354). */
+    private const SCRIPT_HISTORY_PAGE_SIZE = 25;
+
     /** #3971: connect budget applied beside a per-request POST timeout. */
     private const CONNECT_TIMEOUT_S = 10.0;
 
@@ -56,6 +75,9 @@ class TacticalClient
      */
     private readonly ?UriInterface $baseUri;
 
+    /** #8354: seconds, monotonic; null reads hrtime(). */
+    private ?\Closure $clock = null;
+
     /**
      * @param  \GuzzleHttp\Client|null  $http  When null (the zero-arg
      *                                         AppServiceProvider singleton path), a config-driven client is built
@@ -69,9 +91,13 @@ class TacticalClient
      *                                   Defaults to gethostbynamel in production;
      *                                   injected by tests for determinism. Only
      *                                   consulted on the config-driven path.
+     * @param  callable|null  $clock  () => float seconds, for the runScript() budget
+     *                                (#8354). Defaults to hrtime(); injected by tests.
      */
-    public function __construct(?Client $http = null, ?callable $resolver = null)
+    public function __construct(?Client $http = null, ?callable $resolver = null, ?callable $clock = null)
     {
+        $this->clock = $clock !== null ? $clock(...) : null;
+
         if ($http !== null) {
             $this->http = $http;
             $base = $http->getConfig('base_uri');
@@ -184,7 +210,13 @@ class TacticalClient
      * classification lives in TacticalInsightService (the action bus depends on
      * get()/post() throwing), NOT here.
      */
-    public function get(string $endpoint, ?int $timeout = null): array
+    public function get(string $endpoint, int|float|null $timeout = null): array
+    {
+        return $this->getDecoded($endpoint, $timeout) ?? [];
+    }
+
+    /** get() without its return type: a JSON body can also be a string, a number or true. */
+    private function getDecoded(string $endpoint, int|float|null $timeout): mixed
     {
         $options = $timeout !== null ? ['timeout' => $timeout] : [];
 
@@ -199,7 +231,7 @@ class TacticalClient
             throw TacticalClientException::fromGuzzle("Tactical API error (HTTP GET {$endpoint})", $e);
         }
 
-        return json_decode((string) $response->getBody(), true) ?? [];
+        return json_decode((string) $response->getBody(), true);
     }
 
     /**
@@ -861,14 +893,39 @@ class TacticalClient
      * stdout/stderr/retcode to AgentHistory.script_results out-of-band. Keep
      * the normal script-run route for Tactical-side audit/history semantics,
      * then read the new history row to recover the true retcode when available.
+     * The new row is the only row of this script on this agent whose id is higher
+     * than the highest id read before the POST; two such rows give no return code.
+     *
+     * #8354: the POST waits min(timeout + 15, 45) seconds, like cmd(). All the
+     * requests share SCRIPT_BUDGET_S: the first history read may use what the POST
+     * and the reserve leave, and each later read may use what is still left. A
+     * history read that fails or runs out of time never discards the POST's answer:
+     * that answer is returned as it came.
+     *
+     * #9581: after a proxy's error answer to the POST the history is read by the same
+     * rule. When it gives no result, the POST's exception is thrown.
      */
     public function runScript(string $agentId, int $scriptId, ?array $args = null, int $timeout = 120): mixed
     {
-        $previousHistoryId = null;
-        $historySnapshotAvailable = false;
+        $deadline = $this->clockSeconds() + self::SCRIPT_BUDGET_S;
+        $postTimeout = min($timeout + self::CMD_TIMEOUT_MARGIN_S, self::CMD_TIMEOUT_CAP_S);
+
+        $before = null;
+        $paged = true;
         try {
-            $previousHistoryId = $this->latestScriptHistoryId($this->getAgentHistory($agentId), $scriptId);
-            $historySnapshotAvailable = true;
+            $firstReadTimeout = self::SCRIPT_BUDGET_S - $postTimeout - self::SCRIPT_HISTORY_RESERVE_S;
+            $firstReadEnds = $this->clockSeconds() + $firstReadTimeout;
+            try {
+                $before = $this->newestHistoryRows($agentId, true, $firstReadTimeout);
+            } catch (TacticalClientException $e) {
+                // Only a 404 means this server has no paged address.
+                if ($e->statusCode() !== 404) {
+                    throw $e;
+                }
+                $paged = false;
+                $left = $firstReadEnds - $this->clockSeconds();
+                $before = $left < self::SCRIPT_HISTORY_MIN_S ? null : $this->newestHistoryRows($agentId, false, $left);
+            }
         } catch (TacticalClientException) {
             // Older Tactical roles may lack AgentHistoryPerms. Preserve the run
             // path and fall back to the legacy immediate response below.
@@ -887,25 +944,87 @@ class TacticalClient
             'save_all_output' => false,
         ];
 
-        $raw = $this->post("agents/{$agentId}/runscript/", $body);
+        // A host lookup is outside cURL's timeout, so the first read can overrun its
+        // share. The POST then gets what is left, never less than one second.
+        $postTimeout = min($postTimeout, max(1.0, $deadline - $this->clockSeconds()));
 
-        if (! $historySnapshotAvailable) {
-            return $raw;
-        }
-
+        $raw = null;
+        $proxyError = null;
         try {
-            return $this->waitForScriptHistoryResult($agentId, $scriptId, $previousHistoryId, $raw) ?? $raw;
-        } catch (TacticalClientException) {
-            return $raw;
+            $raw = $this->post("agents/{$agentId}/runscript/", $body, $postTimeout);
+        } catch (TacticalClientException $e) {
+            if (! $e->isProxyError()) {
+                throw $e;
+            }
+            $proxyError = $e;
         }
+
+        $result = null;
+        if ($before !== null) {
+            try {
+                $result = $this->waitForScriptHistoryResult($agentId, $scriptId, $before['ids'] === [] ? 0 : max($before['ids']), $paged, $raw, $deadline);
+            } catch (TacticalClientException) {
+                // The POST's answer, or its error, stands.
+            }
+        }
+
+        if ($result === null && $proxyError !== null) {
+            throw $proxyError;
+        }
+
+        return $result ?? $raw;
     }
 
-    public function getAgentHistory(string $agentId): array
+    /**
+     * History rows with their ids: the newest page (`complete` is false when older rows
+     * exist beyond it), or the whole history from the unpaged address. Null when the
+     * decoded answer is not a list of rows that each have an id, when a page has no
+     * integer as its count, or when a page that is not the whole history does not start
+     * with a higher id than it ends with.
+     *
+     * @return array{rows: list<array<string, mixed>>, ids: list<int>, complete: bool}|null
+     */
+    private function newestHistoryRows(string $agentId, bool $paged, float $timeout): ?array
     {
-        return $this->get("agents/{$agentId}/history/");
+        if ($paged) {
+            $page = $this->getDecoded("agents/v2/{$agentId}/history/?page_size=".self::SCRIPT_HISTORY_PAGE_SIZE, $timeout);
+            $rows = $page['results'] ?? null;
+            $total = $page['count'] ?? null;
+            if (! is_int($total)) {
+                return null;
+            }
+        } else {
+            $rows = $this->getDecoded("agents/{$agentId}/history/", $timeout);
+            $total = is_array($rows) ? count($rows) : 0;
+        }
+
+        if (! is_array($rows) || ! array_is_list($rows)) {
+            return null;
+        }
+
+        $ids = [];
+        foreach ($rows as $row) {
+            $id = is_array($row) ? $this->positiveInteger($row['id'] ?? null) : null;
+            if ($id === null) {
+                return null;
+            }
+            $ids[] = $id;
+        }
+
+        $complete = $total <= count($rows);
+        if (! $complete && ($ids === [] || $ids[0] <= $ids[array_key_last($ids)])) {
+            return null;
+        }
+
+        return ['rows' => $rows, 'ids' => $ids, 'complete' => $complete];
     }
 
-    private function waitForScriptHistoryResult(string $agentId, int $scriptId, ?int $previousHistoryId, mixed $legacyResponse): ?array
+    private function clockSeconds(): float
+    {
+        return $this->clock !== null ? (float) ($this->clock)() : hrtime(true) / 1e9;
+    }
+
+    private function waitForScriptHistoryResult(string $agentId, int $scriptId, int $highestIdBefore, bool $paged, mixed $legacyResponse, float $deadline): ?array
     {
         $legacyOutput = is_scalar($legacyResponse) ? (string) $legacyResponse : null;
 
@@ -914,63 +1033,34 @@ class TacticalClient
                 usleep(250_000);
             }
 
-            $result = $this->scriptHistoryResult($this->getAgentHistory($agentId), $scriptId, $previousHistoryId, $legacyOutput);
-            if ($result !== null) {
+            $left = $deadline - $this->clockSeconds();
+            if ($left < self::SCRIPT_HISTORY_MIN_S) {
+                return null;
+            }
+
+            $history = $this->newestHistoryRows($agentId, $paged, $left);
+            // A page that does not reach back to the first read can hide a new row.
+            if ($history === null || (! $history['complete'] && min($history['ids']) > $highestIdBefore)) {
+                return null;
+            }
+
+            $new = [];
+            foreach ($history['rows'] as $i => $row) {
+                if ($history['ids'][$i] > $highestIdBefore && $this->historyScriptId($row) === $scriptId) {
+                    $new[] = $row;
+                }
+            }
+            if (count($new) > 1) {
+                return null;
+            }
+
+            $result = $new[0]['script_results'] ?? null;
+            if (is_array($result) && $this->historyResultMatchesLegacyOutput($result, $legacyOutput)) {
                 return $result;
             }
         }
 
         return null;
-    }
-
-    /** @param array<int, mixed> $history */
-    private function latestScriptHistoryId(array $history, int $scriptId): ?int
-    {
-        $latest = null;
-        foreach ($history as $item) {
-            if (! is_array($item) || $this->historyScriptId($item) !== $scriptId) {
-                continue;
-            }
-
-            $id = $this->positiveInteger($item['id'] ?? null);
-            if ($id !== null && ($latest === null || $id > $latest)) {
-                $latest = $id;
-            }
-        }
-
-        return $latest;
-    }
-
-    /** @param array<int, mixed> $history */
-    private function scriptHistoryResult(array $history, int $scriptId, ?int $previousHistoryId, ?string $legacyOutput): ?array
-    {
-        $bestId = null;
-        $bestResult = null;
-        foreach ($history as $item) {
-            if (! is_array($item) || $this->historyScriptId($item) !== $scriptId) {
-                continue;
-            }
-
-            $id = $this->positiveInteger($item['id'] ?? null);
-            if ($id === null || ($previousHistoryId !== null && $id <= $previousHistoryId)) {
-                continue;
-            }
-
-            $result = $item['script_results'] ?? null;
-            if (! is_array($result)) {
-                continue;
-            }
-            if (! $this->historyResultMatchesLegacyOutput($result, $legacyOutput)) {
-                continue;
-            }
-
-            if ($bestId === null || $id > $bestId) {
-                $bestId = $id;
-                $bestResult = $result;
-            }
-        }
-
-        return $bestResult;
     }
 
     /** @param array<string, mixed> $result */

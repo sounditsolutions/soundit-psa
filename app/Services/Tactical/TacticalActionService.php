@@ -7,9 +7,11 @@ use App\Models\TacticalActionLog;
 use App\Models\User;
 use App\Services\Tactical\Actions\ActionRedactor;
 use App\Services\Tactical\Actions\InvalidActionParams;
+use App\Services\Tactical\Actions\RunScriptAction;
 use App\Services\Tactical\Actions\TacticalAction;
 use App\Services\Tactical\Actions\TacticalActionResult;
 use App\Support\TacticalConfig;
+use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
@@ -23,12 +25,14 @@ use Illuminate\Support\Str;
  *   4. confirm   — destructive actions require a valid confirm token (else `blocked`)
  *   5. execute   — a run_command matching one that ended `outcome_unknown`
  *                  on this agent within the hold window is `blocked`, not
- *                  sent (#3971). Otherwise action->execute, catching
+ *                  sent (#3971); a run_script with the same script id and
+ *                  matching arguments likewise (#8354). Otherwise action->execute, catching
  *                  TacticalClientException and classifying it on the
  *                  STRUCTURED signal (M2): transport failure ⇒ `offline`,
  *                  except a run_command timeout after the request was sent
- *                  ⇒ `outcome_unknown` (#3971); HTTP error (401/403/404/5xx)
- *                  ⇒ `error`
+ *                  ⇒ `outcome_unknown` (#3971), and a run_script that was
+ *                  sent and got no answer likewise (#8354); HTTP error
+ *                  (401/403/404/5xx) ⇒ `error`
  *   6. audit     — write exactly ONE immutable, redacted TacticalActionLog row
  *                  on EVERY path, with a correlation id
  *   7. return    — the normalized result (never an unhandled exception)
@@ -42,11 +46,15 @@ class TacticalActionService
     /**
      * #3971: how long a run_command that ended `outcome_unknown` holds a
      * matching command to the same agent (see commandOutcomeUnknownRecently()).
+     * #8354: a run_script holds a matching script run for as long.
      */
     public const OUTCOME_UNKNOWN_HOLD_HOURS = 24;
 
     /** #3971: the action key every run_command lane dispatches under. */
     private const RUN_COMMAND_KEY = 'tactical.run_command';
+
+    /** #8354: the action key every script lane dispatches under. */
+    private const RUN_SCRIPT_KEY = 'tactical.run_script';
 
     public function __construct(
         private readonly TacticalClient $client,
@@ -136,6 +144,14 @@ class TacticalActionService
             );
         }
 
+        // #8354: the same hold for a script run.
+        if ($this->isRunScript($action) && ($heldUntil = $this->scriptHeldUntil($action, $agentId, $params)) !== null) {
+            return $this->audit(
+                $action, $target, $actor, $label, $agentId, $params, $ticketId, $correlationId,
+                TacticalActionResult::blocked('This script was sent to this device with matching arguments and may have run. No answer showed whether it did. It was not sent again. Refused until '.self::holdEndText($heldUntil).'. Check the device.'),
+            );
+        }
+
         // 5. execute + classify.
         try {
             $result = $action->execute($this->client, $agentId, $params);
@@ -147,6 +163,11 @@ class TacticalActionService
                 $result = TacticalActionResult::outcomeUnknown(
                     'Tactical did not answer before the timeout after the request was sent; the action may have run. Check the device before retrying.'
                 );
+            } elseif ($this->isRunScript($action) && ($e->sentWithoutAnswer() || $e->isProxyError() || $this->isNatsMarker($e))) {
+                // #8354: a script that was sent is never `offline`, which the approval
+                // path queues to run again. #9581: after a proxy's error answer it is not
+                // `error` either, which sets no hold.
+                $result = TacticalActionResult::outcomeUnknown(RunScriptAction::OUTCOME_UNKNOWN_MESSAGE);
             } elseif ($this->isAgentOffline($e)) {
                 $result = TacticalActionResult::offline('Tactical agent is unreachable (offline)');
             } else {
@@ -207,6 +228,56 @@ class TacticalActionService
         }
 
         return false;
+    }
+
+    /**
+     * #8354: an HTTP 400 whose body names a NATS failure. For a script this is the
+     * same answer as the bare "natsdown" string, which is outcome_unknown.
+     */
+    private function isNatsMarker(TacticalClientException $e): bool
+    {
+        $body = strtolower((string) $e->responseBody());
+
+        return $e->statusCode() === 400
+            && (str_contains($body, 'natsdown') || str_contains($body, 'nats timeout'));
+    }
+
+    private function isRunScript(TacticalAction $action): bool
+    {
+        return $action->key() === self::RUN_SCRIPT_KEY;
+    }
+
+    /** #8354: when a hold ends, in the app timezone, rounded up to the minute. */
+    public static function holdEndText(CarbonInterface $heldUntil): string
+    {
+        return $heldUntil->copy()->ceilMinute()->toAppTz()->format('M j, Y g:i A T');
+    }
+
+    /**
+     * #8354: when the hold on this script run ends, or null when it is not held.
+     * Held when a run of the same script id with the same arguments on this agent
+     * ended `outcome_unknown` within the hold window; the latest such run sets the
+     * end. As for run_command, the timeout, actor, ticket and lane are not compared,
+     * and the redacted arguments are: arguments that redact alike are held together.
+     *
+     * @param  array<string, mixed>  $params  post-validateParams
+     */
+    private function scriptHeldUntil(TacticalAction $action, string $agentId, array $params): ?CarbonInterface
+    {
+        $redacted = $this->redactor->redactParams($params);
+
+        $row = TacticalActionLog::query()
+            ->where('action_key', $action->key())
+            ->where('agent_id', $agentId)
+            ->where('result_status', 'outcome_unknown')
+            ->where('created_at', '>=', now()->subHours(self::OUTCOME_UNKNOWN_HOLD_HOURS))
+            ->orderByDesc('created_at')
+            ->get(['params', 'created_at'])
+            ->first(fn (TacticalActionLog $row): bool => is_array($row->params)
+                && ($row->params['tactical_script_id'] ?? null) === ($redacted['tactical_script_id'] ?? null)
+                && ($row->params['args'] ?? null) === ($redacted['args'] ?? null));
+
+        return $row?->created_at?->copy()->addHours(self::OUTCOME_UNKNOWN_HOLD_HOURS);
     }
 
     /**

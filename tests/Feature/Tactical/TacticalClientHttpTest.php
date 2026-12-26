@@ -84,15 +84,15 @@ class TacticalClientHttpTest extends TestCase
     public function test_run_script_posts_to_the_runscript_endpoint_and_reads_history_retcode(): void
     {
         $client = $this->clientReturning([
-            new Response(200, [], json_encode([['id' => 10, 'script' => 201, 'script_results' => ['retcode' => 0]]])),
+            new Response(200, [], json_encode(['count' => 1, 'results' => [['id' => 10, 'script' => 201, 'script_results' => ['retcode' => 0]]]])),
             new Response(200, [], json_encode('ok')),
-            new Response(200, [], json_encode([['id' => 11, 'script' => 201, 'script_results' => ['stdout' => 'ok', 'retcode' => 7]]])),
+            new Response(200, [], json_encode(['count' => 2, 'results' => [['id' => 11, 'script' => 201, 'script_results' => ['stdout' => 'ok', 'retcode' => 7]], ['id' => 10, 'script' => 201, 'script_results' => ['retcode' => 0]]]])),
         ]);
 
         $result = $client->runScript('AGENT123', 201, ['--foo'], 90);
 
         $this->assertSame('GET', $this->history[0]['request']->getMethod());
-        $this->assertSame('/agents/AGENT123/history/', $this->history[0]['request']->getUri()->getPath());
+        $this->assertSame('/agents/v2/AGENT123/history/', $this->history[0]['request']->getUri()->getPath());
 
         $req = $this->history[1]['request'];
         $this->assertSame('POST', $req->getMethod());
@@ -107,7 +107,7 @@ class TacticalClientHttpTest extends TestCase
         $this->assertSame([], $body['env_vars']);
 
         $this->assertSame('GET', $this->history[2]['request']->getMethod());
-        $this->assertSame('/agents/AGENT123/history/', $this->history[2]['request']->getUri()->getPath());
+        $this->assertSame('/agents/v2/AGENT123/history/', $this->history[2]['request']->getUri()->getPath());
         $this->assertSame(['stdout' => 'ok', 'retcode' => 7], $result);
     }
 
