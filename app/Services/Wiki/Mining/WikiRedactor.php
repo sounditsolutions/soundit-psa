@@ -151,6 +151,56 @@ class WikiRedactor
         'key word' => '/\b(?:password|passwd|pass|pwd|pw|secret|api[_\s-]?key|access[_\s-]?key|auth[_\s-]?token|token|license[_\s-]?key)\s*(?:is|was|[:=])\s*\S+/i',
     ];
 
+    /** A key name in quotes, to its closing quote. */
+    private const QUOTED_NAME = '\\\\*+["\'][\w .-]{0,64}?'.self::AFFIXED_KEY.'\\\\*+["\']';
+
+    /** The sign that joins two parts of a string in a script. */
+    private const JOIN = '\s*+[.+]\s*+';
+
+    /** One quoted part that is not empty. A letter or sign may stand in front of the quote, as in b'x' and @"x". */
+    private const STRING_PART = '(?:[burfn]{1,2}|[@$]{1,2})?+(?=\\\\{0,31}+["\'])'.self::NOT_EMPTY.self::QUOTED_VALUE.self::JOINED_TEXT;
+
+    /** An empty string or a variable that starts with $, joined to what follows. */
+    private const LEADING_PART = '(?:(\\\\{0,31}+)(["\'])\g{-2}\g{-1}|\$\w++(?:(?:->|::)\$?\w++)*+)'.self::JOIN;
+
+    /** The next quoted part, also with names or empty strings between, as in "a" + salt + "b". */
+    private const NEXT_PART = self::JOIN.'(?:(?:(\\\\{0,31}+)(["\'])\g{-2}\g{-1}|\$?\w++(?:(?:->|::)\$?\w++)*+)'.self::JOIN.')*+'.self::STRING_PART;
+
+    /**
+     * A string in a script, with the quoted parts joined to it: 'a', '' . 'a', "a" + salt + "b". A name
+     * behind the last quoted part is not taken in.
+     */
+    private const SCRIPT_STRING = '(?:\(\s*+)?+(?:'.self::LEADING_PART.')*+'.self::STRING_PART.'(?:'.self::NEXT_PART.')*+';
+
+    /** The same, of two parts or more. */
+    private const JOINED_STRING = '(?:\(\s*+)?+(?:(?:'.self::LEADING_PART.')++'.self::STRING_PART.'(?:'.self::NEXT_PART.')*+'
+        .'|'.self::STRING_PART.'(?:'.self::NEXT_PART.')++)';
+
+    /** What stands between the name of a PowerShell switch and the next word. */
+    private const SWITCH_END = '[ \t]++|:[ \t]*+';
+
+    private const SWITCH = '-\w++(?:'.self::SWITCH_END.')';
+
+    /** A value without quotes behind ConvertTo-SecureString: not a switch, a variable, a call, a pipe or the mark. */
+    private const BARE_ARGUMENT = '(?!\[REDACTED:credential\](?:\s|\z))[^\s"\'$(|-]\S*+';
+
+    /** Secrets as scripts write them. These run on the text as it came in, apart from the rules above. */
+    private const SCRIPT_PATTERNS = [
+        // $cfg['password'] = 'x', os.environ["DB_PASSWORD"] = "x". A comparison is passed over.
+        'index' => '~(?:'.self::QUOTED_NAME.'|'.self::AFFIXED_KEY.'\\\\*+["\'])\s*+\]\s*+(?:\?\?|\|\||[.+:])?+=\s*+'.self::SCRIPT_STRING.'~i',
+        // define('DB_PASSWORD', 'x')
+        'define' => '~define\s*+\(\s*+\K'.self::QUOTED_NAME.'\s*+,\s*+'.self::SCRIPT_STRING.'~i',
+        // setx DB_PASSWORD "x", setx /M DB_PASSWORD x
+        'setx' => '~setx(?:\.exe)?+(?:[ \t]++/m)*+[ \t]++\K(?:'.self::QUOTED_NAME.'|\w*?'.self::AFFIXED_KEY.')[ \t]++(?:/m[ \t]++)*+'
+            .self::NOT_EMPTY.'(?:(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.self::JOINED_TEXT.'|[^\s|&<>"\']\S*+)~i',
+        // 'password' => 'x' . 'y', $password = '' . 'x'
+        'joined parts' => '~(?:'.self::QUOTED_KEY.'|\w*?'.self::AFFIXED_KEY.'[ \t]*+'.self::SEPARATOR.')\s*+'.self::JOINED_STRING.'~i',
+        // ConvertTo-SecureString "x", ConvertTo-SecureString -String "x". Without quotes only next to -AsPlainText.
+        'secure string' => '~ConvertTo-SecureString[ \t]++(?:'
+            .'(?:'.self::SWITCH.')*+(?:'.self::SCRIPT_STRING.'|'.self::BARE_ARGUMENT.'(?=(?:[ \t]++-(?!AsPlainText)\w++)*+[ \t]++-AsPlainText))'
+            .'|(?:(?!-AsPlainText)'.self::SWITCH.')*+-AsPlainText(?:'.self::SWITCH_END.')(?:'.self::SWITCH.')*+'.self::BARE_ARGUMENT.')~i',
+    ];
+
     private const MARK = '[REDACTED:credential]';
 
     /** Stands for one hidden byte: neither a space nor a word character. */
@@ -263,10 +313,25 @@ class WikiRedactor
     }
 
     /**
-     * Layer 1. A byte is hidden when the current rules or the earlier ones hide it, and each hidden
-     * stretch becomes one mark. Engine errors explicitly withhold the WHOLE text, never a partial result.
+     * Layer 1. A byte is hidden when the current rules, the earlier ones or the script rules hide it, and
+     * each hidden stretch becomes one mark. Engine errors explicitly withhold the WHOLE text, never a partial result.
      */
     public function redact(string $text): string
+    {
+        return $this->redactWith($text, self::SCRIPT_PATTERNS);
+    }
+
+    /**
+     * Whether the text would still fail scan() after redact() if there were no script rules. They hide a leftover
+     * such as PASSWORD=""."x" that made a caller withhold a text in which something else can still be read.
+     */
+    public function failsWithoutScriptRules(string $text): bool
+    {
+        return $this->scanWith($this->redactWith($text, []), []) !== [];
+    }
+
+    /** @param  array<string, string>  $scriptPatterns */
+    private function redactWith(string $text, array $scriptPatterns): string
     {
         $current = $this->hide($text, self::SECRET_PATTERNS);
         if ($current === null) {
@@ -276,8 +341,12 @@ class WikiRedactor
         if ($earlier === null) {
             return self::MARK;
         }
-        // Zero bytes are where both kept the text.
-        $changed = ($current ^ $text) | ($earlier ^ $text);
+        $script = $scriptPatterns === [] ? $text : $this->hide($text, $scriptPatterns);
+        if ($script === null) {
+            return self::MARK;
+        }
+        // Zero bytes are where all three kept the text.
+        $changed = ($current ^ $text) | ($earlier ^ $text) | ($script ^ $text);
         $redacted = '';
         for ($at = 0, $end = strlen($text); $at < $end;) {
             $kept = strspn($changed, "\0", $at);
@@ -299,8 +368,17 @@ class WikiRedactor
      */
     public function scan(string $text): array
     {
+        return $this->scanWith($text, self::SCRIPT_PATTERNS);
+    }
+
+    /**
+     * @param  array<string, string>  $scriptPatterns
+     * @return array<int, array{class: string, pattern: string}>
+     */
+    private function scanWith(string $text, array $scriptPatterns): array
+    {
         $violations = [];
-        $secrets = array_merge(array_values(self::SECRET_PATTERNS), array_values(self::EARLIER_PATTERNS));
+        $secrets = array_merge(array_values(self::SECRET_PATTERNS), array_values(self::EARLIER_PATTERNS), array_values($scriptPatterns));
         foreach (['credential' => $secrets, 'injection' => self::INJECTION_PATTERNS, 'marker' => [self::MARKER_PATTERN]] as $class => $patterns) {
             foreach ($patterns as $pattern) {
                 $result = preg_match($pattern, $text);
@@ -325,9 +403,9 @@ class WikiRedactor
      * The injection and marker half of scan(), for one caller only: an inbound
      * Teams message from a sender on the operator allowlist, which is stored and
      * delivered as typed (card Hr8VvKkQ). It runs INJECTION_PATTERNS and
-     * MARKER_PATTERN and nothing else: SECRET_PATTERNS, EARLIER_PATTERNS and the
-     * CANDIDATE check are the credential rule, and that rule is exactly what such
-     * a message is no longer subject to. Every engine error is still a violation (class
+     * MARKER_PATTERN and nothing else: SECRET_PATTERNS, EARLIER_PATTERNS,
+     * SCRIPT_PATTERNS and the CANDIDATE check are the credential rule, and that
+     * rule is exactly what such a message is no longer subject to. Every engine error is still a violation (class
      * engine_error), because inability to assess is never a clean result.
      *
      * Every other caller uses scan() or redact().

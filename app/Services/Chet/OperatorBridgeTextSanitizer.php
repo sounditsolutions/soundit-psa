@@ -90,7 +90,9 @@ class OperatorBridgeTextSanitizer
     /**
      * Same pipeline (cap → redact → scan-or-withhold; the injection and marker
      * patterns are also run on the capped text before redaction, which can hide
-     * the first word of a phrase and leave the rest) with the truncation
+     * the first word of a phrase and leave the rest; and a message that would
+     * fail the scan without the script rules is withheld too, see
+     * WikiRedactor::failsWithoutScriptRules()) with the truncation
      * facts a caller needs to present honestly. `truncated` means "text is
      * an incomplete prefix of the input" — deliberately false on the
      * withheld-placeholder path, where nothing of the original is shown at
@@ -113,7 +115,9 @@ class OperatorBridgeTextSanitizer
         $capped = mb_substr($text, 0, $maxChars);
         $redacted = $this->redactor->redact($capped);
 
-        if ($this->redactor->scanInjectionAndMarkers($capped) !== [] || $this->redactor->scan($redacted) !== []) {
+        if ($this->redactor->scanInjectionAndMarkers($capped) !== []
+            || $this->redactor->scan($redacted) !== []
+            || $this->redactor->failsWithoutScriptRules($capped)) {
             Log::warning('[OperatorBridge] Operator message failed prompt safety scan');
 
             return ['text' => $placeholder, 'truncated' => false, 'total_chars' => $totalChars, 'withheld' => true, 'redacted' => $redacted !== $capped];
