@@ -24,8 +24,10 @@ use Tests\TestCase;
 
 /**
  * What TriagePipeline logs and stores for a failure, and what the catch in RunTriagePipeline logs and
- * throws, holds the error's class, and a database error's codes, but none of its text. An error in the
- * job's first step, which locks the ticket, and the log lines of other triage classes can still hold it.
+ * throws, holds the error's class, and a database error's codes, but none of its text. For an error
+ * that the framework wrapped in a DeadlockException, they are the class and codes of the wrapped error.
+ * An error in the job's first step, which locks the ticket, and the log lines of other triage classes
+ * can still hold the text.
  */
 class TriageErrorTextTest extends TestCase
 {
@@ -69,10 +71,12 @@ class TriageErrorTextTest extends TestCase
     /** The only errors the framework wraps in a DeadlockException are deadlocks and the like. */
     private static function deadlock(): DeadlockException
     {
-        $cause = new \PDOException('SQLSTATE[40001]: 1213 Deadlock found for Dana');
-        $cause->errorInfo = ['40001', 1213, 'Deadlock found for Dana'];
+        $text = 'Deadlock found when trying to get lock; try restarting transaction';
+        $cause = new \PDOException('SQLSTATE[40001]: Serialization failure: 1213 '.$text);
+        $cause->errorInfo = ['40001', 1213, $text];
+        $query = new QueryException('mysql', 'update people set first_name = ?', ['Dana'], $cause);
 
-        return new DeadlockException('Deadlock for Dana', 0, new QueryException('mysql', 'update people set first_name = ?', ['Dana'], $cause));
+        return new DeadlockException($query->getMessage(), 0, $query);
     }
 
     /** @return array<string, array{\Throwable, string, string}> the error, how it is logged, and its short form in the stored line */
@@ -93,7 +97,7 @@ class TriageErrorTextTest extends TestCase
             $value = $value instanceof \Throwable ? (string) $value : $value;
         });
         $written = json_encode([$context, DB::table('triage_runs')->get(), DB::table('failed_jobs')->get()], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
-        foreach (['dana', 'example.test', 'duplicate entry', 'update people', 'no answer'] as $text) {
+        foreach (['dana', 'example.test', 'duplicate entry', 'update people', 'no answer', 'deadlock found'] as $text) {
             $this->assertStringNotContainsStringIgnoringCase($text, $written);
         }
     }
@@ -206,8 +210,9 @@ class TriageErrorTextTest extends TestCase
         ];
     }
 
-    /** The worker asks the bound check about the error it gets, so the job has to ask the same one about its own error, not about the previous one. */
-    public function test_the_job_asks_the_check_the_worker_uses(): void
+    /** The job asks the bound check, as the worker does. It asks about the error it caught, not about that error's previous one. */
+    #[DataProvider('errorsForTheBoundCheck')]
+    public function test_the_job_asks_the_check_the_worker_uses(\Throwable $caught, string $thrown): void
     {
         $this->app->instance(LostConnectionDetector::class, new class implements LostConnectionDetector
         {
@@ -216,15 +221,24 @@ class TriageErrorTextTest extends TestCase
                 return str_contains($e->getMessage(), 'proxy closed');
             }
         });
-        $this->mock(TriagePipeline::class)->shouldReceive('run')->andThrow(new \PDOException('proxy closed for Dana', 0, new \LogicException('another text')));
+        $this->mock(TriagePipeline::class)->shouldReceive('run')->andThrow($caught);
         $job = (new RunTriagePipeline($this->ticket->id))->withFakeQueueInteractions();
 
         try {
             $job->handle(app(TriagePipeline::class));
             $this->fail('nothing thrown');
         } catch (\RuntimeException $e) {
-            $this->assertSame('Triage job failed: PDOException ("Lost connection" check matched)', $e->getMessage());
+            $this->assertSame($thrown, $e->getMessage());
         }
+    }
+
+    /** @return array<string, array{\Throwable, string}> */
+    public static function errorsForTheBoundCheck(): array
+    {
+        return [
+            'the caught error matches' => [new \PDOException('proxy closed for Dana', 0, new \LogicException('another text')), 'Triage job failed: PDOException ("Lost connection" check matched)'],
+            'only the previous error matches' => [new \PDOException('another text', 0, new \LogicException('proxy closed for Dana')), 'Triage job failed: PDOException'],
+        ];
     }
 
     public function test_a_wrapped_deadlock_shows_the_codes_of_the_original(): void
