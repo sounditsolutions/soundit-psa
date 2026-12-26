@@ -25,7 +25,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
- * PSA-569: an occurrence for one client is not written into another client's
+ * An occurrence for one client is not written into another client's
  * open alert, and a Tactical "resolved" matched by host name and check name
  * does not close another client's alert.
  */
