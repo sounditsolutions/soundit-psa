@@ -329,7 +329,11 @@ class RecurringProfileController extends Controller
         }
 
         if ($result['status'] === 'skipped') {
-            $reason = $result['reason'] === 'exists' ? 'Invoice already exists for this date.' : 'Nothing to bill.';
+            $reason = match ($result['reason']) {
+                'exists' => 'Invoice already exists for this date.',
+                'profile_changed' => 'The profile was changed at the same moment. No invoice was made. Check the profile, then generate again if it is still due.',
+                default => 'Nothing to bill.',
+            };
 
             return redirect()->route('profiles.show', $profile)
                 ->with('warning', "Skipped: {$reason}");
@@ -379,6 +383,10 @@ class RecurringProfileController extends Controller
         $skipZero = $skipZero === '' || $skipZero === null ? null : (bool) $skipZero;
 
         DB::transaction(function () use ($validated, $profile, $skipZero) {
+            // Profile before lines, as an invoice run locks them. The update below
+            // writes nothing when only lines changed, so it cannot stand in for this.
+            RecurringInvoiceProfile::query()->whereKey($profile->id)->lockForUpdate()->first();
+
             $profile->update([
                 'name' => $validated['name'],
                 'notes' => $validated['notes'] ?? null,

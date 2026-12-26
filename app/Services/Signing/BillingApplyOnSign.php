@@ -483,21 +483,15 @@ class BillingApplyOnSign
         if (! $profile->is_active) {
             throw new BillingApplyRefused('profile_inactive');
         }
-        // A billing run that is due (next_run_date on or before today, by today() in
-        // the app timezone, as BillingService's due() scope reads it) may already be
-        // pricing from these lines outside any lock: generateInvoice() loads them
-        // before its transaction and locks nothing. So a due profile is refused.
-        // Wider than due(): it does not look at the contract's status or billing
-        // source. What this does NOT close: a run that starts after this check and
-        // reads the lines before this transaction commits (the midnight edge, when
-        // next_run_date becomes today), and any path that generates an invoice for a
-        // profile that is not due. A manual run-now does exist: the staff "Generate"
-        // button (RecurringProfileController::generate) calls generateInvoice() for
-        // one profile, but only when next_run_date is not in the future, as the
-        // scheduled billing:generate does; staff who edit next_run_date and then
-        // press it race this check like the midnight edge. The real close is a
-        // profile lock in generateInvoice(), tracked separately. Nothing re-tries an
-        // apply refused here by itself; an admin can re-run it once no run is due.
+        // A profile with a billing run due (next_run_date on or before today, by
+        // today() in the app timezone, as BillingService's due() scope reads it) is
+        // refused. Wider than due(): it does not look at the contract's status or
+        // billing source. A run cannot be pricing from these lines meanwhile:
+        // BillingService::generateInvoice() locks the contract, the profile and its
+        // lines in this same order, so it waits for this transaction and then reads
+        // what was written here, or this one waits for it and then reads the dates
+        // it stored. Nothing re-tries an apply refused here by itself; an admin can
+        // re-run it once no run is due.
         // next_run_date is NOT NULL in the schema.
         if ($profile->next_run_date->toDateString() <= today()->toDateString()) {
             throw new BillingApplyRefused('billing_run_due');

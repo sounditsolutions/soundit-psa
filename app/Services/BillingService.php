@@ -474,16 +474,22 @@ class BillingService
     /**
      * Generate an invoice for a recurring profile.
      *
+     * The invoice is dated by the next_run_date the caller read, never by the one
+     * read under the lock: a second run that waited for the first would otherwise
+     * bill the next period early.
+     *
      * Returns: ['status' => 'created'|'skipped', 'invoice' => ?Invoice, 'reason' => ?string]
+     * with reason 'exists', 'profile_changed' or 'nothing_to_bill' when skipped.
      */
     public function generateInvoice(RecurringInvoiceProfile $profile): array
     {
-        $profile->loadMissing(['contract.client', 'lines.sku.backupStorageTiers', 'lines.licenseTypeSetRows']);
-        $contract = $profile->contract;
-        $client = $contract->client;
         $invoiceDate = $profile->next_run_date;
+        $wasActive = $profile->is_active;
 
-        return DB::transaction(function () use ($profile, $contract, $client, $invoiceDate) {
+        return DB::transaction(function () use ($profile, $invoiceDate, $wasActive) {
+            $contract = $this->lockForRun($profile);
+            $client = $contract->client;
+
             // Idempotency check — includes soft-deleted (voided) invoices
             $exists = Invoice::withTrashed()
                 ->where('profile_id', $profile->id)
@@ -492,6 +498,15 @@ class BillingService
 
             if ($exists) {
                 return ['status' => 'skipped', 'invoice' => null, 'reason' => 'exists'];
+            }
+
+            // Moved to another date or contract, or switched off, since the caller read it.
+            if (! $profile->next_run_date->isSameDay($invoiceDate)
+                || (int) $profile->contract_id !== (int) $contract->id
+                || ($wasActive && ! $profile->is_active)) {
+                Log::warning('[Billing] Skipped profile {id}: its date, contract or active flag is not the one this run was given', ['id' => $profile->id]);
+
+                return ['status' => 'skipped', 'invoice' => null, 'reason' => 'profile_changed'];
             }
 
             // Phase 1: Compute all line data in memory (no DB writes yet)
@@ -625,6 +640,30 @@ class BillingService
 
             return ['status' => 'created', 'invoice' => $invoice, 'reason' => null];
         });
+    }
+
+    /**
+     * Lock the contract, the profile and its lines, and put what was read under
+     * the locks on the caller's profile. The invoice is priced from these lines,
+     * so no other transaction can change them between the pricing and the run stamp.
+     *
+     * Order: contract, profile, lines, as BillingApplyOnSign takes them. The
+     * contract comes first because inserting the invoice locks its row anyway,
+     * through the foreign key. Nothing may be read without a lock before these
+     * three: on MariaDB the first such read fixes what the later ones see.
+     */
+    private function lockForRun(RecurringInvoiceProfile $profile): Contract
+    {
+        $contract = Contract::query()->lockForUpdate()->findOrFail($profile->contract_id);
+        $locked = RecurringInvoiceProfile::query()->lockForUpdate()->findOrFail($profile->id);
+        $lines = $locked->lines()->lockForUpdate()->get();
+
+        $lines->load(['sku.backupStorageTiers', 'licenseTypeSetRows']);
+        $profile->setRawAttributes($locked->getAttributes(), true);
+        $profile->setRelation('contract', $contract);
+        $profile->setRelation('lines', $lines);
+
+        return $contract;
     }
 
     private function advanceNextRunDate(RecurringInvoiceProfile $profile, $invoiceDate): void
