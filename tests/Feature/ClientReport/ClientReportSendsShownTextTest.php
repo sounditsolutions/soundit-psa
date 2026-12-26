@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Testing\TestResponse;
 use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
@@ -246,17 +247,23 @@ class ClientReportSendsShownTextTest extends TestCase
         $this->assertSame($this->pageText($after), $this->sent[1]['body']);
     }
 
-    public function test_a_second_email_attempt_before_the_page_replaces_the_report_it_shows(): void
+    /** @return array<string, array{int, int}> */
+    public static function pressOrders(): array
     {
-        $first = $this->open();
-        $second = $this->open();
-        $response = $this->press($this->form($first))->assertSessionHas('success');
-        $this->press($this->form($second))->assertSessionHas('success');
+        return ['older report last' => [1, 0], 'newer report last' => [0, 1]];
+    }
+
+    #[DataProvider('pressOrders')]
+    public function test_after_two_email_attempts_the_page_shows_the_report_of_the_last_one(int $first, int $last): void
+    {
+        $pages = [$this->open(), $this->open()];
+        $response = $this->press($this->form($pages[$first]))->assertSessionHas('success');
+        $this->press($this->form($pages[$last]))->assertSessionHas('success');
 
         $after = $this->get($response->headers->get('Location'))->assertOk()->assertDontSee(self::REPLACED);
 
-        $this->assertSame($this->pageText($second), $this->pageText($after));
-        $this->assertSame($this->form($second), $this->form($after));
+        $this->assertSame($this->pageText($pages[$last]), $this->pageText($after));
+        $this->assertSame($this->form($pages[$last]), $this->form($after));
         $this->assertSame(2, $this->aiCalls);
     }
 

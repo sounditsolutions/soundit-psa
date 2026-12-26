@@ -28,9 +28,10 @@ class ClientReportController extends Controller
      * An email attempt with a kept report flashes that report's id to the
      * session. When this page finds an id there, it shows that report again if it
      * is still kept for this user, this client and the week in the request. If
-     * not, it builds a new report and says so. When it finds no id, it builds a
-     * new report without a notice. The id is not tied to a page: another request
-     * of the same session can use it up or replace it.
+     * not, or when the request has no valid week, it builds a new report and says so.
+     * When it finds no id, it builds a new report without a notice. The id is not
+     * tied to a page: another request of the same session can use it up or
+     * replace it.
      */
     public function show(Request $request, Client $client)
     {
