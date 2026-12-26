@@ -215,12 +215,21 @@ class AlertService
         $priority = $alert->severity->toTicketPriority();
         $subject = "[{$alert->source->label()}] {$alert->severity->label()} — {$alert->title} on {$alert->hostname}";
 
-        // Resolve contact from asset's primary user
+        // The device's primary user is the contact only when that person belongs
+        // to the alert's client. The device, or the person, may be at another
+        // client by now, and a ticket's contact can receive its notices.
         $contactId = null;
-        if ($alert->asset) {
-            $primaryUser = $alert->asset->primaryUser();
-            if ($primaryUser) {
+        $primaryUser = $alert->asset?->primaryUser();
+        if ($primaryUser) {
+            if ($alert->client_id !== null && (int) $primaryUser->client_id === (int) $alert->client_id) {
                 $contactId = $primaryUser->id;
+            } else {
+                Log::info('[Alert] Device primary user not used as ticket contact', [
+                    'alert_id' => $alert->id,
+                    'alert_client_id' => $alert->client_id,
+                    'person_id' => $primaryUser->id,
+                    'person_client_id' => $primaryUser->client_id,
+                ]);
             }
         }
 

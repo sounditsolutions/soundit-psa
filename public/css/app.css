@@ -121,8 +121,32 @@ h1, h2, h3, h4, h5, h6 {
     border-bottom: none;
 }
 
+/* A heading in the bar takes the bar's white, not the navy that h1-h6 get above. */
+.card-header :is(h1, h2, h3, h4, h5, h6) {
+    color: inherit;
+}
+
 .card-header i {
     color: var(--accent);
+}
+
+/* A .btn-outline-primary in the navy bar is white, and fills white on hover, focus and press.
+   In a bar with a bg-* class it stays navy. */
+.card-header:not([class*="bg-"]) .btn-outline-primary {
+    --bs-btn-focus-shadow-rgb: 254, 209, 54;
+    color: #fff;
+    border-color: #fff;
+}
+.card-header:not([class*="bg-"]) .btn-outline-primary:hover,
+.card-header:not([class*="bg-"]) .btn-outline-primary:focus,
+.card-header:not([class*="bg-"]) .btn-outline-primary:active {
+    background-color: #fff;
+    border-color: #fff;
+    color: var(--primary);
+}
+/* The bar's gold icons cannot be read on the white fill. */
+.card-header:not([class*="bg-"]) .btn-outline-primary:is(:hover, :focus, :active) i {
+    color: inherit;
 }
 
 /* ── Tables ── */

@@ -106,6 +106,7 @@
                     <code>{{ route('auth.qbo.callback') }}</code>.
                 </p>
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.qbo.update') }}">
                     @csrf
 
@@ -211,6 +212,9 @@
                         @endif
                     </div>
                 </form>
+                @else
+                @include('settings._admin-only')
+                @endif
 
                 @if($qboConnected)
                 <div class="mt-3 pt-3 border-top">
@@ -221,6 +225,7 @@
                         <button type="button" class="btn btn-outline-info btn-sm" data-bs-toggle="collapse" data-bs-target="#qbo-webhook-setup">
                             <i class="bi bi-broadcast me-1"></i>Webhook Setup
                         </button>
+                        @if(auth()->user()?->isAdmin())
                         <form method="POST" action="{{ route('settings.qbo.disconnect') }}" class="d-inline"
                               onsubmit="return confirm('Disconnect from QuickBooks?')">
                             @csrf
@@ -228,6 +233,9 @@
                                 <i class="bi bi-x-circle me-1"></i>Disconnect
                             </button>
                         </form>
+                        @else
+                        @include('settings._admin-only')
+                        @endif
                     </div>
 
                     <div class="collapse mb-3" id="qbo-webhook-setup">
@@ -249,6 +257,7 @@
                             </ol>
                         </div>
                     </div>
+                    @if(auth()->user()?->isAdmin())
                     <form method="POST" action="{{ route('settings.integrations.qbo.update') }}">
                         @csrf
                         <div class="form-check form-switch">
@@ -266,6 +275,9 @@
                             When disabled, invoices stay as drafts until manually pushed. Payment status is always synced regardless.
                         </p>
                     </form>
+                    @else
+                    <p class="text-muted small mb-0">Auto-push draft invoices to QBO: {{ $qboAutoPush ? 'on' : 'off' }}. An administrator sets this.</p>
+                    @endif
 
                     @if(auth()->user()?->isAdmin())
                     <form method="POST" action="{{ route('settings.integrations.qbo.sales-term') }}" class="mt-3 pt-3 border-top" id="qbo-sales-term-form">
@@ -336,6 +348,7 @@
                     Use the <strong>Secret key</strong> (starts with <code>sk_</code>).
                 </p>
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.stripe.update') }}">
                     @csrf
 
@@ -364,6 +377,9 @@
                     </div>
                     <div id="test-result-stripe" class="alert mt-2" style="display:none;"></div>
                 </form>
+                @else
+                @include('settings._admin-only', ['test' => 'stripe', 'result' => true])
+                @endif
 
                 @if($stripeConnected ?? false)
                 <div class="mt-3 pt-3 border-top">
@@ -379,6 +395,7 @@
                             </button>
                         </form>
                     </div>
+                    @if(auth()->user()?->isAdmin())
                     <form method="POST" action="{{ route('settings.integrations.stripe.update') }}">
                         @csrf
                         <div class="form-check form-switch">
@@ -396,6 +413,9 @@
                             Payment status is always synced regardless.
                         </p>
                     </form>
+                    @else
+                    <p class="text-muted small mb-0">Auto-push draft invoices to Stripe: {{ ($stripeAutoPush ?? false) ? 'on' : 'off' }}. An administrator sets this.</p>
+                    @endif
                 </div>
                 @endif
 
@@ -592,6 +612,7 @@
                     with <strong>Client Credentials</strong> grant type and <strong>Monitoring</strong> scope.
                 </p>
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.ninja.update') }}">
                     @csrf
 
@@ -638,6 +659,9 @@
                         </button>
                     </div>
                 </form>
+                @else
+                @include('settings._admin-only', ['test' => 'ninja'])
+                @endif
 
                 <div id="test-result-ninja" class="mt-3" style="display: none;"></div>
 
@@ -706,6 +730,7 @@
                     <a href="https://app.level.io/api-keys" target="_blank">Level &rarr; API Keys</a>.
                 </p>
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.level.update') }}">
                     @csrf
 
@@ -793,6 +818,9 @@
                         </button>
                     </div>
                 </form>
+                @else
+                @include('settings._admin-only', ['test' => 'level'])
+                @endif
 
                 <div id="test-result-level" class="mt-3" style="display: none;"></div>
 
@@ -988,6 +1016,7 @@
                     Used for remote session tracking and asset enrichment.
                 </p>
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.screenconnect.update') }}">
                     @csrf
 
@@ -1039,6 +1068,9 @@
                         </div>
                     @endif
                 </form>
+                @else
+                @include('settings._admin-only')
+                @endif
 
                 @if($screenconnectConfigured)
                 <div class="mt-3 pt-3 border-top">
@@ -1056,6 +1088,7 @@
 
                         <div class="mb-3">
                             <label class="form-label small fw-bold">Webhook URL</label>
+                            @if(auth()->user()?->isAdmin())
                             <div class="input-group input-group-sm">
                                 <input type="text"
                                        class="form-control font-monospace"
@@ -1066,6 +1099,9 @@
                                     <i class="bi bi-clipboard me-1"></i>Copy
                                 </button>
                             </div>
+                            @else
+                            @include('settings._admin-value')
+                            @endif
                         </div>
 
                         <ol class="small mb-3">
@@ -1123,6 +1159,7 @@
                     <strong>Settings &rarr; Global Settings &rarr; API Keys</strong> in Tactical RMM.
                 </p>
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.tactical.update') }}">
                     @csrf
 
@@ -1181,6 +1218,9 @@
                         </button>
                     </div>
                 </form>
+                @else
+                @include('settings._admin-only', ['test' => 'tactical'])
+                @endif
 
                 <div id="test-result-tactical" class="mt-3" style="display: none;"></div>
 
@@ -1232,6 +1272,7 @@
                 <div id="tactical-provision-result" class="mt-2" style="display: none;"></div>
 
                 <div class="mt-3">
+                    @if(auth()->user()?->isAdmin())
                     <form method="POST" action="{{ route('settings.integrations.tactical.update') }}" class="d-flex align-items-center gap-2">
                         @csrf
                         <input type="hidden" name="api_url" value="{{ \App\Support\TacticalConfig::get('api_url') }}">
@@ -1242,6 +1283,9 @@
                             <option value="info" {{ \App\Support\TacticalConfig::alertMinSeverity() === 'info' ? 'selected' : '' }}>All (incl. Info)</option>
                         </select>
                     </form>
+                    @else
+                    <p class="text-muted small mb-0">Alert ticket threshold: {{ ['error' => 'Error only', 'warning' => 'Warning + Error', 'info' => 'All (incl. Info)'][\App\Support\TacticalConfig::alertMinSeverity()] ?? '' }}. An administrator sets this.</p>
+                    @endif
                 </div>
 
                 <div class="collapse mt-3" id="tactical-webhook-setup">
@@ -1263,6 +1307,7 @@
                             @endif
                             @if(\App\Support\TacticalConfig::get('webhook_key'))
                                 <p class="small text-success mb-1"><i class="bi bi-check-circle me-1"></i>Webhook key is configured.</p>
+                                @if(auth()->user()?->isAdmin())
                                 <form method="POST" action="{{ route('settings.integrations.tactical.update') }}" class="d-inline">
                                     @csrf
                                     <input type="hidden" name="api_url" value="{{ \App\Support\TacticalConfig::get('api_url') }}">
@@ -1272,7 +1317,11 @@
                                         <i class="bi bi-arrow-clockwise me-1"></i>Regenerate Key
                                     </button>
                                 </form>
+                                @else
+                                @include('settings._admin-only')
+                                @endif
                             @else
+                                @if(auth()->user()?->isAdmin())
                                 <form method="POST" action="{{ route('settings.integrations.tactical.update') }}">
                                     @csrf
                                     <input type="hidden" name="api_url" value="{{ \App\Support\TacticalConfig::get('api_url') }}">
@@ -1281,6 +1330,9 @@
                                         <i class="bi bi-key me-1"></i>Generate Webhook Key
                                     </button>
                                 </form>
+                                @else
+                                @include('settings._admin-only')
+                                @endif
                             @endif
                         </div>
 
@@ -1428,6 +1480,7 @@
                     </div>
                 @endif
 
+                @if(auth()->user()?->isAdmin())
                 {{-- Auto-configure from Account Portal --}}
                 <div class="mb-3">
                     <label class="form-label">Comet Account API Token</label>
@@ -1445,6 +1498,9 @@
                     </small>
                     <div id="comet-auto-configure-result" class="mt-2" style="display: none;"></div>
                 </div>
+                @else
+                @include('settings._admin-only')
+                @endif
 
                 @if(\App\Support\CometConfig::isConfigured())
                     {{-- Sync --}}
@@ -1458,6 +1514,7 @@
 
                     {{-- Alert toggle --}}
                     <hr>
+                    @if(auth()->user()?->isAdmin())
                     <form action="{{ route('settings.integrations.comet.update') }}" method="POST" class="d-inline-flex align-items-center gap-2">
                         @csrf
                         <div class="form-check form-switch">
@@ -1467,6 +1524,9 @@
                             <label class="form-check-label">Create alerts for failed backup jobs</label>
                         </div>
                     </form>
+                    @else
+                    <p class="text-muted small mb-0">Create alerts for failed backup jobs: {{ \App\Support\CometConfig::alertsEnabled() ? 'on' : 'off' }}. An administrator sets this.</p>
+                    @endif
 
                     {{-- Webhook Setup --}}
                     <hr>
@@ -1486,6 +1546,7 @@
                         <label class="form-label small fw-bold">Step 1: Webhook Key</label>
                         @if($cometWebhookKey)
                             <p class="small text-success mb-1"><i class="bi bi-check-circle me-1"></i>Webhook key is configured.</p>
+                            @if(auth()->user()?->isAdmin())
                             <form action="{{ route('settings.integrations.comet.update') }}" method="POST" class="d-inline">
                                 @csrf
                                 <input type="hidden" name="generate_webhook_key" value="1">
@@ -1494,7 +1555,11 @@
                                     <i class="bi bi-arrow-clockwise me-1"></i>Regenerate Key
                                 </button>
                             </form>
+                            @else
+                            @include('settings._admin-only')
+                            @endif
                         @else
+                            @if(auth()->user()?->isAdmin())
                             <form action="{{ route('settings.integrations.comet.update') }}" method="POST">
                                 @csrf
                                 <input type="hidden" name="generate_webhook_key" value="1">
@@ -1502,6 +1567,9 @@
                                     <i class="bi bi-key me-1"></i>Generate Webhook Key
                                 </button>
                             </form>
+                            @else
+                            @include('settings._admin-only')
+                            @endif
                         @endif
                     </div>
 
@@ -1521,6 +1589,7 @@
                         </div>
 
                         <label class="form-label small">Authorization Header Value</label>
+                        @if(auth()->user()?->isAdmin())
                         <div class="input-group input-group-sm mb-2">
                             <input type="text" class="form-control font-monospace" id="comet_webhook_auth"
                                    value="Bearer {{ $cometWebhookKey }}" readonly>
@@ -1528,6 +1597,9 @@
                                 <i class="bi bi-clipboard me-1"></i>Copy
                             </button>
                         </div>
+                        @else
+                        @include('settings._admin-value')
+                        @endif
                     </div>
 
                     {{-- Step 3: Event types --}}
@@ -1638,6 +1710,7 @@
                     </ol>
                 </div>
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.unifi.update') }}">
                     @csrf
 
@@ -1671,6 +1744,9 @@
                     </div>
                     <div id="test-result-unifi" class="alert mt-2" style="display:none;"></div>
                 </form>
+                @else
+                @include('settings._admin-only', ['test' => 'unifi', 'result' => true])
+                @endif
 
                 @if($unifiConnected ?? false)
                 <div class="mt-3 pt-3 border-top">
@@ -1729,6 +1805,7 @@
                     Get your API key from the Mesh admin portal under Settings &rarr; API.
                 </p>
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.mesh.update') }}">
                     @csrf
 
@@ -1762,6 +1839,9 @@
                     </div>
                     <div id="test-result-mesh" class="alert mt-2" style="display:none;"></div>
                 </form>
+                @else
+                @include('settings._admin-only', ['test' => 'mesh', 'result' => true])
+                @endif
 
                 @if($meshConnected ?? false)
                 <div class="mt-3 pt-3 border-top">
@@ -1818,6 +1898,7 @@
                     Requires an Azure AD app registration with client credentials.
                 </p>
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.cipp.update') }}">
                     @csrf
 
@@ -1911,6 +1992,9 @@
                     </div>
                     <div id="test-result-cipp" class="alert mt-2" style="display:none;"></div>
                 </form>
+                @else
+                @include('settings._admin-only', ['test' => 'cipp', 'result' => true])
+                @endif
 
                 {{-- CIPP MCP delegated connection (CIPP v11+): auth-code + PKCE sign-in, silent refresh. --}}
                 @php
@@ -2476,6 +2560,7 @@
                     </ol>
                 </div>
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.servosity.update') }}">
                     @csrf
 
@@ -2522,6 +2607,9 @@
                     </div>
                     <div id="test-result-servosity" class="alert mt-2" style="display:none;"></div>
                 </form>
+                @else
+                @include('settings._admin-only', ['test' => 'servosity', 'result' => true])
+                @endif
 
                 @if($servosityConnected ?? false)
                 <div class="mt-3 pt-3 border-top">
@@ -2584,6 +2672,7 @@
                     </ol>
                 </div>
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.controld.update') }}">
                     @csrf
 
@@ -2830,6 +2919,9 @@
                         </button>
                     </div>
                 </form>
+                @else
+                @include('settings._admin-only', ['test' => 'controld'])
+                @endif
 
                 {{-- Onboarding activation switch: its own form, posting to the shared toggle
                      route as `controld_onboarding`. Separate from the integration master switch
@@ -2931,6 +3023,7 @@
                     </ol>
                 </div>
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.zorus.update') }}">
                     @csrf
 
@@ -2954,6 +3047,9 @@
                         </button>
                     </div>
                 </form>
+                @else
+                @include('settings._admin-only', ['test' => 'zorus'])
+                @endif
                 <div id="test-result-zorus" class="alert mt-2" style="display:none;"></div>
 
                 @if($zorusConnected ?? false)
@@ -3031,6 +3127,7 @@
                 </div>
                 @endif
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.appriver.update') }}">
                     @csrf
 
@@ -3059,6 +3156,9 @@
                         <button type="submit" class="btn btn-primary btn-sm">Save AppRiver Settings</button>
                     </div>
                 </form>
+                @else
+                @include('settings._admin-only')
+                @endif
 
                 @if($appriverConfigured)
                 <div class="mt-3 pt-3 border-top">
@@ -3084,16 +3184,26 @@
                         <div class="alert alert-danger small py-2 mb-2" role="alert" id="appriver-login-dropped">
                             <i class="bi bi-exclamation-triangle me-1"></i>
                             The AppRiver login has dropped, so the daily license sync cannot run and seat counts will go stale.
+                            @if(auth()->user()?->isAdmin())
                             Reconnect below. An alert is open in the Alerts Hub until you do.
+                            @else
+                            An administrator can reconnect it here. An alert is open in the Alerts Hub until then.
+                            @endif
                         </div>
                         @endif
+                        @if(auth()->user()?->isAdmin())
                         <a href="{{ route('auth.appriver') }}" class="btn btn-primary btn-sm">
                             <i class="bi bi-box-arrow-up-right me-1"></i>Connect to AppRiver
                         </a>
+                        @else
+                        <span class="text-muted small">An administrator sets this.</span>
+                        @endif
                         @if($appriverConnectedAt)
                         <small class="text-muted ms-2">Last connected: {{ $appriverConnectedAt }}</small>
                         @endif
+                        @if(auth()->user()?->isAdmin())
                         <small class="text-muted ms-2">You will be redirected to log in with your AppRiver admin credentials.</small>
+                        @endif
                     @endif
                     @if(!empty($appriverManualSync))
                     <div class="small mt-2" id="appriver-manual-sync" data-state="{{ $appriverManualSync['state'] }}">
@@ -3151,6 +3261,7 @@
                     Syncs Printix cloud print license counts (user licenses and printing users). Runs daily at 05:52 or on demand.
                 </p>
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.printix.update') }}">
                     @csrf
                     <div class="row g-3 mb-3">
@@ -3180,6 +3291,9 @@
                     </div>
                     <div id="test-result-printix" class="alert mt-2" style="display:none;"></div>
                 </form>
+                @else
+                @include('settings._admin-only', ['test' => 'printix', 'result' => true])
+                @endif
 
                 @if($printixConnected ?? false)
                 <div class="mt-3 pt-3 border-top">
@@ -3359,6 +3473,7 @@
                     <a href="https://console.plivo.com/dashboard/" target="_blank">Plivo Console</a>.
                 </p>
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.plivo.update') }}">
                     @csrf
 
@@ -3446,12 +3561,16 @@
                         </button>
                     </div>
                 </form>
+                @else
+                @include('settings._admin-only', ['test' => 'plivo'])
+                @endif
 
                 <div id="test-result-plivo" class="mt-3" style="display: none;"></div>
 
                 @if($plivoHasWebhookSecret)
                 <div class="border-top pt-3 mt-3">
                     <h6 class="fw-semibold mb-2"><i class="bi bi-link-45deg me-1"></i>Webhook URLs</h6>
+                    @if(auth()->user()?->isAdmin())
                     <p class="text-muted small mb-2">Use these URLs when configuring PHLO callback nodes in Plivo Console.</p>
                     @php
                         $webhookBase = url('/api/plivo/' . \App\Support\PlivoConfig::get('webhook_secret'));
@@ -3474,6 +3593,9 @@
                             </button>
                         </div>
                     </div>
+                    @else
+                    @include('settings._admin-value')
+                    @endif
                 </div>
                 @endif
 
@@ -3514,6 +3636,7 @@
                     <a href="https://portal.azure.com" target="_blank">Azure Portal</a>.
                 </p>
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.graph.update') }}">
                     @csrf
 
@@ -3549,11 +3672,15 @@
                         </button>
                     </div>
                 </form>
+                @else
+                @include('settings._admin-only', ['test' => 'graph'])
+                @endif
 
                 <div id="test-result-graph" class="mt-3" style="display: none;"></div>
 
                 <hr class="my-3">
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.graph.update-signature') }}">
                     @csrf
 
@@ -3609,6 +3736,21 @@
                         <i class="bi bi-check-lg me-1"></i>Save Signature
                     </button>
                 </form>
+                @else
+                <p class="text-muted small mb-1">Auto-create tickets from inbound emails: {{ $emailAutoTicket ? 'on' : 'off' }}.</p>
+                @if ($emailTriageUnwatched)
+                <div class="alert alert-warning d-flex gap-2 mb-2" role="alert">
+                    <i class="bi bi-exclamation-triangle-fill flex-shrink-0 mt-1"></i>
+                    <div>
+                        <strong>Nobody is triaging inbound email.</strong>
+                        Auto-ticketing is off, and no AI technician is being notified about emails that
+                        arrive. Inbound support email still lands in PSA, but it creates no ticket and
+                        reaches no agent. An administrator can turn on automatic tickets here.
+                    </div>
+                </div>
+                @endif
+                @include('settings._admin-only')
+                @endif
 
                 @if($graphMailbox)
                 <div class="border-top pt-3 mt-3">
@@ -3673,6 +3815,7 @@
                 </div>
                 @endif
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.t2t.update') }}">
                     @csrf
 
@@ -3760,9 +3903,13 @@
                         </button>
                     </div>
                 </form>
+                @else
+                @include('settings._admin-only')
+                @endif
 
                 <hr class="my-3">
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.t2t.generate-key') }}">
                     @csrf
                     <button type="submit" class="btn btn-outline-warning"
@@ -3773,6 +3920,9 @@
                         Generates a full <code>CompanyId+PublicKey:PrivateKey</code> string ready to paste into T2T.
                     </div>
                 </form>
+                @else
+                @include('settings._admin-only')
+                @endif
 
                 @if($t2tConfigured)
                 <div class="border-top pt-3 mt-3">
@@ -3905,6 +4055,7 @@
                     </div>
                 </div>
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.huntress-cw.update') }}">
                     @csrf
 
@@ -3929,9 +4080,13 @@
                         </button>
                     </div>
                 </form>
+                @else
+                @include('settings._admin-only')
+                @endif
 
                 <hr class="my-3">
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.huntress-cw.generate-key') }}">
                     @csrf
                     <button type="submit" class="btn btn-outline-warning"
@@ -3942,6 +4097,9 @@
                         Generates ConnectWise Host, Company ID, Public Key, and Private Key ready to paste into the Huntress portal.
                     </div>
                 </form>
+                @else
+                @include('settings._admin-only')
+                @endif
             </div>
         </div>
 
@@ -4071,6 +4229,7 @@
                     <a href="https://platform.openai.com/" target="_blank">OpenAI</a>.
                 </p>
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.ai.update') }}">
                     @csrf
 
@@ -4151,6 +4310,9 @@
                         </button>
                     </div>
                 </form>
+                @else
+                @include('settings._admin-only', ['test' => 'ai'])
+                @endif
 
                 <div id="test-result-ai" class="mt-3" style="display: none;"></div>
 
@@ -4191,6 +4353,7 @@
                     @endif
                 </p>
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.transcription.update') }}">
                     @csrf
 
@@ -4250,6 +4413,10 @@
                         </button>
                     </div>
                 </form>
+                @else
+                <p class="text-muted small">Auto-transcribe calls with recordings: {{ $transcriptionAutoEnabled ? 'on' : 'off' }}. Minimum duration: {{ $transcriptionMinSeconds }} seconds.</p>
+                @include('settings._admin-only', ['test' => 'transcription'])
+                @endif
 
                 <div id="test-result-transcription" class="mt-3" style="display: none;"></div>
             </div>
@@ -4280,6 +4447,7 @@
                     Deterministic stages (junk filter, contact resolution, asset matching) work without AI.
                 </p>
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.triage.update') }}">
                     @csrf
 
@@ -4462,6 +4630,9 @@
                         <i class="bi bi-check-lg me-1"></i>Save Triage Settings
                     </button>
                 </form>
+                @else
+                <p class="text-muted small mb-0" id="triage-admin-only">An administrator sets this.</p>
+                @endif
             </div>
         </div>
 
@@ -4625,6 +4796,7 @@
                     Credentials for the PSA-native Teams assistant (Azure Bot / Bot Framework). The inbound endpoint <code>/api/teams/messages</code> verifies every message fail-closed against these credentials and maps it to the real staff member who sent it. Off by default — the conversational loop arrives in a later increment.
                 </p>
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.teams-bot.update') }}">
                     @csrf
                     <div class="form-check form-switch mb-3">
@@ -4689,6 +4861,9 @@
 
                     <button type="submit" class="btn btn-primary btn-sm">Save Teams Bot settings</button>
                 </form>
+                @else
+                @include('settings._admin-only')
+                @endif
             </div>
         </div>
 
@@ -4760,6 +4935,7 @@
                                                 {{-- Reset the write-once operator-lane binding (bd psa-3vr5): clears
                                                      conversation_refs so the next allowlisted contact re-captures it.
                                                      Confirm-gated + audited, mirroring the MCP-token revoke pattern. --}}
+                                                @if(auth()->user()?->isAdmin())
                                                 <form method="POST"
                                                       action="{{ route('settings.integrations.persona.unbind-conversation', $persona['id']) }}"
                                                       onsubmit="return confirm(@js('Reset '.$persona['display_name'].'’s operator conversation binding? This clears it so the next allowlisted contact re-establishes the lane.'))"
@@ -4770,6 +4946,9 @@
                                                         <i class="bi bi-arrow-counterclockwise me-1"></i>Reset conversation binding
                                                     </button>
                                                 </form>
+                                                @else
+                                                @include('settings._admin-only')
+                                                @endif
                                             @else
                                                 <span class="text-muted">Not bound</span>
                                             @endif
@@ -4905,6 +5084,7 @@
                      at all. An explicitly-labelled button carries the operator's intent in the label itself,
                      the confirm now actually fires (real submit), and the engage path needs no JS whatsoever. --}}
                 @if($technicianKillSwitch)
+                    @if(auth()->user()?->isAdmin())
                     <form method="POST" action="{{ route('settings.integrations.technician.kill-switch') }}"
                           onsubmit="return confirm('Release the emergency stop?\n\nAI write actions resume immediately.');">
                         @csrf
@@ -4917,6 +5097,9 @@
                             engaged is still waiting for you — nothing was lost.
                         </span>
                     </form>
+                    @else
+                    <p class="text-muted small mb-0" data-stop-release-admin>Only an administrator can release the emergency stop.</p>
+                    @endif
                 @else
                     <form method="POST" action="{{ route('settings.integrations.technician.kill-switch') }}">
                         @csrf
@@ -4929,6 +5112,9 @@
                             progress is stopped before it executes. Nothing is lost: held actions wait for you.
                         </span>
                     </form>
+                    @unless(auth()->user()?->isAdmin())
+                    <p class="text-muted small mb-0 mt-2" data-stop-release-admin>Only an administrator can release the emergency stop.</p>
+                    @endunless
                 @endif
             </div>
         </div>
@@ -5259,6 +5445,7 @@
                     Manage portal users from each client's detail page.
                 </p>
 
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.integrations.portal.update') }}">
                     @csrf
 
@@ -5325,6 +5512,10 @@
                         <i class="bi bi-check-lg me-1"></i>Save Portal Settings
                     </button>
                 </form>
+                @else
+                <p class="text-muted small">Client portal: {{ App\Models\Setting::getValue('portal_enabled', '0') === '1' ? 'on' : 'off' }}. Product shop: {{ App\Models\Setting::getValue('portal_shop_enabled', '0') === '1' ? 'on' : 'off' }}. AI chatbot: {{ App\Models\Setting::getValue('portal_chatbot_enabled', '0') === '1' ? 'on' : 'off' }}.</p>
+                @include('settings._admin-only')
+                @endif
             </div>
         </div>
 

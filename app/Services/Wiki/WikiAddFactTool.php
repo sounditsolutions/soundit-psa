@@ -8,6 +8,7 @@ use App\Enums\WikiScope;
 use App\Models\Client;
 use App\Models\User;
 use App\Models\WikiPage;
+use App\Services\Wiki\Mining\RedactedText;
 use App\Services\Wiki\Mining\WikiFactExtractor;
 use App\Services\Wiki\Mining\WikiRedactor;
 use App\Support\WikiConfig;
@@ -56,8 +57,8 @@ class WikiAddFactTool
         // are used as lookup keys). The injection/marker content-safety hard-block that
         // used to run before this point was REMOVED per psa-fctq (Charlie full-off): it
         // was false-positiving legit staff runbooks.
-        $subjectKey = $this->redactor->redact($subjectKey);
-        $statement = $this->redactor->redact($statement);
+        $subjectKey = RedactedText::redact($this->redactor, $subjectKey);
+        $statement = RedactedText::redact($this->redactor, $statement);
 
         if ($scope === WikiScope::Client->value && ! $this->isClientTarget($pageSlug, $anchor)) {
             return ['error' => 'page_slug and section_anchor are not a valid client wiki fact target.'];

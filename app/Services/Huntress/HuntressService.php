@@ -273,6 +273,7 @@ class HuntressService
             Log::warning('[Huntress CW] Alert client is not the ticket client; alert left unchanged', [
                 'alert_id' => $keyedAlert->id,
                 'alert_client_id' => $keyedAlert->client_id,
+                'ticket_id' => $ticket->id,
                 'ticket_client_id' => $ticket->client_id,
             ]);
 

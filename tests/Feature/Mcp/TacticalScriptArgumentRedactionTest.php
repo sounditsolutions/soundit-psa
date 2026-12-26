@@ -1,0 +1,174 @@
+<?php
+
+namespace Tests\Feature\Mcp;
+
+use App\Models\McpAuditLog;
+use App\Models\Setting;
+use App\Models\User;
+use App\Services\Tactical\TacticalClient;
+use App\Support\McpConfig;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Testing\TestResponse;
+use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\TestCase;
+
+/** Script arguments in the two script reads and in the staff audit log. All values are made up. */
+class TacticalScriptArgumentRedactionTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const MARK = '[REDACTED:credential]';
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        Setting::setValue('tactical_api_url', 'https://tactical.example.test');
+        Setting::setEncrypted('tactical_api_key', 'secret');
+        Setting::setValue('triage_system_user_id', (string) User::factory()->create()->id);
+    }
+
+    /** @return array<string, array{array<int, mixed>, array<int, mixed>}> shown by both reads before */
+    public static function shownByTheReads(): array
+    {
+        return [
+            '-Password and value' => [['-Password', 'Synthetic1x'], ['-Password', self::MARK]],
+            '--api-key and value' => [['--api-key', 'Synthetic1x'], ['--api-key', self::MARK]],
+        ] + self::shownEverywhere();
+    }
+
+    /** @return array<string, array{array<int, mixed>, array<int, mixed>}> shown by the reads and the audit log before */
+    public static function shownEverywhere(): array
+    {
+        return [
+            'one text' => [['--api-key Synthetic1x'], ['--api-key '.self::MARK]],
+            'two flags in a row' => [['-UserPrompt', '-Password', 'Synthetic1x'], ['-UserPrompt', self::MARK, self::MARK]],
+            'a number' => [['-Password', 12345678], ['-Password', self::MARK]],
+        ];
+    }
+
+    /** @return array<string, array{array<int, mixed>, array<int, mixed>}> the same before and now */
+    public static function unchanged(): array
+    {
+        return [
+            'ordinary arguments' => [['-Mode', 'install', '--path C:\Program Files'], ['-Mode', 'install', '--path C:\Program Files']],
+            'flag last' => [['-Mode', 'install', '-Password'], ['-Mode', 'install', '-Password']],
+            'colon' => [['-Password:Synthetic1x'], ['-'.self::MARK]],
+            'colon and space' => [['-Password: Synthetic1x'], ['-'.self::MARK]],
+            'slash and colon' => [['/password:Synthetic1x'], ['/'.self::MARK]],
+        ];
+    }
+
+    /**
+     * @param  array<int, mixed>  $arguments
+     * @param  array<int, mixed>  $expected
+     */
+    #[DataProvider('shownByTheReads')]
+    #[DataProvider('unchanged')]
+    public function test_script_detail(array $arguments, array $expected): void
+    {
+        $tactical = Mockery::mock(TacticalClient::class);
+        $tactical->shouldReceive('getScripts')->once()->andReturn([$this->script([])]);
+        $tactical->shouldReceive('getScriptDetail')->once()->with(102)->andReturn($this->script($arguments));
+        $this->app->instance(TacticalClient::class, $tactical);
+
+        $response = $this->callTool('tactical_get_script_detail', ['script_name' => 'Deploy App', 'reason' => 'Review the arguments.']);
+
+        $this->assertSame($expected, $this->decoded($response)['args']);
+    }
+
+    /**
+     * @param  array<int, mixed>  $arguments
+     * @param  array<int, mixed>  $expected
+     */
+    #[DataProvider('shownByTheReads')]
+    #[DataProvider('unchanged')]
+    public function test_script_list(array $arguments, array $expected): void
+    {
+        $tactical = Mockery::mock(TacticalClient::class);
+        $tactical->shouldReceive('getScripts')->once()->andReturn([$this->script($arguments)]);
+        $this->app->instance(TacticalClient::class, $tactical);
+
+        $response = $this->callTool('tactical_list_global_scripts', ['reason' => 'Review the arguments.']);
+
+        $this->assertSame($expected, $this->decoded($response)['scripts'][0]['args']);
+    }
+
+    /**
+     * @param  array<int, mixed>  $arguments
+     * @param  array<int, mixed>  $expected
+     */
+    #[DataProvider('shownEverywhere')]
+    #[DataProvider('unchanged')]
+    public function test_audit_log(array $arguments, array $expected): void
+    {
+        $this->assertSame($expected, $this->auditedArgs($arguments));
+    }
+
+    /** The audit log hid this before too. */
+    public function test_audit_log_still_hides_the_value_behind_a_flag(): void
+    {
+        $this->assertSame(['-Password', self::MARK], $this->auditedArgs(['-Password', 'Synthetic1x']));
+    }
+
+    /** Arguments that are not a list are refused, and logged as before. */
+    public function test_audit_log_of_arguments_that_are_not_a_list(): void
+    {
+        $this->assertSame(['a' => self::MARK, 'b' => 'install'], $this->auditedArgs(['a' => 'password=Synthetic1x', 'b' => 'install'], refused: true));
+        $this->assertSame([], $this->auditedArgs('-Password Synthetic1x', refused: true));
+    }
+
+    private function auditedArgs(mixed $arguments, bool $refused = false): mixed
+    {
+        $tactical = Mockery::mock(TacticalClient::class);
+        $create = $tactical->shouldReceive('createScript')->andReturn('Deploy App was added!');
+        if ($refused) {
+            $create->never();
+        }
+        $this->app->instance(TacticalClient::class, $tactical);
+
+        $response = $this->callTool('tactical_create_script', [
+            'name' => 'Deploy App',
+            'shell' => 'powershell',
+            'script_body' => 'Write-Host ok',
+            'args' => $arguments,
+            'reason' => 'Add the script.',
+        ])->assertOk();
+        if ($refused) {
+            $response->assertJsonPath('result.isError', true);
+        }
+
+        return McpAuditLog::query()->where('tool_name', 'tactical_create_script')->latest('id')->firstOrFail()->arguments['args'];
+    }
+
+    /** @param array<string, mixed> $arguments */
+    private function callTool(string $name, array $arguments): TestResponse
+    {
+        return $this->withHeaders(['Authorization' => 'Bearer '.McpConfig::rotateStaffToken(allowedTools: [$name], label: 'opsbot')])
+            ->postJson('/api/mcp/staff', [
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'method' => 'tools/call',
+                'params' => ['name' => $name, 'arguments' => $arguments],
+            ]);
+    }
+
+    /** @return array<string, mixed> */
+    private function decoded(TestResponse $response): array
+    {
+        $text = (string) $response->json('result.content.0.text');
+        $this->assertFalse((bool) $response->json('result.isError'), $text);
+
+        return json_decode($text, true, flags: JSON_THROW_ON_ERROR);
+    }
+
+    /**
+     * @param  array<int, mixed>  $arguments
+     * @return array<string, mixed>
+     */
+    private function script(array $arguments): array
+    {
+        return ['id' => 102, 'name' => 'Deploy App', 'script_type' => 'userdefined', 'shell' => 'powershell', 'args' => $arguments];
+    }
+}
