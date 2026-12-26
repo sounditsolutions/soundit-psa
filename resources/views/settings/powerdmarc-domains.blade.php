@@ -148,14 +148,39 @@
         <div class="d-flex align-items-center justify-content-between mt-5 mb-2">
             <h4 class="mb-0">Per-Client API Keys</h4>
         </div>
-        <p class="text-muted mb-3">
-            The account-level key on the Integrations page stays in charge of the domain listing above. But an
-            MSSP/partner account key is refused (403) on PowerDMARC's per-domain report routes &mdash; those reads
-            need a <strong>client-portal token</strong>, minted per client via <em>Login as client</em> in the
-            PowerDMARC MSSP portal. A client with a key below uses it for its domain status, aggregate-report and
-            DNS-timeline reads; a client without one falls back to the account-level key.
-            <strong>Test</strong> runs a real per-domain read with the stored key, which is the decisive check.
+        <p class="text-muted mb-2">
+            The account-level key on the Integrations page lists the domains above. If it is a partner (MSSP) key,
+            PowerDMARC does not let it read a customer's aggregate reports, so each client needs a token from its own
+            PowerDMARC customer account. A client with a key below uses it for domain status, aggregate reports and the
+            DNS timeline.
+            @if($isPartnerAccount)
+                A client without one uses the account-level key for domain status and the DNS timeline only.
+            @else
+                A client without one uses the account-level key.
+            @endif
         </p>
+        <ol class="text-muted mb-2">
+            <li>Make sure API access is active on the customer account.</li>
+            <li>In that account, open <strong>API Settings</strong> and create a new token.</li>
+            <li>Select <strong>DMARC Aggregate Report</strong> while creating it. A permission added later does not take effect, so make a new token instead.</li>
+            <li>Paste the token below, save, then press <strong>Test</strong>.</li>
+        </ol>
+        <p class="text-muted mb-3">
+            DMARC Aggregate Report is the only permission PowerDMARC has named. What domain status and the DNS timeline
+            need was not stated. <strong>Test</strong> reads the aggregate report and domain health for one mapped domain
+            and says how each went. <strong>Verified</strong> means the aggregate report opened; if it was empty, domain
+            health had to pass too. A mark from an older version of the PSA showed domain health only, so test those
+            keys again. Neither read shows which customer account the key was made in.
+        </p>
+
+        @if($mappedWithoutKey > 0)
+            <p class="mb-2">
+                <strong>{{ $mappedWithoutKey }} mapped {{ $mappedWithoutKey === 1 ? 'client has' : 'clients have' }} no per-client API key.</strong>
+                @if($isPartnerAccount)
+                    {{ $mappedWithoutKey === 1 ? 'Its' : 'Their' }} aggregate reports cannot be read with the account-level key.
+                @endif
+            </p>
+        @endif
 
         <form method="POST" action="{{ route('settings.powerdmarc-domains.keys.update') }}">
             @csrf
@@ -166,7 +191,7 @@
                         <thead>
                             <tr>
                                 <th style="min-width: 180px;">Client</th>
-                                <th>API Key (client-portal token)</th>
+                                <th>API Key (customer account token)</th>
                                 <th class="text-center" style="width: 140px;">Status</th>
                                 <th class="text-center" style="width: 70px;">Clear</th>
                                 <th class="text-center" style="width: 90px;">Test</th>
@@ -185,7 +210,7 @@
                                            name="keys[{{ $client->id }}]"
                                            value=""
                                            autocomplete="off"
-                                           placeholder="{{ $keyRow ? '••••••••' : 'No key — uses the account-level key' }}"
+                                           placeholder="{{ $keyRow ? '••••••••' : ($isPartnerAccount ? 'No key stored' : 'No key — uses the account-level key') }}"
                                            aria-label="PowerDMARC API key for {{ $client->name }}">
                                     @if($errors->has('keys.'.$client->id))
                                         <div class="invalid-feedback d-block">{{ $errors->first('keys.'.$client->id) }}</div>
@@ -195,7 +220,9 @@
                                     @if($keyRow?->verified_at)
                                         <span class="badge bg-success" title="Last verified {{ $keyRow->verified_at->format('Y-m-d H:i') }} UTC">Verified</span>
                                     @elseif($keyRow)
-                                        <span class="badge bg-warning text-dark">Set &mdash; untested</span>
+                                        <span class="badge bg-warning text-dark">Set &mdash; not verified</span>
+                                    @elseif($isMapped->has($client->id))
+                                        <span class="badge bg-warning text-dark">Mapped &mdash; no key</span>
                                     @else
                                         <span class="badge bg-secondary">Not set</span>
                                     @endif

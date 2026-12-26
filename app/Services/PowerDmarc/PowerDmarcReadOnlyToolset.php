@@ -36,10 +36,11 @@ use Illuminate\Support\Facades\Log;
  *    tool call can never read another client's domain by naming it.
  *
  * CREDENTIALS (ops 440/442): mapped-domain reads sign with the caller client's
- * own per-client API key when one is stored (see clientFor()), because an
- * MSSP/partner account key is refused on the per-domain report routes; a client
- * with no stored key falls back to the account-level key, which is the working
- * mode for direct (non-MSSP) PowerDMARC accounts.
+ * own per-client API key when one is stored (see clientFor()); a client with no
+ * stored key falls back to the account-level key, which is the working mode for
+ * direct (non-MSSP) PowerDMARC accounts. The aggregate report is the exception:
+ * PowerDMARC confirmed that a partner (MSSP) key cannot read it, so on a partner
+ * account a client with no stored key is refused without a call.
  *
  * READ-ONLY. The spec also exposes hosted-record management (hosted DMARC /
  * MTA-STS / BIMI updates). It is deliberately absent here and from
@@ -70,6 +71,10 @@ class PowerDmarcReadOnlyToolset
     private const SOURCES_PER_PAGE = 50;
 
     private const DNS_CHANGES_PER_PAGE = 50;
+
+    /** Closes both 401/403 hints; the reads they serve are not only the aggregate report. */
+    private const TOKEN_HINT = PowerDmarcConfig::CLIENT_TOKEN_STEPS
+        .' DMARC Aggregate Report is the only permission PowerDMARC has named; what domain status and the DNS timeline need was not stated.';
 
     public function __construct(
         private readonly ChetDataSurfaceTextSanitizer $textSanitizer,
@@ -117,7 +122,7 @@ class PowerDmarcReadOnlyToolset
             ],
             [
                 'name' => 'powerdmarc_get_aggregate_summary',
-                'description' => "DMARC aggregate (RUA) report volumes per sending source for a mapped client's domain over a date range, as parsed and stored by PowerDMARC: sending organization, message volume, DMARC pass/fail counts and percentages, and SPF/DKIM alignment percentages. Use this to answer 'who is sending as this domain and is it passing DMARC'. Dates are YYYY-MM-DD. status is one of compliant, failed or forwarded; omit it to get all three grouped by status. Sending sources are PAGED (50 per page): every result carries `page` metadata whose `page.has_more` boolean is the ONLY completeness signal to trust — this endpoint frequently answers WITHOUT a paginator envelope, so current_page/last_page/total can be null even when more sending sources exist. While page.has_more is true, fetch the next page with the `page` argument before concluding a sending source is absent. Each status group is paged independently upstream, so `page` above 1 REQUIRES `status` — page one group at a time.",
+                'description' => "DMARC aggregate (RUA) report volumes per sending source for a mapped client's domain over a date range, as parsed and stored by PowerDMARC: sending organization, message volume, DMARC pass/fail counts and percentages, and SPF/DKIM alignment percentages. Use this to answer 'who is sending as this domain and is it passing DMARC'. Dates are YYYY-MM-DD. status is one of compliant, failed or forwarded; omit it to get all three grouped by status. Sending sources are PAGED (50 per page): every result carries `page` metadata whose `page.has_more` boolean is the ONLY completeness signal to trust — this endpoint frequently answers WITHOUT a paginator envelope, so current_page/last_page/total can be null even when more sending sources exist. While page.has_more is true, fetch the next page with the `page` argument before concluding a sending source is absent. Each status group is paged independently upstream, so `page` above 1 REQUIRES `status` — page one group at a time. On a partner (MSSP) PowerDMARC account the client also needs its own per-client API key stored in the PSA; without one this tool refuses and makes no call.",
                 'input_schema' => [
                     'type' => 'object',
                     'properties' => [
@@ -305,6 +310,13 @@ class PowerDmarcReadOnlyToolset
         // Refuse instead: past page 1 the caller must name the group it pages.
         if ($page > 1 && $status === '') {
             return ['error' => 'page > 1 requires `status`. compliant, failed and forwarded are paged independently by PowerDMARC, so one page number cannot advance all three — re-call with status set to the group you are paging (one of: '.implode(', ', PowerDmarcClient::AGGREGATE_STATUSES).').'];
+        }
+
+        // Known refusal: a partner key cannot read this report (see the class
+        // docblock), so do not spend up to three calls to be told so. A direct
+        // account's key can, and keeps the fallback in clientFor().
+        if (PowerDmarcConfig::msspBaseUrl() !== null && PowerDmarcConfig::apiKeyForClient($client->id) === null) {
+            return ['error' => 'There is no per-client key stored for this client, so PowerDMARC was not called: a partner (MSSP) account key cannot read a customer\'s aggregate reports. An operator can add the key in Settings → Integrations → PowerDMARC → Domain Mapping, under Per-Client API Keys. '.PowerDmarcConfig::CLIENT_TOKEN_STEPS];
         }
 
         $byStatus = [];
@@ -585,10 +597,11 @@ class PowerDmarcReadOnlyToolset
 
     /**
      * Client for a MAPPED-DOMAIN read: the caller client's own per-client API
-     * key when one is stored (ops 440/442 — an MSSP account key is refused on
-     * the end-user platform routes these reads speak), else the account-level
-     * key. Fallback, not refusal: a DIRECT PowerDMARC account's key works
+     * key when one is stored (ops 440/442), else the account-level key.
+     * Fallback, not refusal: a DIRECT PowerDMARC account's key works
      * account-wide, so keyless clients must keep working on such deployments.
+     * On a partner account getAggregateSummary() refuses a keyless client before
+     * it gets here.
      * withApiKey() reuses the bound instance's transport, so this stays behind
      * the same container seam.
      */
@@ -604,9 +617,10 @@ class PowerDmarcReadOnlyToolset
     /**
      * apiError() for a mapped-domain read, with the one hint that makes a 401/403
      * actionable: WHICH credential signed the failing call decides the remedy
-     * (store a per-client key vs rotate the one that was refused). Matched on the
-     * status code Guzzle embeds in the exception text; other failures pass
-     * through untouched.
+     * (store a per-client key vs rotate the one that was refused). Read from the
+     * exception's code, which PowerDmarcClient copies from the HTTP response, and
+     * never from its text, which quotes the URL with the domain id. Other failures
+     * pass through untouched.
      *
      * @return array{error: string}
      */
@@ -614,10 +628,10 @@ class PowerDmarcReadOnlyToolset
     {
         $error = $this->apiError($e);
 
-        if (preg_match('/\b40[13]\b/', $e->getMessage()) === 1) {
+        if ($e instanceof PowerDmarcClientException && in_array($e->getCode(), [401, 403], true)) {
             $error['error'] .= PowerDmarcConfig::apiKeyForClient($clientId) === null
-                ? ' This call used the ACCOUNT-LEVEL PowerDMARC key — an MSSP/partner key is refused on per-domain report routes. An operator can store a per-client API key (a client-portal token) in Settings → Integrations → PowerDMARC → Domain Mapping.'
-                : ' This call used the stored PER-CLIENT PowerDMARC key and it was refused — it may be expired or not authorized for this domain. An operator can re-test or replace it in Settings → Integrations → PowerDMARC → Domain Mapping.';
+                ? ' This call used the ACCOUNT-LEVEL PowerDMARC key. If that is a partner (MSSP) key, an operator can store a per-client API key in Settings → Integrations → PowerDMARC → Domain Mapping. '.self::TOKEN_HINT
+                : ' This call used the stored PER-CLIENT PowerDMARC key. It may be expired, belong to another account or lack a permission. An operator can test or replace it in Settings → Integrations → PowerDMARC → Domain Mapping. '.self::TOKEN_HINT;
         }
 
         return $error;

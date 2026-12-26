@@ -7,6 +7,7 @@ use App\Models\Client;
 use App\Models\ClientPowerdmarcDomain;
 use App\Models\ClientPowerdmarcKey;
 use App\Services\PowerDmarc\PowerDmarcClient;
+use App\Services\PowerDmarc\PowerDmarcClientException;
 use App\Support\PowerDmarcConfig;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -40,6 +41,18 @@ class PowerDmarcDomainController extends Controller
      * means "keep the stored value".
      */
     private const SECRET_MASK = '••••••••';
+
+    /**
+     * The one aggregate status the key test asks for, to keep it to one call.
+     * Chosen on the expectation that a domain in normal use has passing mail.
+     * It can still be empty while another status has rows, so the empty reply
+     * names the status and the dates it asked for.
+     */
+    private const KEY_TEST_STATUS = 'compliant';
+
+    private const KEY_TEST_DAYS = 7;
+
+    private const KEY_TEST_PER_PAGE = 5;
 
     public function index()
     {
@@ -83,22 +96,30 @@ class PowerDmarcDomainController extends Controller
                 ->values();
         }
 
-        // Per-client API keys (ops 440/442): the operational clients plus any
-        // client that already holds a key — a key on a client that has since
-        // left the operational scope must stay visible, or it could never be
-        // cleared or rotated. withTrashed() because SOFT-DELETING a client
+        // Per-client API keys (ops 440/442): the operational clients, plus any
+        // client that has a mapped domain or already holds a key. A soft-deleted
+        // client counts as unmapped here, so it is listed only for its key. A mapped
+        // client that has left the operational scope can still need a key for its
+        // reports, and a key on such a client must stay visible, or it could
+        // never be cleared or rotated. withTrashed() because SOFT-DELETING a client
         // (ordinary offboarding) leaves the key row behind — the FK cascade only
         // fires on a hard delete — and a credential nobody can see is a
         // credential nobody can revoke.
         $clientKeys = ClientPowerdmarcKey::get()->keyBy('client_id');
         $keyClients = Client::operational()->orderBy('name')->get(['id', 'name']);
-        $missingKeyClientIds = $clientKeys->keys()->diff($keyClients->pluck('id'));
+        $mappedClientIds = $mappedClients->pluck('id')->unique()->values();
+        $missingKeyClientIds = $clientKeys->keys()->merge($mappedClientIds)->unique()->diff($keyClients->pluck('id'));
         if ($missingKeyClientIds->isNotEmpty()) {
             $keyClients = $keyClients
-                ->concat(Client::withTrashed()->whereIn('id', $missingKeyClientIds->all())->get(['id', 'name']))
-                ->sortBy('name')
-                ->values();
+                ->concat(Client::withTrashed()->whereIn('id', $missingKeyClientIds->all())->get(['id', 'name']));
         }
+
+        // Clients with a mapped domain first, then the rest (soft-deleted clients
+        // among them); by name in each group.
+        $isMapped = $mappedClientIds->flip();
+        $keyClients = $keyClients
+            ->sort(fn ($a, $b) => ($isMapped->has($b->id) <=> $isMapped->has($a->id)) ?: strcasecmp($a->name, $b->name))
+            ->values();
 
         return view('settings.powerdmarc-domains', [
             'domains' => $domains,
@@ -107,6 +128,9 @@ class PowerDmarcDomainController extends Controller
             'allClients' => $allClients,
             'keyClients' => $keyClients,
             'clientKeys' => $clientKeys,
+            'isMapped' => $isMapped,
+            'mappedWithoutKey' => $mappedClientIds->diff($clientKeys->keys())->count(),
+            'isPartnerAccount' => PowerDmarcConfig::msspBaseUrl() !== null,
         ]);
     }
 
@@ -354,12 +378,32 @@ class PowerDmarcDomainController extends Controller
     }
 
     /**
-     * Test one client's stored per-client key against the routes that MATTER.
-     * When the client has a mapped domain the probe is a real per-domain read
-     * (domain-health) — the exact route class the account-level MSSP key 403s
-     * on, which is the question the key exists to answer. Only an unmapped
-     * client falls back to /api/v1/me, and the reply says that evidence is
-     * weaker. verified_at is set only on a mapped-domain success.
+     * Test one client's stored per-client key with the reads it exists for.
+     *
+     * A mapped client gets two reads of the same mapped domain, each caught on
+     * its own: domain health, then one small page of the aggregate report by
+     * sending source. The reply names both. PowerDMARC support confirmed that
+     * the token needs the DMARC Aggregate Report permission, chosen while the
+     * token is created, so verified_at follows the aggregate read:
+     *  - it returned rows: verified, whatever domain health said;
+     *  - it opened but was empty: verified only if domain health passed too;
+     *    otherwise verified_at is left alone;
+     *  - 401/403: not verified, and an earlier verified_at is cleared;
+     *  - anything else (timeout, 429, 5xx, drift): verified_at is left alone.
+     * Neither read shows which customer account the key was made in, so no
+     * reply may say that the key belongs to this client.
+     *
+     * An unmapped client has no domain to read, so only /api/v1/me is tried and
+     * verified_at is never set.
+     *
+     * A key that was replaced or removed while the reads ran gets no result: the
+     * row is locked and compared with the key that was tested before it is written.
+     *
+     * A failed read is described by the HTTP status PowerDmarcClient reports with
+     * it, if any, and otherwise as no answer or one that could not be read. That
+     * status need not be an error: an answer cut off after a 200 reads "failed
+     * (HTTP 200)". The exception text is not repeated: it can quote the request
+     * URL and the start of the vendor's body.
      *
      * Admin-gated in routes (RequireAdmin) like updateKeys: this signs an
      * outbound call with the stored credential, writes verified_at, and its
@@ -386,26 +430,105 @@ class PowerDmarcDomainController extends Controller
             return response()->json([
                 'success' => $healthy,
                 'message' => $healthy
-                    ? 'The key authenticates (/me), but this client has no mapped domain yet — map one and re-test for a decisive per-domain check.'
-                    : 'The key was rejected by PowerDMARC (/me). Check that it is a client-portal token for this client.',
+                    ? 'PowerDMARC accepted the key on its sign-in check (/me). This client has no mapped domain, so the report permission was not tested. Map a domain, then test again.'
+                    : 'The PowerDMARC sign-in check (/me) did not pass: the key was refused or PowerDMARC did not answer properly. This client has no mapped domain, so the report permission was not tested.',
             ]);
         }
 
-        try {
-            $api->getDomainHealth($mapping->powerdmarc_domain_id);
-        } catch (\Throwable $e) {
+        $domainId = $mapping->powerdmarc_domain_id;
+        $from = now()->subDays(self::KEY_TEST_DAYS)->toDateString();
+        $to = now()->toDateString();
+
+        $health = $this->probe(fn () => $api->getDomainHealth($domainId));
+        $aggregate = $this->probe(fn () => $api->getAggregatePerSendingSource(
+            $domainId, $from, $to, self::KEY_TEST_STATUS, page: 1, perPage: self::KEY_TEST_PER_PAGE,
+        ));
+
+        $verified = $aggregate['result'] === 'rows'
+            || ($aggregate['result'] === 'empty' && $health['result'] === 'rows');
+
+        // The reads can take a while, so the key may have been replaced or removed since.
+        $verdict = DB::transaction(function () use ($keyRow, $verified, $aggregate): ?string {
+            $current = ClientPowerdmarcKey::whereKey($keyRow->getKey())->lockForUpdate()->first();
+            if ($current === null || $current->api_key !== $keyRow->api_key) {
+                return null;
+            }
+
+            $wasVerified = $current->verified_at !== null;
+
+            if ($verified) {
+                $current->update(['verified_at' => now()]);
+
+                return 'Key verified.';
+            }
+
+            if ($aggregate['result'] === 'refused') {
+                $current->update(['verified_at' => null]);
+
+                return 'Key not verified.'.($wasVerified ? ' Its earlier Verified mark was removed.' : '');
+            }
+
+            return 'This test did not confirm the key.'.($wasVerified ? ' Its earlier Verified mark was kept.' : '');
+        });
+
+        if ($verdict === null) {
             return response()->json([
                 'success' => false,
-                'message' => "The key was refused on the domain-health read for {$mapping->domain_name}: {$e->getMessage()}",
+                'message' => 'The key was changed while it was being tested, so nothing was recorded. Test again.',
             ]);
         }
 
-        $keyRow->update(['verified_at' => now()]);
+        $aggregateText = $aggregate['result'] === 'empty'
+            ? 'opened, but it had no rows (status '.self::KEY_TEST_STATUS.", {$from} to {$to})"
+            : $aggregate['text'];
+        $message = "{$verdict} DMARC aggregate report for {$mapping->domain_name}: {$aggregateText}. Domain health: {$health['text']}.";
 
-        return response()->json([
-            'success' => true,
-            'message' => "Key verified — per-domain reads work for {$mapping->domain_name}.",
-        ]);
+        if ($aggregate['result'] === 'refused') {
+            $message .= ' '.PowerDmarcConfig::CLIENT_TOKEN_STEPS;
+        } elseif ($aggregate['result'] === 'empty') {
+            $message .= ' This test saw no report data, and it cannot show which customer account the key was made in.';
+        }
+
+        return response()->json(['success' => $verified, 'message' => $message]);
+    }
+
+    /**
+     * Run one read for testKey() and say how it ended. Never throws.
+     *
+     * The status is the code of a PowerDmarcClientException: that of the HTTP
+     * response when the request itself failed with one, and otherwise 0, as for
+     * a timeout or an answer without `data`. It is never matched in the
+     * exception text, where a domain id of 403 would look like a refusal.
+     *
+     * `data` must be a list of rows, as the vendor's spec shapes both reads.
+     * Anything else is an answer we cannot read, not an empty one.
+     *
+     * @param  callable(): array<string, mixed>  $read
+     * @return array{result: 'rows'|'empty'|'refused'|'failed', text: string}
+     */
+    private function probe(callable $read): array
+    {
+        try {
+            $data = $read()['data'] ?? null;
+        } catch (\Throwable $e) {
+            $status = $e instanceof PowerDmarcClientException ? $e->getCode() : 0;
+
+            if (in_array($status, [401, 403], true)) {
+                return ['result' => 'refused', 'text' => "refused (HTTP {$status})"];
+            }
+
+            return ['result' => 'failed', 'text' => $status > 0
+                ? "failed (HTTP {$status})"
+                : 'failed (no answer, or one that could not be read)'];
+        }
+
+        if (! is_array($data) || ! array_is_list($data) || array_filter($data, 'is_array') !== $data) {
+            return ['result' => 'failed', 'text' => 'failed (no answer, or one that could not be read)'];
+        }
+
+        return $data === []
+            ? ['result' => 'empty', 'text' => 'opened, but it had no rows']
+            : ['result' => 'rows', 'text' => 'passed'];
     }
 
     /**

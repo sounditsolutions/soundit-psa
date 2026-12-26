@@ -6,13 +6,19 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
- * Per-client PowerDMARC API key (ops 440/442): a client-portal token that
- * authorizes the end-user platform routes the account-level MSSP key is
- * refused on. One key per client (UNIQUE on client_id); absence means the
- * client's reads fall back to the account-level key from Settings.
+ * Per-client PowerDMARC API key (ops 440/442): meant to be a token created in the
+ * client's own PowerDMARC customer account, which nothing here can check.
+ * PowerDMARC confirmed that a partner (MSSP) account key cannot read a customer's
+ * aggregate reports by sending source, and that a token per customer account is
+ * the way to read them. One key per client (UNIQUE on client_id); without one,
+ * reads fall back to the account-level key, except the aggregate report on a
+ * partner account, which is refused.
  *
- * verified_at records the last successful per-client Test Connection — a
- * saved-but-never-verified key reads as untested, not as working.
+ * verified_at records the last per-client Test that showed the key can read the
+ * aggregate report (see PowerDmarcDomainController::testKey). A later test that
+ * PowerDMARC refuses on that report clears it. A mark set before the Test read
+ * that report showed domain health only. Null means
+ * "not verified": never tested, or tested without that proof.
  */
 class ClientPowerdmarcKey extends Model
 {
