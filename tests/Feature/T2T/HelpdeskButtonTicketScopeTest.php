@@ -145,7 +145,7 @@ class HelpdeskButtonTicketScopeTest extends TestCase
         $this->log = [];
         $answer = $this->send($method, $id.$suffix, $data);
 
-        // The same log lines as for an unknown number, then the refusal's own line and nothing else.
+        // The same log lines as for an unknown number, then the refusal's own line if $refused is true, and nothing else.
         $refusal = $refused ? [['info', self::REFUSAL, ['ticket_id' => $id]]] : [];
         $this->assertSame([...$unknownLines, ...$refusal], $this->logLines($id));
         $this->assertSame($unknown->getStatusCode(), $answer->getStatusCode());
@@ -330,7 +330,7 @@ class HelpdeskButtonTicketScopeTest extends TestCase
 
         $this->send('PATCH', (string) $ticket->id, ['priority' => ['id' => 1]])->assertOk()->assertJson(['id' => $ticket->id]);
         $this->assertSame(TicketPriority::P1, $ticket->fresh()->priority);
-        // The ticket that a merged one went into is not touched by either call.
+        // Neither call changes the ticket that a merged one went into. The queue is faked, so queued jobs do not run here.
         $this->assertSame($others, $this->rowsOfOtherTickets($ticket->id));
     }
 
