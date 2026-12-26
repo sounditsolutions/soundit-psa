@@ -77,7 +77,7 @@ class BillingApplyOnSign
     public function afterFinal(SignableDocument $document, ?int $actorUserId): string
     {
         try {
-            if (! $this->switchedOn($document)) {
+            if (! self::switchedOn($document)) {
                 return 'skipped';
             }
 
@@ -127,16 +127,16 @@ class BillingApplyOnSign
         return $shown;
     }
 
-    private function switchedOn(SignableDocument $document): bool
+    private static function switchedOn(SignableDocument $document): bool
     {
         if (! config('signing.enabled') || ! in_array($document->kind, ['agreement', 'change_order'], true) || ! $document->isFinal()) {
             return false;
         }
 
-        return $this->templateApplies($document);
+        return self::templateApplies($document);
     }
 
-    private function templateApplies(SignableDocument $document): bool
+    private static function templateApplies(SignableDocument $document): bool
     {
         return (bool) AgreementTemplate::query()->whereKey($document->agreement_template_id)->value('apply_billing_on_sign');
     }
@@ -245,7 +245,7 @@ class BillingApplyOnSign
         if (! config('signing.enabled')) {
             return ['status' => 'refused:signing_disabled'];
         }
-        if (! $this->templateApplies($document)) {
+        if (! self::templateApplies($document)) {
             return ['status' => 'refused:template_does_not_apply_billing'];
         }
         try {
@@ -776,6 +776,19 @@ class BillingApplyOnSign
         $latest = self::latest($document, [self::REFUSED, self::APPLIED]);
 
         return $latest?->action === self::REFUSED ? (string) ($latest->changes['reason'] ?? 'unknown') : null;
+    }
+
+    /**
+     * Should this final document's billing have a result, and is none recorded? The
+     * process can stop between the signature and the apply, or the refusal record can
+     * fail to write, so the missing record is itself the sign. It is also true for a
+     * document that became final while a switch was off, once both are on. Worked out
+     * from what is stored: nothing is written or logged. A restored document has its
+     * APPLIED record, so it has a result.
+     */
+    public static function resultMissing(SignableDocument $document): bool
+    {
+        return self::switchedOn($document) && self::latest($document, [self::APPLIED, self::REFUSED]) === null;
     }
 
     /** What staff can do about that refusal, where the signing card says more than its reason. */
