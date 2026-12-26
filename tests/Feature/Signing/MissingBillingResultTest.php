@@ -18,7 +18,7 @@ class MissingBillingResultTest extends TestCase
 {
     use BuildsChangeOrders, RefreshDatabase;
 
-    private const NOTICE = 'Signed. No billing result was recorded. Check the recurring profile against this document. An administrator can re-run billing for this document (signing:apply-billing).';
+    private const NOTICE = 'Signed. No billing result was recorded. Check the recurring profile against this document. An administrator can run signing:apply-billing for this document. The first run writes nothing: it lists the changes it would make, or gives the reason billing cannot be applied.';
 
     protected function setUp(): void
     {
@@ -45,7 +45,7 @@ class MissingBillingResultTest extends TestCase
         return ContractActivity::whereIn('action', BillingApplyOnSign::STREAM_ACTIONS)->count();
     }
 
-    public function test_a_final_document_with_no_record_shows_the_notice_and_drawing_it_writes_nothing(): void
+    public function test_a_final_document_with_no_record_shows_the_notice_and_drawing_it_adds_no_activity_and_changes_no_line(): void
     {
         $document = $this->agreementNotApplied();
         $this->assertSame(0, $this->records());
@@ -69,18 +69,30 @@ class MissingBillingResultTest extends TestCase
         $this->assertSame(1, $this->notices());
     }
 
-    public function test_a_refusal_that_can_be_neither_recorded_nor_logged_leaves_the_notice(): void
+    public static function failedApplies(): array
     {
+        return ['the apply cannot be recorded' => [true, 'apply_error'], 'the profile is inactive' => [false, 'profile_inactive']];
+    }
+
+    #[DataProvider('failedApplies')]
+    public function test_a_refusal_that_can_be_neither_recorded_nor_logged_leaves_the_notice(bool $active, string $reason): void
+    {
+        $this->profile->update(['is_active' => $active]);
         ContractActivity::creating(function (ContractActivity $row): void {
             if (in_array($row->action, [BillingApplyOnSign::APPLIED, BillingApplyOnSign::REFUSED], true)) {
                 throw new RuntimeException('synthetic_record_failure');
             }
         });
-        Log::shouldReceive('warning')->atLeast()->once()->andThrow(new RuntimeException('synthetic_logger_failure'));
+        $reasons = [];
+        Log::shouldReceive('warning')->atLeast()->once()->andReturnUsing(function (string $event, array $context) use (&$reasons): void {
+            $reasons[] = $context['reason'] ?? null;
+            throw new RuntimeException('synthetic_logger_failure');
+        });
         $before = $this->profileLines();
         $this->assertTrue($this->agreement()->isFinal(), 'The signature stands');
         $this->assertSame($before, $this->profileLines());
         $this->assertSame(0, $this->records());
+        $this->assertSame($reason, end($reasons));
         Log::swap(new \Psr\Log\NullLogger);
         $this->assertSame(1, $this->notices());
     }
@@ -106,8 +118,10 @@ class MissingBillingResultTest extends TestCase
 
     public function test_a_template_that_does_not_apply_billing_shows_no_notice(): void
     {
-        $this->agreementNotApplied();
+        $document = $this->agreementNotApplied();
+        $this->assertSame(1, $this->notices());
         $this->template->update(['apply_billing_on_sign' => false]);
+        $this->assertFalse(BillingApplyOnSign::resultMissing($document));
         $this->assertSame(0, $this->notices());
     }
 
@@ -155,15 +169,43 @@ class MissingBillingResultTest extends TestCase
         $this->assertSame(0, $this->notices());
     }
 
-    /** The way out the notice names works for the document it is shown on. */
+    /** Where billing can be applied, the first run lists the change and writes nothing, and the second run clears the notice. */
     public function test_the_command_the_notice_names_applies_the_document_and_clears_it(): void
     {
         $document = $this->agreementNotApplied();
         $this->editProfile(0, ['unit_price' => '44.00']);
         $this->assertSame(1, $this->notices());
+        $before = $this->profileLines();
+        $this->artisan('signing:apply-billing', ['document' => $document->id, '--user' => $this->admin->id])
+            ->expectsOutputToContain('Line '.$this->rows[0].' "Example care"')->expectsOutputToContain('Nothing was written.')->assertSuccessful();
+        $this->assertSame([$before, 0], [$this->profileLines(), $this->records()]);
         $code = $this->billing()->rerun($document, $this->admin)['plan']['code'];
         $this->artisan('signing:apply-billing', ['document' => $document->id, '--user' => $this->admin->id, '--apply-as-printed' => $code])->assertSuccessful();
         $this->assertSame(45.0, (float) $this->profileLine(0)['unit_price']);
         $this->assertSame(0, $this->notices());
+    }
+
+    public static function refusedReruns(): array
+    {
+        return [
+            'inactive profile' => ['profile_inactive', fn (self $test) => $test->profile->update(['is_active' => false]), 1],
+            'no profile' => ['profile_count', fn (self $test) => $test->profile->delete(), 1],
+            'billing run due' => ['billing_run_due', fn (self $test) => $test->profile->update(['next_run_date' => '2026-12-15']), 1],
+            'second final agreement' => ['multiple_final_documents', fn (self $test) => $test->agreementNotApplied(), 2],
+        ];
+    }
+
+    /** Where billing cannot be applied, the command the notice names gives the reason, writes nothing, and the notice stays. */
+    #[DataProvider('refusedReruns')]
+    public function test_the_command_the_notice_names_gives_the_reason_when_billing_cannot_be_applied(string $reason, \Closure $change, int $notices): void
+    {
+        $document = $this->agreementNotApplied();
+        $change($this);
+        $before = $this->profileLines();
+        $this->assertSame($notices, $this->notices());
+        $this->artisan('signing:apply-billing', ['document' => $document->id, '--user' => $this->admin->id])
+            ->expectsOutputToContain('status=refused reason='.$reason)->expectsOutputToContain('Nothing was written.')->assertFailed();
+        $this->assertSame([$before, 0], [$this->profileLines(), $this->records()]);
+        $this->assertSame($notices, $this->notices());
     }
 }
