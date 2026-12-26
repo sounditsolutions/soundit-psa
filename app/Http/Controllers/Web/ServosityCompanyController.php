@@ -139,9 +139,11 @@ class ServosityCompanyController extends Controller
             }
         }
 
-        $message = $matched > 0
-            ? "Auto-matched {$matched} company(ies) by name."
-            : 'No new matches found. Companies may need manual mapping.';
+        $message = match (true) {
+            $matched > 0 => "Auto-matched {$matched} company(ies) by name.",
+            $held !== [] => null,
+            default => 'No new matches found. Companies may need manual mapping.',
+        };
 
         return redirect()->route('settings.servosity-companies.index')
             ->with($matched > 0 ? 'success' : 'info', $message)

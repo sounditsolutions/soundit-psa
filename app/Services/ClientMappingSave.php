@@ -47,7 +47,7 @@ class ClientMappingSave
             return null;
         }
 
-        // An all-digit array key is an integer in PHP. The numbers are sent as text, since
+        // PHP makes an integer of an array key such as '7'. The numbers are sent as text, since
         // MariaDB reads '7x' as 7 when it compares a text column with an integer.
         $holder = Client::onlyTrashed()->whereIn(self::COLUMNS[$vendor], array_map(strval(...), $numbers))
             ->orderBy('id')->first(['name']);

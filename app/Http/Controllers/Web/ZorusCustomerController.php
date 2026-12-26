@@ -151,9 +151,11 @@ class ZorusCustomerController extends Controller
             }
         }
 
-        $message = $matched > 0
-            ? "Auto-matched {$matched} customer(s) by name."
-            : 'No new matches found. Customers may need manual mapping.';
+        $message = match (true) {
+            $matched > 0 => "Auto-matched {$matched} customer(s) by name.",
+            $held !== [] => null,
+            default => 'No new matches found. Customers may need manual mapping.',
+        };
 
         return redirect()->route('settings.zorus-customers.index')
             ->with($matched > 0 ? 'success' : 'info', $message)

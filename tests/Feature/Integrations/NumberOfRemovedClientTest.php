@@ -144,7 +144,7 @@ class NumberOfRemovedClientTest extends TestCase
         $this->assertNull(DB::table('clients')->where('id', $new->id)->value($column));
     }
 
-    public function test_an_error_from_the_commit_after_a_refusal_says_that_nothing_was_saved(): void
+    public function test_an_error_after_the_commit_of_a_refusal_says_that_nothing_was_saved(): void
     {
         $this->removedHolder('qbo_customer_id', '7');
         $new = Client::factory()->create();
@@ -182,7 +182,10 @@ class NumberOfRemovedClientTest extends TestCase
         $this->assertSame([[[$held], $outside + 1]], $checks);
     }
 
-    /** MariaDB reads '7x' as 7 when a text column is compared with a number. */
+    /**
+     * MariaDB reads '7x' as 7 when a text column is compared with a number. SQLite does
+     * not, so there this test also passes when the numbers are not sent as text.
+     */
     public function test_a_removed_client_with_a_number_that_only_starts_the_same_does_not_block(): void
     {
         $this->removedHolder('qbo_customer_id', '7x');
@@ -304,11 +307,11 @@ class NumberOfRemovedClientTest extends TestCase
         ];
     }
 
-    /** @param  array{string, string}  $keys */
-    #[DataProvider('autoMatches')]
-    #[RunInSeparateProcess]
-    #[PreserveGlobalState(false)]
-    public function test_auto_match_leaves_the_held_number_and_saves_the_rest(string $route, string $column, string $prefix, string $class, string $method, array $keys): void
+    /**
+     * @param  array{string, string}  $keys
+     * @param  list<array{string, string}>  $rows  number and name
+     */
+    private function vendorAnswers(string $class, string $method, array $keys, array $rows): void
     {
         foreach (['servosity_api_token', 'zorus_api_key', 'appriver_client_id', 'appriver_client_secret', 'appriver_access_token',
             'printix_client_id', 'printix_client_secret'] as $name) {
@@ -317,8 +320,7 @@ class NumberOfRemovedClientTest extends TestCase
         Setting::setValue('printix_partner_id', 'synthetic');
         Setting::setValue('servosity_totp_enrollment_id', 'synthetic');
 
-        $answer = array_map(fn (array $row) => array_combine($keys, $row) + ['CustomerType' => 'Resold'],
-            [[$prefix.'7', 'Example Seven'], [$prefix.'8', 'Example Eight'], [$prefix.'9', 'Example Nobody']]);
+        $answer = array_map(fn (array $row) => array_combine($keys, $row) + ['CustomerType' => 'Resold'], $rows);
         // Three of these controllers build their client with `new`, so the class itself is replaced.
         $double = \Mockery::mock($class === AppRiverClient::class ? $class : 'overload:'.$class);
         if ($class === AppRiverClient::class) {
@@ -326,23 +328,54 @@ class NumberOfRemovedClientTest extends TestCase
             $this->app->bind($class, fn () => $double);
         }
         $double->shouldReceive($method)->andReturn($answer);
+    }
 
-        $this->removedHolder($column, $prefix.'7');
-        $this->removedHolder($column, $prefix.'9');
+    /** @param  array{string, string}  $keys */
+    #[DataProvider('autoMatches')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function test_auto_match_leaves_the_held_numbers_and_saves_the_rest(string $route, string $column, string $prefix, string $class, string $method, array $keys): void
+    {
+        $this->vendorAnswers($class, $method, $keys, [[$prefix.'7', 'Example Seven'], [$prefix.'8', 'Example Eight'],
+            [$prefix.'9', 'Example Nobody'], [$prefix.'10', 'Example Ten']]);
+        foreach (['7', '9', '10'] as $number) {
+            $this->removedHolder($column, $prefix.$number);
+        }
         $seven = Client::factory()->create(['name' => 'Example Seven', 'is_active' => true]);
+        $ten = Client::factory()->create(['name' => 'Example Ten', 'is_active' => true]);
         $eight = Client::factory()->create(['name' => 'Example Eight', 'is_active' => true]);
 
         $this->actingAs(User::factory()->create())->post(route($route.'.auto-match'))
-            ->assertRedirect(route($route.'.index'))->assertSessionHas('success')->assertSessionHas('error', self::SENTENCE);
+            ->assertRedirect(route($route.'.index'))->assertSessionHas('success')
+            ->assertSessionHas('error', self::SENTENCE.' '.self::SENTENCE);
 
         $this->assertNull(DB::table('clients')->where('id', $seven->id)->value($column));
+        $this->assertNull(DB::table('clients')->where('id', $ten->id)->value($column));
         $this->assertEquals($prefix.'8', DB::table('clients')->where('id', $eight->id)->value($column));
     }
 
+    /** @param  array{string, string}  $keys */
+    #[DataProvider('autoMatches')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function test_auto_match_does_not_say_that_nothing_matched_when_the_match_is_held(string $route, string $column, string $prefix, string $class, string $method, array $keys): void
+    {
+        $this->vendorAnswers($class, $method, $keys, [[$prefix.'7', 'Example Seven']]);
+        $this->removedHolder($column, $prefix.'7');
+        Client::factory()->create(['name' => 'Example Seven', 'is_active' => true]);
+
+        $this->actingAs(User::factory()->create())->post(route($route.'.auto-match'))
+            ->assertRedirect(route($route.'.index'))->assertSessionHas('error', self::SENTENCE);
+
+        // Printix always gives its count.
+        $this->assertSame([null, $route === 'settings.printix-tenants' ? 'Auto-matched 0 tenant(s) by name.' : null],
+            [session('info'), session('success')]);
+    }
+
     /** @param  list<string>  $held */
-    #[TestWith([['7', '9'], 'info', 2])]
+    #[TestWith([['7', '9'], null, 2])]
     #[TestWith([[], 'success', 0])]
-    public function test_auto_match_tells_of_each_held_number_and_of_none(array $held, string $flash, int $sentences): void
+    public function test_auto_match_tells_of_each_held_number_and_of_none(array $held, ?string $flash, int $sentences): void
     {
         foreach (['appriver_client_id', 'appriver_client_secret', 'appriver_access_token'] as $name) {
             Setting::setEncrypted($name, 'synthetic');
@@ -358,7 +391,9 @@ class NumberOfRemovedClientTest extends TestCase
             $this->removedHolder('appriver_customer_id', $id);
         }
 
-        $response = $this->actingAs(User::factory()->create())->post(route('settings.appriver-customers.auto-match'))->assertSessionHas($flash);
+        $response = $this->actingAs(User::factory()->create())->post(route('settings.appriver-customers.auto-match'));
+
+        $this->assertSame($flash, session('info') !== null ? 'info' : (session('success') !== null ? 'success' : null));
 
         $this->assertSame($sentences === 0 ? null : implode(' ', array_fill(0, $sentences, self::SENTENCE)), session('error'));
         $this->assertSame(2 - $sentences, Client::whereNotNull('appriver_customer_id')->count());
