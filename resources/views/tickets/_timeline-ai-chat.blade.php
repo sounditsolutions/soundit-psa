@@ -48,7 +48,7 @@
                             @if($msg->role === 'user')
                                 {{ $msg->content }}
                             @else
-                                <div class="note-body">{!! \App\Helpers\MarkdownRenderer::render($msg->content) !!}</div>
+                                <div class="note-body">{!! App\Helpers\StaffPagePictures::filter(App\Helpers\MarkdownRenderer::render($msg->content)) !!}</div>
                             @endif
                         </div>
                     </div>
@@ -104,7 +104,7 @@
                             @if($msg->role === 'user')
                                 {{ $msg->content }}
                             @else
-                                <div class="note-body">{!! \App\Helpers\MarkdownRenderer::render($msg->content) !!}</div>
+                                <div class="note-body">{!! App\Helpers\StaffPagePictures::filter(App\Helpers\MarkdownRenderer::render($msg->content)) !!}</div>
                             @endif
                         </div>
                     @endforeach
