@@ -268,7 +268,7 @@ class PowerDmarcPerClientKeyTest extends TestCase
         $result = app(PowerDmarcReadOnlyToolset::class)
             ->execute('powerdmarc_get_domain_status', ['client_id' => $client->id]);
 
-        // Each part failed with its own answer, or this proves nothing.
+        // Each part failed with the error queued for it, or this proves nothing.
         $this->assertCount(2, $this->history);
         foreach (['records' => '404 Not Found', 'health' => 'not an answer'] as $part => $cause) {
             $this->assertStringContainsString($cause, $result[$part]['error']);

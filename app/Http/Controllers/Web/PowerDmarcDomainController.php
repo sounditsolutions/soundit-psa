@@ -401,9 +401,10 @@ class PowerDmarcDomainController extends Controller
      *
      * A failed read is described by the HTTP status PowerDmarcClient reports with
      * it, if any, and otherwise as no answer or one that could not be read. That
-     * status need not be an error: an answer cut off after a 200 reads "failed
-     * (HTTP 200)". The exception text is not repeated: it can quote the request
-     * URL and the start of the vendor's body.
+     * status need not be an error: when the connection drops after a 200 has
+     * arrived, the reply reads "failed (HTTP 200)". A timeout has no status, also
+     * when it comes after the 200. The exception text is not repeated: it can
+     * quote the request URL and the start of the vendor's body.
      *
      * Admin-gated in routes (RequireAdmin) like updateKeys: this signs an
      * outbound call with the stored credential, writes verified_at, and its

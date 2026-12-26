@@ -385,15 +385,16 @@ class PowerDmarcClientKeyProofTest extends TestCase
         return $rows;
     }
 
-    /** @return list<string> all text between the section heading and the form, one entry per element or list step */
+    /** @return list<string> the text of the section outside its form and heading: one entry per element, list step or bare text */
     private function sectionText(\DOMXPath $page): array
     {
         $out = [];
-        $between = '//h4[normalize-space()="Per-Client API Keys"]/parent::div/following-sibling::node()[following-sibling::form]';
-        foreach ($page->query("{$between}[self::text() or self::*][not(self::ol)] | {$between}[self::ol]/node()") as $node) {
+        $heading = '//h4[normalize-space()="Per-Client API Keys"]';
+        $read = '[self::* or self::text()[normalize-space()]]';
+        $after = "{$heading}/parent::div/following-sibling::node()";
+        foreach ($page->query("{$heading}/following-sibling::node(){$read} | {$after}{$read}[not(self::form or self::ol)] | {$after}[self::ol]/node(){$read}") as $node) {
             $out[] = self::squash($node->textContent);
         }
-        $out = array_values(array_filter($out, fn ($text) => $text !== ''));
 
         return $out;
     }
@@ -451,7 +452,7 @@ class PowerDmarcClientKeyProofTest extends TestCase
         $this->assertSame([['Acme Co', 'Set — not verified', '••••••••']], $this->keyRows($this->page(partner: true)));
     }
 
-    public function test_the_text_above_the_keys_form_is_exact_on_a_partner_and_a_direct_account(): void
+    public function test_the_section_text_outside_the_keys_form_is_exact_on_a_partner_and_a_direct_account(): void
     {
         $this->seedTable();
         $intro = "The account-level key on the Integrations page lists the domains above. If it is a partner (MSSP) key, PowerDMARC does not let it read a customer's aggregate reports, so each client needs a token from its own PowerDMARC customer account. A client with a key below uses it for domain status, aggregate reports and the DNS timeline. ";
