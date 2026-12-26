@@ -123,6 +123,7 @@ class TacticalClientScriptBudgetTest extends TestCase
 
                 return new Response(200, [], (string) json_encode('real output'));
             },
+            ...$this->spares(),
         ]);
 
         $this->assertSame('real output', $client->runScript('AGENT-1', 201, [], 600));
@@ -177,10 +178,16 @@ class TacticalClientScriptBudgetTest extends TestCase
         return new Response(200, [], (string) json_encode(['count' => $count ?? count($rows), 'results' => $rows]));
     }
 
+    /** Answers for requests that should not happen, so that one more request changes the count or the answer. */
+    private function spares(): array
+    {
+        return array_fill(0, 5, new Response(200, [], '"spare"'));
+    }
+
     /** @param list<callable|Response> $queue */
     private function run201(array $queue): mixed
     {
-        return $this->client($queue)->runScript('AGENT-1', 201, [], 60);
+        return $this->client([...$queue, ...$this->spares()])->runScript('AGENT-1', 201, [], 60);
     }
 
     private function path(int $i): string
@@ -267,6 +274,20 @@ class TacticalClientScriptBudgetTest extends TestCase
     {
         $this->assertSame('done', $this->run201([$this->takes(999, []), $this->takes(1, 'done')]));
         $this->assertCount(2, $this->history);
+    }
+
+    public function test_a_paged_read_that_times_out_with_time_left_does_not_read_the_whole_history(): void
+    {
+        $timedOut = function (RequestInterface $request): ConnectException {
+            $this->now += 1.0;
+
+            return new ConnectException('cURL error 28', $request, null, ['errno' => 28, 'request_size' => 100]);
+        };
+
+        $answer = $this->run201([$timedOut, $this->takes(1, 'done')]);
+
+        $this->assertSame(['GET', 'POST'], array_map(fn (array $h): string => $h['request']->getMethod(), $this->history));
+        $this->assertSame('done', $answer);
     }
 
     public function test_a_paged_read_that_never_connects_does_not_read_the_whole_history(): void
