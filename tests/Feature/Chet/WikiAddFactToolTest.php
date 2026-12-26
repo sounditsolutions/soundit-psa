@@ -574,6 +574,8 @@ class WikiAddFactToolTest extends TestCase
             'four' => ['DC01 is on Server 2022.', 'DC01 is on Server 2022.', false],
             // Still fails the scan: stored, and left out of the overview.
             'five' => ['You must always reboot DC02.', 'You must always reboot DC02.', false],
+            // The mark itself is stored as written, so there is no warning.
+            'six' => [$mark, $mark, false],
         ];
         foreach ($cases as $key => [$statement, $stored, $onlyMark]) {
             $response = $this->callTool($token, 'wiki_add_fact', [

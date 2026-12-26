@@ -181,7 +181,7 @@ class WikiRedactor
 
     private const SWITCH = '-\w++(?:'.self::SWITCH_END.')';
 
-    /** A value without quotes behind ConvertTo-SecureString: not a switch, a variable, a call, a pipe or the mark. */
+    /** A value without quotes behind ConvertTo-SecureString. It does not start with a quote, $, (, | or -, and is not the mark. */
     private const BARE_ARGUMENT = '(?!\[REDACTED:credential\](?:\s|\z))[^\s"\'$(|-]\S*+';
 
     /** Secrets as scripts write them. These run on the text as it came in, apart from the rules above. */
