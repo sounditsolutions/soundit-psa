@@ -230,9 +230,10 @@ class AlertsHubAdminOnlyTest extends TestCase
         $this->signIn(UserRole::Tech);
 
         $index = $this->content('index');
-        foreach (['Desk inbox', 'Desk route', 'Managed by the relay matrix', 'Relay Matrix', 'One route per MCP token, created and maintained by the <strong>relay matrix</strong>. They are listed so'] as $text) {
+        foreach (['Desk inbox', 'Desk route', 'Managed by the relay matrix', 'Relay Matrix'] as $text) {
             $this->assertStringContainsString($text, $index);
         }
+        $this->assertMatchesRegularExpression('~<p[^>]*>\s*One route per MCP token, created and maintained by the <strong>relay matrix</strong>\. They are listed so\s+nothing delivers invisibly\.\s*</p>~', $index);
         $this->assertStringContainsString('Delivery health', $this->content('destinations.show'));
         $this->assertStringContainsString('Recent fires', $this->content('routes.show'));
 
@@ -240,10 +241,11 @@ class AlertsHubAdminOnlyTest extends TestCase
         $this->assertStringContainsString('bg-success">Enabled<', $rows['ticket.created']);
         $this->assertStringContainsString('bg-secondary">Disabled<', $rows['ticket.client_replied']);
         // The relay token's cell is relayed and nudging; the desk token's cell is neither.
-        $this->assertSame(1, substr_count($rows['ticket.created'], '>Relay<'));
-        $this->assertSame(1, substr_count($rows['ticket.created'], '>Also-nudge active<'));
-        $this->assertSame(1, substr_count($rows['ticket.created'], 'bi-bell'));
-        $this->assertSame(1, substr_count($rows['ticket.created'], '>Not relaying<'));
+        $cells = $this->cellsByToken($rows['ticket.created']);
+        foreach (['>Relay<' => 1, '>Also-nudge active<' => 1, 'bi-bell' => 1, '>Not relaying<' => 0] as $text => $count) {
+            $this->assertSame($count, substr_count($cells['relay'], $text), 'relay '.$text);
+            $this->assertSame($text === '>Not relaying<' ? 1 : 0, substr_count($cells['desk'], $text), 'desk '.$text);
+        }
         $this->assertSame(2, substr_count($rows['ticket.client_replied'], '>Not relaying<'));
         // Relayed without the nudge: no bell.
         $this->assertSame(1, substr_count($rows['ticket.sla_breached'], '>Relay<'));
@@ -251,7 +253,7 @@ class AlertsHubAdminOnlyTest extends TestCase
         $this->assertStringNotContainsString('bi-bell', $rows['ticket.sla_breached']);
         // A type that cannot be routed is shown as neither enabled nor disabled.
         $this->assertStringContainsString('>not routable<', $rows['asset.watch_fired']);
-        $this->assertDoesNotMatchRegularExpression('/>(Enabled|Disabled|Relay|Not relaying)</', $rows['asset.watch_fired']);
+        $this->assertDoesNotMatchRegularExpression('/\b(Enabled|Disabled|Relay|Not relaying)\b/', strip_tags($rows['asset.watch_fired']));
     }
 
     #[DataProvider('nonAdminRoles')]
@@ -263,17 +265,18 @@ class AlertsHubAdminOnlyTest extends TestCase
         $webhook = SignalDestination::create(['label' => 'Hook', 'type' => 'webhook', 'address' => $hook, 'secret' => 'made-up-6666', 'enabled' => true]);
         $this->signalRoute->steps()->create(['step_order' => 2, 'destination_id' => $webhook->id]);
         $this->deliverTo($webhook, 2);
+        $this->deliverTo($this->destination);
         $this->signIn($role);
 
         $pages = [
-            'route page' => $this->content('routes.show'),
-            'matrix' => $this->content('matrix'),
-            'overview' => $this->content('index'),
-            'inbox page' => $this->content('destinations.show'),
+            'route page' => $this->get($this->address('routes.show'))->assertOk()->getContent(),
+            'matrix' => $this->get($this->address('matrix'))->assertOk()->getContent(),
+            'overview' => $this->get($this->address('index'))->assertOk()->getContent(),
+            'inbox page' => $this->get($this->address('destinations.show'))->assertOk()->getContent(),
             'webhook page' => $this->get(route('settings.alerts.destinations.show', $webhook))->assertOk()->getContent(),
         ];
         foreach ($pages as $name => $page) {
-            foreach ([$wake, $hook, '7777', '6666', 'private-'] as $value) {
+            foreach ([$wake, $hook, 'made-up-', '7777', '6666', '/wake/', '/in/', 'private-'] as $value) {
                 $this->assertStringNotContainsString($value, $page, $name);
             }
         }
@@ -284,6 +287,7 @@ class AlertsHubAdminOnlyTest extends TestCase
             }
         }
         $this->assertStringContainsString('agent.flag_attention', $pages['webhook page']);
+        $this->assertStringContainsString('agent.flag_attention', $pages['inbox page']);
         $this->assertStringContainsString('>Hook<', $pages['route page']);
         $this->assertStringContainsString('bell.example.com ...9999', $pages['overview']);
         $this->assertStringContainsString('hooks.example.com ...8888', $pages['overview']);
@@ -347,6 +351,15 @@ class AlertsHubAdminOnlyTest extends TestCase
         }
 
         return $rows;
+    }
+
+    /** @return array<string, string> the token cells of one matrix row, by the label at the top of their column */
+    private function cellsByToken(string $row): array
+    {
+        preg_match_all('~<th class="text-center".*?<div class="fw-semibold">([^<]+)</div>~s', $this->content('matrix'), $labels);
+        preg_match_all('~<td\b.*?</td>~s', $row, $cells);
+
+        return array_combine($labels[1], array_slice($cells[0], 1));
     }
 
     /** @return list<\Illuminate\Routing\Route> */
