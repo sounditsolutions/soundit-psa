@@ -749,9 +749,9 @@ class BillingApplyOnSign
     }
 
     /**
-     * Compare stored rows by value: JSON round-trip, scalars as strings. Whatever
-     * reads as a number is compared as one, to six decimals, in every column: a
-     * description edited from "365" to "365.0" counts as unchanged. Rate bands
+     * Compare stored rows by value: JSON round-trip, scalars as strings. A plain
+     * decimal is compared digit by digit in every column, without zeros that do not
+     * count: a description edited from "365" to "365.0" counts as unchanged. Rate bands
      * are one text and are compared as stored, numbers inside included. Without
      * updated_at: restoring a later document moves it and puts every value back.
      */
@@ -764,9 +764,8 @@ class BillingApplyOnSign
         return array_map(fn ($value) => match (true) {
             $value === null => null,
             is_bool($value) => $value ? '1' : '0',
-            is_float($value), is_int($value) => rtrim(rtrim(number_format((float) $value, 6, '.', ''), '0'), '.'),
-            is_numeric($value) => rtrim(rtrim(number_format((float) $value, 6, '.', ''), '0'), '.'),
-            default => is_array($value) ? json_encode($value) : (string) $value,
+            is_array($value) => json_encode($value),
+            default => (string) (new ChangeOrderDiff)->number($value),
         }, $row);
     }
 
