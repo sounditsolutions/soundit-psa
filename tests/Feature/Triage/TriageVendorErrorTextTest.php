@@ -180,7 +180,7 @@ class TriageVendorErrorTextTest extends TestCase
         $this->assertNoErrorText($result);
     }
 
-    /** @return array<string, array{\Throwable, string, string}> the error, what the AI reads after the tool's name, the log's word for it */
+    /** @return array<string, array{\Throwable, string, string}> the error, the kind and status the AI is told, what the log line holds */
     public static function kinds(): array
     {
         return [
@@ -201,6 +201,8 @@ class TriageVendorErrorTextTest extends TestCase
             'other, a database error' => [self::databaseError(), 'Kind: other.', self::DATABASE_ERROR],
             'not found, two errors down' => [new \RuntimeException(self::TEXT, 0, new \RuntimeException(self::TEXT, 0, self::http(404))), 'Kind: not found. HTTP status: 404.', \RuntimeException::class.' HTTP 404'],
             'timed out, two errors down' => [new \RuntimeException(self::TEXT, 0, new \RuntimeException(self::TEXT, 0, self::timeout())), 'Kind: timed out.', \RuntimeException::class],
+            'timed out, our own limit one error down' => [new \RuntimeException(self::TEXT, 0, CippClient::readDeadlineFailure(self::TEXT)), 'Kind: timed out.', \RuntimeException::class],
+            'not found, over a cause with another status' => [new NinjaClientException(self::TEXT, 404, previous: self::http(500)), 'Kind: not found. HTTP status: 404.', NinjaClientException::class.' HTTP 404'],
             // The code of an ordinary error is not an HTTP status.
             'other, a code that is no status' => [new \RuntimeException(self::TEXT, 404), 'Kind: other.', \RuntimeException::class],
         ];
@@ -225,7 +227,7 @@ class TriageVendorErrorTextTest extends TestCase
         $this->assertNoErrorText($result);
     }
 
-    /** @return array<string, array{\Throwable, string, string}> the error, the log's word for it, what the AI is told */
+    /** @return array<string, array{\Throwable, string, string}> the error, what the log line holds, the kind and status the AI is told */
     public static function escaping(): array
     {
         return [
@@ -330,7 +332,7 @@ class TriageVendorErrorTextTest extends TestCase
             'a type and a code' => [json_encode(['error' => ['type' => 'billing', 'code' => 'credit_low', 'message' => self::TEXT]]), 'billing', 'credit_low'],
             'a number as code' => [json_encode(['error' => ['code' => 1113, 'message' => self::TEXT]]), null, 1113],
             'text where a word belongs' => [json_encode(['error' => ['type' => self::TEXT, 'code' => [self::TEXT]]]), null, null],
-            'a sentence without punctuation' => [json_encode(['error' => ['type' => 'note of dana.field', 'code' => 'on DANA-LAPTOP']]), null, null],
+            'words with spaces' => [json_encode(['error' => ['type' => 'note of dana.field', 'code' => 'on DANA-LAPTOP']]), null, null],
             'an error that is only text' => [json_encode(['error' => self::TEXT]), null, null],
             'not JSON' => [self::TEXT, null, null],
         ];
