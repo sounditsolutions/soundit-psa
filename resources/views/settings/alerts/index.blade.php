@@ -93,9 +93,8 @@
                                 </div>
                             @endif
                             @if($destination->last_delivery_status === 'failed')
-                                {{-- At-a-glance broken-destination indicator. last_error can carry
-                                     remote-server response text, so it is HTML-escaped ({{ }}) in both
-                                     the badge label and the tooltip. Full detail on the detail page. --}}
+                                {{-- At-a-glance broken-destination indicator. last_error is HTML-escaped
+                                     ({{ }}) in both the badge label and the tooltip. --}}
                                 <div class="mt-1">
                                     <span class="badge bg-danger-subtle text-danger-emphasis alerts-destination-failure"
                                           title="{{ $destination->last_error }}">
@@ -150,7 +149,7 @@
                     <span class="text-end">
                         @include('settings.alerts._status_badge', ['enabled' => $destination->enabled])
                         @if($destination->last_delivery_status === 'failed')
-                            {{-- last_error is HTML-escaped ({{ }}) — it can carry remote-server text. --}}
+                            {{-- last_error is HTML-escaped ({{ }}). --}}
                             <div class="mt-1">
                                 <span class="badge bg-danger-subtle text-danger-emphasis alerts-destination-failure"
                                       title="{{ $destination->last_error }}">

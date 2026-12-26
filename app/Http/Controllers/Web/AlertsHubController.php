@@ -10,6 +10,7 @@ use App\Models\SignalDestination;
 use App\Models\SignalEvent;
 use App\Models\SignalRoute;
 use App\Rules\SafeWebhookUrl;
+use App\Services\Signals\SignalDeliveryState;
 use App\Services\Signals\SignalEventTypes;
 use App\Services\Signals\SignalRelayMatrix;
 use App\Services\Signals\Sinks\EmailSink;
@@ -17,6 +18,7 @@ use App\Services\Signals\Sinks\McpSink;
 use App\Services\Signals\Sinks\WebhookSink;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
@@ -658,7 +660,9 @@ class AlertsHubController extends Controller
             return;
         }
 
-        $error = Str::limit($e->getMessage(), 500, '');
+        // The stored text is a fixed one. The log gets the destination's id and the error's class.
+        $error = SignalDeliveryState::safeFailureMessage($e, 'delivery failed');
+        Log::warning('[Signals] Test send failed', ['destination_id' => $destination->id, 'exception' => $e::class]);
         $delivery->forceFill([
             'status' => 'failed',
             'error' => $error,
