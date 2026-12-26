@@ -6,6 +6,7 @@ use App\Enums\TicketPriority;
 use App\Enums\TicketSource;
 use App\Enums\TicketStatus;
 use App\Jobs\SendTicketNotification;
+use App\Models\Person;
 use App\Models\Setting;
 use App\Models\Ticket;
 use App\Models\TicketNote;
@@ -37,12 +38,20 @@ class HelpdeskButtonTicketScopeTest extends TestCase
 
     private const UNKNOWN = 987654;
 
+    private const REFUSAL = '[T2T] Ticket is not from the Helpdesk Button; answered as not found';
+
+    /** @var list<array{string, string, array<mixed>}> */
+    private array $log = [];
+
     protected function setUp(): void
     {
         parent::setUp();
         Http::fake();
         Http::preventStrayRequests();
         Setting::setEncrypted('t2t_api_key', $this->key());
+        Log::listen(function ($line) {
+            $this->log[] = [$line->level, $line->message, $line->context];
+        });
     }
 
     private function key(): string
@@ -104,9 +113,27 @@ class HelpdeskButtonTicketScopeTest extends TestCase
         return $headers;
     }
 
-    private function assertAnsweredAsUnknown(string $method, int $id, string $suffix, array $data): void
+    /** The log lines of the last call, with the ticket number masked where the request's own path is logged. */
+    private function logLines(int $id): array
     {
+        $mask = fn (string $text) => preg_replace('#(/service/tickets/)'.$id.'(?!\d)#', '$1{id}', $text);
+
+        return array_map(function ($line) use ($mask) {
+            [$level, $message, $context] = $line;
+            if (isset($context['url'])) {
+                $context['url'] = $mask($context['url']);
+            }
+
+            return [$level, $mask($message), $context];
+        }, $this->log);
+    }
+
+    private function assertAnsweredAsUnknown(string $method, int $id, string $suffix, array $data, bool $refused = true): void
+    {
+        $this->log = [];
         $unknown = $this->send($method, self::UNKNOWN.$suffix, $data);
+        $unknownLines = $this->logLines(self::UNKNOWN);
+        $this->assertNotEmpty($unknownLines);
         $unknown->assertStatus(404)->assertExactJson(['code' => 'NotFound', 'message' => 'Ticket not found']);
 
         Notification::fake();
@@ -115,8 +142,12 @@ class HelpdeskButtonTicketScopeTest extends TestCase
         $before = $this->database();
         $this->travel(5)->minutes();
 
+        $this->log = [];
         $answer = $this->send($method, $id.$suffix, $data);
 
+        // The same log lines as for an unknown number, then the refusal's own line if $refused is true, and nothing else.
+        $refusal = $refused ? [['info', self::REFUSAL, ['ticket_id' => $id]]] : [];
+        $this->assertSame([...$unknownLines, ...$refusal], $this->logLines($id));
         $this->assertSame($unknown->getStatusCode(), $answer->getStatusCode());
         $this->assertSame($unknown->getContent(), $answer->getContent());
         $this->assertSame($this->headers($unknown), $this->headers($answer));
@@ -230,27 +261,33 @@ class HelpdeskButtonTicketScopeTest extends TestCase
         $ticket = $this->ticket(TicketSource::HelpdeskButton);
         $ticket->delete();
 
-        $this->assertAnsweredAsUnknown('POST', $ticket->id, '/notes', ['text' => 'Synthetic note']);
-        $this->assertAnsweredAsUnknown('PATCH', $ticket->id, '', ['priority' => ['id' => 1]]);
+        $this->assertAnsweredAsUnknown('POST', $ticket->id, '/notes', ['text' => 'Synthetic note'], refused: false);
+        $this->assertAnsweredAsUnknown('PATCH', $ticket->id, '', ['priority' => ['id' => 1]], refused: false);
     }
 
-    public function test_the_refusals_own_log_line_holds_only_the_ticket_number(): void
+    /** @return array<string, array{array<string, null>}> */
+    public static function missingPeople(): array
+    {
+        return [
+            'no client' => [['client_id' => null]],
+            'no contact' => [['contact_id' => null]],
+            'no client and no contact' => [['client_id' => null, 'contact_id' => null]],
+        ];
+    }
+
+    #[DataProvider('missingPeople')]
+    public function test_a_staff_ticket_without_a_client_or_a_contact_is_answered_as_an_unknown_number(array $missing): void
     {
         $this->systemUser();
         $ticket = $this->ticket(TicketSource::Manual);
-        $lines = [];
-        Log::listen(function ($line) use (&$lines) {
-            if (str_contains($line->message, 'Ticket is not from the Helpdesk Button')) {
-                $lines[] = [$line->level, $line->message, $line->context];
-            }
-        });
+        $ticket->forceFill(['contact_id' => Person::create(['client_id' => $ticket->client_id, 'first_name' => 'Synthetic', 'last_name' => 'Contact', 'is_active' => true])->id])->save();
+        $this->assertNotNull($ticket->fresh()->client_id);
+        $ticket->forceFill($missing)->save();
+        $this->assertSame($missing, array_intersect_key($ticket->fresh()->getAttributes(), $missing));
 
-        $this->send('POST', $ticket->id.'/notes', ['text' => 'Synthetic note']);
-        $this->send('PATCH', (string) $ticket->id, ['status' => ['id' => 5]]);
-        $this->send('POST', self::UNKNOWN.'/notes', ['text' => 'Synthetic note']);
-
-        $line = ['info', '[T2T] Ticket is not from the Helpdesk Button; answered as not found', ['ticket_id' => $ticket->id]];
-        $this->assertSame([$line, $line], $lines);
+        $this->assertAnsweredAsUnknown('POST', $ticket->id, '/notes', ['text' => 'Synthetic note', 'internalAnalysisFlag' => false]);
+        $this->assertAnsweredAsUnknown('PATCH', $ticket->id, '', ['status' => ['id' => 5]]);
+        $this->assertAnsweredAsUnknown('PATCH', $ticket->id, '', ['priority' => ['id' => 1]]);
     }
 
     /** @return array<string, array{bool, bool}> */
@@ -276,6 +313,10 @@ class HelpdeskButtonTicketScopeTest extends TestCase
             $this->assertSame([TicketStatus::Closed, $primary->id], [$ticket->fresh()->status, $ticket->fresh()->parent_ticket_id]);
         }
 
+        $others = $this->rowsOfOtherTickets($ticket->id);
+        $this->assertCount($merged ? 1 : 0, $others['tickets']);
+        $this->travel(5)->minutes();
+
         Queue::fake();
         $this->send('POST', $ticket->id.'/notes', ['text' => 'Synthetic note', 'internalAnalysisFlag' => $private])
             ->assertCreated()
@@ -289,6 +330,20 @@ class HelpdeskButtonTicketScopeTest extends TestCase
 
         $this->send('PATCH', (string) $ticket->id, ['priority' => ['id' => 1]])->assertOk()->assertJson(['id' => $ticket->id]);
         $this->assertSame(TicketPriority::P1, $ticket->fresh()->priority);
+        // Neither call changes the ticket that a merged one went into. The queue is faked, so queued jobs do not run here.
+        $this->assertSame($others, $this->rowsOfOtherTickets($ticket->id));
+    }
+
+    /** The other tickets, and the rows of every other table whose ticket_id is another ticket's. */
+    private function rowsOfOtherTickets(int $id): array
+    {
+        $rows = [];
+        foreach ($this->database() as $table => $all) {
+            $key = $table === 'tickets' ? 'id' : 'ticket_id';
+            $rows[$table] = array_values(array_filter($all, fn ($row) => isset($row[$key]) && (int) $row[$key] !== $id));
+        }
+
+        return $rows;
     }
 
     public function test_a_helpdesk_button_ticket_keeps_its_other_refusals(): void
