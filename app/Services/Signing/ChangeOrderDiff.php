@@ -55,7 +55,7 @@ class ChangeOrderDiff
     private const STAFF_NAMES = [
         'description' => 'description', 'quantity_type' => 'quantity basis', 'fixed_quantity' => 'quantity', 'unit_price' => 'rate',
         'pricing_tiers' => 'rate bands', 'sku_volume_tiers' => 'product volume rate card', 'pricing_mode' => 'pricing mode',
-        'sku_id' => 'product', 'sort_order' => 'position', 'source' => 'source',
+        'is_taxable' => 'taxable', 'sku_id' => 'product', 'sort_order' => 'position', 'source' => 'source',
     ];
 
     /** Shown to the client, but billing will not apply it at signing. So is any added or removed line. */
@@ -207,7 +207,9 @@ class ChangeOrderDiff
      * that is both moved, to a position no signed line has, and reworded or given
      * a new basis, is read as one line removed and another added. That is not so
      * when a line no earlier step matched now has its old position: with the same
-     * product those two are paired, and with another product, or none, it refuses.
+     * product those two are paired, and with another product it refuses. When
+     * neither of the two has a product it refuses if any other line without one is
+     * left. The moved line is such a line, unless it has also gained a product.
      *
      * @return array{0: list<array{0: array, 1: array}>, 1: list<array>, 2: list<array>} pairs, removed, added
      */
@@ -502,7 +504,7 @@ class ChangeOrderDiff
 
     private function refuseField(array $line, string $field, string $why): never
     {
-        throw new ChangeOrderRefused('change_order_field_unsupported', 'A change order cannot change the '.(self::STAFF_NAMES[$field] ?? '"'.$field.'" value').' on '.$this->name($line).': '.$why.'.', $field);
+        throw new ChangeOrderRefused('change_order_field_unsupported', 'A change order cannot change the '.self::staffName($field).' on '.$this->name($line).': '.$why.'.', $field);
     }
 
     /** An added line was not there before, so nothing on it is being changed. */
@@ -511,7 +513,14 @@ class ChangeOrderDiff
         throw new ChangeOrderRefused('change_order_field_unsupported', 'A change order cannot add '.$this->name($line).': '.$why.'.', $field);
     }
 
-    private function same(string $field, mixed $a, mixed $b): bool
+    /** What staff call a key. */
+    public static function staffName(string $field): string
+    {
+        return self::STAFF_NAMES[$field] ?? '"'.$field.'" value';
+    }
+
+    /** Do two values of a key mean the same, by the rules at the top of this class? */
+    public function same(string $field, mixed $a, mixed $b): bool
     {
         return $this->meaning($field, $a) === $this->meaning($field, $b);
     }
