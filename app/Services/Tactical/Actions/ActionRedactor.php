@@ -25,7 +25,8 @@ class ActionRedactor
     /** A preceding argv flag whose VALUE token must be redacted. */
     private const SENSITIVE_FLAG = '/'.self::SENSITIVE_WORDS.'/i';
 
-    private const SENSITIVE_WORDS = '(?:cred|pass|pwd|secret|key|token|user)';
+    /** "org code" is the Control D provisioning code; "code" alone is not here, so -ExitCode keeps its value. */
+    private const SENSITIVE_WORDS = '(?:cred|pass|pwd|secret|key|token|user|org[_-]?code)';
 
     /**
      * For redactArgumentList(): a sensitive flag inside one text, up to where its
@@ -37,10 +38,15 @@ class ActionRedactor
      */
     private const FLAG_IN_TEXT = '~(?:(?<![\w./\\\\-])-|(?<![^\s"\'])/)[\w./\\\\-]*?'.self::SENSITIVE_WORDS.'[\w./\\\\-]*+["\']?(?:\s++|[=:,])?~i';
 
+    /** For redactArgumentList(): the short password flags p and pw behind -, -- or /, in any case, which hold no sensitive word. They start at the same places as in FLAG_IN_TEXT. */
+    private const SHORT_FLAG_IN_TEXT = '~(?:(?<![\w./\\\\-])--?|(?<![^\s"\'])/)pw?(?![\w./\\\\-])["\']?(?:\s++|[=:,])?~i';
+
     /** The "-Flag=value" form as redactArgv() reads it: a sensitive word anywhere before the first "=". */
     private const FLAG_BEFORE_EQUALS = '~\A[-/](?=[^=]*?'.self::SENSITIVE_WORDS.')[^=]*+=~i';
 
     private const REDACTED = '[REDACTED:credential]';
+
+    private const OBJECT_NOT_LOGGED = '[only the number of entries is kept]';
 
     /** Cap stored output at a sane bound (the column is TEXT ~64KB). */
     public const OUTPUT_MAX = 8000;
@@ -92,10 +98,12 @@ class ActionRedactor
      * arrays. A `cmd` in an array that sits inside a list (for example
      * `['steps' => [['cmd' => …]]]`) is NOT redacted at all: the list goes to
      * redactArgv(), which keeps an array element as it is, so nothing in that
-     * `cmd` is redacted, not even the `-Flag <secret>` form. redactArgv() and
+     * `cmd` is redacted, not even the `-Flag <secret>` form. An `args` or
+     * `script_args` list at the top level or nested in associative arrays goes to
+     * redactScriptArguments() instead. redactArgv() and
      * redactString(), and so every other params value including a script's
-     * argument list, do not apply them: a code passed as a script argument is
-     * not covered by P or C.
+     * arguments, do not apply them: a code passed as a script argument is not
+     * covered by P or C.
      */
     private const OUTPUT_SECRET_PATTERNS = [
         '/\b(bearer|token|basic|negotiate)\s+[A-Za-z0-9+\/=_.\-]{12,}/i' => '$1 '.self::REDACTED,
@@ -175,7 +183,7 @@ class ActionRedactor
      * The argument after a text is hidden too in each of these cases:
      * - redactArgv() would hide it;
      * - no ASCII letter or digit stands behind the last place in that text where a
-     *   value starts, as FLAG_IN_TEXT and FLAG_BEFORE_EQUALS find it;
+     *   value starts, as the three flag patterns find it;
      * - the pattern engine gave up on the search for a flag in that text.
      *
      * @param  array<int, mixed>  $arguments
@@ -199,6 +207,33 @@ class ActionRedactor
         }
 
         return $out;
+    }
+
+    /**
+     * Script arguments as a log keeps them. A text or a list goes by the rules of
+     * redactArgumentList(). An object has no order of flag and value to go by, so
+     * only its number of entries is kept. Inside a list, an object or list that
+     * redactArgumentList() hides because of the argument in front of it stays hidden.
+     */
+    private function redactScriptArguments(mixed $arguments): mixed
+    {
+        if (is_string($arguments)) {
+            return $this->redactArgument($arguments);
+        }
+        if (! is_array($arguments)) {
+            return $arguments;
+        }
+        if (! array_is_list($arguments)) {
+            return ['count' => count($arguments), 'note' => self::OBJECT_NOT_LOGGED];
+        }
+
+        return array_map(
+            fn (mixed $shown, mixed $received): mixed => is_array($received) && $shown !== self::REDACTED
+                ? $this->redactScriptArguments($received)
+                : $shown,
+            $this->redactArgumentList($arguments),
+            $arguments,
+        );
     }
 
     private function redactArgument(string $argument): string
@@ -247,7 +282,7 @@ class ActionRedactor
     private function flagValueOffsets(string $argument): ?array
     {
         $offsets = [];
-        foreach ([self::FLAG_IN_TEXT, self::FLAG_BEFORE_EQUALS] as $pattern) {
+        foreach ([self::FLAG_IN_TEXT, self::SHORT_FLAG_IN_TEXT, self::FLAG_BEFORE_EQUALS] as $pattern) {
             if (preg_match_all($pattern, $argument, $matches, PREG_OFFSET_CAPTURE) === false) {
                 return null;
             }
@@ -272,7 +307,9 @@ class ActionRedactor
      * arrays recursively, scalar strings via WikiRedactor. A `cmd` value is an
      * opaque ad-hoc command line (RunCommandAction) — it goes through the stronger
      * command-shape layer (glued `-p`, `net user`, bare tokens) that WikiRedactor
-     * alone misses (amendment B1/B2). Structure (and non-string scalars) preserved.
+     * alone misses (amendment B1/B2). An `args` or `script_args` value at the
+     * top level or nested in associative arrays, the name in any case, goes through
+     * redactScriptArguments(). Other structure (and non-string scalars) preserved.
      *
      * Audit-boundary only: the bus calls this in audit() AFTER execute(), so the
      * executed command is never altered — only the persisted params row is scrubbed.
@@ -285,6 +322,12 @@ class ActionRedactor
         $out = [];
 
         foreach ($params as $key => $value) {
+            if (in_array(strtolower((string) $key), ['args', 'script_args'], true)) {
+                $out[$key] = $this->redactScriptArguments($value);
+
+                continue;
+            }
+
             if (is_array($value)) {
                 // Treat a list as argv (handles the secret-flag adjacency);
                 // an assoc array is walked recursively.

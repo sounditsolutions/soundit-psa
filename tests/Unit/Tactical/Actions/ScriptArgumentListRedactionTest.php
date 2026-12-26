@@ -96,6 +96,15 @@ class ScriptArgumentListRedactionTest extends TestCase
             'one text, an equals sign inside an address with a password' => [['-https://user:Synthetic1x=Synthetic2x@host.example/key'], ["-{$m}"]],
             'slash, sensitive word after a colon, only a mark behind the equals sign' => [['/x:key=;', 'Synthetic1x'], ["/x:key={$m}", $m]],
             'one text, flag further on, equals sign and a space at the end' => [['install -Cred= ', 'Synthetic1x'], ["install -Cred={$m}", $m]],
+            'Control D code, two arguments' => [['-ControlDOrgCode', 'org-v1-Ab3dEf6hJk9mNp2q', 'install'], ['-ControlDOrgCode', $m, 'install']],
+            'Control D code, one text' => [['install -ControlDOrgCode org-v1-Ab3dEf6hJk9mNp2q'], ["install -ControlDOrgCode {$m}"]],
+            'org code with a dash or an underscore' => [['--org-code', 'Synthetic1x', '--org_code', 'Synthetic2x'], ['--org-code', $m, '--org_code', $m]],
+            'short flags, two arguments' => [['-p', 'Synthetic1x', '/p', 'Synthetic2x', '-pw', 'Synthetic3x', '--p', 'Synthetic4x'], ['-p', $m, '/p', $m, '-pw', $m, '--p', $m]],
+            'short flag, one text' => [['/p:Synthetic1x', 'install /pw Synthetic2x', '-P=Synthetic3x', '"-p" Synthetic4x'], ["/p:{$m}", "install /pw {$m}", "-P={$m}", "\"-p\" {$m}"]],
+            'short flag, a slash behind a quote, one text' => [['install "/p" Synthetic1x', "@('/pw','Synthetic2x')"], ["install \"/p\" {$m}", "@('/pw',{$m}"]],
+            'short flag and a comma, one text' => [['-p,Synthetic1x', 'install'], ["-p,{$m}", 'install']],
+            'short dash flag behind a mark, one text' => [['(-p Synthetic1x)', 'x=-p Synthetic2x', 'a,--pw Synthetic3x', 'a|-P Synthetic4x'], ["(-p {$m}", "x=-p {$m}", "a,--pw {$m}", "a|-P {$m}"]],
+            'short slash flag behind a tab or a line break, one text' => [["install\t/p Synthetic1x", "install\n/pw Synthetic2x"], ["install\t/p {$m}", "install\n/pw {$m}"]],
             'flag last' => [['-Mode', 'install', '-Password'], ['-Mode', 'install', '-Password']],
             'nothing' => [[], []],
         ];
@@ -137,7 +146,7 @@ class ScriptArgumentListRedactionTest extends TestCase
 
     public function test_ordinary_arguments_still_show(): void
     {
-        $arguments = ['-Mode', 'install', '--path C:\Program Files', 'C:\keys\list.txt', 'monkey business', 'log-key file', 'log-file key name=5', 'open https://token.example.test/key install', 'log--key file', 'log.-key file', 'log/-key file', 'log\\-key file', '-Timeout=30', '/quiet', 5, true, null, ''];
+        $arguments = ['-Mode', 'install', '--path C:\Program Files', 'C:\keys\list.txt', 'monkey business', 'log-key file', 'log-file key name=5', 'open https://token.example.test/key install', 'log--key file', 'log.-key file', 'log/-key file', 'log\\-key file', '-ExitCode 5', '-ExitCode', '5', '-ProductCode=5', '-Port 8080', '/path 5', '/home/p file', 'log-p file', '-p.x file', '-Timeout=30', '/quiet', 5, true, null, ''];
 
         $this->assertSame($arguments, (new ActionRedactor)->redactArgumentList($arguments));
     }
@@ -186,7 +195,7 @@ class ScriptArgumentListRedactionTest extends TestCase
         $lists = $this->madeUpLists(40000);
 
         $read = fn (array $list): array => $redactor->redactParams($list);
-        $auditLog = fn (array $list): array => $redactor->redactParams($redactor->redactParams(['args' => $list])['args']);
+        $auditLog = fn (array $list): array => $redactor->redactParams($redactor->redactArgv($list));
         $new = fn (array $list): array => $redactor->redactArgumentList($list);
         $plainSwap = fn (array $list): array => $redactor->redactArgv($list);
 
@@ -197,7 +206,54 @@ class ScriptArgumentListRedactionTest extends TestCase
         }
 
         $this->assertGreaterThan(500, count($this->compare($lists, $read, $plainSwap)[1]), 'control: the plain swap must show values that are hidden today');
-        $this->assertGreaterThan(500, count($this->compare($lists, $auditLog, $read)[1]), 'control: the script reads show values that the audit log hides today');
+        $this->assertGreaterThan(500, count($this->compare($lists, $auditLog, $read)[1]), 'control: the script reads show values that the earlier audit log rule hid');
+    }
+
+    /** The same for the arguments sent as one text, and for a list in `script_args`, as redactParams() logs them. */
+    public function test_nothing_the_earlier_log_rule_hid_shows_now(): void
+    {
+        $redactor = new ActionRedactor;
+        $lists = $this->madeUpLists(40000);
+        $texts = array_map(fn (array $made): array => [[implode(' ', $made[0])], $made[1]], $lists);
+
+        $oldText = fn (array $list): array => [$redactor->redactString($list[0])];
+        $newText = fn (array $list): array => [$redactor->redactParams(['args' => $list[0]])['args']];
+        [$hidden, $shown] = $this->compare($texts, $oldText, $newText);
+        $this->assertGreaterThan(5000, $hidden);
+        $this->assertSame([], array_slice($shown, 0, 5));
+        $this->assertGreaterThan(500, count($this->compare($texts, $newText, $oldText)[1]), 'control: the earlier rule must show values that are hidden now');
+
+        $newList = fn (array $list): array => $redactor->redactParams(['script_args' => $list])['script_args'];
+        [$hidden, $shown] = $this->compare($lists, fn (array $list): array => $redactor->redactArgv($list), $newList);
+        $this->assertGreaterThan(5000, $hidden);
+        $this->assertSame([], array_slice($shown, 0, 5));
+    }
+
+    public function test_the_name_of_logged_arguments_is_read_in_any_case(): void
+    {
+        foreach (['args', 'ARGS', 'Args', 'script_args', 'SCRIPT_ARGS', 'Script_Args'] as $name) {
+            $logged = fn (mixed $arguments): array => (new ActionRedactor)->redactParams([$name => $arguments]);
+
+            $this->assertSame([$name => ['-UserPrompt', self::MARK, self::MARK]], $logged(['-UserPrompt', '-Password', 'Synthetic1x']));
+            $this->assertSame([$name => '/p:'.self::MARK], $logged('/p:Synthetic1x'));
+            $this->assertSame([$name => ['count' => 1, 'note' => '[only the number of entries is kept]']], $logged(['a' => 'Synthetic1x']));
+        }
+    }
+
+    public function test_objects_in_logged_arguments_are_kept_as_a_count_only(): void
+    {
+        $logged = fn (mixed $arguments): mixed => (new ActionRedactor)->redactParams(['args' => $arguments])['args'];
+        $object = fn (int $count): array => ['count' => $count, 'note' => '[only the number of entries is kept]'];
+
+        $this->assertSame($object(1), $logged(['a' => ['b' => 'Synthetic1x', 'c' => 'Synthetic2x']]));
+        $this->assertSame([[$object(2), 'install'], $object(1)], $logged([[['a' => 1, 'b' => 2], 'install'], ['a' => 'Synthetic1x']]));
+        $this->assertSame(['-Password', self::MARK, 'install'], $logged(['-Password', ['a' => 'Synthetic1x'], 'install']));
+        $this->assertSame(['-Password', self::MARK, 'install'], $logged(['-Password', ['Synthetic1x'], 'install']));
+        // A list inside the list is read as received: read again after redaction, the mark would hide "install" too.
+        $this->assertSame([['-'.self::MARK, 'install']], $logged([['-Password=Synthetic1x', 'install']]));
+        $this->assertSame([], $logged([]));
+        $this->assertSame([null, 5, true], [$logged(null), $logged(5), $logged(true)]);
+        $this->assertSame(['x' => ['args' => $object(1)]], (new ActionRedactor)->redactParams(['x' => ['args' => ['a' => 'Synthetic1x']]]));
     }
 
     /**
