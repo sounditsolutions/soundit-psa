@@ -44,7 +44,8 @@ class ProfileValues
      * frozen card, or, where the line was signed with no card, its flat rate as
      * one band. Volume mode bills the whole quantity at one band's rate, as the
      * card does. unit_price is the first band's, as the profile form stores it.
-     * A line without a product is left flat: it has no card to be priced from.
+     * A line signed with neither a card nor a product is left flat: billing has
+     * no card to price it from.
      *
      * @return array<string, mixed> empty where the line's own values already say the price
      */

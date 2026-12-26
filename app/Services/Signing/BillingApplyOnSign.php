@@ -450,8 +450,8 @@ class BillingApplyOnSign
      * a storage line onto the line, so a card that moved later does not change what
      * an applied line bills. Where the change order added a line, or changed a
      * line's rate, rate bands, quantity basis or card, the signed card must be the
-     * card billing would use for that line today; a line signed with no card passes
-     * only while billing would use none. volumeCard() reads the bands, the basis and
+     * one volumeCard() gives for that line today; a line signed with no card passes
+     * only while it gives none. It reads the line's signed bands and basis and
      * the product; compare() has refused a line whose product changed. Not checked:
      * unchanged and removed lines, and a changed line where none of those four
      * changed.

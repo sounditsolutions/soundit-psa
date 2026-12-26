@@ -14,13 +14,15 @@ use App\Services\Signing\SigningService;
 use App\Support\TieredPricing;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
  * A backup-storage line billed under a signed document bills the price in that
  * document, whatever happens to the product's volume card afterwards (#7694).
- * Line 0 is the storage line, signed at a flat rate of 45.00.
+ * Line 0 is the storage line. Its own rate is 45.00, and a test that calls card()
+ * before the agreement has it signed with that card instead.
  */
 class SignedStoragePriceTest extends TestCase
 {
@@ -111,9 +113,13 @@ class SignedStoragePriceTest extends TestCase
     public function test_a_card_changed_between_generate_and_signing_is_not_used(): void
     {
         $this->card(self::CARD);
-        $document = $this->agreementNotApplied();
+        $service = app(SigningService::class);
+        $document = $service->generate($this->contract, $this->template, $this->recipient());
         $this->card([[null, '9.00']]);
-        $this->assertSame('applied', $this->billing()->afterFinal($document, null));
+        $token = Str::random(48);
+        $this->markSent($document, ['token_hash' => hash('sha256', $token), 'token_expires_at' => now()->addDay()]);
+        $service->sign($token, 'Alex Example', $document->pdf_sha256, '127.0.0.1', 'Example');
+        $this->assertSame($document->id, $this->applied($document)->changes['document_id'], 'Signing applied it');
         $this->assertSame(self::CARD_AS_BANDS, $this->bands());
         $this->assertSame([200, 0.4, 80.0, 'Example care'], $this->billed(200));
     }
@@ -164,8 +170,15 @@ class SignedStoragePriceTest extends TestCase
             $this->assertSame($flat, $price(['quantity_type' => $basis, 'sku_id' => $this->sku->id]), $basis);
         }
         $this->assertSame(['pricing_tiers' => $own] + $flat, array_replace(['pricing_tiers' => null], $price(['pricing_tiers' => $own, 'sku_id' => $this->sku->id, 'sku_volume_tiers' => $card])), 'Bands of its own');
-        $signed = ['unit_price' => 0.5, 'pricing_tiers' => [['up_to' => null, 'unit_price' => 0.5]], 'pricing_mode' => 'volume'];
-        $this->assertEquals($signed, $price(['sku_volume_tiers' => $card]), 'A signed card counts though the line names no product');
+    }
+
+    public function test_a_signed_card_counts_though_the_line_names_no_product(): void
+    {
+        $values = ProfileValues::of([
+            'description' => 'Example', 'quantity_type' => 'per_backup_storage_gb', 'unit_price' => '2.00', 'pricing_tiers' => null, 'is_taxable' => false,
+            'sku_id' => null, 'sku_volume_tiers' => [['up_to_gb' => null, 'unit_price' => '0.50']],
+        ]);
+        $this->assertEquals([0.5, [['up_to' => null, 'unit_price' => 0.5]], 'volume'], [$values['unit_price'], $values['pricing_tiers'], $values['pricing_mode']]);
     }
 
     /** Any card the product form can store bills the same from the line as from the product. */
@@ -219,6 +232,22 @@ class SignedStoragePriceTest extends TestCase
         $this->assertSame($before, $this->profileLines());
     }
 
+    /** The same for a change order of another field, whose parent froze the same card. */
+    public function test_a_change_order_on_a_card_that_cannot_be_kept_whole_refuses_and_writes_nothing(): void
+    {
+        $this->card(self::CARD);
+        $agreement = $this->agreement();
+        $change = $this->finalChangeOrder([0 => ['is_taxable' => true]]);
+        foreach ([$agreement, $change] as $document) {
+            $lines = $document->rendered_lines;
+            $lines[0]['sku_volume_tiers'] = [['up_to_gb' => 0, 'unit_price' => '0.50'], ['up_to_gb' => null, 'unit_price' => '0.40']];
+            $this->freeze($document, $lines);
+        }
+        $before = $this->profileLines();
+        $this->assertSame('refused:frozen_volume_card_unusable', $this->billing()->afterFinal($change->fresh(), null));
+        $this->assertSame($before, $this->profileLines());
+    }
+
     /** A new flat rate must also reach the band that holds it, or billing would keep the old one. */
     public function test_a_change_order_moves_the_flat_rate_and_its_band(): void
     {
@@ -257,7 +286,7 @@ class SignedStoragePriceTest extends TestCase
         $this->assertSame(['pricing_tiers'], array_column($this->applied($change)->changes['left_alone'], 'field'));
     }
 
-    /** Staff who remove the band by hand put the line back on the product's card, so a new rate refuses. */
+    /** The band holds the signed rate, so a line whose band staff removed no longer matches what was signed. */
     public function test_a_band_removed_by_hand_refuses_a_new_rate(): void
     {
         $this->agreement();
