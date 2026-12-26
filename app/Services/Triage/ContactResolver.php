@@ -264,7 +264,7 @@ class ContactResolver
             $response = $ai->complete(
                 'You are a hostname extraction assistant.',
                 'Extract the computer hostname or device name from this IT support ticket text. '
-                ."Look for the machine name that the ticket is about (e.g. DESKTOP-ABC123, SHERRI, BASSMAN, ACCOUNTING, PC7, etc.).\n\n"
+                ."Look for the machine name that the ticket is about (e.g. DESKTOP-ABC123, MAPLE, BLUEBIRD, ACCOUNTING, PC42, etc.).\n\n"
                 ."Respond with ONLY the hostname in uppercase, or NONE if no hostname is found.\n\n"
                 ."TICKET TEXT:\n{$truncated}",
                 100,
