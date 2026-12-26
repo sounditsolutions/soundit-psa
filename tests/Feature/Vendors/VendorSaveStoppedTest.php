@@ -110,6 +110,7 @@ class VendorSaveStoppedTest extends TestCase
         foreach ($saves as $name => [$method, $url, $input, $page]) {
             $this->logged = [];
             $this->$method($url, $input)->assertStatus(500)->assertDontSee(self::SENTENCE)->assertDontSee(self::ADDRESS_END);
+            $this->assertSessionKeepsNoAddress($name);
             $this->assertCount(1, $this->logged, $name);
             $this->assertStringStartsWith("error A vendor save met a database error ({$codes}). userId=", $this->logged[0], $name);
             $this->assertStringNotContainsString(self::ADDRESS_END, $this->logged[0], $name);

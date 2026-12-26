@@ -6,6 +6,7 @@ use App\Models\User;
 use App\Models\Vendor;
 use App\Models\VendorContact;
 use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Throwable;
@@ -80,6 +81,13 @@ trait ChecksStoppedVendorSaves
         });
     }
 
+    /** The typed values go back to the form. Nothing else in the session may hold an address. */
+    private function assertSessionKeepsNoAddress(string $name): void
+    {
+        $kept = serialize(Arr::except(session()->all(), '_old_input'));
+        $this->assertStringNotContainsString(self::ADDRESS_END, $kept, "{$name}: the session");
+    }
+
     /** @param array{0: string, 1: string, 2: array<string, string>, 3: string, 4: array<int, string>|null} $save */
     private function assertAnsweredWithTheSentence(string $name, array $save, int $driverCode): void
     {
@@ -91,6 +99,7 @@ trait ChecksStoppedVendorSaves
         $response = $this->from(route('dashboard'))->$method($url, $input);
         $this->assertSame([302, $page], [$response->status(), $response->headers->get('Location')], $name);
         $response->assertSessionMissing('success');
+        $this->assertSessionKeepsNoAddress($name);
         $sqlstate = [1205 => 'HY000', 1213 => '40001'][$driverCode];
         $this->assertSame(["warning [Vendors] Vendor save stopped by a lock sqlstate=\"{$sqlstate}\" driver_code={$driverCode}"], $this->logged, $name);
 
