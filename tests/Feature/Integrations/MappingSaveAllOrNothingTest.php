@@ -6,6 +6,8 @@ use App\Models\Client;
 use App\Models\License;
 use App\Models\LicenseType;
 use App\Models\User;
+use Illuminate\Database\Events\TransactionCommitted;
+use Illuminate\Database\Events\TransactionRolledBack;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Log\Events\MessageLogged;
@@ -22,6 +24,8 @@ class MappingSaveAllOrNothingTest extends TestCase
     use RefreshDatabase;
 
     private const SENTENCE = 'Nothing was saved. One of the links could not be written.';
+
+    private const NOT_KNOWN = 'It is not known whether the links were saved. Reload this page and check them.';
 
     /** @var list<MessageLogged> */
     private array $logged = [];
@@ -112,7 +116,8 @@ class MappingSaveAllOrNothingTest extends TestCase
         $this->assertSame(3, Client::whereNotNull('qbo_customer_id')->count());
         $this->assertSame($links, $this->links('qbo_customer_id'));
         $this->assertSame($names, $this->links('qbo_display_name'));
-        $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error')->assertSessionMissing('success');
+        $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionMissing('success')
+            ->assertSessionHas('error', self::SENTENCE.' Client: '.$new->name);
     }
 
     /** @param  list<string>  $numbers */
@@ -136,7 +141,7 @@ class MappingSaveAllOrNothingTest extends TestCase
 
         $this->assertCount(1, $this->logged);
         $this->assertSame(['error', '[ClientLinks] Mapping page save failed'], [$this->logged[0]->level, $this->logged[0]->message]);
-        $this->assertEquals([
+        $this->assertSame([
             'exception' => QueryException::class, 'sqlstate' => 'HY000', 'driver_code' => 1205,
             'vendor' => $vendor, 'client_id' => $clients[0]->id,
         ], $this->logged[0]->context);
@@ -183,6 +188,60 @@ class MappingSaveAllOrNothingTest extends TestCase
         $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', self::SENTENCE);
         $this->assertCount(1, $this->logged);
         $this->assertSame($clients[0]->id, $this->logged[0]->context['client_id']);
+    }
+
+    public function test_an_error_that_is_not_from_the_database_is_not_hidden_while_the_name_is_read(): void
+    {
+        $clients = $this->linked('qbo', 'qbo_customer_id', ['101']);
+
+        $this->failQuery($this->writeOf('qbo_customer_id'));
+        $this->failQuery('/^select "name" from "clients" where "clients"."id" = /', 1, new \LogicException('synthetic programming error'));
+
+        $this->save('qbo', 'settings.qbo-clients', ['101' => $clients[0]->id])->assertStatus(500)->assertSessionMissing('error');
+    }
+
+    /** @param  list<string>  $numbers */
+    #[DataProvider('pages')]
+    public function test_an_error_after_the_commit_does_not_say_that_nothing_was_saved(string $vendor, string $route, string $column, array $numbers): void
+    {
+        $clients = $this->linked($vendor, $column, $numbers);
+        Event::listen(TransactionCommitted::class, fn () => throw new \PDOException('synthetic lost answer'));
+
+        $response = $this->save($vendor, $route, [$numbers[0] => $clients[1]->id, $numbers[1] => $clients[0]->id]);
+
+        $this->assertSame([$numbers[1], $numbers[0], null], array_values($this->links($column)));
+        $response->assertRedirect(route($route.'.index'))->assertSessionMissing('success')->assertSessionHas('error', self::NOT_KNOWN);
+        // The error has no database code, and its text is not logged in place of one.
+        $this->assertCount(1, $this->logged);
+        $this->assertSame(['error', '[ClientLinks] Mapping page save failed'], [$this->logged[0]->level, $this->logged[0]->message]);
+        $this->assertSame([
+            'exception' => \PDOException::class, 'sqlstate' => 0, 'driver_code' => null, 'vendor' => $vendor, 'client_id' => null,
+        ], $this->logged[0]->context);
+    }
+
+    public function test_an_error_from_the_undo_does_not_say_that_nothing_was_saved(): void
+    {
+        $clients = $this->linked('qbo', 'qbo_customer_id', ['101']);
+        $this->failQuery($this->writeOf('qbo_customer_id'));
+        Event::listen(TransactionRolledBack::class, fn () => throw new \PDOException('synthetic failed undo'));
+
+        $response = $this->save('qbo', 'settings.qbo-clients', ['101' => $clients[0]->id]);
+
+        $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', self::NOT_KNOWN);
+        $this->assertCount(1, $this->logged);
+        $this->assertSame($clients[0]->id, $this->logged[0]->context['client_id']);
+    }
+
+    public function test_nothing_was_saved_when_the_transaction_cannot_start(): void
+    {
+        $clients = $this->linked('qbo', 'qbo_customer_id', ['101']);
+        $links = $this->links('qbo_customer_id');
+        DB::connection()->beforeStartingTransaction(fn () => throw new \PDOException('synthetic failed start'));
+
+        $response = $this->save('qbo', 'settings.qbo-clients', ['102' => $clients[0]->id]);
+
+        $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', self::SENTENCE);
+        $this->assertSame($links, $this->links('qbo_customer_id'));
     }
 
     public function test_no_client_is_named_for_a_client_id_that_is_not_a_number(): void
