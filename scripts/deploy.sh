@@ -535,7 +535,7 @@ else
     fi
   done
   if [ "$QUEUE_NOT_RESTARTED" = 1 ] && [ -n "$QUEUE_NEW_START" ]; then
-    echo "  WARNING: $QUEUE_SERVICE started again ($QUEUE_NEW_START), but no read showed a new start together with an active service. State read with that start: ${QUEUE_NEW_STATE:-unknown}." >&2
+    echo "  WARNING: $QUEUE_SERVICE started again ($QUEUE_NEW_START), but the script did not see it active with a new start that it could read. State read with that start: ${QUEUE_NEW_STATE:-unknown}." >&2
   elif [ "$QUEUE_NOT_RESTARTED" = 1 ]; then
     echo "  WARNING: no new start of $QUEUE_SERVICE was seen. Last start read: ${QUEUE_START:-none}, state: ${QUEUE_STATE:-unknown}." >&2
   fi

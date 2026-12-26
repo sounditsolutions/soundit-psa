@@ -178,7 +178,7 @@ new_case not-active "$NAMED"
 echo "failed|$(stamp $((ASKED + 7)))" >"$CASE/reads"
 run
 is_rc 75
-has err "q.service started again ($(stamp $((ASKED + 7)))), but no read showed a new start together with an active service. State read with that start: failed."
+has err "q.service started again ($(stamp $((ASKED + 7)))), but the script did not see it active with a new start that it could read. State read with that start: failed."
 hasnt err 'no new start'
 last err 'was not seen to restart and run'
 
@@ -191,10 +191,27 @@ has err 'State read with that start: activating.'
 
 # It is still starting on one read and active on the next: the wait goes on.
 new_case starts-slowly "$NAMED"
-{ echo "activating|$(stamp $((ASKED + 7)))"; echo "active|$(stamp $((ASKED + 9)))"; } >"$CASE/reads"
+{ echo "activating|$(stamp $((ASKED + 7)))"; echo "active|$(stamp $((ASKED + 7)))"; } >"$CASE/reads"
 run
 is_rc 0
 count log 'sleep 2' 1
+
+# Two new starts: the warning shows the last one and the state read with that one.
+new_case two-starts "$NAMED"
+{ echo "activating|$(stamp $((ASKED + 7)))"; echo "failed|$(stamp $((ASKED + 9)))"; } >"$CASE/reads"
+run
+is_rc 75
+has err "q.service started again ($(stamp $((ASKED + 9)))), but the script did not see it active with a new start that it could read. State read with that start: failed."
+
+# After a new start, a read with an old start or with one that date(1) cannot read
+# changes neither the start nor the state in the warning.
+for LATER in "old|$(stamp $((ASKED - 900)))" 'odd|Xyz 2027-01-15 08:00:07 XQZ'; do
+  new_case "${LATER%%|*}-later" "$NAMED"
+  { echo "activating|$(stamp $((ASKED + 7)))"; echo "active|${LATER#*|}"; } >"$CASE/reads"
+  run
+  is_rc 75
+  has err "q.service started again ($(stamp $((ASKED + 7)))), but the script did not see it active with a new start that it could read. State read with that start: activating."
+done
 
 # A new start is read once and no start after it: the warning keeps that start and
 # the state that was read with it.
@@ -202,7 +219,7 @@ new_case start-lost "$NAMED"
 { echo "activating|$(stamp $((ASKED + 7)))"; echo 'active|'; } >"$CASE/reads"
 run
 is_rc 75
-has err "q.service started again ($(stamp $((ASKED + 7)))), but no read showed a new start together with an active service. State read with that start: activating."
+has err "q.service started again ($(stamp $((ASKED + 7)))), but the script did not see it active with a new start that it could read. State read with that start: activating."
 
 # A new start whose state cannot be read.
 new_case no-state "$NAMED"
