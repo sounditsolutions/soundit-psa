@@ -230,7 +230,7 @@ class AlertsHubAdminOnlyTest extends TestCase
         $this->signIn(UserRole::Tech);
 
         $index = $this->content('index');
-        foreach (['Desk inbox', 'Desk route', 'Managed by the relay matrix', 'Relay Matrix', 'One route per MCP token, created and maintained by the'] as $text) {
+        foreach (['Desk inbox', 'Desk route', 'Managed by the relay matrix', 'Relay Matrix', 'One route per MCP token, created and maintained by the <strong>relay matrix</strong>. They are listed so'] as $text) {
             $this->assertStringContainsString($text, $index);
         }
         $this->assertStringContainsString('Delivery health', $this->content('destinations.show'));
@@ -242,26 +242,27 @@ class AlertsHubAdminOnlyTest extends TestCase
         // The relay token's cell is relayed and nudging; the desk token's cell is neither.
         $this->assertSame(1, substr_count($rows['ticket.created'], '>Relay<'));
         $this->assertSame(1, substr_count($rows['ticket.created'], '>Also-nudge active<'));
+        $this->assertSame(1, substr_count($rows['ticket.created'], 'bi-bell'));
         $this->assertSame(1, substr_count($rows['ticket.created'], '>Not relaying<'));
         $this->assertSame(2, substr_count($rows['ticket.client_replied'], '>Not relaying<'));
         // Relayed without the nudge: no bell.
         $this->assertSame(1, substr_count($rows['ticket.sla_breached'], '>Relay<'));
         $this->assertStringNotContainsString('Also-nudge active', $rows['ticket.sla_breached']);
         $this->assertStringNotContainsString('bi-bell', $rows['ticket.sla_breached']);
-        // A type that cannot be routed has no switch, so it is neither enabled nor disabled.
+        // A type that cannot be routed is shown as neither enabled nor disabled.
         $this->assertStringContainsString('>not routable<', $rows['asset.watch_fired']);
         $this->assertDoesNotMatchRegularExpression('/>(Enabled|Disabled|Relay|Not relaying)</', $rows['asset.watch_fired']);
     }
 
     #[DataProvider('nonAdminRoles')]
-    public function test_a_non_admin_sees_masked_addresses_and_no_secret(UserRole $role): void
+    public function test_a_non_admin_sees_addresses_only_masked_and_no_secret(UserRole $role): void
     {
         $wake = 'https://bell.example.com/wake/private-9999';
         $hook = 'https://hooks.example.com/in/private-8888';
         $this->destination->forceFill(['wake_url' => $wake, 'wake_secret' => 'made-up-7777'])->save();
         $webhook = SignalDestination::create(['label' => 'Hook', 'type' => 'webhook', 'address' => $hook, 'secret' => 'made-up-6666', 'enabled' => true]);
         $this->signalRoute->steps()->create(['step_order' => 2, 'destination_id' => $webhook->id]);
-        $this->deliverTo($webhook);
+        $this->deliverTo($webhook, 2);
         $this->signIn($role);
 
         $pages = [
@@ -272,14 +273,17 @@ class AlertsHubAdminOnlyTest extends TestCase
             'webhook page' => $this->get(route('settings.alerts.destinations.show', $webhook))->assertOk()->getContent(),
         ];
         foreach ($pages as $name => $page) {
-            foreach ([$wake, $hook, 'made-up-7777', 'made-up-6666', 'private-'] as $value) {
+            foreach ([$wake, $hook, '7777', '6666', 'private-'] as $value) {
                 $this->assertStringNotContainsString($value, $page, $name);
             }
         }
-        // The route page and the matrix show no part of an address; the overview shows the masked form.
-        foreach (['route page', 'matrix'] as $name) {
-            $this->assertStringNotContainsString('example.com', $pages[$name], $name);
+        // The overview shows the masked form. The other pages show neither the host nor the last characters.
+        foreach (array_diff_key($pages, ['overview' => true]) as $name => $page) {
+            foreach (['example.com', '9999', '8888'] as $value) {
+                $this->assertStringNotContainsString($value, $page, $name);
+            }
         }
+        $this->assertStringContainsString('agent.flag_attention', $pages['webhook page']);
         $this->assertStringContainsString('>Hook<', $pages['route page']);
         $this->assertStringContainsString('bell.example.com ...9999', $pages['overview']);
         $this->assertStringContainsString('hooks.example.com ...8888', $pages['overview']);
@@ -313,11 +317,11 @@ class AlertsHubAdminOnlyTest extends TestCase
     }
 
     /** A failed delivery on the route of this test, so that the lists of the pages have a row. */
-    private function deliverTo(SignalDestination $destination): void
+    private function deliverTo(SignalDestination $destination, int $step = 1): void
     {
         $event = SignalEvent::create(['type_key' => 'agent.flag_attention', 'summary' => 'Made up', 'context' => [], 'occurred_at' => now()]);
         SignalDelivery::create([
-            'event_id' => $event->id, 'route_id' => $this->signalRoute->id, 'step_order' => 1,
+            'event_id' => $event->id, 'route_id' => $this->signalRoute->id, 'step_order' => $step,
             'destination_id' => $destination->id, 'status' => 'failed', 'error' => 'Made-up error',
         ]);
     }
