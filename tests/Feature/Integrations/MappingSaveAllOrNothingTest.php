@@ -232,19 +232,50 @@ class MappingSaveAllOrNothingTest extends TestCase
         $this->assertSame($clients[0]->id, $this->logged[0]->context['client_id']);
     }
 
+    public function test_a_later_error_of_the_same_kind_does_not_say_that_nothing_was_saved(): void
+    {
+        $clients = $this->linked('qbo', 'qbo_customer_id', ['101']);
+        $this->failQuery($this->writeOf('qbo_customer_id'), 1, new \PDOException('synthetic failure'));
+        Event::listen(TransactionRolledBack::class, fn () => throw new \PDOException('synthetic failure'));
+
+        $this->save('qbo', 'settings.qbo-clients', ['102' => $clients[0]->id])
+            ->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', self::NOT_KNOWN);
+    }
+
+    public function test_a_database_error_after_the_undo_takes_the_place_of_another_error(): void
+    {
+        $clients = $this->linked('qbo', 'qbo_customer_id', ['101']);
+        $this->failQuery($this->writeOf('qbo_customer_id'), 1, new \LogicException('synthetic programming error'));
+        Event::listen(TransactionRolledBack::class, fn () => throw new \PDOException('synthetic error after the undo'));
+
+        $this->save('qbo', 'settings.qbo-clients', ['102' => $clients[0]->id])
+            ->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', self::NOT_KNOWN);
+    }
+
+    public function test_the_sentence_is_given_when_the_connection_is_gone_while_the_name_is_read(): void
+    {
+        $clients = $this->linked('qbo', 'qbo_customer_id', ['101']);
+        $this->failQuery($this->writeOf('qbo_customer_id'));
+        $this->failQuery('/^select "name" from "clients" where "clients"."id" = /', 1, new \PDOException('synthetic failed connection', 2002));
+
+        $this->save('qbo', 'settings.qbo-clients', ['101' => $clients[0]->id])
+            ->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', self::SENTENCE);
+    }
+
     public function test_nothing_was_saved_when_the_transaction_cannot_start(): void
     {
         $clients = $this->linked('qbo', 'qbo_customer_id', ['101']);
         $links = $this->links('qbo_customer_id');
-        DB::connection()->beforeStartingTransaction(fn () => throw new \PDOException('synthetic failed start'));
+        DB::connection()->beforeStartingTransaction(fn () => throw new \PDOException('synthetic failed start', 2002));
 
         $response = $this->save('qbo', 'settings.qbo-clients', ['102' => $clients[0]->id]);
 
         $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', self::SENTENCE);
         $this->assertSame($links, $this->links('qbo_customer_id'));
         $this->assertCount(1, $this->logged);
+        $this->assertSame(['error', '[ClientLinks] Mapping page save ended with a database error'], [$this->logged[0]->level, $this->logged[0]->message]);
         $this->assertSame([
-            'exception' => \PDOException::class, 'sqlstate' => 0, 'driver_code' => null, 'vendor' => 'qbo', 'client_id' => null,
+            'exception' => \PDOException::class, 'sqlstate' => 2002, 'driver_code' => null, 'vendor' => 'qbo', 'client_id' => null,
         ], $this->logged[0]->context);
     }
 
@@ -320,6 +351,18 @@ class MappingSaveAllOrNothingTest extends TestCase
         $this->assertSame([4, 'active'], [$kept->fresh()->quantity, $kept->fresh()->status]);
         $this->assertSame($vendor === 'ninja' ? [0, 'suspended'] : [4, 'active'], [$dropped->fresh()->quantity, $dropped->fresh()->status]);
         $this->assertSame([], $this->logged);
+    }
+
+    /** @param  list<string>  $numbers */
+    #[DataProvider('pages')]
+    public function test_a_removed_client_gets_no_link(string $vendor, string $route, string $column, array $numbers): void
+    {
+        $removed = Client::factory()->create();
+        $removed->delete();
+
+        $this->save($vendor, $route, [$numbers[0] => $removed->id])->assertRedirect(route($route.'.index'));
+
+        $this->assertSame([$removed->id => null], $this->links($column));
     }
 
     public function test_an_empty_save_unmaps_every_quickbooks_client(): void
