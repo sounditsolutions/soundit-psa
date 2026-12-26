@@ -104,6 +104,7 @@ class TacticalCheckEditDeleteTest extends TestCase
             'id' => $id, 'agent' => 5, 'policy' => null, 'name' => "Check {$id}", 'check_type' => 'script', 'script' => 102,
             'readable_desc' => 'Script Check: Example', 'script_args' => [], 'env_vars' => [], 'run_interval' => 0,
             'alert_severity' => 'warning', 'email_alert' => false, 'text_alert' => false, 'dashboard_alert' => false,
+            'success_return_codes' => [0, 5], 'info_return_codes' => [10], 'warning_return_codes' => [20, 21],
             'assignedtasks' => [], 'check_result' => [], 'alert_template' => null,
         ];
     }
@@ -243,6 +244,10 @@ class TacticalCheckEditDeleteTest extends TestCase
             'email' => [31, 'email_alert', true],
             'text' => [31, 'text_alert', true],
             'dashboard' => [31, 'dashboard_alert', true],
+            'success codes' => [31, 'success_return_codes', [0, 6]],
+            'info codes' => [31, 'info_return_codes', [11]],
+            'warning codes' => [31, 'warning_return_codes', [22]],
+            'no warning codes' => [31, 'warning_return_codes', []],
         ];
     }
 
@@ -253,6 +258,84 @@ class TacticalCheckEditDeleteTest extends TestCase
 
         $this->assertSame([['PUT', "checks/{$id}", [$field => $value]]], $this->writes);
         $this->assertSame($value, $this->checks[$id][$field]);
+    }
+
+    /** @return array<string, array{0: string, 1: list<int>}> field and the codes it has before */
+    public static function returnCodeLists(): array
+    {
+        return ['success' => ['success_return_codes', [0, 5]], 'info' => ['info_return_codes', [10]], 'warning' => ['warning_return_codes', [20, 21]]];
+    }
+
+    /** @param list<int> $before */
+    #[DataProvider('returnCodeLists')]
+    public function test_a_list_of_return_codes_is_changed_alone_and_shown_before_and_after(string $field, array $before): void
+    {
+        $others = array_diff_key(array_column(self::returnCodeLists(), 1, 0), [$field => true]);
+        $answer = $this->ok($this->callTool(self::UPDATE, $this->agentCheck(31, [$field => ['30', 31, 30]])));
+
+        $this->assertSame([['PUT', 'checks/31', [$field => [30, 31]]]], $this->writes);
+        $this->assertSame([$field => ['before' => $before, 'after' => [30, 31]]], $answer['return_codes']);
+        $this->assertCount(2, $others);
+        foreach ($others as $other => $codes) {
+            $this->assertSame($codes, $this->checks[31][$other], "{$other} was not named and must stay.");
+        }
+        $this->assertStringContainsString("{$field}=[30,31]", $this->lastAudit()->summary);
+        $this->assertSame(['30', 31, 30], McpAuditLog::query()->where('tool_name', self::UPDATE)->sole()->arguments[$field]);
+    }
+
+    /** @param list<int> $before */
+    #[DataProvider('returnCodeLists')]
+    public function test_an_edit_of_another_field_leaves_a_list_of_return_codes(string $field, array $before): void
+    {
+        $answer = $this->ok($this->callTool(self::UPDATE, $this->policyCheck(41, ['run_interval' => 900])));
+
+        $this->assertSame([['PUT', 'checks/41', ['run_interval' => 900]]], $this->writes);
+        $this->assertSame($before, $this->checks[41][$field]);
+        $this->assertArrayNotHasKey('return_codes', $answer);
+    }
+
+    public function test_the_codes_shown_after_an_edit_are_the_ones_read_back(): void
+    {
+        $this->writeActs = false;
+        $response = $this->callTool(self::UPDATE, $this->agentCheck(31, ['warning_return_codes' => [22]]));
+
+        $this->assertFalse($this->payload($response)['success']);
+        $this->assertSame(['warning_return_codes'], $this->payload($response)['differing_fields']);
+        $this->assertSame(['warning_return_codes' => ['before' => [20, 21], 'after' => [20, 21]]], $this->payload($response)['return_codes']);
+    }
+
+    public function test_codes_that_could_not_be_read_back_are_unknown(): void
+    {
+        $this->checks[31]['info_return_codes'] = null;
+        $this->readsAfter[self::AGENT_LIST] = fn (): PromiseInterface => self::respond('Server error', 500);
+        $answer = $this->payload($this->callTool(self::UPDATE, $this->agentCheck(31, ['info_return_codes' => [11]])));
+
+        $this->assertFalse($answer['verified']);
+        $this->assertSame(['info_return_codes' => ['before' => 'unknown', 'after' => 'unknown']], $answer['return_codes']);
+    }
+
+    /** @return array<string, array{0: mixed}> */
+    public static function unreadableCodes(): array
+    {
+        return ['null' => [null], 'number' => [20], 'text in the list' => [[20, 'x']], 'object' => [['a' => 20]]];
+    }
+
+    #[DataProvider('unreadableCodes')]
+    public function test_codes_that_are_no_list_of_numbers_are_shown_as_unknown(mixed $stored): void
+    {
+        $this->checks[31]['warning_return_codes'] = $stored;
+        $answer = $this->ok($this->callTool(self::UPDATE, $this->agentCheck(31, ['warning_return_codes' => [22]])));
+
+        $this->assertSame(['warning_return_codes' => ['before' => 'unknown', 'after' => [22]]], $answer['return_codes']);
+    }
+
+    public function test_codes_the_check_already_has_are_not_sent(): void
+    {
+        $answer = $this->ok($this->callTool(self::UPDATE, $this->agentCheck(31, ['warning_return_codes' => [20, 21]])));
+
+        $this->assertSame([], $this->writes);
+        $this->assertTrue($answer['idempotent']);
+        $this->assertSame(['warning_return_codes' => ['before' => [20, 21], 'after' => [20, 21]]], $answer['return_codes']);
     }
 
     public function test_an_interval_of_zero_is_accepted(): void
@@ -697,6 +780,13 @@ class TacticalCheckEditDeleteTest extends TestCase
             'text that is no boolean' => [['text_alert' => 0], 'text_alert must be a boolean.'],
             'dashboard that is no boolean' => [['dashboard_alert' => null], 'dashboard_alert must be a boolean.'],
             'arguments of a ping check' => [['check_id' => 32, 'script_args' => ['x']], 'only on a script check'],
+            'success codes that are no list' => [['success_return_codes' => 1], 'success_return_codes must be a list of non-negative integers.'],
+            'info codes with a key' => [['info_return_codes' => ['a' => 1]], 'info_return_codes must be a list of non-negative integers.'],
+            'a negative warning code' => [['warning_return_codes' => [1, -1]], 'warning_return_codes must be a list of non-negative integers.'],
+            'warning codes that are null' => [['warning_return_codes' => null], 'warning_return_codes must be a list of non-negative integers.'],
+            'success codes of a ping check' => [['check_id' => 32, 'success_return_codes' => [0]], 'success_return_codes can be changed only on a script check'],
+            'info codes of a ping check' => [['check_id' => 32, 'info_return_codes' => [1]], 'info_return_codes can be changed only on a script check'],
+            'warning codes of a ping check' => [['check_id' => 32, 'warning_return_codes' => [1]], 'warning_return_codes can be changed only on a script check'],
             'hidden value' => [['script_args' => ['-Token', '[REDACTED:credential]']], 'A mark that stands for a hidden value'],
             'hidden arguments' => [['script_args' => ['[task script args withheld]']], 'nothing was changed'],
         ];

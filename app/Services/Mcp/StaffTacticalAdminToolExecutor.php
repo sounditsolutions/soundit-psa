@@ -306,7 +306,9 @@ class StaffTacticalAdminToolExecutor
     /** The arguments that pick and confirm a check in tactical_update_check and tactical_delete_check. */
     private const CHECK_SELECTOR_FIELDS = ['reason', 'check_id', 'client_id', 'policy_id', 'asset_id', 'hostname', 'confirm_policy_name', 'confirm_hostname'];
 
-    private const CHECK_EDITABLE_FIELDS = ['script_args', 'run_interval', 'alert_severity', 'email_alert', 'text_alert', 'dashboard_alert'];
+    private const CHECK_EDITABLE_FIELDS = ['script_args', 'run_interval', 'alert_severity', 'email_alert', 'text_alert', 'dashboard_alert', ...self::CHECK_RETURN_CODE_FIELDS];
+
+    private const CHECK_RETURN_CODE_FIELDS = ['success_return_codes', 'info_return_codes', 'warning_return_codes'];
 
     /** The check types whose own alert_severity Tactical reads; for the others it reads the severity of the result. */
     private const CHECK_TYPES_WITH_SEVERITY = ['ping', 'winsvc', 'eventlog'];
@@ -2039,7 +2041,7 @@ class StaffTacticalAdminToolExecutor
                 'idempotent' => true,
                 'message' => 'The check already has these values in Tactical; no edit was sent.',
                 'check' => $this->mapCheckForResponse($resolved['check']),
-            ];
+            ] + $this->returnCodesBeforeAndAfter($body, $resolved['check'], $resolved['check']);
         }
 
         $answered = true;
@@ -2079,7 +2081,26 @@ class StaffTacticalAdminToolExecutor
             'message' => $message,
             'differing_fields' => $differing === [] ? null : $differing,
             'check' => $after === null ? null : $this->mapCheckForResponse($after),
-        ], fn (mixed $value): bool => $value !== null);
+        ], fn (mixed $value): bool => $value !== null) + $this->returnCodesBeforeAndAfter($body, $resolved['check'], $after);
+    }
+
+    /**
+     * The lists of return codes named in the call, as read before and after the edit.
+     *
+     * @param  array<string, mixed>  $body
+     * @param  array<string, mixed>  $before
+     * @param  array<string, mixed>|null  $after
+     * @return array{return_codes?: array<string, array{before: list<int>|string, after: list<int>|string}>}
+     */
+    private function returnCodesBeforeAndAfter(array $body, array $before, ?array $after): array
+    {
+        $codes = fn (mixed $list): array|string => is_array($list) && array_is_list($list) && array_filter($list, is_int(...)) === $list ? $list : 'unknown';
+        $shown = [];
+        foreach (array_intersect(self::CHECK_RETURN_CODE_FIELDS, array_keys($body)) as $field) {
+            $shown[$field] = ['before' => $codes($before[$field] ?? null), 'after' => $codes($after[$field] ?? null)];
+        }
+
+        return $shown === [] ? [] : ['return_codes' => $shown];
     }
 
     /** @return array<string, mixed> */
@@ -2383,6 +2404,7 @@ class StaffTacticalAdminToolExecutor
             $value = $arguments[$field];
             [$body[$field], $expected] = match ($field) {
                 'script_args' => [$this->listOfStrings($value), 'a list of strings'],
+                'success_return_codes', 'info_return_codes', 'warning_return_codes' => [$this->returnCodeList($value, $field)['values'] ?? null, 'a list of non-negative integers'],
                 'run_interval' => [$this->nonNegativeInteger($value), 'a whole number of seconds, 0 or more'],
                 'alert_severity' => [$this->enumValue($value, self::TASK_ALERT_SEVERITIES), 'one of: '.implode(', ', self::TASK_ALERT_SEVERITIES)],
                 default => [is_bool($value) ? $value : null, 'a boolean'],
@@ -2399,8 +2421,8 @@ class StaffTacticalAdminToolExecutor
 
     /**
      * Tactical reads a check's own alert_severity only for the types in
-     * CHECK_TYPES_WITH_SEVERITY (alerts/models.py, agents/utils.py) and script_args
-     * only for a script check.
+     * CHECK_TYPES_WITH_SEVERITY (alerts/models.py, agents/utils.py), and script_args
+     * and the return codes only for a script check.
      *
      * @param  array<string, mixed>  $check
      * @param  array<string, mixed>  $body
@@ -2408,8 +2430,9 @@ class StaffTacticalAdminToolExecutor
     private function checkTypeError(array $check, array $body): ?string
     {
         $type = $check['check_type'] ?? null;
-        if (array_key_exists('script_args', $body) && $type !== 'script') {
-            return 'script_args can be changed only on a script check, and this check is not one. Nothing was sent.';
+        $scriptOnly = array_intersect(['script_args', ...self::CHECK_RETURN_CODE_FIELDS], array_keys($body));
+        if ($scriptOnly !== [] && $type !== 'script') {
+            return implode(', ', $scriptOnly).' can be changed only on a script check, and this check is not one. Nothing was sent.';
         }
         if (array_key_exists('alert_severity', $body) && ! in_array($type, self::CHECK_TYPES_WITH_SEVERITY, true)) {
             return 'alert_severity has an effect only on a ping, service or event log check, and this check is none of these. For a script check Tactical takes the severity from the return code, and for a disk, CPU or memory check from the threshold that was passed. Nothing was sent.';
@@ -7417,7 +7440,7 @@ class StaffTacticalAdminToolExecutor
     {
         return self::tool(
             'tactical_update_check',
-            'Change one existing Tactical check on a verified automation policy or PSA-derived agent using PUT checks/{id}/. Only script_args, run_interval, alert_severity, email_alert, text_alert and dashboard_alert can be changed; fields left out keep their value. A policy check changes on every device that gets it from the policy, so it is refused when an agent is named: name the policy and type its name. For an agent check, type the hostname. The check is read back, and the answer shows the values read and says so when they are not the ones sent. When the check already has the values, nothing is sent.',
+            'Change one existing Tactical check on a verified automation policy or PSA-derived agent using PUT checks/{id}/. Only script_args, run_interval, alert_severity, email_alert, text_alert, dashboard_alert, success_return_codes, info_return_codes and warning_return_codes can be changed; fields left out keep their value. The three lists of return codes decide whether a failing script check shows as passing, information or warning. A policy check changes on every device that gets it from the policy, so it is refused when an agent is named: name the policy and type its name. For an agent check, type the hostname. The check is read back, and the answer shows the values read and says so when they are not the ones sent. When the check already has the values, nothing is sent.',
             array_merge(self::reasonProperties(), self::checkSelectorProperties(), [
                 'script_args' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Script checks only. Replaces the whole argument list. Sent to Tactical but withheld from audits and from the answer, which gives only the count.'],
                 'run_interval' => ['type' => 'integer', 'description' => 'Seconds between runs. 0 means the check interval of the agent.'],
@@ -7425,6 +7448,9 @@ class StaffTacticalAdminToolExecutor
                 'email_alert' => ['type' => 'boolean', 'description' => 'Whether check failures email according to Tactical alert settings.'],
                 'text_alert' => ['type' => 'boolean', 'description' => 'Whether check failures text according to Tactical alert settings.'],
                 'dashboard_alert' => ['type' => 'boolean', 'description' => 'Whether check failures create dashboard alerts.'],
+                'success_return_codes' => ['type' => 'array', 'items' => ['type' => 'integer'], 'description' => 'Script checks only. Replaces the list of exit codes that show as passing. Exit code 0 passes even when it is not listed here. A code that is in no list and is not 0 shows as an error.'],
+                'info_return_codes' => ['type' => 'array', 'items' => ['type' => 'integer'], 'description' => 'Script checks only. Replaces the list of exit codes that show as information. This list goes before the other two.'],
+                'warning_return_codes' => ['type' => 'array', 'items' => ['type' => 'integer'], 'description' => 'Script checks only. Replaces the list of exit codes that show as warning. This list goes before the success list.'],
             ]),
             ['reason', 'check_id'],
         );
@@ -7435,7 +7461,7 @@ class StaffTacticalAdminToolExecutor
     {
         return self::tool(
             'tactical_delete_check',
-            'Delete one Tactical check from a verified automation policy or PSA-derived agent using DELETE checks/{id}/. This cannot be undone. A policy check disappears from every device that gets it from the policy, so it is refused when an agent is named: name the policy and type its name. For an agent check, type the hostname. The check name must be typed too. Tasks assigned to the check stay in Tactical without a check: when there are any, the call is refused with their number, and deletes only when repeated with that number in confirm_task_count. It is also refused when their number cannot be read. The answer says the check is gone only when the list read afterwards no longer has it.',
+            'Delete one Tactical check from a verified automation policy or PSA-derived agent using DELETE checks/{id}/. This cannot be undone. A policy check disappears from every device that gets it from the policy, so it is refused when an agent is named: name the policy and type its name. For an agent check, type the hostname. The check name must be typed too. Tasks assigned to the check stay in Tactical without a check: when there are any, the call is refused with their number, and deletes only when repeated with that number in confirm_task_count. It is also refused when their number cannot be read. A task assigned between reading the number and the delete is not noticed. The answer says the check is gone only when the list read afterwards no longer has it.',
             array_merge(self::reasonProperties(), self::checkSelectorProperties(), [
                 'confirm_check_name' => ['type' => 'string', 'description' => "Typed check name: the check's name in Tactical or, when that is empty, its readable_desc."],
                 'confirm_task_count' => ['type' => 'integer', 'description' => 'Typed number of tasks assigned to the check. Needed only when there are any; the refusal gives the number.'],
