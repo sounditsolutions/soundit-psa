@@ -670,7 +670,7 @@
                     <span class="text-muted">
                         <i class="bi bi-activity me-1"></i>Webhook health
                     </span>
-                    <span class="badge bg-danger" title="Webhooks marked failed, for example an alert refused because its client is not the client of the alert under the same key. See the logs.">
+                    <span class="badge bg-danger" title="Webhooks marked failed, for example an alert refused because it does not name the client of the alert under the same key. See the logs.">
                         <i class="bi bi-exclamation-triangle me-1"></i>{{ $ninjaWebhookFailed }} failed
                     </span>
                 </div>
@@ -1238,7 +1238,7 @@
                             <i class="bi bi-check-circle text-success me-1"></i>{{ $tacticalWebhookProcessed24h }} processed (24h)
                         </span>
                         @if($tacticalWebhookFailed > 0)
-                            <span class="badge bg-danger" title="Webhooks that used up their retries, or were refused because their client is not the client of the alert under the same key. See the logs.">
+                            <span class="badge bg-danger" title="Webhooks that used up their retries, or were refused because they do not name the client of the alert under the same key. See the logs.">
                                 <i class="bi bi-exclamation-triangle me-1"></i>{{ $tacticalWebhookFailed }} failed
                             </span>
                         @endif

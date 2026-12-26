@@ -132,10 +132,10 @@ class SharedAlertClientCheckTest extends TestCase
         ])->refresh();
     }
 
-    /** Lines at or above warning. */
+    /** Every line but info and debug. */
     private function warnings(): array
     {
-        return array_values(array_filter($this->logged, fn ($l) => in_array($l['level'], ['warning', 'error', 'critical'], true)));
+        return array_values(array_filter($this->logged, fn ($l) => ! in_array($l['level'], ['info', 'debug'], true)));
     }
 
     private function assertOneRefusalWarning(AlertSource $source, Alert $alert, ?int $incomingClientId): void
@@ -143,6 +143,7 @@ class SharedAlertClientCheckTest extends TestCase
         $lines = $this->warnings();
         $this->assertCount(1, $lines);
         $this->assertSame('warning', $lines[0]['level']);
+        $this->assertMatchesRegularExpression('/ refused: it does not name the client of the alert under this key$/', $lines[0]['message']);
         $this->assertSame([
             'source' => $source->value,
             'alert_id' => $alert->id,
@@ -278,7 +279,7 @@ class SharedAlertClientCheckTest extends TestCase
         ProcessTacticalWebhook::dispatchSync($webhook->id);
 
         $this->assertSame($before, $this->row($alert));
-        $this->assertSame('skipped', $webhook->fresh()->status);
+        $this->assertSame(['skipped', "Refusing to resolve alert {$alert->id}: it belongs to a different client than this tactical alert claims."], [$webhook->fresh()->status, $webhook->fresh()->error]);
         $this->assertOneRefusalWarning(AlertSource::Tactical, $alert, $other->id);
     }
 
@@ -305,6 +306,7 @@ class SharedAlertClientCheckTest extends TestCase
         ProcessTacticalWebhook::dispatchSync($webhook->id);
 
         $this->assertSame($before, $this->row($alert));
+        $this->assertSame(['skipped', "Refusing to resolve alert {$alert->id}: it belongs to a client and this tactical alert names none."], [$webhook->fresh()->status, $webhook->fresh()->error]);
         $this->assertOneRefusalWarning(AlertSource::Tactical, $alert, null);
     }
 
@@ -396,7 +398,7 @@ class SharedAlertClientCheckTest extends TestCase
     public function test_the_settings_page_counts_failed_ninja_and_tactical_messages(): void
     {
         $this->actingAs(User::factory()->create());
-        $refused = 'refused because their client is not the client of the alert under the same key';
+        $refused = 'refused because they do not name the client of the alert under the same key';
 
         $this->get(route('settings.integrations'))->assertOk()
             ->assertDontSee('Webhooks marked failed, for example', false)->assertDontSee($refused, false);
@@ -407,7 +409,7 @@ class SharedAlertClientCheckTest extends TestCase
         TacticalWebhook::factory()->create(['status' => 'failed']);
 
         $html = $this->get(route('settings.integrations'))->assertOk()->assertSee($refused, false)->getContent();
-        $this->assertMatchesRegularExpression('/Webhooks marked failed, for example an alert refused because its client is not the client of the alert under the same key\. See the logs\.">\s*<i [^>]*><\/i>2 failed/', $html);
+        $this->assertMatchesRegularExpression('/Webhooks marked failed, for example an alert refused because it does not name the client of the alert under the same key\. See the logs\.">\s*<i [^>]*><\/i>2 failed/', $html);
         $this->assertMatchesRegularExpression('/under the same key\. See the logs\.">\s*<i [^>]*><\/i>1 failed/', $html);
     }
 }

@@ -33,7 +33,7 @@ class AlertService
             ->first();
 
         if ($existing) {
-            $this->refuseOtherClient($existing, $source, $data, 'update');
+            self::refuseOtherClient($existing, $source, $data['client_id'] ?? null, 'update');
 
             // Re-fired — update existing
             $existing->update([
@@ -66,7 +66,7 @@ class AlertService
             ->first();
 
         if ($resolved) {
-            $this->refuseOtherClient($resolved, $source, $data, 'revive');
+            self::refuseOtherClient($resolved, $source, $data['client_id'] ?? null, 'revive');
 
             $metadata = array_merge($resolved->metadata ?? [], $data['metadata'] ?? []);
             if ($resolved->ticket_id !== null) {
@@ -149,8 +149,8 @@ class AlertService
     }
 
     /**
-     * The one client check for an open and for a resolved alert, made before
-     * any write.
+     * The one client check, made before any write: upsert() makes it for an open
+     * and for a resolved alert, and Tactical before it resolves an alert by name.
      *
      * A key does not prove the client. Tactical's fallback key
      * (md5("{hostname}:{checkLabel}") in TacticalAlertService::handleAlertFailure)
@@ -166,9 +166,8 @@ class AlertService
      *
      * @throws AlertClientConflictException
      */
-    private function refuseOtherClient(Alert $alert, AlertSource $source, array $data, string $verb): void
+    public static function refuseOtherClient(Alert $alert, AlertSource $source, int|string|null $clientId, string $verb): void
     {
-        $clientId = $data['client_id'] ?? null;
         if (! self::belongsToOtherClient($alert, $clientId)) {
             return;
         }
