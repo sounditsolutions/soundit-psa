@@ -16,10 +16,10 @@ use Tests\TestCase;
 
 /**
  * #8354: one runScript() call is a history read, the POST and up to four more
- * history reads. When the paged address answers 404, the old address is read too
- * before the POST. The budget tests run on a fake clock: a request that hangs moves
- * it by exactly the timeout the handler was given. The last tests use real cURL
- * against loopback sockets.
+ * history reads. When the paged address answers 404 before the POST, the old address
+ * is read too, unless less than 0.5 s of the first read's time is left. The budget
+ * tests run on a fake clock: a request that hangs moves it by exactly the timeout the
+ * handler was given. The last tests use real cURL against loopback sockets.
  */
 class TacticalClientScriptBudgetTest extends TestCase
 {
@@ -223,7 +223,7 @@ class TacticalClientScriptBudgetTest extends TestCase
     {
         $this->run201([
             function (): Response {
-                $this->now += 2.0;
+                $this->now += 4.375;
 
                 return new Response(404, [], '');
             },
@@ -232,14 +232,14 @@ class TacticalClientScriptBudgetTest extends TestCase
             new Response(200, [], (string) json_encode([$this->row(1)])),
         ]);
 
-        $this->assertSame(3.0, (float) $this->history[1]['options']['timeout']);
+        $this->assertSame(0.625, (float) $this->history[1]['options']['timeout']);
     }
 
     public function test_the_old_address_is_not_read_when_the_404_used_the_first_reads_time(): void
     {
         $answer = $this->run201([
             function (): Response {
-                $this->now += 4.8;
+                $this->now += 4.625;
 
                 return new Response(404, [], '');
             },
@@ -253,7 +253,7 @@ class TacticalClientScriptBudgetTest extends TestCase
     /** @return array<string, array{int}> */
     public static function otherErrors(): array
     {
-        return ['403' => [403], '500' => [500], '504' => [504]];
+        return ['HTTP 403' => [403], 'HTTP 500' => [500], 'HTTP 504' => [504]];
     }
 
     #[DataProvider('otherErrors')]
@@ -280,7 +280,7 @@ class TacticalClientScriptBudgetTest extends TestCase
     /** @return array<string, array{int}> */
     public static function laterErrors(): array
     {
-        return ['404' => [404], ...self::otherErrors()];
+        return ['HTTP 404' => [404], ...self::otherErrors()];
     }
 
     #[DataProvider('laterErrors')]
@@ -302,7 +302,7 @@ class TacticalClientScriptBudgetTest extends TestCase
     /** @return array<string, array{string}> */
     public static function bodiesThatAreNotAList(): array
     {
-        return ['a string' => ['"ok"'], 'a number' => ['5'], 'true' => ['true'], 'null' => ['null'], 'nothing' => ['']];
+        return ['a string' => ['"ok"'], 'a number' => ['5'], 'true' => ['true'], 'false' => ['false'], 'null' => ['null'], 'nothing' => ['']];
     }
 
     #[DataProvider('bodiesThatAreNotAList')]
@@ -373,6 +373,7 @@ class TacticalClientScriptBudgetTest extends TestCase
         return [
             'oldest first' => [['count' => 40, 'results' => [['id' => 1, 'script' => 201], ['id' => 2, 'script' => 201]]]],
             'no count' => [['results' => [['id' => 10, 'script' => 201]]]],
+            'count sent as text' => [['count' => '1', 'results' => [['id' => 10, 'script' => 201]]]],
             'no results' => [['count' => 0]],
             'results not a list' => [['count' => 1, 'results' => ['a' => ['id' => 10]]]],
             'a row without an id' => [['count' => 1, 'results' => [['script' => 201]]]],

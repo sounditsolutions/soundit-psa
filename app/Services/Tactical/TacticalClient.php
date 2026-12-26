@@ -961,9 +961,9 @@ class TacticalClient
     /**
      * History rows with their ids: the newest page (`complete` is false when older rows
      * exist beyond it), or the whole history from the unpaged address. Null when the
-     * answer is not a list of rows that each have an id, when a page has no whole number
-     * as its count, or when a page that is not the whole history does not start with a
-     * higher id than it ends with.
+     * decoded answer is not a list of rows that each have an id, when a page has no
+     * integer as its count, or when a page that is not the whole history does not start
+     * with a higher id than it ends with.
      *
      * @return array{rows: list<array<string, mixed>>, ids: list<int>, complete: bool}|null
      */
