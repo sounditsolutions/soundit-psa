@@ -34,6 +34,7 @@
         </div>
     </div>
 
+    @if(auth()->user()?->isAdmin())
     <div class="d-flex align-items-center gap-2">
         <form method="POST" action="{{ route('settings.alerts.routes.toggle', $route) }}" class="d-inline">
             @csrf
@@ -42,6 +43,7 @@
             </button>
         </form>
     </div>
+    @endif
 </div>
 
 <div class="row g-4">
@@ -51,6 +53,7 @@
                 <i class="bi bi-sliders me-2"></i>Composer
             </div>
             <div class="card-body">
+                @if(auth()->user()?->isAdmin())
                 <form method="POST" action="{{ route('settings.alerts.routes.update', $route) }}">
                     @csrf
                     @method('PUT')
@@ -59,6 +62,9 @@
                         <i class="bi bi-check-lg me-1"></i>Save
                     </button>
                 </form>
+                @else
+                @include('settings._admin-only')
+                @endif
             </div>
         </div>
     </div>
