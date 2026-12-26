@@ -3,6 +3,7 @@
 namespace Tests\Unit;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\ExpectationFailedException;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -11,7 +12,8 @@ use PHPUnit\Framework\TestCase;
  * class attribute contains "bg-" the button stays navy.
  *
  * This reads the declarations in app.css, not what a browser draws. A rule that reaches the
- * button without naming both .card-header and .btn-outline-primary is not checked.
+ * button without both .card-header and .btn-outline-primary written in its selector, letter
+ * for letter, is not checked: .card-header .btn, [class~="card-header"] or a CSS escape.
  */
 class CardHeaderOutlineButtonColourTest extends TestCase
 {
@@ -19,7 +21,9 @@ class CardHeaderOutlineButtonColourTest extends TestCase
 
     private const WHITE_FILL_NAVY_TEXT = ['background-color: #fff', 'border-color: #fff', 'color: var(--primary)'];
 
-    /** Every rule in app.css that names both classes, with all its declarations. */
+    private const STRING = '"(?:\\\\.|[^"\\\\])*+"|\'(?:\\\\.|[^\'\\\\])*+\'';
+
+    /** Every rule in app.css with both class names written in its selector, with all its declarations. */
     private const RULES = [
         [self::BUTTON, ['--bs-btn-focus-shadow-rgb: 254, 209, 54', 'color: #fff', 'border-color: #fff']],
         [self::BUTTON.':hover', self::WHITE_FILL_NAVY_TEXT],
@@ -33,19 +37,18 @@ class CardHeaderOutlineButtonColourTest extends TestCase
         $this->assertSame(self::RULES, $this->rulesForTheButtonInABar($this->appCss()));
     }
 
-    public function test_the_bar_and_the_button_outside_it_are_navy_and_an_icon_in_the_bar_is_gold(): void
+    public function test_the_rules_for_the_bar_the_button_and_an_icon_in_the_bar_set_navy_navy_and_gold(): void
     {
         $rules = $this->rules($this->appCss());
 
-        $this->assertContains('background: var(--primary)', $this->declarations($rules, '.card-header'));
-        $this->assertContains('color: var(--primary)', $this->declarations($rules, '.btn-outline-primary'));
-        $this->assertContains('border-color: var(--primary)', $this->declarations($rules, '.btn-outline-primary'));
-        $this->assertContains('color: var(--accent)', $this->declarations($rules, '.card-header i'));
+        $this->assertSame(['background: var(--primary)'], array_values((array) preg_grep('~^background~i', $this->declarations($rules, '.card-header'))));
+        $this->assertSame(['color: var(--primary)', 'border-color: var(--primary)'], $this->declarations($rules, '.btn-outline-primary'));
+        $this->assertSame(['color: var(--accent)'], $this->declarations($rules, '.card-header i'));
     }
 
     /** @param list<array{string, list<string>}> $added */
     #[DataProvider('addedRules')]
-    public function test_a_rule_added_for_this_button_in_a_bar_is_read_with_its_at_rules(string $css, array $added): void
+    public function test_a_rule_added_for_this_button_in_a_bar_is_read_with_any_blocks_around_it(string $css, array $added): void
     {
         $this->assertSame([...self::RULES, ...$added], $this->rulesForTheButtonInABar($this->appCss().$css));
     }
@@ -79,6 +82,57 @@ class CardHeaderOutlineButtonColourTest extends TestCase
                 '.card-header { color: #fff; .btn-outline-primary { color: #fff; } }',
                 [['.card-header { .btn-outline-primary', ['color: #fff']]],
             ],
+            'two blocks deep' => [
+                '.card-header { @media print { .btn-outline-primary { color: #fff; } } }',
+                [['.card-header { @media print { .btn-outline-primary', ['color: #fff']]],
+            ],
+            'a declaration after a block inside the rule' => [
+                self::BUTTON.' { .x { color: red; } opacity: 0.1; }',
+                [[self::BUTTON.' { .x', ['color: red']], [self::BUTTON, ['opacity: 0.1']]],
+            ],
+            'no declarations' => [self::BUTTON.' { }', []],
+            'a comma before a bracket inside brackets' => [
+                '.x, .card-header:is(.a, :not(.b)) .btn-outline-primary { color: #fff; }',
+                [['.card-header:is(.a, :not(.b)) .btn-outline-primary', ['color: #fff']]],
+            ],
+            'a comma in a string in the selector' => [
+                '.card-header[title="a,b"] .btn-outline-primary { color: #fff; }',
+                [['.card-header[title="a,b"] .btn-outline-primary', ['color: #fff']]],
+            ],
+            'braces and a semicolon in a string' => [
+                '.card-header .btn-outline-primary { content: "};{"; color: #fff; }',
+                [['.card-header .btn-outline-primary', ['content: "};{"', 'color: #fff']]],
+            ],
+            'between two strings that look like a comment' => [
+                ".x { content: '/*'; } {$navy} .x { content: '*/'; }",
+                [[self::BUTTON, ['color: var(--primary)']]],
+            ],
+            'between two strings that hold an escaped quote' => [
+                '.x { content: "\\""; } '.$navy.' .x { content: "\\""; }',
+                [[self::BUTTON, ['color: var(--primary)']]],
+            ],
+            'between two selectors that hold an escaped quote' => [
+                '.x\\" { color: red; } '.$navy.' .y\\" { color: red; }',
+                [[self::BUTTON, ['color: var(--primary)']]],
+            ],
+        ];
+    }
+
+    #[DataProvider('unreadable')]
+    public function test_text_the_reader_cannot_follow_fails_the_test(string $css, string $message): void
+    {
+        $this->expectException(ExpectationFailedException::class);
+        $this->expectExceptionMessage($message);
+
+        $this->rules($this->appCss().$css);
+    }
+
+    public static function unreadable(): array
+    {
+        return [
+            'a quote that is not closed' => ['.card-header\' .btn-outline-primary { color: red; }', 'The reader skipped a part of the stylesheet.'],
+            'a block closed twice' => ['.x { color: red; } }', 'app.css closes a block that is not open.'],
+            'a block left open' => ['.x { color: red;', 'app.css leaves a block open.'],
         ];
     }
 
@@ -113,8 +167,9 @@ class CardHeaderOutlineButtonColourTest extends TestCase
      */
     private function rules(string $css): array
     {
-        $css = (string) preg_replace('~/\*.*?\*/~s', '', $css);
-        preg_match_all('~((?:"[^"]*"|\'[^\']*\'|[^{};"\'])*)([{};])~', $css, $parts, PREG_SET_ORDER);
+        $css = (string) preg_replace('~(\\\\.|'.self::STRING.')|/\*.*?\*/~s', '$1', $css);
+        preg_match_all('~((?:\\\\.|'.self::STRING.'|[^{};"\'\\\\])*+)([{};])~s', $css, $parts, PREG_SET_ORDER);
+        $this->assertSame(trim($css), trim(implode('', array_column($parts, 0))), 'The reader skipped a part of the stylesheet.');
 
         $rules = [];
         $open = [];
@@ -132,8 +187,8 @@ class CardHeaderOutlineButtonColourTest extends TestCase
                 $this->assertNotEmpty($open, 'app.css closes a block that is not open.');
                 $block = array_pop($open);
                 $around = implode('', array_map(fn (array $outer): string => $outer['opening'].' { ', $open));
-                // Split on the commas between selectors, not those inside :is(...).
-                foreach (preg_split('~,(?![^(]*\))~', $block['opening']) ?: [] as $selector) {
+                // Split on the commas between selectors, not those inside brackets or a string.
+                foreach (preg_split('~(\((?:\\\\.|'.self::STRING.'|[^()"\'\\\\]|(?1))*+\)|\\\\.|'.self::STRING.')(*SKIP)(*FAIL)|,~s', $block['opening']) ?: [] as $selector) {
                     if ($block['declarations'] !== []) {
                         $rules[] = [$around.trim($selector), $block['declarations']];
                     }
