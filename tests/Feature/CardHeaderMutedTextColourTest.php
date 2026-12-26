@@ -18,8 +18,9 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
- * .text-muted in the navy bar of a card header is a quieter white. In a bar with a bg-*
- * class, and on a light surface inside a bar, it keeps Bootstrap's grey.
+ * .text-muted in the navy bar of a card header is a quieter white. It keeps Bootstrap's grey
+ * in a bar with a bg-* class, and on or in the elements that the rule lists: any with a bg-*
+ * class, dropdown menus, modals, form controls, selects and input group text.
  *
  * The colour is resolved from the stylesheets by importance, specificity and order. Rules in a
  * media block count as if the block applied. This is not what a browser draws.
@@ -81,11 +82,13 @@ class CardHeaderMutedTextColourTest extends TestCase
         $this->assertSame('var(--primary)', $this->resolve($rules, $bar, 'background'));
         $this->assertSame('#fff', $this->resolve($rules, $bar, 'color'));
 
-        $this->assertSame(self::QUIET_WHITE, $this->resolve($rules, $number, 'color'));
+        $colour = $this->resolve($rules, $number, 'color');
+        $this->assertSame(self::QUIET_WHITE, $colour);
+        $this->assertSame(1, preg_match('~^rgba\(255, 255, 255, ([\d.]+)\)$~', $colour, $opacity));
 
         $navy = $this->resolve($rules, $page->document->documentElement, '--primary');
         $this->assertSame('#1a365d', $navy);
-        $contrast = $this->whiteContrast(0.75, $navy);
+        $contrast = $this->whiteContrast((float) $opacity[1], $navy);
         $this->assertGreaterThanOrEqual(4.5, $contrast);
         $this->assertLessThan($this->whiteContrast(1.0, $navy), $contrast);
     }
@@ -112,7 +115,7 @@ class CardHeaderMutedTextColourTest extends TestCase
     }
 
     #[DataProvider('greyPlaces')]
-    public function test_muted_text_that_is_not_on_the_navy_keeps_its_grey(string $html): void
+    public function test_muted_text_in_a_place_the_rule_leaves_out_keeps_its_grey(string $html): void
     {
         $this->assertSame(self::GREY, $this->targetColour($html));
     }
@@ -132,6 +135,11 @@ class CardHeaderMutedTextColourTest extends TestCase
             'input in a bar' => ['<div class="card-header"><input id="t" class="form-control text-muted"></div>'],
             'select in a bar' => ['<div class="card-header"><select id="t" class="form-select text-muted"></select></div>'],
             'input group text in a bar' => ['<div class="card-header"><span id="t" class="input-group-text text-muted">x</span></div>'],
+            'the dropdown menu itself' => ['<div class="card-header"><ul id="t" class="dropdown-menu text-muted"></ul></div>'],
+            'the modal itself' => ['<div class="card-header"><div id="t" class="modal text-muted"></div></div>'],
+            'inside a form control in a bar' => ['<div class="card-header"><div class="form-control">'.$muted.'</div></div>'],
+            'inside a select in a bar' => ['<div class="card-header"><div class="form-select">'.$muted.'</div></div>'],
+            'inside input group text in a bar' => ['<div class="card-header"><span class="input-group-text">'.$muted.'</span></div>'],
         ];
     }
 
