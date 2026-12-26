@@ -42,7 +42,8 @@ function preg_replace_callback($pattern, $callback, $subject, ...$args)
 $r = new WikiRedactor;
 $reflection = new \ReflectionClass($r);
 $method = $argv[1];
-$patterns = $reflection->getConstant('SECRET_PATTERNS');
+// Both methods also run the rules from before quoted values and longer key names were read.
+$patterns = array_merge(array_values($reflection->getConstant('SECRET_PATTERNS')), array_values($reflection->getConstant('EARLIER_PATTERNS')));
 if ($method === 'scan') {
     $patterns = array_merge($patterns, $reflection->getConstant('INJECTION_PATTERNS'), [$reflection->getConstant('MARKER_PATTERN')]);
 }
