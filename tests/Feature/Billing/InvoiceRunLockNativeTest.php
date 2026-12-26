@@ -184,7 +184,7 @@ class InvoiceRunLockNativeTest extends TestCase
         $this->assertSame('45.00', Invoice::sole()->lines()->sole()->unit_price);
     }
 
-    /** Signed billing is applied while a run is pricing: it waits, then refuses, because the old rate was billed. */
+    /** Signed billing is applied while a run is pricing: it waits, then refuses, because a run has billed since the agreement was sent. */
     public function test_an_apply_waits_for_a_run_and_then_refuses_native_mariadb(): void
     {
         $agreement = $this->agreement();
