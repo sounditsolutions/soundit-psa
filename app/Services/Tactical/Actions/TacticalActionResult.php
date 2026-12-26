@@ -20,7 +20,9 @@ namespace App\Services\Tactical\Actions;
  *              valid confirm token, or a #3971 hold (NOT executed)
  *   outcome_unknown — (#3971) the request was sent and no answer came back
  *              before the timeout; the action may have run. For run_script
- *              (#8354) also a connection lost after sending, and an answer that
+ *              and run_command also an HTTP 502, 503, 504 or 524 on the send
+ *              (#9581, #9584); no history is read for run_command. For
+ *              run_script (#8354) also a connection lost after sending, and an answer that
  *              does not show whether the script ran. RunScriptAction puts the
  *              text of such an answer in stdout; an HTTP 400 that names a NATS
  *              failure is classified in the bus and leaves stdout null

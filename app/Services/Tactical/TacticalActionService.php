@@ -7,6 +7,7 @@ use App\Models\TacticalActionLog;
 use App\Models\User;
 use App\Services\Tactical\Actions\ActionRedactor;
 use App\Services\Tactical\Actions\InvalidActionParams;
+use App\Services\Tactical\Actions\RunCommandAction;
 use App\Services\Tactical\Actions\RunScriptAction;
 use App\Services\Tactical\Actions\TacticalAction;
 use App\Services\Tactical\Actions\TacticalActionResult;
@@ -32,7 +33,9 @@ use Illuminate\Support\Str;
  *                  except a run_command timeout after the request was sent
  *                  ⇒ `outcome_unknown` (#3971), and a run_script that was
  *                  sent and got no answer likewise (#8354); HTTP error
- *                  (401/403/404/5xx) ⇒ `error`
+ *                  (401/403/404/5xx) ⇒ `error`, except 502, 503, 504 and
+ *                  524 on a run_script or run_command send ⇒
+ *                  `outcome_unknown` (#9581, #9584)
  *   6. audit     — write exactly ONE immutable, redacted TacticalActionLog row
  *                  on EVERY path, with a correlation id
  *   7. return    — the normalized result (never an unhandled exception)
@@ -132,15 +135,15 @@ class TacticalActionService
             }
         }
 
-        // #3971: a run_command whose last matching send to this agent timed out
-        // after it went out may have run, so it is not sent again on the
+        // #3971: a run_command whose last matching send to this agent ended
+        // `outcome_unknown` may have run, so it is not sent again on the
         // assumption that it did not. Held here, at the chokepoint every lane
         // dispatches through, so a retry from another surface is held too. The
         // action is matched by key (isRunCommand()), so the scheduled lane is too.
         if ($this->isRunCommand($action) && $this->commandOutcomeUnknownRecently($action, $agentId, $params)) {
             return $this->audit(
                 $action, $target, $actor, $label, $agentId, $params, $ticketId, $correlationId,
-                TacticalActionResult::blocked('A matching command was sent to this device within the last '.self::OUTCOME_UNKNOWN_HOLD_HOURS.' hours and Tactical did not answer before the timeout, so it may have run. It was not sent again. Check the device to find out whether it ran.'),
+                TacticalActionResult::blocked('A matching command was sent to this device within the last '.self::OUTCOME_UNKNOWN_HOLD_HOURS.' hours and may have run. No answer showed whether it did. It was not sent again. Check the device to find out whether it ran.'),
             );
         }
 
@@ -159,10 +162,9 @@ class TacticalActionService
             // #3971: scoped to run_command, the verb this defect covers; other
             // actions are classified as before. Checked before isAgentOffline(),
             // which is true for every transport failure, this one included.
-            if ($e->timedOutAfterSend() && $this->isRunCommand($action)) {
-                $result = TacticalActionResult::outcomeUnknown(
-                    'Tactical did not answer before the timeout after the request was sent; the action may have run. Check the device before retrying.'
-                );
+            // #9584: a proxy's error answer does not show whether the command ran.
+            if ($this->isRunCommand($action) && ($e->timedOutAfterSend() || $e->isProxyError())) {
+                $result = TacticalActionResult::outcomeUnknown(RunCommandAction::OUTCOME_UNKNOWN_MESSAGE);
             } elseif ($this->isRunScript($action) && ($e->sentWithoutAnswer() || $e->isProxyError() || $this->isNatsMarker($e))) {
                 // #8354: a script that was sent is never `offline`, which the approval
                 // path queues to run again. #9581: after a proxy's error answer it is not

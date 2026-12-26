@@ -22,6 +22,7 @@ use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
@@ -33,6 +34,10 @@ use Tests\TestCase;
 class TacticalCmdOutcomeUnknownTest extends TestCase
 {
     use RefreshDatabase;
+
+    private const SENTENCE = 'The command was sent, but Tactical gave no answer that shows whether it ran. It may have run. Do not run it again before checking the device.';
+
+    private const HELD = 'A matching command was sent to this device within the last 24 hours and may have run. No answer showed whether it did. It was not sent again. Check the device to find out whether it ran.';
 
     protected function setUp(): void
     {
@@ -65,7 +70,7 @@ class TacticalCmdOutcomeUnknownTest extends TestCase
         );
     }
 
-    private function dispatchCmdFailingWith(\Throwable $e): \App\Services\Tactical\Actions\TacticalActionResult
+    private function dispatchCmdFailingWith(\Throwable|Response $e): \App\Services\Tactical\Actions\TacticalActionResult
     {
         $http = new GuzzleClient(['base_uri' => 'https://t.example.com/', 'handler' => HandlerStack::create(new MockHandler([$e]))]);
         $bus = new TacticalActionService(new TacticalClient($http));
@@ -84,11 +89,11 @@ class TacticalCmdOutcomeUnknownTest extends TestCase
 
         $this->assertSame('outcome_unknown', $result->status);
         $this->assertFalse($result->isOffline());
-        $this->assertStringContainsString('may have run', (string) $result->message);
+        $this->assertSame(self::SENTENCE, $result->message);
 
         $row = TacticalActionLog::sole();
         $this->assertSame('outcome_unknown', $row->result_status, 'the audit column accepts the new status');
-        $this->assertStringContainsString('may have run', (string) $row->message);
+        $this->assertSame(self::SENTENCE, $row->message);
     }
 
     public function test_a_timeout_before_anything_was_sent_stays_offline(): void
@@ -134,6 +139,66 @@ class TacticalCmdOutcomeUnknownTest extends TestCase
         $result = $bus->dispatch($action, $this->asset(), $actor, [], TacticalActionConfirmToken::issue($action->key(), 'AGENT-1', $actor->id));
 
         $this->assertSame('offline', $result->status);
+    }
+
+    /** @return array<string, array{int}> */
+    public static function proxyErrors(): array
+    {
+        return ['HTTP 502' => [502], 'HTTP 503' => [503], 'HTTP 504' => [504], 'HTTP 524' => [524]];
+    }
+
+    /** #9584: a proxy's error answer does not show whether the command ran. */
+    #[DataProvider('proxyErrors')]
+    public function test_a_proxy_error_on_the_send_is_outcome_unknown_and_holds_the_command_on_every_page(int $status): void
+    {
+        $history = [];
+        $stack = HandlerStack::create(new MockHandler([new Response($status, [], ''), new Response(200, [], (string) json_encode('done'))]));
+        $stack->push(Middleware::history($history));
+        $this->app->instance(TacticalClient::class, new TacticalClient(new GuzzleClient(['base_uri' => 'https://t.example.com/', 'handler' => $stack])));
+        $user = User::factory()->create();
+        $asset = $this->asset();
+        $ticket = Ticket::factory()->create();
+        $ticket->assets()->attach($asset->id);
+        $body = ['hostname' => 'WORKSTATION-01', 'shell' => 'powershell', 'cmd' => 'Long-Job', 'timeout' => 25];
+
+        $first = $this->actingAs($user)->postJson(route('assets.run-tactical-command', $asset), $body);
+        $first->assertStatus(500);
+        $this->assertSame(self::SENTENCE, $first->json('error'));
+        $row = TacticalActionLog::sole();
+        $this->assertSame('outcome_unknown', $row->result_status);
+        $this->assertSame(self::SENTENCE, $row->message);
+
+        $held = $this->actingAs($user)->postJson(route('assets.run-tactical-command', $asset), $body);
+        $this->assertSame(self::HELD, $held->json('error'));
+        $fromTicket = $this->actingAs($user)->postJson(route('tickets.run-tactical-command', $ticket), ['asset_id' => $asset->id] + $body);
+        $this->assertSame(self::HELD, $fromTicket->json('error'));
+        $this->assertCount(1, $history, 'no second send inside the hold');
+
+        $this->travel(TacticalActionService::OUTCOME_UNKNOWN_HOLD_HOURS)->hours();
+        $this->travel(1)->minutes();
+        $this->actingAs($user)->postJson(route('assets.run-tactical-command', $asset), $body);
+        $this->assertCount(2, $history, 'sent again once the hold has ended');
+    }
+
+    public function test_a_500_on_the_send_stays_an_error_and_sets_no_hold(): void
+    {
+        $result = $this->dispatchCmdFailingWith(new Response(500, [], ''));
+
+        $this->assertSame('error', $result->status);
+        $this->assertSame('Tactical API error (HTTP 500)', $result->message);
+        $this->assertSame('error', TacticalActionLog::sole()->result_status);
+    }
+
+    #[DataProvider('proxyErrors')]
+    public function test_a_proxy_error_on_another_action_stays_an_error(int $status): void
+    {
+        $http = new GuzzleClient(['base_uri' => 'https://t.example.com/', 'handler' => HandlerStack::create(new MockHandler([new Response($status, [], '')]))]);
+        $action = new RebootAction;
+        $actor = User::factory()->create();
+
+        $result = (new TacticalActionService(new TacticalClient($http)))->dispatch($action, $this->asset(), $actor, [], TacticalActionConfirmToken::issue($action->key(), 'AGENT-1', $actor->id));
+
+        $this->assertSame('error', $result->status);
     }
 
     public function test_after_an_outcome_unknown_the_same_command_is_held_whatever_its_timeout_or_actor(): void
