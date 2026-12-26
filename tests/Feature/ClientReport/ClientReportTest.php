@@ -23,6 +23,14 @@ class ClientReportTest extends TestCase
         return Carbon::parse('2026-03-04')->startOfWeek();
     }
 
+    /** Open the report page as the current user and return the id its email form carries. */
+    private function openReport(Client $client): string
+    {
+        return $this->get(route('clients.weekly-report', ['client' => $client, 'week' => '2026-03-04']))
+            ->assertOk()
+            ->viewData('shownId');
+    }
+
     public function test_weekly_report_page_renders_for_staff(): void
     {
         $user = User::factory()->create();
@@ -84,12 +92,14 @@ class ClientReportTest extends TestCase
         $user = User::factory()->create();
         $client = Client::create(['name' => 'Acme Corp']);
 
-        $response = $this->actingAs($user)->post(route('clients.weekly-report.email', $client), [
+        $this->actingAs($user);
+        $response = $this->post(route('clients.weekly-report.email', $client), [
             'week' => '2026-03-04',
+            'shown' => $this->openReport($client),
         ]);
 
         $response->assertRedirect();
-        $response->assertSessionHas('error');
+        $response->assertSessionHas('error', 'No active primary contact with an email address is set for this client.');
     }
 
     public function test_email_sends_report_to_primary_contact(): void
@@ -113,8 +123,10 @@ class ClientReportTest extends TestCase
             ->andReturn(new Email);
         $this->app->instance(EmailService::class, $mock);
 
-        $response = $this->actingAs($user)->post(route('clients.weekly-report.email', $client), [
+        $this->actingAs($user);
+        $response = $this->post(route('clients.weekly-report.email', $client), [
             'week' => '2026-03-04',
+            'shown' => $this->openReport($client),
         ]);
 
         $response->assertRedirect(route('clients.weekly-report', [
@@ -143,11 +155,13 @@ class ClientReportTest extends TestCase
         $mock->shouldNotReceive('sendNew');
         $this->app->instance(EmailService::class, $mock);
 
-        $response = $this->actingAs($user)->post(route('clients.weekly-report.email', $client), [
+        $this->actingAs($user);
+        $response = $this->post(route('clients.weekly-report.email', $client), [
             'week' => '2026-03-04',
+            'shown' => $this->openReport($client),
         ]);
 
         $response->assertRedirect();
-        $response->assertSessionHas('error');
+        $response->assertSessionHas('error', 'No active primary contact with an email address is set for this client.');
     }
 }

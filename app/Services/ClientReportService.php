@@ -12,8 +12,11 @@ use App\Models\Ticket;
 use App\Services\Ai\AiClient;
 use App\Support\AiConfig;
 use Carbon\CarbonInterface;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 /**
  * Builds a weekly, QBR-ready service report for a single client: closed-ticket
@@ -29,6 +32,12 @@ use Illuminate\Support\Facades\Log;
  */
 class ClientReportService
 {
+    /** How long a shown report can still be emailed, counted from when it was built. */
+    public const SHOWN_REPORT_MINUTES = 30;
+
+    /** How many shown reports are kept for one user; the oldest goes first. */
+    private const SHOWN_REPORTS_PER_USER = 10;
+
     private const RECOMMENDATIONS_PROMPT = <<<'PROMPT'
 You are an MSP service-delivery analyst preparing talking points for a Quarterly
 Business Review (QBR) with a managed-services client. You are given a one-week
@@ -67,6 +76,85 @@ PROMPT;
             'recommendations' => $recommendations,
             'markdown' => $markdown,
         ];
+    }
+
+    /**
+     * Keep a report that is about to be shown, so that the same text can be
+     * emailed later. Each call adds a copy under a new id: two open pages of the
+     * same week do not replace each other. All copies of one user share one cache
+     * entry, written without a lock: when two pages are opened at the same moment,
+     * one copy can be lost, and that page's text then cannot be emailed. Old
+     * copies are dropped on each write, because the file cache does not remove an
+     * expired entry that is never read again.
+     *
+     * @param  array{week_start: CarbonInterface, data: array<string, mixed>, markdown: string}  $report
+     */
+    public function keepShownReport(Client $client, int $userId, array $report): string
+    {
+        $id = Str::random(40);
+        $expires = now()->addMinutes(self::SHOWN_REPORT_MINUTES);
+
+        $kept = $this->shownReports($userId);
+        $kept[$id] = [
+            'client_id' => $client->id,
+            'week' => $report['week_start']->toDateString(),
+            'expires' => $expires->getTimestamp(),
+            // The page reads only summary figures from `data`. The markdown holds
+            // its own ticket table, so the rows are not kept a second time here.
+            'data' => Arr::except($report['data'], ['tickets']),
+            'markdown' => $report['markdown'],
+        ];
+
+        Cache::put(self::shownReportsKey($userId), array_slice($kept, -self::SHOWN_REPORTS_PER_USER, null, true), $expires);
+
+        return $id;
+    }
+
+    /**
+     * The kept report with this id, or null unless it was shown to this user,
+     * for this client and this week, and is still kept. Never builds a report.
+     *
+     * @return array{week_start: Carbon, week_end: Carbon, data: array<string, mixed>, markdown: string}|null
+     */
+    public function shownReport(Client $client, int $userId, ?CarbonInterface $week, mixed $id): ?array
+    {
+        if ($week === null || ! is_string($id)) {
+            return null;
+        }
+
+        $kept = $this->shownReports($userId)[$id] ?? null;
+        $start = Carbon::parse($week)->startOfWeek();
+
+        if ($kept === null
+            || $kept['client_id'] !== $client->id
+            || $kept['week'] !== $start->toDateString()) {
+            return null;
+        }
+
+        return [
+            'week_start' => $start,
+            'week_end' => $start->copy()->endOfWeek(),
+            'data' => $kept['data'],
+            'markdown' => $kept['markdown'],
+        ];
+    }
+
+    /**
+     * The reports kept for one user that are not too old, oldest first, by id.
+     *
+     * @return array<string, array{client_id: int, week: string, expires: int, data: array<string, mixed>, markdown: string}>
+     */
+    private function shownReports(int $userId): array
+    {
+        return array_filter(
+            (array) Cache::get(self::shownReportsKey($userId), []),
+            fn (array $kept): bool => $kept['expires'] > now()->getTimestamp(),
+        );
+    }
+
+    private static function shownReportsKey(int $userId): string
+    {
+        return 'client-weekly-reports-shown:'.$userId;
     }
 
     /**
