@@ -193,7 +193,7 @@ class WikiRedactor
         // setx DB_PASSWORD "x", setx /M DB_PASSWORD x
         'setx' => '~setx(?:\.exe)?+(?:[ \t]++/m)*+[ \t]++\K(?:'.self::QUOTED_NAME.'|\w*?'.self::AFFIXED_KEY.')[ \t]++(?:/m[ \t]++)*+'
             .self::NOT_EMPTY.'(?:(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.self::JOINED_TEXT.'|[^\s|&<>"\']\S*+)~i',
-        // 'password' => '' . 'x', $password = 'x' . 'y'
+        // 'password' => 'x' . 'y', $password = '' . 'x'
         'joined parts' => '~(?:'.self::QUOTED_KEY.'|\w*?'.self::AFFIXED_KEY.'[ \t]*+'.self::SEPARATOR.')\s*+'.self::JOINED_STRING.'~i',
         // ConvertTo-SecureString "x", ConvertTo-SecureString -String "x". Without quotes only next to -AsPlainText.
         'secure string' => '~ConvertTo-SecureString[ \t]++(?:'
@@ -323,7 +323,7 @@ class WikiRedactor
 
     /**
      * Whether the text would still fail scan() after redact() if there were no script rules. They hide a leftover
-     * such as PASSWORD = "" that made a caller withhold a text in which something else can still be read.
+     * such as PASSWORD=""."x" that made a caller withhold a text in which something else can still be read.
      */
     public function failsWithoutScriptRules(string $text): bool
     {

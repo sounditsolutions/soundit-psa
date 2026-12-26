@@ -40,7 +40,11 @@ class ScriptSecretRedactionTest extends TestCase
             'index, two on one line' => ["\$a['password']='zq1';\$a['token']='zq2';", '$a[#;$a[#;'],
             'environment index' => ["os.environ['DB_PASSWORD'] = 'zq1'", 'os.environ[#'],
             'environment index, letter in front of the quote' => ["os.environ['DB_PASSWORD'] = b'zq1 zq2'", 'os.environ[#'],
+            'environment index, two letters in front of the quote' => ["os.environ['DB_PASSWORD'] = rb'zq1 zq2'", 'os.environ[#'],
+            'environment index, two signs in front of the quote' => ['env["API_KEY"] = $@"zq1 zq2"', 'env[#'],
             'environment index, sign in front of the quote' => ['env["API_KEY"] = @"zq1 zq2"', 'env[#'],
+            'index, name with two colons first' => ["\$cfg['password'] = \$a::\$b . 'zq1 zq2';", '$cfg[#;'],
+            'index, name with two colons between the parts' => ["\$cfg['password'] = 'zq1' . \$a::\$b . 'zq2 zq3';", '$cfg[#;'],
             'define' => ["define('DB_PASSWORD', 'zq1 zq2');", 'define(#);'],
             'define, double quotes and blanks' => ['define ( "API_KEY" , "zq1 zq2" );', 'define ( # );'],
             'define, joined parts, third argument' => ["DEFINE('DB_PASSWORD','' . 'zq1'.'zq2', true);", 'DEFINE(#, true);'],
@@ -57,7 +61,7 @@ class ScriptSecretRedactionTest extends TestCase
             'array, joined parts' => ["'db_password' => 'zq1' . 'zq2 zq3',", '#,'],
             'array, empty first part, then two' => ["'password' => '' . 'zq1' . 'zq2 zq3',", '#,'],
             'array, three parts' => ["'password' => 'zq1' . 'zq2' . 'zq3 zq4',", '#,'],
-            'variable, joined parts, then a longer key joined to the quote' => ["password='zq1'.'zq2'xtoken='zq3 zq4'.'zq5 zq6' now", '# now'],
+            'variable, joined parts, then a longer key joined to the quote' => ['password='."'zq1'.'zq2'xtoken="."'zq3 zq4'.'zq5 zq6' now", '# now'],
             'array, parts joined with a plus' => ['{"password": "" + "zq1 zq2"}', '{#}'],
             'array, parts in brackets' => ["'password' => ('zq1' . 'zq2 zq3'),", '#),'],
             'variable, empty first part' => ["\$password = '' . 'zq1 zq2';", '$#;'],
@@ -145,7 +149,7 @@ class ScriptSecretRedactionTest extends TestCase
         $this->assertSame([], $redactor->scan($text));
     }
 
-    /** @return array<string, array{string, string}> text without a secret, what it becomes */
+    /** @return array<string, array{string, string}> text in which more than a secret is hidden, what it becomes */
     public static function knownOverHiding(): array
     {
         return [
@@ -157,13 +161,13 @@ class ScriptSecretRedactionTest extends TestCase
             'setx, another variable' => ['setx API_KEY %OTHER% /M', 'setx # /M'],
             'secure string, sentence' => ['ConvertTo-SecureString needs -AsPlainText here.', '# -AsPlainText here.'],
             'secure string, variable in quotes' => ['ConvertTo-SecureString "$plain" -AsPlainText', '# -AsPlainText'],
-            'two quoted sentences' => ['Password: "zq1". "Ask Bob" is on the note.', '# is on the note.'],
+            'two quoted sentences' => ['Password:'.' "zq1". "Ask Bob" is on the note.', '# is on the note.'],
         ];
     }
 
-    /** Known over-hiding: no secret in the hidden words, yet the rule hides and flags them. */
+    /** Known over-hiding: the rule hides words that are no secret, and flags the text. */
     #[DataProvider('knownOverHiding')]
-    public function test_known_over_hiding_is_unchanged(string $text, string $expected): void
+    public function test_known_over_hiding(string $text, string $expected): void
     {
         $redactor = new WikiRedactor;
 
@@ -180,7 +184,7 @@ class ScriptSecretRedactionTest extends TestCase
             'many indexes' => [str_repeat("['password'] = 'x';", $n / 19)],
             'many empty parts' => ["['password'] = ".str_repeat("'' . ", $n / 5)],
             'many joined parts' => ["'password' => ".str_repeat("'a' . ", $n / 6)],
-            'many variables' => ["\$password = 'a' . ".str_repeat('$a->b . ', $n / 8)],
+            'many variables' => ['$password ='." 'a' . ".str_repeat('$a->b . ', $n / 8)],
             'one long word before an equals sign' => [str_repeat('a', $n)." = 'x' . 'y'"],
             'many defines' => [str_repeat("define('A_TOKEN', '", $n / 19)],
             'many setx' => [str_repeat('setx /m A_TOKEN ', $n / 16)],

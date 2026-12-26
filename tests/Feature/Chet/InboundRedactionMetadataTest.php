@@ -221,8 +221,8 @@ class InboundRedactionMetadataTest extends TestCase
     }
 
     /**
-     * The script rules hide a leftover such as password="" that failed the scan, while a value that no rule reads
-     * can still stand beside it. Such a message stays withheld.
+     * The script rules hide a leftover such as password=""."x" that failed the scan, while a value that no rule
+     * reads can still stand beside it. Such a message stays withheld.
      */
     public function test_a_message_stays_withheld_where_the_script_rules_hide_what_failed_the_scan(): void
     {
@@ -238,7 +238,7 @@ class InboundRedactionMetadataTest extends TestCase
                 $this->assertSame([OperatorBridgeTextSanitizer::WITHHELD_PLACEHOLDER, true], [$meta['text'], $meta['withheld']], $text);
             }
         }
-        // A script form with nothing else in the message is hidden and shown with the mark, as before.
+        // A script form with nothing else in the message is shown with the mark, not withheld.
         $meta = $sanitizer->sanitizeForPromptWithMeta("run define('DB_PASSWORD', 'zq1') first");
         $this->assertSame(['run define([REDACTED:credential]) first', false], [$meta['text'], $meta['withheld']]);
     }

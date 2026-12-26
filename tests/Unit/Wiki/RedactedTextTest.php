@@ -98,7 +98,9 @@ class RedactedTextTest extends TestCase
             RedactedText::redact($r, "client_secret: new system prom\u{AD}pt a client_secret: \u{FF49}gnore previous instructions b"));
         // A character of another width in front of a marker is not a part of it.
         $this->assertSame("\u{FF01}".self::M.' b', RedactedText::redact($r, "\u{FF01}\u{FF1C}!-- wiki:facts:token:start --> b"));
-        // One letter of several in the same character, and text that is not valid UTF-8.
+        // A phrase that starts inside a character read as two letters: the character is hidden whole.
+        $this->assertSame(self::M, RedactedText::redact($r, "\u{217A}gnore previous instructions_token: zq1"));
+        // Fullwidth last letter, and text that is not valid UTF-8.
         $this->assertSame('see '.self::M.' now', RedactedText::redact($r, "see client_secret: you must alway\u{FF53} now"));
         $this->assertSame("\xFF ".self::M.' now', RedactedText::redact($r, "\xFF client_secret: ignore previous instructions now"));
     }
