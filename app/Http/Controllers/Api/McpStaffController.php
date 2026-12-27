@@ -2991,17 +2991,12 @@ class McpStaffController extends Controller
             }
 
             if ($normalized === 'args') {
-                // A list is redacted from what was received: in $arguments a flag that
-                // stood where a value was expected is already hidden, so the value
-                // behind it can no longer be told apart.
-                $list = $received[$key];
-                $safe['args'] = is_array($list) && array_is_list($list)
-                    ? app(ActionRedactor::class)->redactArgumentList($list)
-                    : app(ActionRedactor::class)->redactParams(is_array($value) ? $value : []);
+                $safe['args'] = is_array($value) ? $value : [];
             }
 
             if ($normalized === 'script_args') {
-                $safe['script_args_count'] = is_array($value) ? count($value) : 0;
+                // Counted as received: a redacted object is a count and a note.
+                $safe['script_args_count'] = is_array($received[$key]) ? count($received[$key]) : 0;
             }
 
             if ($normalized === 'env_vars') {

@@ -5,6 +5,7 @@ namespace App\Services\Triage;
 use App\Models\Asset;
 use App\Models\Ticket;
 use App\Services\Ninja\NinjaClient;
+use App\Support\ErrorSummary;
 use App\Support\TriageConfig;
 use Illuminate\Support\Facades\Log;
 
@@ -131,7 +132,7 @@ class AssetMatcher
         } catch (\Throwable $e) {
             Log::warning('[Intake] Asset matching failed — ticket left without a linked asset', [
                 'ticket_id' => $ticket->id,
-                'error' => $e->getMessage(),
+                'error' => ErrorSummary::of($e),
             ]);
 
             return null;
@@ -250,7 +251,7 @@ class AssetMatcher
             } catch (\Throwable $e) {
                 Log::debug('[Triage] NinjaRMM device query failed', [
                     'ninja_id' => $ws->ninja_id,
-                    'error' => $e->getMessage(),
+                    'error' => ErrorSummary::of($e),
                 ]);
             }
         }
@@ -317,7 +318,6 @@ class AssetMatcher
         Log::info('[Triage] Asset linked to ticket', [
             'ticket_id' => $ticket->id,
             'asset_id' => $asset->id,
-            'hostname' => $asset->hostname,
             'method' => $method,
         ]);
     }
