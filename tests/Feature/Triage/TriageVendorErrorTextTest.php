@@ -125,7 +125,7 @@ class TriageVendorErrorTextTest extends TestCase
         array_walk_recursive($all, function (&$value): void {
             $value = $value instanceof \Throwable ? (string) $value : $value;
         });
-        $written = json_encode($all, JSON_THROW_ON_ERROR | JSON_PARTIAL_OUTPUT_ON_ERROR);
+        $written = json_encode($all, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
         foreach (['dana', 'payroll', 'vendor.example', 'update assets'] as $text) {
             $this->assertStringNotContainsStringIgnoringCase($text, $written);
         }
@@ -180,7 +180,7 @@ class TriageVendorErrorTextTest extends TestCase
         $this->assertNoErrorText($result);
     }
 
-    /** @return array<string, array{\Throwable, string, string}> the error, what the AI reads after the tool's name, the log's word for it */
+    /** @return array<string, array{\Throwable, string, string}> the error, the kind and status the AI is told, what the log line holds */
     public static function kinds(): array
     {
         return [
@@ -199,6 +199,11 @@ class TriageVendorErrorTextTest extends TestCase
             'other, no answer' => [new ConnectException(self::TEXT, new Request('GET', '/'), null, ['errno' => CURLE_COULDNT_CONNECT]), 'Kind: other.', ConnectException::class],
             'other, a RequestException without an answer' => [new RequestException(self::TEXT, new Request('GET', '/'), null, null, ['errno' => CURLE_COULDNT_CONNECT]), 'Kind: other.', RequestException::class],
             'other, a database error' => [self::databaseError(), 'Kind: other.', self::DATABASE_ERROR],
+            'not found, two errors down' => [new \RuntimeException(self::TEXT, 0, new \RuntimeException(self::TEXT, 0, self::http(404))), 'Kind: not found. HTTP status: 404.', \RuntimeException::class.' HTTP 404'],
+            'timed out, two errors down' => [new \RuntimeException(self::TEXT, 0, new \RuntimeException(self::TEXT, 0, self::timeout())), 'Kind: timed out.', \RuntimeException::class],
+            'timed out, our own limit one error down' => [new \RuntimeException(self::TEXT, 0, CippClient::readDeadlineFailure(self::TEXT)), 'Kind: timed out.', \RuntimeException::class],
+            'not found, over a cause with another status' => [new NinjaClientException(self::TEXT, 404, previous: self::http(500)), 'Kind: not found. HTTP status: 404.', NinjaClientException::class.' HTTP 404'],
+            'timed out, over a cause that was not found' => [new ConnectException(self::TEXT, new Request('GET', '/'), self::http(404), ['errno' => CURLE_OPERATION_TIMEDOUT]), 'Kind: timed out. HTTP status: 404.', ConnectException::class.' HTTP 404'],
             // The code of an ordinary error is not an HTTP status.
             'other, a code that is no status' => [new \RuntimeException(self::TEXT, 404), 'Kind: other.', \RuntimeException::class],
         ];
@@ -223,18 +228,19 @@ class TriageVendorErrorTextTest extends TestCase
         $this->assertNoErrorText($result);
     }
 
-    /** @return array<string, array{\Throwable, string}> the error, the log's word for it */
+    /** @return array<string, array{\Throwable, string, string}> the error, what the log line holds, the kind and status the AI is told */
     public static function escaping(): array
     {
         return [
-            'a database error' => [self::databaseError(), self::DATABASE_ERROR],
-            'an error in the code' => [new \TypeError(self::TEXT), \TypeError::class],
+            'a database error' => [self::databaseError(), self::DATABASE_ERROR, 'Kind: other.'],
+            'an error in the code' => [new \TypeError(self::TEXT), \TypeError::class, 'Kind: other.'],
+            'a refused call' => [self::http(403), ClientException::class.' HTTP 403', 'Kind: refused. HTTP status: 403.'],
         ];
     }
 
     /** The whole step, with the real AI client: a tool's error that nothing in the tool catches. */
     #[DataProvider('escaping')]
-    public function test_an_error_that_escapes_a_tool_in_the_triage_step(\Throwable $error, string $logged): void
+    public function test_an_error_that_escapes_a_tool_in_the_triage_step(\Throwable $error, string $logged, string $told): void
     {
         $this->throwAt = ['[Triage] Tool call' => $error];
 
@@ -243,7 +249,7 @@ class TriageVendorErrorTextTest extends TestCase
         $this->assertSame(['tool' => 'search_tickets', 'error' => $logged], $this->contextOf('[Triage] Tool failed'));
         $this->assertSame(['tool', 'ticket_id', 'input'], array_keys($this->contextOf('[Triage] Tool call', 'debug')));
         $given = $this->toolResult();
-        $this->assertStringContainsString('search_tickets failed. Kind: other. This is not an empty result.', $given);
+        $this->assertStringContainsString("search_tickets failed. {$told} This is not an empty result.", $given);
         $this->assertNoErrorText($given);
     }
 
@@ -311,10 +317,10 @@ class TriageVendorErrorTextTest extends TestCase
         $this->ai([$this->toolUse('search_tickets'), $this->text('done')])->runToolLoop(
             'system', 'question',
             [['name' => 'search_tickets', 'description' => 'x', 'input_schema' => ['type' => 'object', 'properties' => ['query' => ['type' => 'string']]]]],
-            fn () => throw new \DomainException(self::TEXT),
+            fn () => throw new NinjaClientException(self::TEXT, 503),
         );
 
-        $this->assertSame(['tool' => 'search_tickets', 'error' => \DomainException::class], $this->contextOf('[AiClient] Tool execution failed'));
+        $this->assertSame(['tool' => 'search_tickets', 'error' => NinjaClientException::class.' HTTP 503'], $this->contextOf('[AiClient] Tool execution failed'));
         $this->assertNoErrorText();
         $this->assertSame(json_encode(['error' => 'search_tickets failed. Kind: other. This is not an empty result.']), $this->toolResult());
     }
@@ -327,6 +333,10 @@ class TriageVendorErrorTextTest extends TestCase
             'a type and a code' => [json_encode(['error' => ['type' => 'billing', 'code' => 'credit_low', 'message' => self::TEXT]]), 'billing', 'credit_low'],
             'a number as code' => [json_encode(['error' => ['code' => 1113, 'message' => self::TEXT]]), null, 1113],
             'text where a word belongs' => [json_encode(['error' => ['type' => self::TEXT, 'code' => [self::TEXT]]]), null, null],
+            'words with spaces' => [json_encode(['error' => ['type' => 'note of dana.field', 'code' => 'on DANA-LAPTOP']]), null, null],
+            'a word with a line break behind it' => [json_encode(['error' => ['type' => "billing\n", 'code' => "credit_low\n"]]), null, null],
+            'a word of 64 characters' => [json_encode(['error' => ['type' => str_repeat('a', 64), 'code' => str_repeat('b', 64)]]), str_repeat('a', 64), str_repeat('b', 64)],
+            'a word of 65 characters' => [json_encode(['error' => ['type' => str_repeat('a', 65), 'code' => str_repeat('b', 65)]]), null, null],
             'an error that is only text' => [json_encode(['error' => self::TEXT]), null, null],
             'not JSON' => [self::TEXT, null, null],
         ];

@@ -413,6 +413,29 @@ class ContactResolverClientTest extends TestCase
         return $rows;
     }
 
+    /** The change comes at the last lookup before the AI step, so only a check after that lookup sees it. */
+    public function test_a_staff_change_during_the_last_lookup_before_the_ai_step_ends_the_step(): void
+    {
+        $ticket = $this->ticket(null, 'trouble on TESTBOXONE');
+        Setting::setValue('triage_stage_contact_allcaps', '1');
+        config(['services.ai.api_key' => 'test-value']);
+        $this->assertTrue(AiConfig::isConfigured());
+        $ai = $this->mock(AiClient::class);
+        $ai->shouldNotReceive('complete');
+        $lookups = 0;
+        DB::listen(function ($query) use (&$lookups, $ticket): void {
+            // Two lookups for the one name: by hostname, then by device name.
+            if (in_array('TESTBOXONE', $query->bindings, true) && ++$lookups === 2) {
+                Ticket::whereKey($ticket->id)->update(['client_id' => $this->own->id]);
+            }
+        });
+
+        $this->assertNull(ContactResolver::resolve($ticket, $ai));
+
+        $this->assertSame(2, $lookups);
+        $this->assertSame([$this->own->id, null], [$ticket->client_id, $ticket->contact_id]);
+    }
+
     #[DataProvider('staleMatches')]
     public function test_a_match_that_changed_after_the_lookup_is_refused(string $strategy, string $what, array $new, bool $ticketHasClient): void
     {
