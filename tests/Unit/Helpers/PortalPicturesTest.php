@@ -75,11 +75,15 @@ class PortalPicturesTest extends TestCase
             'text outside, then a picture link' => ["Text $a$o</a>", 'Text '],
             'address as text' => ['<a href="'.self::OUTSIDE.'">'.self::OUTSIDE.'</a>', '<a href="'.self::OUTSIDE.'">'.self::OUTSIDE.'</a>'],
             'link without end' => ["x $a$o y", "x $a y"],
+            'link without end, nothing after the picture' => ["x $a$o", "x $a"],
             'end without a link' => ["$o</a>x", '</a>x'],
             'another spelling of a no-break space' => ["$a$o&#xa0;</a>", $a.'&#xa0;</a>'],
+            'one no-break space written inside another' => ["$a$o&&nbsp;#160;</a>", $a.'&&nbsp;#160;</a>'],
             'zero-width space' => ["$a$o\u{200b}</a>", $a."\u{200b}</a>"],
             'line beside it' => ["$a$o<hr></a>", '<hr>'],
             'hidden field beside it' => ["$a$o<input type=\"hidden\"></a>", $a.'<input type="hidden"></a>'],
+            'picture field beside it' => ["$a$o<input type=\"image\" src=\"/attachments/1/a.png\"></a>", ''],
+            'empty link that starts before the end' => ["$a$o$a</a></a>", $a.$a.'</a></a>'],
             'link that starts before the end' => ["$a$o{$a}Shop</a></a>", $a.$a.'Shop</a></a>'],
             'second end tag' => ["$a$o</a></a>x", '</a>x'],
             'another end tag inside' => ["$a<b>$o</b>Shop</a>", $a.'<b></b>Shop</a>'],
@@ -95,14 +99,18 @@ class PortalPicturesTest extends TestCase
     #[DataProvider('otherForms')]
     public function test_other_ways_to_load_a_picture_give_the_staff_result_without_its_placeholders(string $html, string $expected): void
     {
-        $this->assertSame($expected, StaffPagePictures::forPortal($html));
+        $result = StaffPagePictures::forPortal($html);
+
+        $this->assertSame($expected, $result);
+        // Also if the staff result is wrong: no tag holds the address, except a link that was written as a link.
+        $this->assertDoesNotMatchRegularExpression('~<[^>]*(?<!href=")https://pictures\.example\.com~i', $result);
     }
 
     public static function otherForms(): array
     {
-        // A placeholder is a link that opens in a new tab, "[picture]", or the alt text alone.
+        // In these rows a placeholder is a link as placeholder() writes it, "[picture]", or "Logo" as the whole result.
         return array_map(
-            fn (array $row) => [$row[0], preg_replace('~<a href="[^"]*" target="_blank"[^>]*>.*?</a>|\[picture\]|^Logo$~', '', $row[1])],
+            fn (array $row) => [$row[0], preg_replace('~<a href="[^"]*" target="_blank" rel="noopener noreferrer">[^<]*</a>|\[picture\]|^Logo$~', '', $row[1])],
             StaffPagePicturesTest::writtenForms(),
         );
     }

@@ -54,8 +54,8 @@ class StaffPagePictures
     /**
      * The same rule for a page that a client reads, but nothing stands in the place of a picture that
      * does not stay. The tags of a link around it go too, unless the link also holds text (see
-     * isBlank()), a kept picture or an input tag. They stay when the link has no end tag, or when
-     * another link starts before it.
+     * isBlank()), a kept picture or an input tag that is no picture (see pictureAddress()). They stay
+     * when the link has no end tag, or when another link starts before its end tag.
      */
     public static function forPortal(?string $html): string
     {
@@ -159,7 +159,7 @@ class StaffPagePictures
      */
     private static function isBlank(string $text): bool
     {
-        return trim(str_replace(['&nbsp;', '&#160;', "\u{a0}"], '', $text), self::SPACE_SIGNS) === '';
+        return trim(strtr($text, ['&nbsp;' => '', '&#160;' => '', "\u{a0}" => '']), self::SPACE_SIGNS) === '';
     }
 
     /**
