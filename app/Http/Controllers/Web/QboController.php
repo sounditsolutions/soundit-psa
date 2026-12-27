@@ -76,15 +76,11 @@ class QboController extends Controller
     }
 
     /**
-     * Landing page when a user disconnects from within QBO.
-     * Intuit redirects here — clears tokens if the user is authenticated.
+     * Landing page Intuit sends people to after a disconnect inside QuickBooks.
+     * It is a plain GET, so it shows a text and leaves the stored connection as it is.
      */
-    public function disconnected(QboClient $qboClient)
+    public function disconnected()
     {
-        if (auth()->check()) {
-            $qboClient->disconnect();
-        }
-
         return view('legal.qbo-disconnected');
     }
 

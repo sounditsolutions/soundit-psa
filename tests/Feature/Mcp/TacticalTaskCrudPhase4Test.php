@@ -501,6 +501,38 @@ class TacticalTaskCrudPhase4Test extends TestCase
         $this->assertFalse((bool) $deleted->json('result.isError'), (string) $deleted->json('result.content.0.text'));
     }
 
+    public function test_reading_a_policy_task_says_where_its_results_are_and_an_ordinary_task_does_not(): void
+    {
+        $this->configureTactical();
+        $this->configureAiActor();
+        $token = $this->token(['tactical_get_task']);
+
+        $tactical = Mockery::mock(TacticalClient::class);
+        $tactical->shouldReceive('getTasks')->twice()->andReturn($this->tasks());
+        $tactical->shouldReceive('getTask')->once()->with(21)->andReturn($this->tasks()[0] + ['task_result' => []]);
+        $tactical->shouldReceive('getTask')->once()->with(22)->andReturn($this->tasks()[1] + ['task_result' => []]);
+        $this->app->instance(TacticalClient::class, $tactical);
+
+        $read = function (int $taskId) use ($token): array {
+            $answer = $this->callTool($token, 'tactical_get_task', ['reason' => 'Read task detail.', 'task_id' => $taskId]);
+            $this->assertFalse((bool) $answer->json('result.isError'), (string) $answer->json('result.content.0.text'));
+
+            return json_decode((string) $answer->json('result.content.0.text'), true, flags: JSON_THROW_ON_ERROR);
+        };
+
+        $ordinary = $read(21);
+        $this->assertSame(21, $ordinary['task']['task_id']);
+        $this->assertArrayNotHasKey('task_result_note', $ordinary);
+
+        $policy = $read(22);
+        $this->assertSame([], $policy['task']['task_result']);
+        $this->assertSame(
+            'This is a policy task. Tactical keeps its results per device, not on the task. For the last result on one device, use tactical_get_device_tasks for that device.',
+            $policy['task_result_note'],
+        );
+        $this->assertContains('tactical_get_device_tasks', McpToolRegistry::allToolNames());
+    }
+
     public function test_agent_and_policy_task_runs_validate_scope_and_use_source_confirmed_run_routes(): void
     {
         $this->configureTactical();

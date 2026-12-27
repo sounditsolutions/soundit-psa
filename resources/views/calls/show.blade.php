@@ -146,7 +146,7 @@
                     {{-- Call Summary --}}
                     @if($call->call_summary)
                     <div class="mb-3">
-                        {!! App\Helpers\MarkdownRenderer::render($call->call_summary) !!}
+                        {!! App\Helpers\StaffPagePictures::filter(App\Helpers\MarkdownRenderer::render($call->call_summary)) !!}
                     </div>
                     @endif
 
@@ -154,7 +154,7 @@
                     @if($call->next_steps)
                     <div class="mb-3">
                         <strong>Next Steps</strong>
-                        {!! App\Helpers\MarkdownRenderer::render($call->next_steps) !!}
+                        {!! App\Helpers\StaffPagePictures::filter(App\Helpers\MarkdownRenderer::render($call->next_steps)) !!}
                     </div>
                     @endif
 
@@ -166,7 +166,7 @@
                         </a>
                         <div class="collapse mt-2" id="coaching-notes">
                             <div class="card card-body bg-light small">
-                                {!! App\Helpers\MarkdownRenderer::render($call->coaching_notes) !!}
+                                {!! App\Helpers\StaffPagePictures::filter(App\Helpers\MarkdownRenderer::render($call->coaching_notes)) !!}
                             </div>
                         </div>
                     </div>
