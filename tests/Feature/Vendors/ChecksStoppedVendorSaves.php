@@ -81,9 +81,14 @@ trait ChecksStoppedVendorSaves
         });
     }
 
-    /** The typed values go back to the form. Nothing else in the session may hold an address. */
-    private function assertSessionKeepsNoAddress(string $name): void
+    /**
+     * Exactly the given input goes back to the form. Nothing else in the session may hold an address.
+     *
+     * @param  array<string, string>  $input  empty when no form may get any
+     */
+    private function assertSessionKeepsNoAddress(string $name, array $input): void
     {
+        $this->assertEquals($input, session('_old_input', []), "{$name}: the input kept for the form");
         $kept = serialize(Arr::except(session()->all(), '_old_input'));
         $this->assertStringNotContainsString(self::ADDRESS_END, $kept, "{$name}: the session");
     }
@@ -99,7 +104,7 @@ trait ChecksStoppedVendorSaves
         $response = $this->from(route('dashboard'))->$method($url, $input);
         $this->assertSame([302, $page], [$response->status(), $response->headers->get('Location')], $name);
         $response->assertSessionMissing('success');
-        $this->assertSessionKeepsNoAddress($name);
+        $this->assertSessionKeepsNoAddress($name, $input);
         $sqlstate = [1205 => 'HY000', 1213 => '40001'][$driverCode];
         $this->assertSame(["warning [Vendors] Vendor save stopped by a lock sqlstate=\"{$sqlstate}\" driver_code={$driverCode}"], $this->logged, $name);
 
