@@ -21,9 +21,13 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
- * .text-muted and .btn-outline-secondary in the navy bar of a card header are a quieter white. In a
- * bar with a bg-* class, and on a light surface inside a bar, they keep Bootstrap's grey. The title
- * of a bar that bg-white, bg-light or bg-opacity-10 makes light is navy.
+ * .text-muted and .btn-outline-secondary inside the navy bar of a card header are a quieter white.
+ * They keep Bootstrap's grey when the class attribute of the nearest bar around them contains "bg-".
+ * They also keep it on or in an element that sits inside a bar and either has "bg-" in its class
+ * attribute or has one of these classes. For both: dropdown-menu, modal, input-group-text. For the
+ * text: form-control, form-select. For the button: alert, list-group-item.
+ *
+ * The title of a bar with the class bg-white, bg-light or bg-opacity-10 is navy.
  *
  * The colour is resolved from the stylesheets by importance, specificity and order. Rules in a
  * media block count as if the block applied. This is not what a browser draws.
@@ -104,11 +108,12 @@ class CardHeaderTextColourTest extends TestCase
         $this->assertSame('var(--primary)', $this->resolve($rules, $bar, 'background'));
         $this->assertSame('#fff', $this->resolve($rules, $bar, 'color'));
 
-        $this->assertSame(self::QUIET_WHITE, $this->resolve($rules, $number, 'color'));
+        $colour = $this->resolve($rules, $number, 'color');
+        $this->assertSame(self::QUIET_WHITE, $colour);
 
         $navy = $this->resolve($rules, $page->document->documentElement, '--primary');
         $this->assertSame(self::NAVY, $navy);
-        $contrast = $this->contrast(self::QUIET_WHITE, $navy);
+        $contrast = $this->contrast($colour, $navy);
         $this->assertGreaterThanOrEqual(4.5, $contrast);
         $this->assertLessThan($this->contrast('#fff', $navy), $contrast);
     }
@@ -216,7 +221,7 @@ class CardHeaderTextColourTest extends TestCase
     }
 
     #[DataProvider('greyButtonPlaces')]
-    public function test_a_grey_outline_button_that_is_not_on_the_navy_keeps_its_grey(string $html): void
+    public function test_a_grey_outline_button_in_a_place_the_rule_leaves_out_keeps_its_grey(string $html): void
     {
         [$rules, $button] = $this->target($html);
 
@@ -242,6 +247,13 @@ class CardHeaderTextColourTest extends TestCase
             'input group text in a bar' => ['<div class="card-header"><span class="input-group-text">'.$button.'</span></div>'],
             'light box in a bar' => ['<div class="card-header"><div class="bg-light">'.$button.'</div></div>'],
             'light button in a bar' => ['<div class="card-header"><button id="t" class="btn btn-outline-secondary bg-white">x</button></div>'],
+            'dropdown menu deeper in a bar' => ['<div class="card-header"><div class="dropdown"><ul class="dropdown-menu"><li>'.$button.'</li></ul></div></div>'],
+            'light button deeper in a bar' => ['<div class="card-header"><div class="d-flex"><button id="t" class="btn btn-outline-secondary bg-white">x</button></div></div>'],
+            'a button that is a dropdown menu' => ['<div class="card-header"><button id="t" class="btn btn-outline-secondary dropdown-menu">x</button></div>'],
+            'a button that is a modal' => ['<div class="card-header"><button id="t" class="btn btn-outline-secondary modal">x</button></div>'],
+            'a button that is an alert' => ['<div class="card-header"><button id="t" class="btn btn-outline-secondary alert">x</button></div>'],
+            'a button that is a list group item' => ['<div class="card-header"><button id="t" class="btn btn-outline-secondary list-group-item">x</button></div>'],
+            'a button that is input group text' => ['<div class="card-header"><button id="t" class="btn btn-outline-secondary input-group-text">x</button></div>'],
         ];
     }
 
@@ -296,8 +308,25 @@ class CardHeaderTextColourTest extends TestCase
         ));
     }
 
+    #[DataProvider('reachedPlaces')]
+    public function test_a_navy_bar_inside_a_white_bar_and_a_place_deeper_in_the_bar_are_reached(string $html): void
+    {
+        $this->assertSame(self::QUIET_WHITE, $this->targetColour(sprintf($html, '<small id="t" class="text-muted">x</small>')));
+
+        [$rules, $button] = $this->target(sprintf($html, '<button id="t" class="btn btn-outline-secondary">x</button>'));
+        $this->assertSame(self::BUTTON_ON_NAVY['rest'], $this->buttonColours($rules, $button));
+    }
+
+    public static function reachedPlaces(): array
+    {
+        return [
+            'navy bar inside a white bar' => ['<div class="card-header bg-white"><div class="card-header">%s</div></div>'],
+            'deeper in the navy bar' => ['<div class="card-header"><div class="d-flex">%s</div></div>'],
+        ];
+    }
+
     #[DataProvider('greyPlaces')]
-    public function test_muted_text_that_is_not_on_the_navy_keeps_its_grey(string $html): void
+    public function test_muted_text_in_a_place_the_rule_leaves_out_keeps_its_grey(string $html): void
     {
         $this->assertSame(self::GREY, $this->targetColour($html));
     }
@@ -311,12 +340,19 @@ class CardHeaderTextColourTest extends TestCase
             'white bar' => ['<div class="card-header bg-white fw-semibold">'.$muted.'</div>'],
             'light green bar' => ['<div class="card-header bg-success bg-opacity-10">'.$muted.'</div>'],
             'dropdown menu in a bar' => ['<div class="card-header"><ul class="dropdown-menu"><li>'.$muted.'</li></ul></div>'],
+            'dropdown menu deeper in a bar' => ['<div class="card-header"><div class="dropdown"><ul class="dropdown-menu"><li>'.$muted.'</li></ul></div></div>'],
+            'the form-control element deeper in a bar' => ['<div class="card-header"><div class="input-group"><input id="t" class="form-control text-muted"></div></div>'],
             'modal in a bar' => ['<div class="card-header"><div class="modal"><div class="modal-body">'.$muted.'</div></div></div>'],
             'inside a light badge in a bar' => ['<div class="card-header"><span class="badge bg-light">'.$muted.'</span></div>'],
             'the light badge itself' => ['<div class="card-header"><span id="t" class="badge bg-white text-muted">x</span></div>'],
-            'input in a bar' => ['<div class="card-header"><input id="t" class="form-control text-muted"></div>'],
-            'select in a bar' => ['<div class="card-header"><select id="t" class="form-select text-muted"></select></div>'],
+            'an input with the form-control class in a bar' => ['<div class="card-header"><input id="t" class="form-control text-muted"></div>'],
+            'a select with the form-select class in a bar' => ['<div class="card-header"><select id="t" class="form-select text-muted"></select></div>'],
             'input group text in a bar' => ['<div class="card-header"><span id="t" class="input-group-text text-muted">x</span></div>'],
+            'the dropdown menu itself' => ['<div class="card-header"><ul id="t" class="dropdown-menu text-muted"></ul></div>'],
+            'the modal itself' => ['<div class="card-header"><div id="t" class="modal text-muted"></div></div>'],
+            'inside an element with the form-control class in a bar' => ['<div class="card-header"><div class="form-control">'.$muted.'</div></div>'],
+            'inside an element with the form-select class in a bar' => ['<div class="card-header"><div class="form-select">'.$muted.'</div></div>'],
+            'inside input group text in a bar' => ['<div class="card-header"><span class="input-group-text">'.$muted.'</span></div>'],
         ];
     }
 
