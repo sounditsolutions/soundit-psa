@@ -485,7 +485,7 @@ class WikiRedactor
      * without the joined rules and what came after them. If the "is now" rule finds something in the text, also whether
      * it would without that rule and the sentence forms; if the sentence forms do, also without them alone. All but the
      * first are asked for redact() and for RedactedText::redact(). They are also asked for both results as PromptFence
-     * folds them, and there it counts only if the folded result of all rules passes.
+     * folds them, and there it counts only if the folded result of all rules passes, or that without the sentence forms.
      * These rules hide a leftover such as PASSWORD=""."x" that made a caller withhold a text in which something else
      * can still be read. True on an engine error in the "is now" rule, in the sentence forms or in the fold.
      */
@@ -513,7 +513,9 @@ class WikiRedactor
         if ($values !== []) {
             $readers[] = new self(readsForms: false);
         }
-        $passes = null; // whether the result of all rules, folded, passes the scan
+        // Whether the result of all rules, folded, passes the scan, or that without the sentence forms does: what only
+        // they flag there must not switch off the check that was made before them.
+        $passes = null;
         foreach ($readers as $before) {
             // Some callers hide the rest of a cut instruction phrase too. A scan of that also stands for a scan after one
             // more redact(): it finds nothing only where redact() changes nothing.
@@ -528,7 +530,7 @@ class WikiRedactor
                 if ($folded === null) {
                     return true;
                 }
-                if ($folded !== $result && $before->scan($folded) !== [] && ($passes ??= $this->passesWhenFolded($text))) {
+                if ($folded !== $result && $before->scan($folded) !== [] && ($passes ??= $this->passesWhenFolded($text) || (new self(readsForms: false))->passesWhenFolded($text))) {
                     return true;
                 }
             }

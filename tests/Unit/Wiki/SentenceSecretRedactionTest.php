@@ -346,6 +346,27 @@ class SentenceSecretRedactionTest extends TestCase
         $this->assertFalse($redactor->failsWithoutScriptRules('client_secret is zq1 end'));
     }
 
+    /** @return array<string, array{string}> */
+    public static function flaggedByAFormAfterTheFold(): array
+    {
+        return [
+            'to' => ["pass is now a \u{ff30}AS\u{ff33} to 1://@toke\u{200b}n=="],
+            'is' => ["\u{ff50}\u{ff57}\u{ff44}\u{ff12} is 1;pass=\"\"pass is ://@p\u{2060}in to ,"],
+            'has been changed to' => ["://\u{ff34}\u{ff2f}\u{ff2b}\u{ff25}\u{ff2e} has been changed to \"pass is now x@\u{ff53}\u{ff45}\u{ff43}\u{ff52}\u{ff45}\u{ff54}:P"],
+            'one word' => ["tok\u{ad}en a is now x\"pw\":\"\"://\u{1d42c}\u{1d41e}\u{1d41c}\u{1d42b}\u{1d41e}\u{1d42d}is@"],
+        ];
+    }
+
+    /** Only a sentence form flags the folded result here. The check for what the older rules hid must still be made. */
+    #[DataProvider('flaggedByAFormAfterTheFold')]
+    public function test_a_form_that_flags_the_folded_result_does_not_switch_off_the_older_check(string $text): void
+    {
+        $redactor = new WikiRedactor;
+
+        $this->assertNotSame([], $redactor->scan((new PromptFence)->normalizeUntrusted($redactor->redact($text))));
+        $this->assertTrue($redactor->failsWithoutScriptRules($text));
+    }
+
     /** Some callers redact twice. The first pass must not take the key name and leave its value. */
     public function test_a_second_pass_still_finds_a_key_behind_a_hidden_value(): void
     {
