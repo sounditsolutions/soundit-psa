@@ -583,6 +583,7 @@ class BillingApplyOnSignTest extends TestCase
             'a space in front' => ['365', ' 365', 'refused:restore_line_changed'],
             'a space behind' => ['365', '365 ', 'refused:restore_line_changed'],
             'a space behind words' => ['Example support', 'Example support ', 'refused:restore_line_changed'],
+            'a capital letter' => ['Example support', 'Example Support', 'refused:restore_line_changed'],
             'leading zeros removed' => ['0012345', '12345', 'refused:restore_line_changed'],
             'a point added' => ['365', '365.', 'refused:restore_line_changed'],
             'a zero decimal added' => ['365', '365.0', 'refused:restore_line_changed'],
