@@ -7,6 +7,7 @@ use App\Services\Wiki\Mining\RedactedText;
 use App\Services\Wiki\Mining\WikiRedactor;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Process\Process;
 
 /** A key word, "is now" and a value, as in "password is now x". Every value here is synthetic. */
 class KeyIsNowRedactionTest extends TestCase
@@ -230,19 +231,18 @@ class KeyIsNowRedactionTest extends TestCase
         }
     }
 
-    /** Without the compiled patterns a long word in front of "is now" must not be read again from each letter. */
+    /** Where PHP does not compile patterns, a long word in front of "is now" must not be read again from each letter. */
     public function test_a_long_word_is_fast_without_compiled_patterns(): void
     {
-        $jit = ini_set('pcre.jit', '0');
-        try {
-            $start = microtime(true);
-            $violations = (new WikiRedactor)->scan(str_repeat('b', 5000).' is now x');
-            $seconds = microtime(true) - $start;
-        } finally {
-            ini_set('pcre.jit', (string) $jit);
-        }
+        // A process of its own: a pattern that this one has compiled stays compiled.
+        $code = 'require $argv[1]; $start = microtime(true); $found = (new '.WikiRedactor::class.')->scan(str_repeat("b", 5000)." is now x");'
+            .' echo json_encode([ini_get("pcre.jit"), $found, microtime(true) - $start]);';
+        $process = new Process([PHP_BINARY, '-d', 'pcre.jit=0', '-r', $code, (string) (new \ReflectionClass(WikiRedactor::class))->getFileName()]);
+        $process->mustRun();
+        [$jit, $found, $seconds] = json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR);
 
-        $this->assertSame([], $violations);
+        $this->assertSame('0', $jit);
+        $this->assertSame([], $found);
         $this->assertLessThan(1.0, $seconds);
     }
 }
