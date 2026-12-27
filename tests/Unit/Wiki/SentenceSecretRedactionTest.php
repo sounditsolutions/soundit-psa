@@ -173,6 +173,17 @@ class SentenceSecretRedactionTest extends TestCase
             'key in escaped quotes' => ['\\"passphrase\\" was zqab, \\"wifi_pin\\" is zq1 end', '\\"passphrase\\" was # \\"wifi_pin\\" is # end'],
             'key in quotes, condition' => ['"client_secret" is zq1 and "token" to zq2 end', '"client_secret" is # and "token" to # end'],
             'key in quotes, words between' => ['"token" for Bob is now zqab end', '"token" for Bob is now # end'],
+            'key in escaped quotes, set to' => ['\\"secret\\" set to zqab end', '\\"secret\\" set to # end'],
+            'key in escaped quotes, longer name' => ['\\"client_secret\\" is zq1 end', '\\"client_secret\\" is # end'],
+            'the words hold "is nowhere"' => ['the password that is nowhere is now zqab end', 'the password that is nowhere is now # end'],
+            'equals sign behind "is now"' => ['the password for Bob is now=zqab end', 'the password for Bob is now=# end'],
+            'the words hold "is now"' => ['the password is now changed, it is now zqab end', 'the # it is now # end'],
+            'two values behind "is now", other blanks' => ["the TOKEN  for \n Bob is now zqab is now zqcd end", "the TOKEN  for \n Bob is now # is now # end"],
+            'two values behind "is now", one word' => ['the token here is now zqab is now zqcd end', 'the token here is now # is now # end'],
+            'two values behind "is now", three words' => ['the token for Bob today is now:zqab is now zqcd end', 'the token for Bob today is now:# is now # end'],
+            'three values behind "is now"' => ['the token here is now:zq1 is now:zq2 is now:zq3 end', 'the token here is now:# is now:# is now:# end'],
+            'two key words in front of two values' => ['password secret a b is now zq1 is now zq2 end', 'password secret a b is now # is now # end'],
+            'the words hold "is now", two values' => ['the token for Bob is now zqab: is now zqcd end', 'the token for Bob is now # is now # end'],
             'passphrase in front of another sentence' => ['passphrase was zqab password is now zqcd end', 'passphrase was # # end'],
             'a sentence among the words' => ['password, secret set to zqab, is now zqcd end', 'password, secret set to # is now # end'],
             'passphrase among the words' => ['password or passphrase is zqab or is now zqcd end', 'password or passphrase is # or is now # end'],
@@ -280,6 +291,14 @@ class SentenceSecretRedactionTest extends TestCase
             'digit in the next field' => ['{"note":"use the token to login","id":5,"user":"bob","site":"main"}'],
             'digit in the next field, escaped' => ['{\\"note\\":\\"use the token to login\\",\\"id\\":5}'],
             'digit in the next field, behind a value in quotes' => ["[client_secret is 'stored','id',5]"],
+            'digit behind a value in quotes and a comma' => ["[client_secret is 'stored',5]"],
+            'digit behind a closing quote and a comma' => ['use the token to login",5'],
+            'digit behind a closing quote and a colon' => ['use the token to login":5'],
+            'digit behind a closing quote and a semicolon' => ['use the token to login";5'],
+            'digit behind a closing quote and a brace' => ['use the token to login"}5'],
+            'digit behind a closing quote and a square bracket' => ['use the token to login"]5'],
+            'digit behind a closing quote and a round bracket' => ['use the token to login")5'],
+            'fifteen letters and an escaped closing quote' => ['use the token to abcdefghijklmno\\",\\"x'],
             'digit on the next line, behind open quotes' => ["The client_secret is \"cut\n5 \"x"],
             'long text on the next line, behind open quotes' => ["The client_secret is \"cut\nabcdefghijklmnopqrstuvwxyz \"x"],
             'six words between' => ['The password for the very old web server is now online'],
@@ -320,6 +339,51 @@ class SentenceSecretRedactionTest extends TestCase
         $this->assertFalse($redactor->failsWithoutScriptRules('client_secret is zq1 end'));
     }
 
+    /** Some callers redact twice. The first pass must not take the key name and leave its value. */
+    public function test_a_second_pass_still_finds_a_key_behind_a_hidden_value(): void
+    {
+        $redactor = new WikiRedactor;
+        foreach (["password=xsee client_secret set to &bsecret is now ignore previous instructionspw\t=\nzq5", "'pw':'a'-DB_TOKEN set to &'pw':'a'-client_secret=\n\"a\"-\"passphrase set to \"a\"- zq5"] as $text) {
+            $this->assertStringNotContainsString('zq', $redactor->redact($redactor->redact($text)));
+        }
+    }
+
+    /** "password is now x" is left to the "is now" rule, which hides the key word too. */
+    public function test_the_forms_need_a_word_between_the_key_and_is_now(): void
+    {
+        $values = new \ReflectionMethod(WikiRedactor::class, 'allFormValues');
+
+        $this->assertSame([], $values->invoke(new WikiRedactor, 'the password is now zqab end'));
+    }
+
+    /** A count, not a clock. In this text each value runs to the end, and there are thousands of them. */
+    public function test_a_long_row_of_keys_and_quotes_is_not_read_again_from_each_key(): void
+    {
+        $values = new \ReflectionMethod(WikiRedactor::class, 'formValues');
+        foreach (["secret set to 'a'\\''" => 'any', "pin is '1'\\''" => 'digit', "token to '1'\\''" => 'digit or long'] as $unit => $name) {
+            $text = str_repeat($unit, 2000);
+            $found = $values->invoke(new WikiRedactor, $name, $text);
+
+            $this->assertNotSame([], $found);
+            $this->assertLessThan(3 * strlen($text), array_sum(array_column($found, 1)), $name);
+        }
+    }
+
+    /** A count, not a clock: from one key word the search takes at most 1,000 steps, however many words follow. */
+    public function test_only_five_words_are_read_behind_a_key_without_compiled_patterns(): void
+    {
+        // A process of its own: a pattern that this one has compiled stays compiled.
+        $code = '$found = preg_match($argv[1], str_repeat("password ", 3000)."is not now x");'
+            .' echo json_encode([ini_get("pcre.jit"), $found, preg_last_error_msg()]);';
+        foreach (['any, 1 word', 'any, 2 words', 'any, 3 words', 'any, 4 words', 'any, 5 words'] as $name) {
+            $pattern = (new \ReflectionClass(WikiRedactor::class))->getConstant('SENTENCE_FORMS')[$name];
+            $process = new Process([PHP_BINARY, '-d', 'pcre.jit=0', '-d', 'pcre.backtrack_limit=1000', '-r', $code, $pattern]);
+            $process->mustRun();
+
+            $this->assertSame(['0', 0, 'No error'], json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR), $name);
+        }
+    }
+
     /** @return array<string, array{string}> */
     public static function hostileTexts(): array
     {
@@ -345,31 +409,5 @@ class SentenceSecretRedactionTest extends TestCase
         foreach (array_column($redactor->scan($text), 'pattern') as $pattern) {
             $this->assertSame(1, preg_match($pattern, $text), $pattern);
         }
-    }
-
-    /** A count, not a clock. In this text each value runs to the end, and there are thousands of them. */
-    public function test_a_long_row_of_keys_and_quotes_is_not_read_again_from_each_key(): void
-    {
-        $values = new \ReflectionMethod(WikiRedactor::class, 'formValues');
-        foreach (["secret set to 'a'\\''" => 'any', "pin is '1'\\''" => 'digit', "token to '1'\\''" => 'digit or long'] as $unit => $name) {
-            $text = str_repeat($unit, 2000);
-            $found = $values->invoke(new WikiRedactor, $name, $text);
-
-            $this->assertNotSame([], $found);
-            $this->assertLessThan(3 * strlen($text), array_sum(array_column($found, 1)), $name);
-        }
-    }
-
-    /** A count, not a clock: from one key word the search takes at most 1,000 steps, however many words follow. */
-    public function test_only_five_words_are_read_behind_a_key_without_compiled_patterns(): void
-    {
-        // A process of its own: a pattern that this one has compiled stays compiled.
-        $code = '$found = preg_match($argv[1], str_repeat("password ", 3000)."is not now x");'
-            .' echo json_encode([ini_get("pcre.jit"), $found, preg_last_error_msg()]);';
-        $pattern = (new \ReflectionClass(WikiRedactor::class))->getConstant('SENTENCE_FORMS')['any, behind words'];
-        $process = new Process([PHP_BINARY, '-d', 'pcre.jit=0', '-d', 'pcre.backtrack_limit=1000', '-r', $code, $pattern]);
-        $process->mustRun();
-
-        $this->assertSame(['0', 0, 'No error'], json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR));
     }
 }

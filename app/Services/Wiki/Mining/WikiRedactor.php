@@ -304,49 +304,53 @@ class WikiRedactor
     /** A key word as the "is now" rule reads it, with the quote that may stand behind it. */
     private const FORM_KEY = '(?:'.self::AFFIXED_KEY.'|passphrase|(?<![A-Za-z0-9])pin)(?:\\\\*+["\'])?+';
 
-    /**
-     * One to five words, each to the next space, up to "is now". They are read once and never given back, and a
-     * key word counts only in front of a space, so at most five key words read the same word.
-     */
-    private const WORDS_BETWEEN = '(?:\s++(?!is\s++now[\s:=])\S++){1,5}+';
+    /** A word between the key word and "is now", to the next space. */
+    private const FORM_WORD = '(?:\s++\S++)';
+
+    /** The end of each sentence form: the place where the value starts. */
+    private const VALUE_HERE = '(?=\S)(?<at>))~i';
 
     /**
      * The value as the "is now" rule reads it: a part in quotes, if there is one, and the rest to the next space or
      * key name. Then a sentence that is joined to it.
      */
-    private const FORM_VALUE = '(?<quoted>\(?+(?:(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.'(?:'.self::LATER_QUOTE.')?+(?:'.self::TAIL.')?+)?+)'
-        .'(?<rest>(?:(?!'.self::KEY_AHEAD.')\S)*+)(?<sentence>'.self::SENTENCE.')?+';
+    private const FORM_VALUE = '~\G(?<quoted>\(?+(?:(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.'(?:'.self::LATER_QUOTE.')?+(?:'.self::TAIL.')?+)?+)'
+        .'(?<rest>(?:(?!'.self::KEY_AHEAD.')\S)*+)(?<sentence>'.self::SENTENCE.')?+~i';
 
     /** Where the next field starts in the rest of a value, as in 'use the token to login","id":5'. */
     private const NEXT_FIELD = '~\\\\*+["\'][,;:}\])]~';
 
     /**
-     * Other sentences that tell a value. The name of each pattern says which values it hides, see formValues().
-     * The key word and the words behind it stay.
+     * Other sentences that tell a value. Each pattern finds the place where a value starts, and its name says which
+     * values are hidden there, see formValues(). The key word and the words behind it stay.
      *
-     * Any value: "secret has been changed to x", "secret set to x", "passphrase is x", "password for the router is
-     * now x". With a digit: "pin is 4821". With a digit or of 16 characters or more: "client_secret is x" and
-     * "secret to x". A key word alone in front of "is" or "was", and password, passphrase and pin in front of "to",
-     * are read by SECRET_PATTERNS, which hide any value.
+     * Any value: "secret has been changed to x", "secret set to x", "passphrase is x", and one to five words as in
+     * "password for the router is now x". With a digit: "pin is 4821". With a digit or of 16 characters or more:
+     * "client_secret is x" and "secret to x". A key word alone in front of "is" or "was", and password, passphrase
+     * and pin in front of "to", are read by SECRET_PATTERNS, which hide any value.
      *
      * An ordinary word goes too, as in "the password for the portal is now required". Still missed, by decision: a
      * pin without a digit behind "is" or "was", and a short value without a digit in the last two forms.
      */
     private const SENTENCE_FORMS = [
-        'any' => '~(?:'.self::FORM_KEY.'\s++(?:has\s++been\s++changed|set)\s++to\s++'
-            .'|passphrase(?:\\\\*+["\'])?+\s++(?:is|was)\s++)'.self::FORM_VALUE.'~i',
-        // Apart from the others: the words can hold a sentence of their own, as in "secret set to x, is now y".
-        'any, behind words' => '~'.self::FORM_KEY.self::WORDS_BETWEEN.self::IS_NOW.self::FORM_VALUE.'~i',
-        'digit' => '~(?<![A-Za-z0-9])pin(?:\\\\*+["\'])?+\s++(?:is|was)\s++'.self::FORM_VALUE.'~i',
-        'digit or long' => '~(?:'.self::AFFIXED_KEY.'(?:\\\\*+["\'])?+\s++(?:is|was)|'.self::FORM_KEY.'\s++to)\s++'.self::FORM_VALUE.'~i',
+        'any' => '~'.self::FORM_KEY.'(?=\s++(?:has\s++been\s++changed|set)\s++to\s++'.self::VALUE_HERE,
+        'any, passphrase' => '~passphrase(?:\\\\*+["\'])?+(?=\s++(?:is|was)\s++'.self::VALUE_HERE,
+        // One pattern for each number of words, so that each "is now" in reach is found.
+        'any, 1 word' => '~'.self::FORM_KEY.'(?='.self::FORM_WORD.'{1}'.self::IS_NOW.self::VALUE_HERE,
+        'any, 2 words' => '~'.self::FORM_KEY.'(?='.self::FORM_WORD.'{2}'.self::IS_NOW.self::VALUE_HERE,
+        'any, 3 words' => '~'.self::FORM_KEY.'(?='.self::FORM_WORD.'{3}'.self::IS_NOW.self::VALUE_HERE,
+        'any, 4 words' => '~'.self::FORM_KEY.'(?='.self::FORM_WORD.'{4}'.self::IS_NOW.self::VALUE_HERE,
+        'any, 5 words' => '~'.self::FORM_KEY.'(?='.self::FORM_WORD.'{5}'.self::IS_NOW.self::VALUE_HERE,
+        'digit' => '~(?<![A-Za-z0-9])pin(?:\\\\*+["\'])?+(?=\s++(?:is|was)\s++'.self::VALUE_HERE,
+        'digit or long' => '~(?:'.self::AFFIXED_KEY.'(?:\\\\*+["\'])?+(?=\s++(?:is|was)\s)|'.self::FORM_KEY.'(?=\s++to\s))(?=\s++\w++\s++'.self::VALUE_HERE,
     ];
 
     /** From this many characters on, quotes and brackets counted, a value counts as long. */
     private const LONG_VALUE = 16;
 
     /**
-     * The search goes on this many bytes in front of the end of a value, for a key word at its end, as in "secret to
-     * token to x1". Not from its start: in a long row of keys and quotes each value can run to the end of the text.
+     * A value that starts inside another one is read only in the last bytes of that one, for a key word there, as in
+     * "secret to token to x1". In a long row of keys and quotes each value can run to the end of the text.
      */
     private const READ_AGAIN = 64;
 
@@ -597,14 +601,24 @@ class WikiRedactor
      */
     private function formValues(string $name, string $text): ?array
     {
+        if (preg_match_all(self::SENTENCE_FORMS[$name], $text, $places, PREG_OFFSET_CAPTURE) === false) {
+            return null;
+        }
+        $any = str_starts_with($name, 'any');
         $values = [];
-        for ($at = 0; ($result = preg_match(self::SENTENCE_FORMS[$name], $text, $match, PREG_OFFSET_CAPTURE, $at)) === 1;) {
-            [$quoted, $start] = $match['quoted'];
-            $rest = $match['rest'][0];
-            $sentence = $match['sentence'][0] ?? '';
+        $from = 0;
+        foreach ($places['at'] as [, $start]) {
+            if ($start < $from) {
+                continue;
+            }
+            if (preg_match(self::FORM_VALUE, $text, $match, 0, $start) !== 1) {
+                return null;
+            }
+            $quoted = $match['quoted'];
+            $rest = $match['rest'];
+            $sentence = $match['sentence'] ?? '';
             $length = strlen($quoted.$rest);
-            $at = max($start, $start + $length - self::READ_AGAIN);
-            $any = str_starts_with($name, 'any');
+            $from = $start + $length - self::READ_AGAIN;
             $value = $quoted.$rest;
             if (! $any) {
                 $inQuotes = strpbrk($quoted, '"\'') !== false;
@@ -624,7 +638,7 @@ class WikiRedactor
             }
         }
 
-        return $result === false ? null : $values;
+        return $values;
     }
 
     /** @return list<array{int, int}>|null the same for all sentence forms */
