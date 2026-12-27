@@ -79,6 +79,7 @@ class PortalPicturesTest extends TestCase
             'end without a link' => ["$o</a>x", '</a>x'],
             'another spelling of a no-break space' => ["$a$o&#xa0;</a>", $a.'&#xa0;</a>'],
             'one no-break space written inside another' => ["$a$o&&nbsp;#160;</a>", $a.'&&nbsp;#160;</a>'],
+            'one written inside the other, the other way round' => ["$a$o&nb&#160;sp;</a>", $a.'&nb&#160;sp;</a>'],
             'zero-width space' => ["$a$o\u{200b}</a>", $a."\u{200b}</a>"],
             'line beside it' => ["$a$o<hr></a>", '<hr>'],
             'hidden field beside it' => ["$a$o<input type=\"hidden\"></a>", $a.'<input type="hidden"></a>'],
@@ -102,8 +103,25 @@ class PortalPicturesTest extends TestCase
         $result = StaffPagePictures::forPortal($html);
 
         $this->assertSame($expected, $result);
-        // Also if the staff result is wrong: no tag holds the address, except a link that was written as a link.
-        $this->assertDoesNotMatchRegularExpression('~<[^>]*(?<!href=")https://pictures\.example\.com~i', $result);
+        // Apart from the staff result: as DOMDocument reads it, no attribute but the href of an a tag holds the outside host.
+        // It misses some forms, such as a slash or form feed before an attribute; for those only $expected counts.
+        $this->assertSame([], self::attributesWithOutsideHost($result));
+    }
+
+    /** @return list<string> tag and attribute names */
+    private static function attributesWithOutsideHost(string $html): array
+    {
+        $page = new \DOMDocument;
+        $page->loadHTML('<html><body>'.$html.'</body></html>', LIBXML_NOERROR | LIBXML_NOWARNING);
+
+        $found = [];
+        foreach ((new \DOMXPath($page))->query('//@*[not(name() = "href" and name(..) = "a")]') as $attribute) {
+            if (stripos($attribute->nodeValue, 'pictures.example.com') !== false) {
+                $found[] = $attribute->parentNode->nodeName.' '.$attribute->nodeName;
+            }
+        }
+
+        return $found;
     }
 
     public static function otherForms(): array
