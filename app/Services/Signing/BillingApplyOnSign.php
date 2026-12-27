@@ -489,9 +489,11 @@ class BillingApplyOnSign
         // billing source. A run cannot be pricing from these lines meanwhile:
         // BillingService::generateInvoice() locks the contract, the profile and its
         // lines in this same order, so it waits for this transaction and then reads
-        // what was written here, or this one waits for it and then reads the dates
-        // it stored. Nothing re-tries an apply refused here by itself; an admin can
-        // re-run it once no run is due.
+        // what was written here, or this one waits for it and then reads the profile
+        // as it left it. When it billed, next_run_date may no longer be due, and
+        // last_run_date is what refuses the apply (invoicedSinceSent()). Nothing
+        // re-tries an apply refused here by itself; an admin can re-run it once no
+        // run is due.
         // next_run_date is NOT NULL in the schema.
         if ($profile->next_run_date->toDateString() <= today()->toDateString()) {
             throw new BillingApplyRefused('billing_run_due');

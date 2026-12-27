@@ -650,7 +650,8 @@ class BillingService
      * Order: contract, profile, lines, as BillingApplyOnSign takes them. The
      * contract comes first because inserting the invoice locks its row anyway,
      * through the foreign key. Nothing may be read without a lock before these
-     * three: on MariaDB the first such read fixes what the later ones see.
+     * three: on MariaDB the first read without a lock fixes what every later read
+     * without a lock sees, and the check for an existing invoice is one of those.
      */
     private function lockForRun(RecurringInvoiceProfile $profile): Contract
     {

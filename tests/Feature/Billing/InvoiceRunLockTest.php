@@ -18,8 +18,8 @@ use Tests\TestCase;
 
 /**
  * An invoice run prices the profile as it is stored when the run holds its locks,
- * not as the caller read it. SQLite has no row locks, so these tests hand the run
- * a profile that was read before a change. InvoiceRunLockNativeTest runs four races
+ * not as the caller read it. SQLite has no row locks, so most of these tests
+ * hand the run a profile that was read before a change. InvoiceRunLockNativeTest runs four races
  * on two MariaDB connections: a run and an apply in both orders, two runs, and a
  * staff save during a run.
  */
@@ -196,7 +196,7 @@ class InvoiceRunLockTest extends TestCase
 
         $this->actingAs(User::factory()->create())->post(route('profiles.generate', $this->profile))
             ->assertRedirect(route('profiles.show', $this->profile))
-            ->assertSessionHas('warning', 'Skipped: The profile was changed at the same moment. No invoice was made. Check the profile, then generate again if it is still due.');
+            ->assertSessionHas('warning', "Skipped: The profile's run date, contract or active setting changed after this run was started. No invoice was made. Check the profile, then generate again if it is still due.");
     }
 
     public function test_the_command_names_a_changed_profile(): void
