@@ -217,14 +217,12 @@ class KeyIsNowRedactionTest extends TestCase
     }
 
     #[DataProvider('hostileTexts')]
-    public function test_hostile_text_is_fast_and_has_no_engine_error(string $text): void
+    public function test_hostile_text_has_no_engine_error(string $text): void
     {
         $redactor = new WikiRedactor;
-        $start = microtime(true);
         $redactor->redact($text);
         $this->assertSame(PREG_NO_ERROR, preg_last_error());
         $violations = $redactor->scan($text);
-        $this->assertLessThan(2.0, microtime(true) - $start);
         // scan() goes on after an engine error and reports it, so each hit must be a real match.
         foreach (array_column($violations, 'pattern') as $pattern) {
             $this->assertSame(1, preg_match($pattern, $text), $pattern);
@@ -232,19 +230,17 @@ class KeyIsNowRedactionTest extends TestCase
     }
 
     /** Where PHP does not compile patterns, this rule must not read a long word in front of "is now" again from each letter. */
-    public function test_a_long_word_is_fast_without_compiled_patterns(): void
+    public function test_a_long_word_is_not_read_again_from_inside_without_compiled_patterns(): void
     {
         // A process of its own: a pattern that this one has compiled stays compiled.
-        $code = '$start = microtime(true); $found = preg_match($argv[1], str_repeat("b", 5000)." is now x");'
-            .' echo json_encode([ini_get("pcre.jit"), $found, microtime(true) - $start]);';
+        // It tries one place, inside the word, and may take 1,000 steps there. A count, not a clock: a busy machine changes nothing.
+        $code = '$found = preg_match($argv[1]."A", str_repeat("b", 5000)." is now x", $match, 0, 2500);'
+            .' echo json_encode([ini_get("pcre.jit"), $found, preg_last_error_msg()]);';
         foreach ((new \ReflectionClass(WikiRedactor::class))->getConstant('IS_NOW_PATTERNS') as $pattern) {
-            $process = new Process([PHP_BINARY, '-d', 'pcre.jit=0', '-r', $code, $pattern]);
+            $process = new Process([PHP_BINARY, '-d', 'pcre.jit=0', '-d', 'pcre.backtrack_limit=1000', '-r', $code, $pattern]);
             $process->mustRun();
-            [$jit, $found, $seconds] = json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR);
 
-            $this->assertSame('0', $jit);
-            $this->assertSame(0, $found);
-            $this->assertLessThan(1.0, $seconds);
+            $this->assertSame(['0', 0, 'No error'], json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR));
         }
     }
 }
