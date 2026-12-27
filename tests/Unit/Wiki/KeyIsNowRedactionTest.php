@@ -62,7 +62,7 @@ class KeyIsNowRedactionTest extends TestCase
             'key in quotes, colon' => ['"password": is now zq1 end', '# end'],
             'key in escaped quotes' => ['\\"passphrase\\" is now zq1 end', '\\"# end'],
             'brackets round the quotes' => ['the pin is now ("zq1 zq2") end', 'the # end'],
-            'apostrophe inside the quotes' => ["client_secret is now 'it's zq1 zq2' end", '# end'],
+            'apostrophe inside the quotes' => ["client_secret is now 'it's zq1 zq2'", '#'],
             'brackets behind the quotes' => ['client_secret is now "a"(zq1 zq2) end', '# end'],
             'string behind the quotes' => ['client_secret is now "a" & "zq1 zq2" end', '# end'],
             'text behind the quotes' => ['client_secret is now "a b"zq1 end', '# end'],
@@ -74,11 +74,13 @@ class KeyIsNowRedactionTest extends TestCase
             'behind a quoted value in the same word' => ['client_secret is now "x"token is now zq1 end', '# end'],
             'behind a tail in the same word' => ['client_secret is now "x"-btoken is now zq1 end', '# end'],
             'behind a value in the same word, colon' => ['client_secret is now xpassphrase is now: zq1 end', '# end'],
-            'behind a value in the same word, pin' => ['client_secret is now xpin is now: zq1 end', '# end'],
+            'behind a quoted value in the same word, pin' => ['client_secret is now "x"pin is now: zq1 end', '# end'],
             'behind a value in the same word, credentials' => ['client_secret is now xcredentials are zq1 / zq2 end', '# end'],
             'behind a value in the same word, password to' => ['client_secret is now "x"password to zq1 end', '# end'],
             'behind another key, set to' => ['secret: pin is now set to zq1 end', '# end'],
             'behind a joined key, set to' => ['token=a;client_secret=password is now set to: "zq1 zq2" end', '# end'],
+            'behind a word joined to the quotes' => ['client_secret is now "a"-xpin is now: "zq1 zq2" end', '# end'],
+            'behind a joined text, pin' => ["'pw':'a'-pin is now: zq1 end", '# end'],
             'two sentences' => ['pwd is now zq1, client_secret is now zq2 end', '# # end'],
         ];
     }

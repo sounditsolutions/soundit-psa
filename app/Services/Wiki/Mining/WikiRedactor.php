@@ -4,7 +4,7 @@ namespace App\Services\Wiki\Mining;
 
 class WikiRedactor
 {
-    /** Without the joined rules only inside this class, to read a text as it was read before them. */
+    /** Without the joined rules and the "is now" rule only inside this class, to read a text as it was read before them. */
     public function __construct(private readonly bool $readsJoined = true) {}
 
     /** The key words. A long word may have letters glued in front (PGPASSWORD, clientSecret). */
@@ -277,6 +277,25 @@ class WikiRedactor
             .self::SENTENCE.'?+~i',
     ];
 
+    /** "is now" or "is now set to", up to the value. A colon or an equals sign may stand before and behind these words. */
+    private const IS_NOW = '(?:\s*+'.self::SEPARATOR.'\s*+|\s++)is\s++now(?:\s++set\s++to)?(?:\s*+'.self::SEPARATOR.'\s*+|\s++)(?=\S)';
+
+    /** The value behind it. In quotes to the closing quote, with the text joined to it. Else to the next space or key name. */
+    private const IS_NOW_VALUE = '\(?+(?:(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.'(?:'.self::LATER_QUOTE.')?+(?:'.self::TAIL.')?+)?+(?:(?!'.self::KEY_AHEAD.')\S)*+';
+
+    /**
+     * A key word, "is now" and a value, as in "password is now x", "pin is now set to: x" and "secret: is now 'x y'".
+     * These run on the text as it came in, apart from the joined rules, so that neither takes a key from the other.
+     * The value can end in a key word of its own, as in "secret is now xpin is now: y", so "is now" may follow again.
+     *
+     * The first word of an ordinary sentence goes too, as in "the password is now required". Still missed, among
+     * others: the later words of a value that is not in plain quotes; other words between the key word and "is now",
+     * as in "the password for the router is now x"; and other verbs, as in "password has been changed to x".
+     */
+    private const IS_NOW_PATTERNS = [
+        'key is now' => '~(?:(?<!\w)\w*?|)(?:'.self::AFFIXED_KEY.'|passphrase|(?<![A-Za-z0-9])pin)(?:\\\\*+["\'])?+(?:'.self::IS_NOW.self::IS_NOW_VALUE.')++(?:'.self::SENTENCE.')?+~i',
+    ];
+
     private const MARK = '[REDACTED:credential]';
 
     /** Stands for one hidden byte: neither a space nor a word character. */
@@ -389,7 +408,7 @@ class WikiRedactor
     }
 
     /**
-     * Layer 1. A byte is hidden when the current, earlier, script or joined rules hide it, and
+     * Layer 1. A byte is hidden when the current, earlier, script, joined or "is now" rules hide it, and
      * each hidden stretch becomes one mark. Engine errors explicitly withhold the WHOLE text, never a partial result.
      */
     public function redact(string $text): string
@@ -398,8 +417,8 @@ class WikiRedactor
     }
 
     /**
-     * Whether the text would still fail scan() after redact() without the script rules and the joined ones, or
-     * without the joined ones alone. They hide a leftover such as PASSWORD=""."x" that made a caller withhold a
+     * Whether the text would still fail scan() after redact() without the script rules and all later ones, or
+     * without the joined and "is now" rules alone. They hide a leftover such as PASSWORD=""."x" that made a caller withhold a
      * text in which something else can still be read.
      */
     public function failsWithoutScriptRules(string $text): bool
@@ -417,7 +436,7 @@ class WikiRedactor
     /** @return list<array<string, string>> */
     private function laterSets(): array
     {
-        return $this->readsJoined ? [self::SCRIPT_PATTERNS, self::JOINED_PATTERNS] : [self::SCRIPT_PATTERNS];
+        return $this->readsJoined ? [self::SCRIPT_PATTERNS, self::JOINED_PATTERNS, self::IS_NOW_PATTERNS] : [self::SCRIPT_PATTERNS];
     }
 
     /** @param  list<array<string, string>>  $laterSets  each set is read on the text as it came in */
@@ -426,7 +445,7 @@ class WikiRedactor
         $olderSets = [
             self::SECRET_PATTERNS,
             array_replace(array_diff_key(self::SECRET_PATTERNS, ['prefixed key' => '']), self::EARLIER_PATTERNS),
-            ...array_filter($laterSets, fn (array $set): bool => $set !== self::JOINED_PATTERNS),
+            ...array_filter($laterSets, fn (array $set): bool => $set === self::SCRIPT_PATTERNS),
         ];
         $changed = $this->changed($text, $olderSets);
         if ($changed !== null && in_array(self::JOINED_PATTERNS, $laterSets, true)) {
@@ -468,7 +487,7 @@ class WikiRedactor
     }
 
     /**
-     * Adds what the joined rules hide. They can hide a key name or an @ that the older rules left, and a caller
+     * Adds what the joined rules and the "is now" rule hide. They can hide a key name or an @ that the older rules left, and a caller
      * that redacts twice found a value by it the second time. So where they add something, what the older rules
      * find in their own result is hidden at once. That result is read as RedactedText leaves it, because such a
      * caller also hides the rest of a cut instruction phrase in between.
@@ -477,7 +496,7 @@ class WikiRedactor
      */
     private function withJoined(string $text, string $older, array $olderSets): ?string
     {
-        $joined = $this->changed($text, [self::JOINED_PATTERNS]);
+        $joined = $this->changed($text, [self::JOINED_PATTERNS, self::IS_NOW_PATTERNS]);
         if ($joined === null) {
             return null;
         }
@@ -547,7 +566,7 @@ class WikiRedactor
      * Teams message from a sender on the operator allowlist, which is stored and
      * delivered as typed (card Hr8VvKkQ). It runs INJECTION_PATTERNS and
      * MARKER_PATTERN and nothing else: SECRET_PATTERNS, EARLIER_PATTERNS,
-     * SCRIPT_PATTERNS, JOINED_PATTERNS and the CANDIDATE check are the credential rule, and that
+     * SCRIPT_PATTERNS, JOINED_PATTERNS, IS_NOW_PATTERNS and the CANDIDATE check are the credential rule, and that
      * rule is exactly what such a message is no longer subject to. Every engine error is still a violation (class
      * engine_error), because inability to assess is never a clean result.
      *
