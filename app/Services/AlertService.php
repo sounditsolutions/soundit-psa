@@ -131,7 +131,7 @@ class AlertService
 
     /**
      * Whether an occurrence for $clientId may not touch $alert: the alert has a
-     * client, and the occurrence names another one or none. An alert with no
+     * client, and $clientId is another one or null. An alert with no
      * client conflicts with nothing, because a device can alert first and be
      * matched to a client later.
      *

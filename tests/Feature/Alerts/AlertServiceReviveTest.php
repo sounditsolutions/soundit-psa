@@ -7,6 +7,7 @@ use App\Enums\AlertSource;
 use App\Enums\AlertStatus;
 use App\Models\Alert;
 use App\Models\Client;
+use App\Services\AlertClientConflictException;
 use App\Services\AlertService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -113,12 +114,11 @@ class AlertServiceReviveTest extends TestCase
         $service->resolve($first);
         $this->assertSame(AlertStatus::Resolved, $first->refresh()->status);
 
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage("Refusing to revive alert {$first->id}: it belongs to a different client than the one this tactical message was matched to.");
-
         try {
             $service->upsert(AlertSource::Tactical, 'tactical-collision-1', $this->data($clientB));
-        } finally {
+            $this->fail('expected the revive to be refused');
+        } catch (AlertClientConflictException $e) {
+            $this->assertSame("Refusing to revive alert {$first->id}: it belongs to a different client than the one this tactical message was matched to.", $e->getMessage());
             $unchanged = Alert::findOrFail($first->id);
             $this->assertSame(1, Alert::count());
             $this->assertSame(AlertStatus::Resolved, $unchanged->status);
@@ -129,7 +129,7 @@ class AlertServiceReviveTest extends TestCase
 
     public function test_revives_normally_when_the_resolved_alert_has_no_client(): void
     {
-        // The refusal must only fire when both sides actually name a client.
+        // The refusal must only fire when both sides have a client.
         // A resolved alert with a null client_id (e.g. one raised before a
         // client could be resolved) must not block revival just because the
         // incoming payload supplies one.
@@ -284,7 +284,7 @@ class AlertServiceReviveTest extends TestCase
 
     public function test_a_null_client_occurrence_still_revives_a_clientless_resolved_alert(): void
     {
-        // Nothing to protect when neither side names a client: revive as before.
+        // Nothing to protect when neither side has a client: revive as before.
         $service = app(AlertService::class);
         $client = Client::factory()->create();
 

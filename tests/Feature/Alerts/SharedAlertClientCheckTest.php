@@ -288,12 +288,17 @@ class SharedAlertClientCheckTest extends TestCase
         $this->assertOneRefusalWarning('[Tactical Webhook] Resolved event', AlertSource::Tactical, $alert, $other->id);
     }
 
-    public function test_only_a_resolved_event_that_is_not_refused_starts_the_queued_actions_of_the_agent(): void
+    public function test_only_a_resolved_event_that_is_not_refused_sends_the_sweep_of_queued_actions(): void
     {
         Queue::fake([SweepQueuedActionsForAgent::class]);
         $owner = Client::factory()->create();
         $alert = $this->alert(AlertSource::Tactical, $this->nameKey(), $owner);
-        foreach (['agent-other' => Client::factory()->create(), 'agent-owner' => $owner] as $agentId => $client) {
+        $senders = [
+            'agent-other' => [Client::factory()->create(), 'skipped', AlertStatus::Active],
+            'agent-no-client' => [null, 'skipped', AlertStatus::Active],
+            'agent-owner' => [$owner, 'processed', AlertStatus::Resolved],
+        ];
+        foreach ($senders as $agentId => [$client, $webhookStatus, $alertStatus]) {
             $this->tacticalDevice($client, $agentId);
             $ticket = Ticket::factory()->create();
             TechnicianRun::create([
@@ -302,10 +307,11 @@ class SharedAlertClientCheckTest extends TestCase
                 'state' => TechnicianRunState::QueuedOffline, 'queued_agent_id' => $agentId,
                 'queued_dedup_key' => $agentId, 'queued_at' => now()->subMinutes(5), 'expires_at' => now()->addDay(),
             ]);
-            ProcessTacticalWebhook::dispatchSync($this->tacticalWebhook('alert_resolved', $agentId)->id);
+            $webhook = $this->tacticalWebhook('alert_resolved', $agentId);
+            ProcessTacticalWebhook::dispatchSync($webhook->id);
+            $this->assertSame([$webhookStatus, $alertStatus], [$webhook->fresh()->status, $alert->fresh()->status], $agentId);
         }
 
-        $this->assertSame(AlertStatus::Resolved, $alert->fresh()->status);
         $this->assertSame(['agent-owner'], Queue::pushed(SweepQueuedActionsForAgent::class)->map->agentId->all());
     }
 
