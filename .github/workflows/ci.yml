@@ -86,7 +86,7 @@ jobs:
       # The next four race an invoice run on two connections: against an apply that started
       # first, against an apply that starts later, against a second run, and against a staff
       # save of the profile's lines.
-      - name: Run lock-order tests in both move directions, the asset-merge trigger leg, the line-pricing row lock, the change-order locks, the vendor-link ticket lock, the vendor address lock, the QuickBooks mapping save, and the triage contact step
+      - name: Run lock-order tests in both move directions, the asset-merge trigger leg, the line-pricing row lock, the change-order locks, the invoice-run locks, the vendor-link ticket lock, the vendor address lock, the QuickBooks mapping save, and the triage contact step
         run: >-
           php -d memory_limit=1024M vendor/bin/phpunit --fail-on-warning --fail-on-skipped
           --fail-on-risky --fail-on-empty-test-suite --log-junit lock-order-junit.xml
