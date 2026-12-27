@@ -46,7 +46,7 @@
                 break;
 
             case 'callerIdentified':
-                pendingCallUrl = data.call_url || null;
+                pendingCallUrl = ownPageUrl(data.call_url);
                 var label = (data.person_name || data.caller || 'Unknown') +
                     (data.client_name ? ' — ' + data.client_name : '');
                 showCallToast(label, pendingCallUrl);
@@ -74,6 +74,18 @@
                 break;
         }
     });
+
+    // Returns the full address when the value is an http(s) page of our own origin, else null.
+    function ownPageUrl(value) {
+        if (typeof value !== 'string' || value.trim() === '') return null;
+        try {
+            var url = new URL(value, window.location.origin);
+            var isHttp = url.protocol === 'http:' || url.protocol === 'https:';
+            return isHttp && url.origin === window.location.origin ? url.href : null;
+        } catch (e) {
+            return null;
+        }
+    }
 
     // ── Open softphone popup ──
     function openSoftphone() {
@@ -210,7 +222,7 @@
         }
 
         var viewLink = popUrl
-            ? '<a href="' + popUrl + '" target="_blank" class="btn btn-sm btn-light ms-2">View</a>'
+            ? '<a target="_blank" class="btn btn-sm btn-light ms-2">View</a>'
             : '<div class="spinner-border spinner-border-sm ms-2" role="status"></div>';
 
         callToastEl = document.createElement('div');
@@ -219,11 +231,14 @@
         callToastEl.innerHTML =
             '<div class="d-flex align-items-center">' +
                 '<div class="toast-body">' +
-                    '<i class="bi bi-telephone-inbound me-2"></i>' + message +
+                    '<i class="bi bi-telephone-inbound me-2"></i><span class="call-toast-text"></span>' +
                 '</div>' +
                 viewLink +
                 '<button type="button" class="btn-close btn-close-white me-2 ms-1" data-bs-dismiss="toast"></button>' +
             '</div>';
+
+        callToastEl.querySelector('.call-toast-text').textContent = message;
+        if (popUrl) callToastEl.querySelector('a').href = popUrl;
 
         container.appendChild(callToastEl);
         var bsToast = new bootstrap.Toast(callToastEl, { autohide: false });
@@ -255,9 +270,11 @@
         toast.setAttribute('role', 'alert');
         toast.innerHTML =
             '<div class="d-flex">' +
-                '<div class="toast-body">' + message + '</div>' +
+                '<div class="toast-body"></div>' +
                 '<button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button>' +
             '</div>';
+
+        toast.querySelector('.toast-body').textContent = message;
 
         container.appendChild(toast);
         var bsToast = new bootstrap.Toast(toast, { delay: 5000 });

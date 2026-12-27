@@ -38,6 +38,7 @@ use App\Services\Technician\TechnicianDisclosure;
 use App\Services\TicketService;
 use App\Support\ClientSendOutcome;
 use App\Support\EmailRedactor;
+use App\Support\PersonAddressRules;
 use App\Support\RequiredTicketStatus;
 use App\Support\StatusApplyOutcome;
 use App\Support\TechnicianConfig;
@@ -1489,7 +1490,7 @@ class StaffPsaActionToolExecutor
             return $error;
         }
 
-        $validated = $this->validatePersonPayload($arguments, isCreate: true);
+        $validated = $this->validatePersonPayload($arguments);
         if (isset($validated['error'])) {
             return $validated;
         }
@@ -1536,7 +1537,7 @@ class StaffPsaActionToolExecutor
 
         $fields = $arguments;
         unset($fields['contact_id']);
-        $validated = $this->validatePersonPayload($fields, isCreate: false);
+        $validated = $this->validatePersonPayload($fields, $person);
         if (isset($validated['error'])) {
             return $validated;
         }
@@ -1818,10 +1819,13 @@ class StaffPsaActionToolExecutor
      * THIS allowlist is the security boundary — it also excludes department /
      * office_location (CIPP-sync-only, absent from the FormRequests).
      *
+     * $person is the contact being updated, null on create. An address it already
+     * has is accepted as stored.
+     *
      * @param  array<string, mixed>  $arguments
      * @return array<string, mixed> Validated data, or ['error' => string].
      */
-    private function validatePersonPayload(array $arguments, bool $isCreate): array
+    private function validatePersonPayload(array $arguments, ?Person $person = null): array
     {
         $allowed = ['first_name', 'last_name', 'email', 'phone', 'mobile', 'job_title', 'notes', 'person_type', 'is_primary', 'is_active', 'additional_emails'];
         $unexpected = array_values(array_diff(array_keys($arguments), $allowed));
@@ -1829,10 +1833,15 @@ class StaffPsaActionToolExecutor
             return ['error' => 'This tool accepts only: '.implode(', ', $allowed).'.'];
         }
 
+        if ($person !== null) {
+            $arguments = PersonAddressRules::keepStored($arguments, $person);
+        }
+        $addressRules = PersonAddressRules::rules($person);
+
         $validator = Validator::make($arguments, [
             'first_name' => ['sometimes', 'nullable', 'string', 'max:100'],
             'last_name' => ['sometimes', 'nullable', 'string', 'max:100'],
-            'email' => ['sometimes', 'nullable', 'email', 'max:255'],
+            'email' => ['sometimes', ...$addressRules['email']],
             'phone' => ['sometimes', 'nullable', 'string', 'max:20'],
             'mobile' => ['sometimes', 'nullable', 'string', 'max:20'],
             'job_title' => ['sometimes', 'nullable', 'string', 'max:255'],
@@ -1841,7 +1850,7 @@ class StaffPsaActionToolExecutor
             'is_primary' => ['sometimes', 'boolean'],
             'is_active' => ['sometimes', 'boolean'],
             'additional_emails' => ['sometimes', 'nullable', 'array', 'max:10'],
-            'additional_emails.*.email' => ['required', 'email', 'max:255'],
+            'additional_emails.*.email' => $addressRules['additional_emails.*.email'],
             'additional_emails.*.label' => ['sometimes', 'nullable', 'string', 'max:50'],
         ]);
 
@@ -1851,7 +1860,7 @@ class StaffPsaActionToolExecutor
 
         $validated = $validator->validated();
 
-        if (! $isCreate && $validated === []) {
+        if ($person !== null && $validated === []) {
             return ['error' => 'update_contact requires at least one field to change.'];
         }
 

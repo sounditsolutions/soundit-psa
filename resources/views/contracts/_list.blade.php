@@ -274,6 +274,13 @@
     var typeOptions = @json(collect($types)->map(fn($t) => ['value' => $t->value, 'label' => $t->label()]));
     var prepaySkuOptions = @json($prepaySkus->map(fn($s) => ['id' => $s->id, 'name' => $s->name]));
 
+    function esc(str) {
+        if (!str) return '';
+        var div = document.createElement('div');
+        div.textContent = str;
+        return div.innerHTML;
+    }
+
     function updateBar() {
         var displayCount = selectAllFilter ? totalFilterCount : selectedIds.size;
         countEl.textContent = displayCount + ' selected';
@@ -401,7 +408,7 @@
         } else if (action === 'edit') {
             title.textContent = 'Edit Attributes';
             var skuOpts = '<option value="">No change</option>' + prepaySkuOptions.map(function(s) {
-                return '<option value="' + s.id + '">' + s.name + '</option>';
+                return '<option value="' + s.id + '">' + esc(s.name) + '</option>';
             }).join('');
 
             body.innerHTML = '<p>Edit attributes on <strong>' + count + '</strong> contract(s). Leave blank to keep current value.</p>'

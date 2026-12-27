@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests;
 
+use App\Rules\StrictEmailAddress;
 use Illuminate\Foundation\Http\FormRequest;
 
 class StaffStoreRequest extends FormRequest
@@ -15,7 +16,7 @@ class StaffStoreRequest extends FormRequest
     {
         return [
             'name' => ['required', 'string', 'max:255'],
-            'email' => ['required', 'email', 'max:255', 'unique:users,email'],
+            'email' => ['bail', 'required', 'string', 'max:255', new StrictEmailAddress, 'unique:users,email'],
         ];
     }
 }

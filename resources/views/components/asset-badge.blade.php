@@ -162,9 +162,9 @@
         }
         if (data.last_seen) html += '<br><small class="text-muted">Last seen: ' + esc(data.last_seen) + '</small>';
 
-        if (data.rmm_url) {
+        if (/^https?:\/\//i.test(data.rmm_url)) {
             var label = data.rmm === 'ninja' ? 'View in Ninja' : 'View in Level';
-            html += '<br><a href="' + esc(data.rmm_url) + '" target="_blank" class="small" onclick="event.stopPropagation();">' + label + ' <i class="bi bi-box-arrow-up-right"></i></a>';
+            html += '<br><a href="' + escAttr(data.rmm_url) + '" target="_blank" class="small" onclick="event.stopPropagation();">' + label + ' <i class="bi bi-box-arrow-up-right"></i></a>';
         }
 
         activePopover = new bootstrap.Popover(wrapper, {
@@ -183,6 +183,10 @@
         var div = document.createElement('div');
         div.textContent = str;
         return div.innerHTML;
+    }
+
+    function escAttr(str) {
+        return esc(str).replace(/"/g, '&quot;');
     }
 
     document.addEventListener('mouseenter', onEnter, true);
