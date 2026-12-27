@@ -439,9 +439,10 @@ class SharedAlertClientCheckTest extends TestCase
         $this->ninjaWebhook(2)->markRefused('x');
         $this->ninjaWebhook(3);
         TacticalWebhook::factory()->create(['status' => 'failed']);
+        TacticalWebhook::factory()->create(['status' => 'skipped']);
 
         $html = $this->get(route('settings.integrations'))->assertOk()->assertSee($refused, false)->getContent();
         $this->assertMatchesRegularExpression('/Webhooks marked failed, for example an alert refused because it was not matched to the client of the alert under the same key\. See the logs\.">\s*<i [^>]*><\/i>2 failed/', $html);
-        $this->assertMatchesRegularExpression('/under the same key\. See the logs\.">\s*<i [^>]*><\/i>1 failed/', $html);
+        $this->assertMatchesRegularExpression('/title="Webhooks that used up their retries, or alert messages refused because they were not matched to the client of the alert under the same key\. A refused \'resolved\' message is not counted here\. See the logs\.">\s*<i [^>]*><\/i>1 failed/', $html);
     }
 }

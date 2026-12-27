@@ -1238,7 +1238,7 @@
                             <i class="bi bi-check-circle text-success me-1"></i>{{ $tacticalWebhookProcessed24h }} processed (24h)
                         </span>
                         @if($tacticalWebhookFailed > 0)
-                            <span class="badge bg-danger" title="Webhooks that used up their retries, or were refused because they were not matched to the client of the alert under the same key. See the logs.">
+                            <span class="badge bg-danger" title="Webhooks that used up their retries, or alert messages refused because they were not matched to the client of the alert under the same key. A refused 'resolved' message is not counted here. See the logs.">
                                 <i class="bi bi-exclamation-triangle me-1"></i>{{ $tacticalWebhookFailed }} failed
                             </span>
                         @endif
