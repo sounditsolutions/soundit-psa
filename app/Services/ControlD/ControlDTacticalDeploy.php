@@ -510,13 +510,13 @@ class ControlDTacticalDeploy
 
     /**
      * Plain words for the proposal: who the approval covers. A Tactical policy can install
-     * Control D on any PC of a client whose code is in the client field, so the devices the
-     * step starts on are not all it reaches. The PSA does not read that policy. The count is
-     * from the PSA's own records, with no vendor call.
+     * Control D with the code in the Tactical client field, so the approval can reach more than
+     * the devices the step starts on. The PSA reads no Tactical policy, so the text claims neither that one
+     * exists nor when it runs. The count is from the PSA's own records, with no vendor call.
      */
     public static function coverage(Client $client, array $pins): string
     {
-        $text = 'This approval covers every PC of this client, not only the devices this step starts on. Once the code is in that Tactical field, a Tactical policy that installs Control D with it does so on each PC of the client the policy applies to, when that PC comes online. The PSA does not read that policy.';
+        $text = 'This approval is not only for the devices this step starts on: it also covers every PC of this client on which a Tactical policy installs Control D with this client\'s code from that field. The PSA does not read Tactical policies, so this card cannot say whether there is one, which PCs it applies to or when it runs.';
         if (($pins['scope'] ?? null) === self::SCOPE_ALL) {
             return $text;
         }
@@ -529,6 +529,6 @@ class ControlDTacticalDeploy
             0 => 'no other device',
             1 => '1 other device',
             default => $others.' other devices',
-        }.' of this client linked to Tactical (servers included).';
+        }.' of this client linked to Tactical (servers included). A PC that is in Tactical but not linked to a PSA device is not in that number.';
     }
 }
