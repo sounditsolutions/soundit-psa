@@ -58,7 +58,7 @@ class QboDisconnectedPageTest extends TestCase
         $this->assertCount(4, array_filter($before, fn (array $row) => str_starts_with($row['key'], 'qbo_')));
 
         $this->get(route('auth.qbo.disconnected'))->assertOk()
-            ->assertSee('If you ended the connection in QuickBooks, invoice sync stops. To connect again, open Integrations. If QuickBooks still shows as connected there, press Disconnect first, then Connect to QuickBooks.')
+            ->assertSee('If you ended the connection in QuickBooks, invoice sync stops. An administrator can connect it again: open Integrations, press Disconnect if QuickBooks still shows as connected there, then press Connect to QuickBooks.')
             ->assertDontSee('has been removed');
 
         $this->assertSame($before, $this->settings());

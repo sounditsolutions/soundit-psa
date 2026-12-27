@@ -335,6 +335,19 @@ class TacticalReadOnlyToolset
             fn (array $tool): bool => in_array((string) ($tool['name'] ?? ''), self::LEGACY_CLIENT_TOOL_NAMES, true),
         ));
 
+        // The triage loop shares this definition and still returns the output.
+        $legacy = array_map(function (array $tool): array {
+            if ($tool['name'] === 'tactical_get_device_checks') {
+                $tool['description'] = str_replace(
+                    ', and output, plus',
+                    ', and stdout_withheld (whether the check wrote anything to standard output; the text is withheld), plus',
+                    $tool['description'],
+                ).' Error output and other check details are neither shown nor flagged.';
+            }
+
+            return $tool;
+        }, $legacy);
+
         return array_map(
             fn (array $tool): array => in_array((string) $tool['name'], self::DEVICE_TOOL_NAMES, true)
                 ? self::withDeviceKeys($tool)
@@ -413,7 +426,7 @@ class TacticalReadOnlyToolset
             ],
             [
                 'name' => 'tactical_get_endpoint_insight',
-                'description' => 'Read endpoint insight for a Tactical-linked device: snapshot health, bounded live status/checks, alerts, patches, and recent actions. insight.checks_coverage distinguishes explicitly-passing coverage ("verified") from nothing-currently-passing ("unverified" — all failing or none reporting), zero-checks/UNMONITORED ("none"), and no-passing-evidence ("unknown") — a clean-looking device with no passing check is unverified or unknown, not healthy. checks_as_of/checks_stale stamp the checks signal itself (fresh_as_of alone can read newer than the checks actually are).',
+                'description' => 'Read endpoint insight for a Tactical-linked device: snapshot health, bounded live status/checks, alerts, patches, and recent actions. insight.failing_checks shows name, status and retcode of each failing check, but only when the live checks read succeeded (insight.checks_state "live"). When it failed, that list is empty, and insight.checks_failing is the count from the last sync ("snapshot"), or null when none is stored ("unavailable"): an empty list then does not mean that no check is failing. The text of a failing check is withheld: stdout_withheld says whether it wrote anything to standard output, and its error output and other details are neither shown nor flagged. insight.checks_coverage distinguishes explicitly-passing coverage ("verified") from nothing-currently-passing ("unverified" — all failing or none reporting), zero-checks/UNMONITORED ("none"), and no-passing-evidence ("unknown") — a clean-looking device with no passing check is unverified or unknown, not healthy. checks_as_of/checks_stale stamp the checks signal itself (fresh_as_of alone can read newer than the checks actually are).',
                 'input_schema' => [
                     'type' => 'object',
                     'properties' => [
@@ -448,7 +461,7 @@ class TacticalReadOnlyToolset
             ],
             [
                 'name' => 'tactical_list_recent_actions',
-                'description' => 'List recent local Tactical action audit rows for a PSA client or one resolved device. Read-only audit history.',
+                'description' => 'List recent local Tactical action audit rows for a PSA client or one resolved device. Read-only audit history. The text of a row\'s message and output is withheld: message_withheld and output_withheld say whether there was any.',
                 'input_schema' => [
                     'type' => 'object',
                     'properties' => [
@@ -546,7 +559,7 @@ class TacticalReadOnlyToolset
             ],
             [
                 'name' => 'tactical_diagnose_device',
-                'description' => 'Compose read-only Tactical diagnostics for one client-scoped device: endpoint insight, patches, tasks, and recent local actions. Does not run scripts or commands. insight.checks_coverage says whether anything actually monitors this device: "none" = unmonitored (zero checks); "unverified" = coverage cannot currently be demonstrated (nothing passing — inspect the checks); only "verified" means monitoring demonstrably works, regardless of how clean the device looks.',
+                'description' => 'Compose read-only Tactical diagnostics for one client-scoped device: endpoint insight, patches, tasks, and recent local actions. Does not run scripts or commands. insight.failing_checks shows name, status and retcode of each failing check, but only when the live checks read succeeded (insight.checks_state "live"). When it failed, that list is empty, and insight.checks_failing is the count from the last sync ("snapshot"), or null when none is stored ("unavailable"): an empty list then does not mean that no check is failing. The text of a failing check is withheld: stdout_withheld says whether it wrote anything to standard output, and its error output and other details are neither shown nor flagged. In recent_actions.actions, the text of a row\'s message and output is withheld: message_withheld and output_withheld say whether there was any. insight.checks_coverage says whether anything actually monitors this device: "none" = unmonitored (zero checks); "unverified" = coverage cannot currently be demonstrated (nothing passing — inspect the checks); only "verified" means monitoring demonstrably works, regardless of how clean the device looks.',
                 'input_schema' => [
                     'type' => 'object',
                     'properties' => [
@@ -2087,7 +2100,7 @@ class TacticalReadOnlyToolset
                 'name' => $check->name,
                 'status' => $check->status,
                 'retcode' => $check->retcode,
-                'stdout' => $this->textSanitizer->sanitize('Tactical failing check stdout', $check->stdout, 500),
+                'stdout_withheld' => $this->hasText($check->stdout),
             ], $insight->failingChecks),
             'fresh_as_of' => $insight->freshAsOf?->toIso8601String(),
         ];
@@ -2106,10 +2119,15 @@ class TacticalReadOnlyToolset
             'retcode' => $log->retcode,
             'ticket_id' => $log->ticket_id,
             'target_label' => $this->textSanitizer->sanitizeNullable('Tactical action target', $log->target_label, 300),
-            'message' => $this->textSanitizer->sanitizeNullable('Tactical action message', $log->message, 500),
-            'output' => $this->textSanitizer->sanitizeNullable('Tactical action output', $log->output, 1000),
+            'message_withheld' => $this->hasText($log->message),
+            'output_withheld' => $this->hasText($log->output),
             'created_at' => $log->created_at?->toIso8601String(),
         ];
+    }
+
+    private function hasText(mixed $value): bool
+    {
+        return ! in_array($value, [null, ''], true);
     }
 
     /**
@@ -2278,7 +2296,7 @@ class TacticalReadOnlyToolset
                 'last_run' => isset($check['check_result']['last_run']) && is_scalar($check['check_result']['last_run'])
                     ? (string) $check['check_result']['last_run']
                     : null,
-                'stdout' => $this->textSanitizer->sanitize('Tactical check stdout', $check['check_result']['stdout'] ?? '', 500),
+                'stdout_withheld' => $this->hasText($check['check_result']['stdout'] ?? null),
                 'platform_mismatch' => $mismatch['mismatch'],
                 'platform_mismatch_reason' => $mismatch['reason'],
             ];

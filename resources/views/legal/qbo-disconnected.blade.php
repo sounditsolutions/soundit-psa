@@ -8,7 +8,7 @@
         <i class="bi bi-cloud-slash" style="font-size: 3rem; color: var(--text-muted);"></i>
         <h3 class="mt-3">QuickBooks Online connection</h3>
         <p class="text-muted mb-4">
-            If you ended the connection in QuickBooks, invoice sync stops. To connect again, open Integrations. If QuickBooks still shows as connected there, press Disconnect first, then Connect to QuickBooks.
+            If you ended the connection in QuickBooks, invoice sync stops. An administrator can connect it again: open Integrations, press Disconnect if QuickBooks still shows as connected there, then press Connect to QuickBooks.
         </p>
         @auth
             <a href="{{ route('settings.integrations') }}" class="btn btn-primary">

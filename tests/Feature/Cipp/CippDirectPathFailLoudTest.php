@@ -181,7 +181,7 @@ class CippDirectPathFailLoudTest extends TestCase
      * A CippClient that COUNTS upstream calls rather than refusing them.
      *
      * A mock that throws would be caught by the handlers' own `catch (\Throwable)`
-     * and converted into an ['error' => 'CIPP query failed'] result — the test
+     * and converted into an ['error' => ...] result — the test
      * would then pass for entirely the wrong reason, on a tool that still spends
      * the upstream call. Counting lets the test assert the real property: the
      * refusal happens BEFORE CIPP is ever asked.
