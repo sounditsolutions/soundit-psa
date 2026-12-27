@@ -328,6 +328,14 @@ class TacticalClientScriptBudgetTest extends TestCase
         $this->assertCount(2, $this->history);
     }
 
+    public function test_only_four_statuses_are_a_proxy_error(): void
+    {
+        $proxyErrors = array_filter(range(100, 599), fn (int $status): bool => (new TacticalClientException('', statusCode: $status))->isProxyError());
+
+        $this->assertSame([502, 503, 504, 524], array_values($proxyErrors));
+        $this->assertFalse((new TacticalClientException(''))->isProxyError());
+    }
+
     /** @return array<string, array{int}> */
     public static function proxyErrors(): array
     {

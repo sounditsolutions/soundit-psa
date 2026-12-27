@@ -14,6 +14,7 @@ use App\Models\TechnicianRun;
 use App\Models\Ticket;
 use App\Models\TicketNote;
 use App\Models\User;
+use App\Services\Mcp\StaffTacticalActionToolExecutor;
 use App\Services\Tactical\Actions\RunCommandAction;
 use App\Services\Tactical\Actions\RunScriptAction;
 use App\Services\Tactical\Actions\TacticalActionResult;
@@ -554,6 +555,26 @@ class TacticalScriptOutcomeUnknownTest extends TestCase
         $this->assertSame(TechnicianRunState::Done, $run->fresh()->state);
         $this->assertNull($run->fresh()->queued_at);
         $this->assertSame(1, $this->postCount());
+    }
+
+    /** A run from the offline queue goes the same way: it is closed, not put back on the queue. */
+    #[DataProvider('proxyErrors')]
+    public function test_a_queued_script_that_got_a_proxy_error_is_closed_and_not_queued_again(int $status): void
+    {
+        $f = $this->fixture();
+        $run = TechnicianRun::findOrFail($this->decoded($this->callTool('tactical_stage_script', $f))['run_id']);
+        $this->bindClient([$this->noHistory(), new Response(400, [], '"Unable to contact the agent"')]);
+        app(TechnicianApprovalService::class)->approveStagedTacticalAction($run, User::factory()->create()->id);
+        $this->assertSame(TechnicianRunState::QueuedOffline, $run->fresh()->state, 'precondition: the run is on the offline queue');
+
+        $this->history = [];
+        $this->bindClient([$this->noHistory(), new Response($status, [], '')]);
+        $result = app(StaffTacticalActionToolExecutor::class)->runQueuedOnReconnect($run->fresh());
+
+        $this->assertSame(1, $this->postCount());
+        $this->assertSame('gate_declined', $result->status);
+        $this->assertStringContainsString('it may have run. The run is closed', (string) $result->message);
+        $this->assertSame(TechnicianRunState::Done, $run->fresh()->state);
     }
 
     /** @return array<string, array{int}> */
