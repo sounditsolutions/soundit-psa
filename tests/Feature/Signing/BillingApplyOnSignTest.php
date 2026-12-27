@@ -563,7 +563,7 @@ class BillingApplyOnSignTest extends TestCase
     }
 
     #[DataProvider('descriptionsEditedAfterTheApply')]
-    public function test_restore_compares_a_description_of_digits_exactly(string $applied, string $edited, string $result): void
+    public function test_restore_compares_a_description_as_text(string $applied, string $edited, string $result): void
     {
         $this->contract->lines()->where('source_profile_line_id', $this->fixedLine->id)->update(['description' => $applied]);
         $document = $this->signed();
@@ -581,8 +581,14 @@ class BillingApplyOnSignTest extends TestCase
             'seventh decimal' => ['365', '365.0000001', 'refused:restore_line_changed'],
             'the same amount as an exponent' => ['1000', '1e3', 'refused:restore_line_changed'],
             'a space in front' => ['365', ' 365', 'refused:restore_line_changed'],
+            'a space behind' => ['365', '365 ', 'refused:restore_line_changed'],
+            'a space behind words' => ['Example support', 'Example support ', 'refused:restore_line_changed'],
+            'leading zeros removed' => ['0012345', '12345', 'refused:restore_line_changed'],
+            'a point added' => ['365', '365.', 'refused:restore_line_changed'],
+            'a zero decimal added' => ['365', '365.0', 'refused:restore_line_changed'],
+            'a minus on zero' => ['0', '-0', 'refused:restore_line_changed'],
             '17 digits, not edited' => ['12345678901234567', '12345678901234567', 'restored'],
-            '17 digits, a zero decimal added' => ['12345678901234567', '12345678901234567.0', 'restored'],
+            '17 digits, a zero decimal added' => ['12345678901234567', '12345678901234567.0', 'refused:restore_line_changed'],
         ];
     }
 
