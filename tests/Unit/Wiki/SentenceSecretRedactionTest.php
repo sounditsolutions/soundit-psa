@@ -367,6 +367,16 @@ class SentenceSecretRedactionTest extends TestCase
         $this->assertTrue($redactor->failsWithoutScriptRules($text));
     }
 
+    /** Here the folded result failed the scan before the forms, and now nothing in it does. */
+    public function test_a_text_that_failed_only_after_the_fold_still_fails(): void
+    {
+        $redactor = new WikiRedactor;
+        foreach (["://TOKEN to @pwd2\u{ff1d}e", "://Token to \u{1d42c}\u{1d41e}\u{1d41c}\u{1d42b}\u{1d41e}\u{1d42d}:6@"] as $text) {
+            $this->assertSame([], $redactor->scan((new PromptFence)->normalizeUntrusted($redactor->redact($text))));
+            $this->assertTrue($redactor->failsWithoutScriptRules($text), $text);
+        }
+    }
+
     /** Some callers redact twice. The first pass must not take the key name and leave its value. */
     public function test_a_second_pass_still_finds_a_key_behind_a_hidden_value(): void
     {
