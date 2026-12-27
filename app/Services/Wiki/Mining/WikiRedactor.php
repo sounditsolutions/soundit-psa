@@ -681,10 +681,11 @@ class WikiRedactor
     }
 
     /**
-     * Adds what one more set hides: the joined rules, the "is now" rule or the sentence forms. It can hide a key
-     * name or an @ that the rules before it left, and a caller that redacts twice found a value by it the second time. So where the set
-     * adds something, what the rules before it find in their own result is hidden at once. That result is read as
-     * RedactedText leaves it, because such a caller also hides the rest of a cut instruction phrase in between.
+     * Adds what one more set hides: the joined rules, the "is now" rule or the sentence forms. It can hide a key name
+     * or an @ that the rules before it left, and a caller that redacts twice found a value by it the second time. So
+     * where the set adds something, what the rules before it find in their own result is hidden at once. That result
+     * is read as RedactedText leaves it, because such a caller also hides the rest of a cut instruction phrase in
+     * between.
      *
      * @param  string  $older  what the rules before the set hide, the same as $before finds in this text
      * @param  string|null  $newer  what the set hides, null on an engine error
