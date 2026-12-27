@@ -902,8 +902,8 @@ class TacticalClient
      * history read that fails or runs out of time never discards the POST's answer:
      * that answer is returned as it came.
      *
-     * #9581: after a proxy's error answer to the POST the history is read by the same
-     * rule. When it gives no result, the POST's exception is thrown.
+     * #9581: when the POST throws, the history is not read again. A new row can be
+     * another run of the same script, and there is no answer to compare it with.
      */
     public function runScript(string $agentId, int $scriptId, ?array $args = null, int $timeout = 120): mixed
     {
@@ -948,31 +948,17 @@ class TacticalClient
         // share. The POST then gets what is left, never less than one second.
         $postTimeout = min($postTimeout, max(1.0, $deadline - $this->clockSeconds()));
 
-        $raw = null;
-        $proxyError = null;
+        $raw = $this->post("agents/{$agentId}/runscript/", $body, $postTimeout);
+
+        if ($before === null) {
+            return $raw;
+        }
+
         try {
-            $raw = $this->post("agents/{$agentId}/runscript/", $body, $postTimeout);
-        } catch (TacticalClientException $e) {
-            if (! $e->isProxyError()) {
-                throw $e;
-            }
-            $proxyError = $e;
+            return $this->waitForScriptHistoryResult($agentId, $scriptId, $before['ids'] === [] ? 0 : max($before['ids']), $paged, $raw, $deadline) ?? $raw;
+        } catch (TacticalClientException) {
+            return $raw;
         }
-
-        $result = null;
-        if ($before !== null) {
-            try {
-                $result = $this->waitForScriptHistoryResult($agentId, $scriptId, $before['ids'] === [] ? 0 : max($before['ids']), $paged, $raw, $deadline);
-            } catch (TacticalClientException) {
-                // The POST's answer, or its error, stands.
-            }
-        }
-
-        if ($result === null && $proxyError !== null) {
-            throw $proxyError;
-        }
-
-        return $result ?? $raw;
     }
 
     /**

@@ -312,13 +312,34 @@ class TacticalClientScriptBudgetTest extends TestCase
         $this->assertSame('/agents/v2/AGENT-1/history/?page_size=25', $this->path(2));
     }
 
-    /** #9581: the caller gets the proxy's error, not an empty answer. */
-    public function test_a_proxy_error_on_the_send_is_thrown_when_the_history_shows_no_result(): void
+    /** #9581: a new row can be another run's, and there is no answer to compare it with. */
+    #[DataProvider('proxyErrors')]
+    public function test_a_proxy_error_on_the_send_is_thrown_and_the_history_is_not_read_again(int $status): void
     {
-        $e = $this->failureOf(fn () => $this->run201([$this->page([$this->row(10)]), new Response(504, [], ''), ...array_fill(0, 4, $this->page([$this->row(10)]))]));
+        $answers = [$this->page([$this->row(10)]), new Response($status, [], ''), $this->page([$this->row(11), $this->row(10)])];
+        $thrown = null;
+        try {
+            $this->run201($answers);
+        } catch (TacticalClientException $e) {
+            $thrown = $e->statusCode();
+        }
 
-        $this->assertSame(504, $e->statusCode());
-        $this->assertCount(6, $this->history);
+        $this->assertSame($status, $thrown);
+        $this->assertCount(2, $this->history);
+    }
+
+    public function test_only_four_statuses_are_a_proxy_error(): void
+    {
+        $proxyErrors = array_filter(range(100, 599), fn (int $status): bool => (new TacticalClientException('', statusCode: $status))->isProxyError());
+
+        $this->assertSame([502, 503, 504, 524], array_values($proxyErrors));
+        $this->assertFalse((new TacticalClientException(''))->isProxyError());
+    }
+
+    /** @return array<string, array{int}> */
+    public static function proxyErrors(): array
+    {
+        return ['HTTP 502' => [502], 'HTTP 503' => [503], 'HTTP 504' => [504], 'HTTP 524' => [524]];
     }
 
     public function test_two_new_rows_from_the_old_address_give_no_return_code(): void

@@ -30,12 +30,14 @@ use Illuminate\Support\Str;
  *                  matching arguments likewise (#8354). Otherwise action->execute, catching
  *                  TacticalClientException and classifying it on the
  *                  STRUCTURED signal (M2): transport failure ⇒ `offline`,
- *                  except a run_command timeout after the request was sent
- *                  ⇒ `outcome_unknown` (#3971), and a run_script that was
- *                  sent and got no answer likewise (#8354); HTTP error
- *                  (401/403/404/5xx) ⇒ `error`, except 502, 503, 504 and
- *                  524 on a run_script or run_command send ⇒
- *                  `outcome_unknown` (#9581, #9584)
+ *                  except a run_command timeout after the request was sent (#3971),
+ *                  or HTTP 502, 503, 504 or 524 to that send (#9584)
+ *                  ⇒ `outcome_unknown`. A run_script is also
+ *                  `outcome_unknown` when it was sent and got no answer, or got
+ *                  an HTTP 400 that names a NATS failure (#8354), or HTTP 502,
+ *                  503, 504 or 524 (#9581). Otherwise an HTTP 400 that says the
+ *                  agent cannot be reached ⇒ `offline`, and an HTTP error that
+ *                  none of these rules covers ⇒ `error`
  *   6. audit     — write exactly ONE immutable, redacted TacticalActionLog row
  *                  on EVERY path, with a correlation id
  *   7. return    — the normalized result (never an unhandled exception)
