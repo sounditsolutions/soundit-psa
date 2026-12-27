@@ -123,6 +123,7 @@ class TacticalCmdOutcomeUnknownRetryTest extends TestCase
         $this->assertTrue((bool) $retry->json('result.isError'));
         $this->assertStringContainsString('outcome is unknown; it may have run', $this->text($retry));
         $this->assertStringContainsString('No tactical_run_command was sent', $this->text($retry));
+        $this->assertStringEndsWith('Check the device to find out whether it ran.', json_decode($this->text($retry), true)['error']);
         $this->assertSame('blocked', json_decode($this->text($retry), true)['tactical_status'] ?? null, 'the refusal itself sent nothing');
         $this->assertSame(1, TechnicianActionLog::where('action_type', 'tactical_run_command')->where('result_status', 'blocked')->count());
 

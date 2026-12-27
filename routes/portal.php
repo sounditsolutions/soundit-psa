@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Portal\PortalAccountController;
 use App\Http\Controllers\Portal\PortalAssetController;
+use App\Http\Controllers\Portal\PortalAttachmentController;
 use App\Http\Controllers\Portal\PortalAuthController;
 use App\Http\Controllers\Portal\PortalChatbotController;
 use App\Http\Controllers\Portal\PortalContractController;
@@ -97,46 +98,7 @@ Route::middleware(['portal.enabled', 'portal.auth', 'portal.scope'])->group(func
     Route::post('/tickets/{ticket}/reopen', [PortalTicketController::class, 'reopen'])->name('portal.tickets.reopen');
 
     // Attachments
-    Route::get('/attachments/{attachment}/{filename}', function (
-        \App\Models\Attachment $attachment,
-        string $filename,
-        \Illuminate\Http\Request $request,
-    ) {
-        if ($attachment->filename !== $filename) {
-            abort(404);
-        }
-
-        $clientId = $request->attributes->get('portal_client_id');
-        $allowed = false;
-
-        if ($attachment->attachable_type === 'App\\Models\\Ticket') {
-            $allowed = \App\Models\Ticket::where('id', $attachment->attachable_id)
-                ->where('client_id', $clientId)->exists();
-        } elseif ($attachment->attachable_type === 'App\\Models\\TicketNote') {
-            $note = \App\Models\TicketNote::find($attachment->attachable_id);
-            $allowed = $note && \App\Models\Ticket::where('id', $note->ticket_id)
-                ->where('client_id', $clientId)->exists();
-        }
-
-        if (! $allowed) {
-            abort(403);
-        }
-
-        if (! \Illuminate\Support\Facades\Storage::disk('local')->exists($attachment->storage_path)) {
-            abort(404);
-        }
-
-        $disposition = $attachment->isImage() ? 'inline' : 'attachment';
-
-        return \Illuminate\Support\Facades\Storage::disk('local')->response(
-            $attachment->storage_path,
-            $attachment->original_filename,
-            [
-                'Content-Type' => $attachment->mime_type,
-                'Content-Disposition' => "{$disposition}; filename=\"".str_replace(['"', "\r", "\n"], '', $attachment->original_filename).'"',
-            ],
-        );
-    })->name('portal.attachments.show');
+    Route::get('/attachments/{attachment}/{filename}', [PortalAttachmentController::class, 'show'])->name('portal.attachments.show');
 
     // Invoices
     Route::get('/invoices', [PortalInvoiceController::class, 'index'])->name('portal.invoices.index');
