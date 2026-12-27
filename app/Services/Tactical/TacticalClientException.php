@@ -28,6 +28,7 @@ class TacticalClientException extends RuntimeException
         private readonly ?string $responseBody = null,
         private readonly bool $transportFailure = false,
         private readonly bool $timedOutAfterSend = false,
+        private readonly bool $answerLostAfterSend = false,
     ) {
         parent::__construct($message, $code, $previous);
     }
@@ -68,7 +69,7 @@ class TacticalClientException extends RuntimeException
             ? "Tactical API error (HTTP {$status})"
             : 'Tactical API error (transport failure)';
 
-        return new self($safeMessage, $e->getCode(), $e, $status, $body, $transport, $transport && self::timedOutAfterRequestSent($e));
+        return new self($safeMessage, $e->getCode(), $e, $status, $body, $transport, $transport && self::timedOutAfterRequestSent($e), self::answerLostAfterRequestSent($e, $status));
     }
 
     /**
@@ -94,6 +95,25 @@ class TacticalClientException extends RuntimeException
     }
 
     /**
+     * #8354: the request was written (request_size, as above) and no complete
+     * answer came back, whatever the cURL error: a timeout, a connection closed
+     * without an answer, or a 2xx answer that broke off. An HTTP error status is
+     * an answer, so it is false for those.
+     */
+    private static function answerLostAfterRequestSent(Throwable $e, ?int $status): bool
+    {
+        if (! $e instanceof ConnectException && ! $e instanceof RequestException) {
+            return false;
+        }
+
+        $context = $e->getHandlerContext();
+
+        return ($status === null || ($status >= 200 && $status < 300))
+            && is_int($context['request_size'] ?? null)
+            && $context['request_size'] > 0;
+    }
+
+    /**
      * True when the failure is a transport / connectivity problem (no HTTP
      * response) — the bus may classify this as `offline`.
      */
@@ -110,6 +130,15 @@ class TacticalClientException extends RuntimeException
     public function timedOutAfterSend(): bool
     {
         return $this->transportFailure && $this->statusCode === null && $this->timedOutAfterSend;
+    }
+
+    /**
+     * #8354: the request was sent and no complete answer came back, by timeout or
+     * by a lost connection, so the far end may have acted on it.
+     */
+    public function sentWithoutAnswer(): bool
+    {
+        return $this->answerLostAfterSend;
     }
 
     /**
