@@ -391,7 +391,7 @@ class SentenceSecretRedactionTest extends TestCase
             'pin is' => ["pin is 1-{$token}: zq1 end", "pin is #{$token}: zq1 end"],
             'a longer key name, is' => ["client_secret is 1-{$token}: zq1 end", "client_secret is #{$token}: zq1 end"],
             'to' => ["token to 1-{$token}: zq1 end", "token to #{$token}: zq1 end"],
-            'to, in front of "is now"' => ["token to 1-{$token} is now zq1 end", "token to #{$token} is now zq1 end"],
+            'to, in front of "is now" and a wide blank' => ["token to client\u{ff3f}secret\u{3000}is now zq1 end", "token to client\u{ff3f}secret\u{3000}is now zq1 end"],
             'to, a long value' => ["token to abcdefghijklmnop-{$token}: zq1 end", "token to #{$token}: zq1 end"],
             'one word' => ["password reset is now x{$token}: zq1 end", "password reset is now x{$token}: zq1 end"],
             'five words' => ["password for the old web server is now x{$token}: zq1 end", "password for the old web server is now x{$token}: zq1 end"],
