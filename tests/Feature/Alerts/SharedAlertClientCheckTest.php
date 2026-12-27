@@ -5,8 +5,10 @@ namespace Tests\Feature\Alerts;
 use App\Enums\AlertSeverity;
 use App\Enums\AlertSource;
 use App\Enums\AlertStatus;
+use App\Enums\TechnicianRunState;
 use App\Jobs\ProcessNinjaWebhook;
 use App\Jobs\ProcessTacticalWebhook;
+use App\Jobs\SweepQueuedActionsForAgent;
 use App\Models\Alert;
 use App\Models\Asset;
 use App\Models\Client;
@@ -14,6 +16,8 @@ use App\Models\NinjaWebhook;
 use App\Models\Setting;
 use App\Models\TacticalAsset;
 use App\Models\TacticalWebhook;
+use App\Models\TechnicianRun;
+use App\Models\Ticket;
 use App\Models\User;
 use App\Services\AlertClientConflictException;
 use App\Services\AlertService;
@@ -21,6 +25,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Queue;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
@@ -138,12 +143,12 @@ class SharedAlertClientCheckTest extends TestCase
         return array_values(array_filter($this->logged, fn ($l) => ! in_array($l['level'], ['info', 'debug'], true)));
     }
 
-    private function assertOneRefusalWarning(AlertSource $source, Alert $alert, ?int $incomingClientId): void
+    private function assertOneRefusalWarning(string $label, AlertSource $source, Alert $alert, ?int $incomingClientId): void
     {
         $lines = $this->warnings();
         $this->assertCount(1, $lines);
         $this->assertSame('warning', $lines[0]['level']);
-        $this->assertMatchesRegularExpression('/ refused: it does not name the client of the alert under this key$/', $lines[0]['message']);
+        $this->assertSame("{$label} refused: it was not matched to the client of the alert under this key", $lines[0]['message']);
         $this->assertSame([
             'source' => $source->value,
             'alert_id' => $alert->id,
@@ -237,7 +242,7 @@ class SharedAlertClientCheckTest extends TestCase
         $this->assertSame(['failed', 1], [$fresh->status, (int) $fresh->attempts]);
         $this->assertSame($webhook->payload, $fresh->payload);
         $this->assertStringNotContainsString(self::HOST, $fresh->error);
-        $this->assertOneRefusalWarning(AlertSource::Tactical, $alert, $other->id);
+        $this->assertOneRefusalWarning('[Tactical Webhook] Alert', AlertSource::Tactical, $alert, $other->id);
     }
 
     public function test_a_tactical_failure_from_a_device_with_no_client_is_refused_too(): void
@@ -251,7 +256,7 @@ class SharedAlertClientCheckTest extends TestCase
 
         $this->assertSame($before, $this->row($alert));
         $this->assertSame('failed', $webhook->fresh()->status);
-        $this->assertOneRefusalWarning(AlertSource::Tactical, $alert, null);
+        $this->assertOneRefusalWarning('[Tactical Webhook] Alert', AlertSource::Tactical, $alert, null);
     }
 
     public function test_a_tactical_failure_for_the_same_client_updates_the_alert(): void
@@ -279,8 +284,29 @@ class SharedAlertClientCheckTest extends TestCase
         ProcessTacticalWebhook::dispatchSync($webhook->id);
 
         $this->assertSame($before, $this->row($alert));
-        $this->assertSame(['skipped', "Refusing to resolve alert {$alert->id}: it belongs to a different client than this tactical alert claims."], [$webhook->fresh()->status, $webhook->fresh()->error]);
-        $this->assertOneRefusalWarning(AlertSource::Tactical, $alert, $other->id);
+        $this->assertSame(['skipped', "Refusing to resolve alert {$alert->id}: it belongs to a different client than the one this tactical message was matched to."], [$webhook->fresh()->status, $webhook->fresh()->error]);
+        $this->assertOneRefusalWarning('[Tactical Webhook] Resolved event', AlertSource::Tactical, $alert, $other->id);
+    }
+
+    public function test_only_a_resolved_event_that_is_not_refused_starts_the_queued_actions_of_the_agent(): void
+    {
+        Queue::fake([SweepQueuedActionsForAgent::class]);
+        $owner = Client::factory()->create();
+        $alert = $this->alert(AlertSource::Tactical, $this->nameKey(), $owner);
+        foreach (['agent-other' => Client::factory()->create(), 'agent-owner' => $owner] as $agentId => $client) {
+            $this->tacticalDevice($client, $agentId);
+            $ticket = Ticket::factory()->create();
+            TechnicianRun::create([
+                'ticket_id' => $ticket->id, 'client_id' => $ticket->client_id,
+                'action_type' => 'tactical_stage_script', 'content_hash' => hash('sha256', $agentId),
+                'state' => TechnicianRunState::QueuedOffline, 'queued_agent_id' => $agentId,
+                'queued_dedup_key' => $agentId, 'queued_at' => now()->subMinutes(5), 'expires_at' => now()->addDay(),
+            ]);
+            ProcessTacticalWebhook::dispatchSync($this->tacticalWebhook('alert_resolved', $agentId)->id);
+        }
+
+        $this->assertSame(AlertStatus::Resolved, $alert->fresh()->status);
+        $this->assertSame(['agent-owner'], Queue::pushed(SweepQueuedActionsForAgent::class)->map->agentId->all());
     }
 
     /** @return array<string, array{string}> */
@@ -306,8 +332,8 @@ class SharedAlertClientCheckTest extends TestCase
         ProcessTacticalWebhook::dispatchSync($webhook->id);
 
         $this->assertSame($before, $this->row($alert));
-        $this->assertSame(['skipped', "Refusing to resolve alert {$alert->id}: it belongs to a client and this tactical alert names none."], [$webhook->fresh()->status, $webhook->fresh()->error]);
-        $this->assertOneRefusalWarning(AlertSource::Tactical, $alert, null);
+        $this->assertSame(['skipped', "Refusing to resolve alert {$alert->id}: it belongs to a client and this tactical message was matched to none."], [$webhook->fresh()->status, $webhook->fresh()->error]);
+        $this->assertOneRefusalWarning('[Tactical Webhook] Resolved event', AlertSource::Tactical, $alert, null);
     }
 
     public function test_a_resolved_event_by_name_from_the_same_client_resolves(): void
@@ -377,7 +403,7 @@ class SharedAlertClientCheckTest extends TestCase
         $this->assertSame(['failed', 1], [$fresh->status, (int) $fresh->attempts]);
         $this->assertSame($webhook->payload, $fresh->payload);
         $this->assertStringNotContainsString(self::HOST, $fresh->error);
-        $this->assertOneRefusalWarning(AlertSource::Ninja, $alert, $known ? $other->id : null);
+        $this->assertOneRefusalWarning('[Ninja Webhook] Alert', AlertSource::Ninja, $alert, $known ? $other->id : null);
     }
 
     public function test_a_ninja_message_for_the_same_client_updates_the_alert(): void
@@ -398,7 +424,7 @@ class SharedAlertClientCheckTest extends TestCase
     public function test_the_settings_page_counts_failed_ninja_and_tactical_messages(): void
     {
         $this->actingAs(User::factory()->create());
-        $refused = 'refused because they do not name the client of the alert under the same key';
+        $refused = 'refused because they were not matched to the client of the alert under the same key';
 
         $this->get(route('settings.integrations'))->assertOk()
             ->assertDontSee('Webhooks marked failed, for example', false)->assertDontSee($refused, false);
@@ -409,7 +435,7 @@ class SharedAlertClientCheckTest extends TestCase
         TacticalWebhook::factory()->create(['status' => 'failed']);
 
         $html = $this->get(route('settings.integrations'))->assertOk()->assertSee($refused, false)->getContent();
-        $this->assertMatchesRegularExpression('/Webhooks marked failed, for example an alert refused because it does not name the client of the alert under the same key\. See the logs\.">\s*<i [^>]*><\/i>2 failed/', $html);
+        $this->assertMatchesRegularExpression('/Webhooks marked failed, for example an alert refused because it was not matched to the client of the alert under the same key\. See the logs\.">\s*<i [^>]*><\/i>2 failed/', $html);
         $this->assertMatchesRegularExpression('/under the same key\. See the logs\.">\s*<i [^>]*><\/i>1 failed/', $html);
     }
 }

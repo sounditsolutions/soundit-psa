@@ -159,7 +159,7 @@ class AlertService
      * would take the other client's message and details, and a resolved one would
      * move to the other client with its history.
      *
-     * An occurrence that names NO client is refused too when the alert has one,
+     * An occurrence with NO client is refused too when the alert has one,
      * open or resolved. Tactical and Ninja pass a null client_id for a device
      * with no PSA asset. A second row is not an option: the unique (source,
      * source_alert_id) index forbids it.
@@ -173,8 +173,8 @@ class AlertService
         }
 
         $why = $clientId === null
-            ? "it belongs to a client and this {$source->value} alert names none."
-            : "it belongs to a different client than this {$source->value} alert claims.";
+            ? "it belongs to a client and this {$source->value} message was matched to none."
+            : "it belongs to a different client than the one this {$source->value} message was matched to.";
 
         throw new AlertClientConflictException(
             $alert->id,

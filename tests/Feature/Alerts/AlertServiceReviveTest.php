@@ -114,7 +114,7 @@ class AlertServiceReviveTest extends TestCase
         $this->assertSame(AlertStatus::Resolved, $first->refresh()->status);
 
         $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage("Refusing to revive alert {$first->id}: it belongs to a different client than this tactical alert claims.");
+        $this->expectExceptionMessage("Refusing to revive alert {$first->id}: it belongs to a different client than the one this tactical message was matched to.");
 
         try {
             $service->upsert(AlertSource::Tactical, 'tactical-collision-1', $this->data($clientB));
@@ -249,7 +249,7 @@ class AlertServiceReviveTest extends TestCase
             $this->fail('Expected AlertClientConflictException');
         } catch (\App\Services\AlertClientConflictException $e) {
             $this->assertSame($first->id, $e->alertId);
-            $this->assertSame("Refusing to revive alert {$first->id}: it belongs to a client and this {$source->value} alert names none.", $e->getMessage());
+            $this->assertSame("Refusing to revive alert {$first->id}: it belongs to a client and this {$source->value} message was matched to none.", $e->getMessage());
         }
 
         $unchanged = Alert::findOrFail($first->id);
