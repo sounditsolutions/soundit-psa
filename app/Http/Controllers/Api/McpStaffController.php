@@ -2153,8 +2153,9 @@ class McpStaffController extends Controller
             return $this->auditCalendarArguments($args);
         }
 
-        // This row is written after the message is sent. Redacting and checking a very long message can use up the
-        // memory or time of the request, and then no row is written. So a message over the limit is not read here.
+        // Where a message is sent, this row is written after that. Redacting and checking a very long message can use
+        // up the memory or time of the request, and then no row is written. So a message over the limit is not read
+        // here, also when the call was refused.
         $messageLength = $tool === 'post_to_operator' && is_string($args['message'] ?? null) ? mb_strlen($args['message']) : 0;
         if ($messageLength > OperatorBridgeTextSanitizer::MAX_STORAGE_CHARS) {
             unset($args['message']);

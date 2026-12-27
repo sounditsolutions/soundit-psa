@@ -40,8 +40,8 @@ final class RedactedText
     /**
      * What is hidden once redact() has also hidden the rest of each cut phrase, and what is hidden once PromptFence
      * has also put its label in place of each override phrase. Each at its exact place: redact() has to look for the
-     * place of each kept piece, here the caller knows it. Null where redact() gives the mark alone: on an engine
-     * error, or if $redacted cannot have come from $text.
+     * place of each kept piece, here the caller knows it. Null on an engine error, or if $redacted cannot
+     * have come from $text. This searches more than redact() does, so it can be null where redact() is not the mark alone.
      *
      * @param  string  $redacted  the text with a mark in place of each hidden stretch
      * @param  string  $hidden  as long as the text, with a zero byte where $redacted keeps it

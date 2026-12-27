@@ -242,21 +242,25 @@ class WikiRedactor
 
     /**
      * One other character. It stops in front of a key name or a sentence in plain letters, so that a caller that
-     * redacts twice still finds the key. A space, a sign that ends a value, a quote, & and the start of an HTML tag
-     * are not taken. A backslash is taken only as TAIL_BACKSLASH says, and a backtick only in front of a word.
+     * redacts twice still finds the key. An ASCII space, a sign that ends a value, a quote, & and the start of an
+     * HTML tag are not taken. A space outside ASCII is. A backslash is taken only as TAIL_BACKSLASH says, and a backtick only in front of a word.
      */
     private const TAIL_CHARACTER = '(?!'.self::SENTENCE_START.'|'.self::KEY_AHEAD.')(?:[^\s,;}\])"\'\\\\&<`]|<(?![\/!a-z])|`(?=\w)|'.self::TAIL_BACKSLASH.')';
 
     /**
      * What may stand right behind the closing quote for the text there to belong to the value. Signs count only
      * in front of a word, a string, a bracket or any character outside ASCII: the full stop in '"x". Next' is no
-     * part of it. A typographic quote, a dash or a space outside ASCII does not count right behind the closing
-     * quote, but it does behind a sign: '"x"-' and a dash are both taken.
+     * part of it. Right behind the closing quote the characters U+00A0 to U+00BF, U+2000 to U+203F and U+3000 to
+     * U+303F do not count: the usual typographic quotes, dashes and spaces, and others there, such as the micro sign.
+     * Every other character outside ASCII does, also a rarer space or dash such as U+205F or U+2212. Behind a sign
+     * they all count: '"x"-' and a dash are both taken.
      */
     private const TAIL_START = '(?=\w|[(\[{]|(?:[.+*\/%^\x7e@#$!?:=`-]|\|\|)++(?:[\w(\[{"\'\x80-\xff]|\\\\{1,31}+["\'])|<(?!\s)|'.self::TAIL_BACKSLASH.'|(?!\xe2\x80|\xc2[\xa0-\xbf]|\xe3\x80)[\x80-\xff])';
 
     /**
-     * Text joined to a closing quote, to the next space or the end of the value. It stops in front of a sentence.
+     * Text joined to a closing quote, to the next ASCII space or the end of the value. Joined strings, and brackets as
+     * TAIL_BRACKETS reads them, are taken with the spaces and sentences in them. Outside those it stops in front of a
+     * sentence or a key name.
      */
     private const TAIL = '(?:'.self::TAIL_STRING.'|'.self::TAIL_TOUCHING.'|'.self::TAIL_APOSTROPHE.'|'.self::OPENING_QUOTE.self::QUOTED_VALUE.'|'.self::TAIL_START.'(?:'
         .self::TAIL_BRACKETS.'|'.self::TAIL_CHARACTER.')++)++';
@@ -433,7 +437,8 @@ class WikiRedactor
      * without that rule alone. The last two are asked for redact() and for RedactedText::redact(). They are also asked
      * for both results as PromptFence folds them, and there it counts only if the folded result of all rules passes.
      * These rules hide a leftover such as PASSWORD=""."x" that made a caller withhold a text in which something else
-     * can still be read. True on an engine error in the "is now" rule or in the fold.
+     * can still be read. True on an engine error in the first search with the "is now" rule or in the fold. On one in a
+     * later search redact() withholds the whole text, and this can be false.
      */
     public function failsWithoutScriptRules(string $text): bool
     {
