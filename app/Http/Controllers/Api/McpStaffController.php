@@ -2153,6 +2153,19 @@ class McpStaffController extends Controller
             return $this->auditCalendarArguments($args);
         }
 
+        // This row is written after the message is sent. Redacting and checking a very long message can use up the
+        // memory or time of the request, and then no row is written. So a message over the limit is not read here.
+        $messageLength = $tool === 'post_to_operator' && is_string($args['message'] ?? null) ? mb_strlen($args['message']) : 0;
+        if ($messageLength > OperatorBridgeTextSanitizer::MAX_STORAGE_CHARS) {
+            unset($args['message']);
+
+            return [
+                ...app(ActionRedactor::class)->redactParams($args),
+                'message' => '[message detail withheld - too long to check]',
+                'message_length' => $messageLength,
+            ];
+        }
+
         $redacted = app(ActionRedactor::class)->redactParams($args);
 
         if ($tool === 'post_to_operator' && isset($redacted['message']) && is_string($redacted['message'])) {
