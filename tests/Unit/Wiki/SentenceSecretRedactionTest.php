@@ -351,6 +351,15 @@ class SentenceSecretRedactionTest extends TestCase
         }
     }
 
+    /** A result that is handed on inside the class counts for its own text only. */
+    public function test_a_result_that_was_handed_on_is_not_used_for_another_text(): void
+    {
+        $redactor = new WikiRedactor;
+        (new \ReflectionProperty(WikiRedactor::class, 'known'))->setValue($redactor, ['another text', 'its result']);
+
+        $this->assertSame('secret set to '.self::MARK, $redactor->redact('secret set to zqab'));
+    }
+
     /** "password is now x" is left to the "is now" rule, which hides the key word too. */
     public function test_the_forms_need_a_word_between_the_key_and_is_now(): void
     {

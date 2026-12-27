@@ -17,6 +17,28 @@ function preg_match($pattern, $subject, ...$args)
     return \preg_match($pattern, $subject, ...$args);
 }
 
+function preg_match_all($pattern, $subject, &$matches = null, ...$args)
+{
+    if ($pattern === $GLOBALS['faultPattern']) {
+        $GLOBALS['faultCalls']++;
+
+        return false;
+    }
+
+    return \preg_match_all($pattern, $subject, $matches, ...$args);
+}
+
+function preg_split($pattern, $subject, ...$args)
+{
+    if ($pattern === $GLOBALS['faultPattern']) {
+        $GLOBALS['faultCalls']++;
+
+        return false;
+    }
+
+    return \preg_split($pattern, $subject, ...$args);
+}
+
 function preg_replace($pattern, $replacement, $subject, ...$args)
 {
     if ($pattern === $GLOBALS['faultPattern']) {
@@ -42,20 +64,27 @@ function preg_replace_callback($pattern, $callback, $subject, ...$args)
 $r = new WikiRedactor;
 $reflection = new \ReflectionClass($r);
 $method = $argv[1];
-// Both methods also run the rules from before quoted values and longer key names were read, the script rules, the joined ones and the one for "is now".
-$patterns = array_merge(array_values($reflection->getConstant('SECRET_PATTERNS')), array_values($reflection->getConstant('EARLIER_PATTERNS')), array_values($reflection->getConstant('SCRIPT_PATTERNS')), array_values($reflection->getConstant('JOINED_PATTERNS')), array_values($reflection->getConstant('IS_NOW_PATTERNS')));
+// Both methods also run the rules from before quoted values and longer key names were read, the script rules, the joined ones, the one for "is now" and the sentence forms.
+$patterns = array_merge(array_values($reflection->getConstant('SECRET_PATTERNS')), array_values($reflection->getConstant('EARLIER_PATTERNS')), array_values($reflection->getConstant('SCRIPT_PATTERNS')), array_values($reflection->getConstant('JOINED_PATTERNS')), array_values($reflection->getConstant('IS_NOW_PATTERNS')), array_values($reflection->getConstant('SENTENCE_FORMS')));
 if ($method === 'scan') {
     $patterns = array_merge($patterns, $reflection->getConstant('INJECTION_PATTERNS'), [$reflection->getConstant('MARKER_PATTERN')]);
 }
 $patterns[] = $reflection->getConstant('CANDIDATE_PATTERN');
 if ($method === 'failsWithoutScriptRules') {
-    $patterns = array_values($reflection->getConstant('IS_NOW_PATTERNS'));
+    $patterns = array_merge(array_values($reflection->getConstant('IS_NOW_PATTERNS')), array_values($reflection->getConstant('SENTENCE_FORMS')));
 }
+// These two read a value that a sentence form found. Without an error this text has nothing to hide.
+$valuePatterns = [$reflection->getConstant('FORM_VALUE'), $reflection->getConstant('NEXT_FIELD')];
+array_push($patterns, ...$valuePatterns);
 $rows = [];
 foreach ($patterns as $pattern) {
     $GLOBALS['faultPattern'] = $pattern;
     $GLOBALS['faultCalls'] = 0;
-    $result = $r->$method($method === 'scan' ? 'ordinary prose' : 'ordinary prose password: synthetic-only');
+    $result = $r->$method(match (true) {
+        in_array($pattern, $valuePatterns, true) => 'the client_secret is stored',
+        $method === 'scan' => 'ordinary prose',
+        default => 'ordinary prose password: synthetic-only',
+    });
     $rows[] = ['result' => $result, 'calls' => $GLOBALS['faultCalls']];
 }
 $GLOBALS['faultPattern'] = null;
