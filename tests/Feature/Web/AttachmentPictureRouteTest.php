@@ -68,6 +68,7 @@ class AttachmentPictureRouteTest extends TestCase
             'two optional parameters without a sign between them' => ['attachments/{attachment}/{name}/{size?}{format?}', [], '/attachments/1/a.png'],
             'condition with a tilde in a set' => ['{area}/{id}/{name}', ['area' => '[a~]ttachments'], '/attachments/1/a.png'],
             'condition in the address' => ['attachments/{path<.+>}', [], '/attachments/1/a.png'],
+            'condition on a parameter that is never left out' => ['attachments/{!path}', ['path' => '.*'], '/attachments/1/a.png'],
             'default in the address' => ['attachments/{attachment}/{name}/{size?full}', [], '/attachments/1/a.png'],
         ];
     }
