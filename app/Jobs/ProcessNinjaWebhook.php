@@ -115,7 +115,7 @@ class ProcessNinjaWebhook implements ShouldQueue
                     } catch (AlertClientConflictException $e) {
                         // A retry would be refused again, so the row is failed now. Its payload stays.
                         $webhook->markRefused($e->getMessage());
-                        Log::warning('[Ninja Webhook] Alert refused: its client is not the client of the alert under this key', $e->logContext());
+                        Log::warning('[Ninja Webhook] Alert refused: it was not matched to the client of the alert under this key', $e->logContext());
 
                         return;
                     }
