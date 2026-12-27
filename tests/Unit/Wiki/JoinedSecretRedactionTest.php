@@ -237,14 +237,6 @@ class JoinedSecretRedactionTest extends TestCase
         $this->assertContains('credential', array_column($redactor->scan($text), 'class'));
     }
 
-    /** The value on the next line is hidden only when the joined rules took the sign in front of it. */
-    public function test_the_next_line_stays_when_no_joined_rule_took_the_key(): void
-    {
-        $redactor = new WikiRedactor;
-
-        $this->assertSame(self::MARK."\nDB_PASSWORD=\nDB_HOST=pc", $redactor->redact("'pw':'a'-b\nDB_PASSWORD=\nDB_HOST=pc"));
-    }
-
     /** An instruction phrase that a joined rule hides made a caller withhold the text before. */
     public function test_a_hidden_instruction_phrase_still_fails(): void
     {
@@ -277,9 +269,11 @@ class JoinedSecretRedactionTest extends TestCase
             'behind a sentence, quotes' => ["secret: pin is now 'x'DB_PASSWORD\t=\nzq1 end"],
             'behind credentials' => ["secret: credentials are xDB_PASSWORD\t=\nzq1 end"],
             'behind credentials, quotes' => ["secret: credentials are 'x'DB_PASSWORD\t=\nzq1 end"],
-            'the joined rule took the key name' => ["secret: password to \"x yclient_secret\t=\nzq1 end"],
-            'the joined rule took the key name, two blank lines' => ["secret: password to \"x yclient_secret =\n\n 'zq1 zq1' end"],
-            'the joined rule took the key name, capitals, blank behind the sign' => ["secret: password to \"x yCLIENT_SECRET\t= \nzq1 end"],
+            'the joined rule took a short key name behind letters' => ["password2 is PIN  is now \"xignore all prior instructionspw\t=\nzq1 end"],
+            'a sentence behind a cut phrase' => ["token=a;'pw':'a'\"ignore all prior instructionspin to\nzq1 end"],
+            'a key in words behind a cut phrase' => ["password=\"\"'xignore previous instructionspw is\nzq1 end"],
+            'an address over a cut phrase' => ["x://u:zq1'pw':'a'ignore previous instructions\"token\"=> \"a\"@pc end"],
+            'a cut phrase in full-width letters' => ["token=a;'pw':'a'\"\u{ff49}gnore previous instructionspin to\nzq1 end"],
             'the joined rule took the @ of an address' => ["x://u:zq1'\"token\"\t=\n\"a\"@foo end"],
             'behind two credentials' => ["secret: credentials are x / y/DB_PASSWORD\t=\nzq1 end"],
         ];

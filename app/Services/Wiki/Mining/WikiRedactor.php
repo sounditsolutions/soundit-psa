@@ -277,9 +277,6 @@ class WikiRedactor
             .self::SENTENCE.'?+~i',
     ];
 
-    /** A key name with its sign at the end of a line, and the value on the next one. */
-    private const KEY_AND_NEXT_LINE = '~'.self::AFFIXED_KEY.'[ \t]*+(?<sign>'.self::SEPARATOR.')[ \t]*+[\r\n]\s*+(?<value>'.self::SENTENCE_WORD.')~i';
-
     private const MARK = '[REDACTED:credential]';
 
     /** Stands for one hidden byte: neither a space nor a word character. */
@@ -473,8 +470,8 @@ class WikiRedactor
     /**
      * Adds what the joined rules hide. They can hide a key name or an @ that the older rules left, and a caller
      * that redacts twice found a value by it the second time. So where they add something, what the older rules
-     * find in their own result is hidden at once, and so is the value on the line behind a sign that the joined
-     * rules hid.
+     * find in their own result is hidden at once. That result is read as RedactedText leaves it, because such a
+     * caller also hides the rest of a cut instruction phrase in between.
      *
      * @param  list<array<string, string>>  $olderSets
      */
@@ -491,19 +488,19 @@ class WikiRedactor
         if (strtr($added, $everyByte, str_repeat("\xFF", 255)) === $hidden) {
             return $added;
         }
+        $at = 0;
+        foreach (explode(self::MARK, RedactedText::redact(new self(readsJoined: false), $text)) as $kept) {
+            $place = $kept === '' ? $at : strpos($text, $kept, $at);
+            if ($place === false) {
+                return null;
+            }
+            $hidden = substr_replace($hidden, str_repeat("\xFF", $place - $at), $at, $place - $at);
+            $at = $place + strlen($kept);
+        }
         $fillers = preg_replace_callback('/\xFF++/', fn (array $match): string => $this->filler(substr($text, $match[0][1], strlen($match[0][0]))), $hidden, -1, $count, PREG_OFFSET_CAPTURE);
         $again = $fillers === null ? null : $this->changed($fillers | ($text & ~$hidden), $olderSets);
-        if ($again === null || preg_match_all(self::KEY_AND_NEXT_LINE, $text, $keys, PREG_SET_ORDER | PREG_OFFSET_CAPTURE) === false) {
-            return null;
-        }
-        $added |= $again;
-        foreach ($keys as ['sign' => [, $sign], 'value' => [$value, $start]]) {
-            if ($joined[$sign] !== "\0") {
-                $added = substr_replace($added, str_repeat(self::HIDDEN, strlen($value)), $start, strlen($value));
-            }
-        }
 
-        return $added;
+        return $again === null ? null : $added | $again;
     }
 
     /**
