@@ -8,6 +8,7 @@ use App\Enums\WikiScope;
 use App\Models\Client;
 use App\Models\User;
 use App\Models\WikiPage;
+use App\Services\Wiki\Mining\RedactedText;
 use App\Services\Wiki\Mining\WikiRedactor;
 use App\Support\WikiConfig;
 use Illuminate\Support\Facades\DB;
@@ -26,7 +27,7 @@ class WikiPageAuthoringTool
 
     private const CHANGED_DURING_CALL = 'The page changed during this call: another write landed between this append reading the page and writing it. Retry the append. Nothing was written; the page was not changed.';
 
-    private const SCAN_WITHHELD = 'The append was refused: the credential redactor returned a single redaction mark in place of the whole joined body. It does that when it hits a pattern-engine error (the body was then not scanned), and also when the whole joined body is one credential-shaped string (the body was scanned). Either way, storing it would replace the whole page with one mark. Nothing was written; the page was not changed.';
+    private const SCAN_WITHHELD = 'The append was refused: redaction returned a single redaction mark in place of the whole joined body. Either everything in the body had to be hidden, or a pattern-engine error meant that the body could not be checked in full. Storing it would replace the whole page with one mark. Nothing was written; the page was not changed.';
 
     private const APPEND_FAILED = 'The append failed with an error. The page may or may not have changed: if the error came while the change was being committed, the write may have gone through. Read the page back before you retry, or the piece may be stored twice.';
 
@@ -219,12 +220,13 @@ class WikiPageAuthoringTool
      * The locked re-read uses the same active() scope as the first lookup, so a page
      * archived between that lookup and the lock is refused as not found.
      *
-     * WikiRedactor::redact() returns the bare redaction mark for the WHOLE text when
+     * RedactedText::redact() returns the bare redaction mark for the WHOLE text when
      * a pattern hits a PCRE engine error. On the joined body that would replace the
      * whole page with one mark, so append refuses when the redacted result is the
-     * bare mark and the joined input was not, before anything is written. A body
-     * that is nothing but one credential-shaped string would be refused the same way
-     * (fail closed).
+     * bare mark and the joined input was not, before anything is written. A body in
+     * which everything is hidden is refused the same way (fail closed): one
+     * credential-shaped string, or a key with an instruction phrase or a wiki
+     * marker as its value.
      *
      * @param  array<string, mixed>  $base
      * @return array<string, mixed>
@@ -249,7 +251,7 @@ class WikiPageAuthoringTool
                 }
                 $piece = $base['raw_body_md'];
                 $joined = $existing.$piece;
-                $redacted = $this->redactor->redact($joined);
+                $redacted = RedactedText::redact($this->redactor, $joined);
                 if ($redacted === self::REDACTION_MARK && $joined !== self::REDACTION_MARK) {
                     return ['error' => self::SCAN_WITHHELD];
                 }
@@ -433,9 +435,9 @@ class WikiPageAuthoringTool
         return [
             'actor' => $actor,
             'slug' => $slug,
-            'title' => $this->redactor->redact($title),
-            'body_md' => $this->redactor->redact($body),
-            'change_summary' => $this->redactor->redact($summary),
+            'title' => RedactedText::redact($this->redactor, $title),
+            'body_md' => RedactedText::redact($this->redactor, $body),
+            'change_summary' => RedactedText::redact($this->redactor, $summary),
             'raw_title' => $title,
             'raw_body_md' => $body,
             'raw_change_summary' => $summary,

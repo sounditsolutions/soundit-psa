@@ -173,6 +173,27 @@ class ChangeOrderApplyTest extends TestCase
         ], $this->record($document)->changes['left_alone']);
     }
 
+    /** Quantity, description and taxable setting are three groups: a hand edit in one does not stop a change of another. */
+    #[DataProvider('singleFieldChanges')]
+    public function test_a_change_of_one_single_field_keeps_a_hand_edit_of_the_other_two(string $field, mixed $signed): void
+    {
+        $this->agreement();
+        $document = $this->finalChangeOrder([0 => [$field => $signed]]);
+        $edits = array_diff_key(['fixed_quantity' => '5.00', 'description' => 'Example hand edit', 'is_taxable' => 1], [$field => true]);
+        $this->editProfile(0, $edits);
+        $this->assertSame('applied', $this->apply($document));
+        $line = $this->profileLine(0);
+        foreach ([$field => $signed] + $edits as $name => $value) {
+            $this->assertEquals($value, $line[$name], $name);
+        }
+        $this->assertEqualsCanonicalizing(array_keys($edits), array_column($this->record($document)->changes['left_alone'], 'field'));
+    }
+
+    public static function singleFieldChanges(): array
+    {
+        return [['fixed_quantity', '3.00'], ['description', 'Example care, reworded'], ['is_taxable', true]];
+    }
+
     public function test_a_reworded_line_with_no_link_applies_to_its_own_row(): void
     {
         $this->agreement();
@@ -422,6 +443,41 @@ class ChangeOrderApplyTest extends TestCase
         $this->card()->assertSee('<small class="d-block text-danger">'.$sentence.'</small>', false);
         $shown = BillingApplyOnSign::streamChanges(BillingApplyOnSign::REFUSED, $this->record($document, BillingApplyOnSign::REFUSED)->changes);
         $this->assertSame(['document_id', 'reason'], array_keys($shown));
+    }
+
+    public function test_after_two_hand_edit_refusals_the_card_names_the_newest(): void
+    {
+        $this->agreement();
+        $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00'], 1 => ['pricing_mode' => 'volume']]);
+        $signed = $this->profileLine(0)['unit_price'];
+        $this->editProfile(0, ['unit_price' => '46.00']);
+        $this->assertRefused('change_order_profile_drifted', $document);
+        $this->card()->assertSee('was made from on Example care, rate. An administrator', false);
+        $this->editProfile(0, ['unit_price' => $signed]);
+        $this->editProfile(1, ['pricing_mode' => 'volume']);
+        $this->assertRefused('change_order_profile_drifted', $document);
+        $this->card()->assertSee('was made from on Example endpoints, pricing mode. An administrator', false)
+            ->assertDontSee('was made from on Example care', false);
+    }
+
+    /** Only a due billing run and a hand edit have advice on the card. Every other reason is shown alone. */
+    public function test_another_refusal_shows_its_reason_and_no_advice(): void
+    {
+        $this->agreement();
+        $document = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
+        $this->assertSame(1, $this->profile->newQuery()->whereKey($this->profile->id)->update(['is_active' => false]));
+        $this->assertRefused('profile_inactive', $document);
+        $this->assertNull(BillingApplyOnSign::refusalHelpFor($document));
+        $this->card()->assertSee('signed, billing not applied: profile_inactive')->assertDontSee('signing:apply-billing');
+        $code = file_get_contents(app_path('Services/Signing/BillingApplyOnSign.php')).file_get_contents(app_path('Services/Signing/ChangeOrderChain.php')).file_get_contents(app_path('Services/Signing/ChangeOrderDiff.php'));
+        preg_match_all("/(?:BillingApplyRefused|ChangeOrderRefused)\\('([a-z_]+)'/", $code, $found);
+        $others = array_diff(array_unique($found[1]), ['billing_run_due', 'change_order_profile_drifted']);
+        $this->assertContains('ambiguous_pairing', $others);
+        foreach ($others as $reason) {
+            ContractActivity::create(['contract_id' => $this->contract->id, 'action' => BillingApplyOnSign::REFUSED, 'changes' => ['document_id' => $document->id, 'reason' => $reason], 'created_at' => now()]);
+            $this->assertSame($reason, BillingApplyOnSign::refusalFor($document));
+            $this->assertNull(BillingApplyOnSign::refusalHelpFor($document), $reason);
+        }
     }
 
     /** The profile holds the agreement's rate, but this change order was made from the first change order. */

@@ -125,6 +125,66 @@ class TacticalReadOnlyToolset
 
     private const CHANGED_FIELDS_MAX = 30;
 
+    private const TASK_COMMAND_WITHHELD = '[task command withheld]';
+
+    private const TASK_SCRIPT_ARGS_WITHHELD = '[task script args withheld]';
+
+    /** @var array<int, string> */
+    private const DEVICE_TASK_FIELDS = [
+        'id',
+        'name',
+        'status',
+        'agent',
+        'policy',
+        'custom_field',
+        'assigned_check',
+        'check_name',
+        'enabled',
+        'continue_on_error',
+        'collector_all_output',
+        'alert_severity',
+        'email_alert',
+        'text_alert',
+        'dashboard_alert',
+        'task_type',
+        'win_task_name',
+        'schedule',
+        'run_time_date',
+        'expire_date',
+        'daily_interval',
+        'run_time_bit_weekdays',
+        'weekly_interval',
+        'run_time_minute',
+        'monthly_days_of_month',
+        'monthly_months_of_year',
+        'monthly_weeks_of_month',
+        'task_repetition_duration',
+        'task_repetition_interval',
+        'stop_task_at_duration_end',
+        'random_task_delay',
+        'remove_if_not_scheduled',
+        'run_asap_after_missed',
+        'task_instance_policy',
+        'created_by',
+        'created_time',
+        'modified_by',
+        'modified_time',
+    ];
+
+    /** @var array<int, string> */
+    private const DEVICE_TASK_RESULT_FIELDS = [
+        'id',
+        'agent',
+        'task',
+        'retcode',
+        'execution_time',
+        'last_run',
+        'status',
+        'sync_status',
+        'run_status',
+        'locked_at',
+    ];
+
     /** A longer text is withheld whole: it is never cut before it is checked for secrets. */
     private const LOG_TEXT_MAX = 100000;
 
@@ -275,6 +335,19 @@ class TacticalReadOnlyToolset
             fn (array $tool): bool => in_array((string) ($tool['name'] ?? ''), self::LEGACY_CLIENT_TOOL_NAMES, true),
         ));
 
+        // The triage loop shares this definition and still returns the output.
+        $legacy = array_map(function (array $tool): array {
+            if ($tool['name'] === 'tactical_get_device_checks') {
+                $tool['description'] = str_replace(
+                    ', and output, plus',
+                    ', and stdout_withheld (whether the check wrote anything to standard output; the text is withheld), plus',
+                    $tool['description'],
+                ).' Error output and other check details are neither shown nor flagged.';
+            }
+
+            return $tool;
+        }, $legacy);
+
         return array_map(
             fn (array $tool): array => in_array((string) $tool['name'], self::DEVICE_TOOL_NAMES, true)
                 ? self::withDeviceKeys($tool)
@@ -341,7 +414,7 @@ class TacticalReadOnlyToolset
             ],
             [
                 'name' => 'tactical_get_device_tasks',
-                'description' => 'Read task history/status for one Tactical-linked device of the PSA client.',
+                'description' => 'Read the tasks of one Tactical-linked device of the PSA client: name, schedule, state and last result. Commands, script arguments, environment values and task output are withheld.',
                 'input_schema' => [
                     'type' => 'object',
                     'properties' => [
@@ -353,7 +426,7 @@ class TacticalReadOnlyToolset
             ],
             [
                 'name' => 'tactical_get_endpoint_insight',
-                'description' => 'Read endpoint insight for a Tactical-linked device: snapshot health, bounded live status/checks, alerts, patches, and recent actions. insight.checks_coverage distinguishes explicitly-passing coverage ("verified") from nothing-currently-passing ("unverified" — all failing or none reporting), zero-checks/UNMONITORED ("none"), and no-passing-evidence ("unknown") — a clean-looking device with no passing check is unverified or unknown, not healthy. checks_as_of/checks_stale stamp the checks signal itself (fresh_as_of alone can read newer than the checks actually are).',
+                'description' => 'Read endpoint insight for a Tactical-linked device: snapshot health, bounded live status/checks, alerts, patches, and recent actions. insight.failing_checks shows name, status and retcode of each failing check, but only when the live checks read succeeded (insight.checks_state "live"). When it failed, that list is empty, and insight.checks_failing is the count from the last sync ("snapshot"), or null when none is stored ("unavailable"): an empty list then does not mean that no check is failing. The text of a failing check is withheld: stdout_withheld says whether it wrote anything to standard output, and its error output and other details are neither shown nor flagged. insight.checks_coverage distinguishes explicitly-passing coverage ("verified") from nothing-currently-passing ("unverified" — all failing or none reporting), zero-checks/UNMONITORED ("none"), and no-passing-evidence ("unknown") — a clean-looking device with no passing check is unverified or unknown, not healthy. checks_as_of/checks_stale stamp the checks signal itself (fresh_as_of alone can read newer than the checks actually are).',
                 'input_schema' => [
                     'type' => 'object',
                     'properties' => [
@@ -388,7 +461,7 @@ class TacticalReadOnlyToolset
             ],
             [
                 'name' => 'tactical_list_recent_actions',
-                'description' => 'List recent local Tactical action audit rows for a PSA client or one resolved device. Read-only audit history.',
+                'description' => 'List recent local Tactical action audit rows for a PSA client or one resolved device. Read-only audit history. The text of a row\'s message and output is withheld: message_withheld and output_withheld say whether there was any.',
                 'input_schema' => [
                     'type' => 'object',
                     'properties' => [
@@ -486,7 +559,7 @@ class TacticalReadOnlyToolset
             ],
             [
                 'name' => 'tactical_diagnose_device',
-                'description' => 'Compose read-only Tactical diagnostics for one client-scoped device: endpoint insight, patches, tasks, and recent local actions. Does not run scripts or commands. insight.checks_coverage says whether anything actually monitors this device: "none" = unmonitored (zero checks); "unverified" = coverage cannot currently be demonstrated (nothing passing — inspect the checks); only "verified" means monitoring demonstrably works, regardless of how clean the device looks.',
+                'description' => 'Compose read-only Tactical diagnostics for one client-scoped device: endpoint insight, patches, tasks, and recent local actions. Does not run scripts or commands. insight.failing_checks shows name, status and retcode of each failing check, but only when the live checks read succeeded (insight.checks_state "live"). When it failed, that list is empty, and insight.checks_failing is the count from the last sync ("snapshot"), or null when none is stored ("unavailable"): an empty list then does not mean that no check is failing. The text of a failing check is withheld: stdout_withheld says whether it wrote anything to standard output, and its error output and other details are neither shown nor flagged. In recent_actions.actions, the text of a row\'s message and output is withheld: message_withheld and output_withheld say whether there was any. insight.checks_coverage says whether anything actually monitors this device: "none" = unmonitored (zero checks); "unverified" = coverage cannot currently be demonstrated (nothing passing — inspect the checks); only "verified" means monitoring demonstrably works, regardless of how clean the device looks.',
                 'input_schema' => [
                     'type' => 'object',
                     'properties' => [
@@ -874,7 +947,7 @@ class TacticalReadOnlyToolset
         }
 
         $mapped = array_map(
-            fn (array $task): array => $this->redactSensitiveKeys($task),
+            fn (array $task): array => $this->mapDeviceTask($task),
             array_slice($rows, 0, $limit),
         );
 
@@ -883,6 +956,76 @@ class TacticalReadOnlyToolset
             'count' => count($mapped),
             'tasks' => $mapped,
         ];
+    }
+
+    /**
+     * Only the fields named here are passed on. A field Tactical adds later stays
+     * out until it is added to a list.
+     *
+     * @return array<string, mixed>
+     */
+    private function mapDeviceTask(array $task): array
+    {
+        $row = $this->scalarFields($task, self::DEVICE_TASK_FIELDS);
+
+        $actions = $task['actions'] ?? null;
+        if (is_array($actions)) {
+            $row['actions_count'] = count($actions);
+            $row['actions'] = array_map($this->mapDeviceTaskAction(...), array_values($actions));
+        }
+
+        $result = $task['task_result'] ?? null;
+        if (is_array($result)) {
+            $row['task_result'] = $this->scalarFields($result, self::DEVICE_TASK_RESULT_FIELDS);
+            foreach (['stdout', 'stderr'] as $stream) {
+                if (array_key_exists($stream, $result)) {
+                    $row['task_result'][$stream.'_withheld'] = ! in_array($result[$stream], [null, ''], true);
+                }
+            }
+        }
+
+        return $row;
+    }
+
+    /**
+     * The command and the script arguments show the same marks tactical_get_task
+     * shows for them.
+     *
+     * @return array<string, mixed>
+     */
+    private function mapDeviceTaskAction(mixed $action): array
+    {
+        $type = is_array($action) && is_string($action['type'] ?? null) ? mb_strtolower($action['type']) : null;
+
+        if ($type === 'cmd') {
+            return ['type' => 'cmd'] + $this->scalarFields($action, ['shell', 'timeout']) + [
+                'command' => self::TASK_COMMAND_WITHHELD,
+            ];
+        }
+
+        if ($type === 'script') {
+            return ['type' => 'script'] + $this->scalarFields($action, ['script', 'name', 'timeout']) + [
+                'script_args' => self::TASK_SCRIPT_ARGS_WITHHELD,
+                'script_args_count' => is_array($action['script_args'] ?? null) ? count($action['script_args']) : null,
+                'env_vars_count' => is_array($action['env_vars'] ?? null) ? count($action['env_vars']) : null,
+            ];
+        }
+
+        return ['type' => 'unrecognised', 'details_withheld' => true];
+    }
+
+    /**
+     * The named fields that are present and hold a single value or null.
+     *
+     * @param  array<int, string>  $fields
+     * @return array<string, mixed>
+     */
+    private function scalarFields(array $row, array $fields): array
+    {
+        return array_filter(
+            array_intersect_key($row, array_flip($fields)),
+            fn (mixed $value): bool => $value === null || is_scalar($value),
+        );
     }
 
     private function getEndpointInsight(array $input, int $clientId): array
@@ -1957,7 +2100,7 @@ class TacticalReadOnlyToolset
                 'name' => $check->name,
                 'status' => $check->status,
                 'retcode' => $check->retcode,
-                'stdout' => $this->textSanitizer->sanitize('Tactical failing check stdout', $check->stdout, 500),
+                'stdout_withheld' => $this->hasText($check->stdout),
             ], $insight->failingChecks),
             'fresh_as_of' => $insight->freshAsOf?->toIso8601String(),
         ];
@@ -1976,10 +2119,15 @@ class TacticalReadOnlyToolset
             'retcode' => $log->retcode,
             'ticket_id' => $log->ticket_id,
             'target_label' => $this->textSanitizer->sanitizeNullable('Tactical action target', $log->target_label, 300),
-            'message' => $this->textSanitizer->sanitizeNullable('Tactical action message', $log->message, 500),
-            'output' => $this->textSanitizer->sanitizeNullable('Tactical action output', $log->output, 1000),
+            'message_withheld' => $this->hasText($log->message),
+            'output_withheld' => $this->hasText($log->output),
             'created_at' => $log->created_at?->toIso8601String(),
         ];
+    }
+
+    private function hasText(mixed $value): bool
+    {
+        return ! in_array($value, [null, ''], true);
     }
 
     /**
@@ -2148,7 +2296,7 @@ class TacticalReadOnlyToolset
                 'last_run' => isset($check['check_result']['last_run']) && is_scalar($check['check_result']['last_run'])
                     ? (string) $check['check_result']['last_run']
                     : null,
-                'stdout' => $this->textSanitizer->sanitize('Tactical check stdout', $check['check_result']['stdout'] ?? '', 500),
+                'stdout_withheld' => $this->hasText($check['check_result']['stdout'] ?? null),
                 'platform_mismatch' => $mismatch['mismatch'],
                 'platform_mismatch_reason' => $mismatch['reason'],
             ];
