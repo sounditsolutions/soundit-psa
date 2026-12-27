@@ -60,6 +60,8 @@ class AttachmentPictureRouteTest extends TestCase
             'anchors at both ends, which Symfony removes' => ['a{area}/{id}/{name}', ['area' => '^ttachments$'], '/attachments/1/a.png'],
             'condition that closes its group after a fixed part' => ['files/{name}', ['name' => 'x)|(.*'], '/attachments/1/a.png'],
             'condition that closes its group after an escaped bracket' => ['files/{name}', ['name' => '\[x)|(.*|]d'], '/attachments/1/a.png'],
+            'condition that closes its group after a set with a backslash' => ['files/{name}', ['name' => '[x\]([a])|(.*[\])[b]?'], '/attachments/1/a.png'],
+            'condition that closes its group after a set with a bracket' => ['files/{name}', ['name' => '[[:alpha:](x[y])|(.*[[:alpha:])[z]'], '/attachments/1/a.png'],
             'condition that closes its group in a fourth part' => ['attachments/{attachment}/{name}/{size}', ['size' => 'x)|(.*'], '/attachments/1/a.png'],
             'condition that ends the search before a fourth part' => ['attachments/{attachment}/{name}/copy', ['name' => '\w+?(*ACCEPT)'], '/attachments/1/a.png'],
             'two optional parameters in a fourth part' => ['attachments/{attachment}/{name}/{size?}.{format?}', [], '/attachments/1/a.png'],
