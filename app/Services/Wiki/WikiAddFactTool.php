@@ -17,6 +17,8 @@ class WikiAddFactTool
 {
     private const MAX_STATEMENT_LENGTH = 300;
 
+    private const MARK = '[REDACTED:credential]';
+
     public function __construct(
         private readonly WikiFactService $facts,
         private readonly WikiSkeletonService $skeleton,
@@ -58,7 +60,15 @@ class WikiAddFactTool
         // used to run before this point was REMOVED per psa-fctq (Charlie full-off): it
         // was false-positiving legit staff runbooks.
         $subjectKey = RedactedText::redact($this->redactor, $subjectKey);
+        $submitted = $statement;
         $statement = RedactedText::redact($this->redactor, $statement);
+        // The client overview leaves out a stored statement that fails the scan. The script rules can hide the
+        // leftover that made it fail, while a value that no rule reads still stands beside it. Then only the
+        // mark is stored. A statement that still fails is stored, and the overview leaves it out.
+        if ($this->redactor->scan($statement) === [] && $this->redactor->failsWithoutScriptRules($submitted)) {
+            $statement = self::MARK;
+        }
+        $onlyMarkStored = $statement === self::MARK && $submitted !== self::MARK;
 
         if ($scope === WikiScope::Client->value && ! $this->isClientTarget($pageSlug, $anchor)) {
             return ['error' => 'page_slug and section_anchor are not a valid client wiki fact target.'];
@@ -121,6 +131,7 @@ class WikiAddFactTool
             'source_type' => $fact->source_type->value,
             'pinned' => (bool) $fact->pinned,
             'composed' => $composed,
+            ...($onlyMarkStored ? ['warning' => 'The statement was not saved as written. Only '.self::MARK.' was stored in its place.'] : []),
         ];
     }
 

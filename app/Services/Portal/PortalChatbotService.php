@@ -5,6 +5,7 @@ namespace App\Services\Portal;
 use App\Models\PortalChatConversation;
 use App\Models\PortalChatMessage;
 use App\Support\AiConfig;
+use App\Support\ErrorSummary;
 use App\Support\PortalConfig;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -98,7 +99,7 @@ class PortalChatbotService
             Log::error('[PortalChatbot] AI call failed', [
                 'conversation_id' => $conversation->id,
                 'client_id' => $conversation->client_id,
-                'error' => $e->getMessage(),
+                'error' => ErrorSummary::of($e),
             ]);
             throw new PortalChatbotUserFacingException('The assistant ran into a problem answering that. Please try again.');
         }
