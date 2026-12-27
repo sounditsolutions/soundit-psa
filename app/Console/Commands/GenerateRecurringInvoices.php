@@ -73,9 +73,11 @@ class GenerateRecurringInvoices extends Command
                     '<fg=green>Created</>',
                 ];
             } elseif ($result['status'] === 'skipped') {
-                $reason = ($result['reason'] ?? 'exists') === 'nothing_to_bill'
-                    ? 'Skipped (nothing to bill)'
-                    : 'Skipped (exists)';
+                $reason = match ($result['reason'] ?? 'exists') {
+                    'nothing_to_bill' => 'Skipped (nothing to bill)',
+                    'profile_changed' => 'Skipped (profile changed)',
+                    default => 'Skipped (exists)',
+                };
                 $rows[] = [
                     $result['client'],
                     $result['profile'],
