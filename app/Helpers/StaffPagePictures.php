@@ -52,8 +52,10 @@ class StaffPagePictures
     }
 
     /**
-     * The same rule for a page that a client reads, but a picture that does not stay leaves no text
-     * and no link. A link that showed nothing but such pictures goes with them; any other link stays.
+     * The same rule for a page that a client reads, but nothing stands in the place of a picture that
+     * does not stay. The tags of a link around it go too, unless the link also holds text (see
+     * isBlank()), a kept picture or an input tag. They stay when the link has no end tag, or when
+     * another link starts before it.
      */
     public static function forPortal(?string $html): string
     {
@@ -151,7 +153,10 @@ class StaffPagePictures
         return $out.substr($html, $at);
     }
 
-    /** Whether the text is empty or only spaces, line breaks and no-break spaces. */
+    /**
+     * Whether the text is empty or only spaces, tabs, line breaks, form feeds and no-break spaces, the
+     * last written as the sign itself, &nbsp; or &#160;. Anything else counts as text, seen or not.
+     */
     private static function isBlank(string $text): bool
     {
         return trim(str_replace(['&nbsp;', '&#160;', "\u{a0}"], '', $text), self::SPACE_SIGNS) === '';

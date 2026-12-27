@@ -76,31 +76,35 @@ class PortalPicturesTest extends TestCase
             'address as text' => ['<a href="'.self::OUTSIDE.'">'.self::OUTSIDE.'</a>', '<a href="'.self::OUTSIDE.'">'.self::OUTSIDE.'</a>'],
             'link without end' => ["x $a$o y", "x $a y"],
             'end without a link' => ["$o</a>x", '</a>x'],
+            'another spelling of a no-break space' => ["$a$o&#xa0;</a>", $a.'&#xa0;</a>'],
+            'zero-width space' => ["$a$o\u{200b}</a>", $a."\u{200b}</a>"],
+            'line beside it' => ["$a$o<hr></a>", '<hr>'],
+            'hidden field beside it' => ["$a$o<input type=\"hidden\"></a>", $a.'<input type="hidden"></a>'],
+            'link that starts before the end' => ["$a$o{$a}Shop</a></a>", $a.$a.'Shop</a></a>'],
             'second end tag' => ["$a$o</a></a>x", '</a>x'],
             'another end tag inside' => ["$a<b>$o</b>Shop</a>", $a.'<b></b>Shop</a>'],
         ];
     }
 
     #[DataProvider('links')]
-    public function test_a_link_goes_only_when_it_showed_nothing_but_such_pictures(string $html, string $expected): void
+    public function test_which_links_go_with_the_picture(string $html, string $expected): void
     {
         $this->assertSame($expected, StaffPagePictures::forPortal($html));
     }
 
     #[DataProvider('otherForms')]
-    public function test_other_ways_to_load_a_picture_leave_no_address(string $html): void
+    public function test_other_ways_to_load_a_picture_give_the_staff_result_without_its_placeholders(string $html, string $expected): void
     {
-        $result = StaffPagePictures::forPortal($html);
-
-        // An unfinished tag is shown as text, and a link that was written as a link stays.
-        $this->assertDoesNotMatchRegularExpression('~<[^>]*(?<!href=")https://pictures\.example\.com~i', $result);
-        $this->assertStringNotContainsString('[picture]', $result);
-        $this->assertDoesNotMatchRegularExpression('~<(?:image|video|audio|source|svg|iframe|object|embed|link|style|script)\b~i', $result);
+        $this->assertSame($expected, StaffPagePictures::forPortal($html));
     }
 
     public static function otherForms(): array
     {
-        return array_map(fn (array $row) => [$row[0]], StaffPagePicturesTest::writtenForms());
+        // A placeholder is a link that opens in a new tab, "[picture]", or the alt text alone.
+        return array_map(
+            fn (array $row) => [$row[0], preg_replace('~<a href="[^"]*" target="_blank"[^>]*>.*?</a>|\[picture\]|^Logo$~', '', $row[1])],
+            StaffPagePicturesTest::writtenForms(),
+        );
     }
 
     #[DataProvider('unchanged')]

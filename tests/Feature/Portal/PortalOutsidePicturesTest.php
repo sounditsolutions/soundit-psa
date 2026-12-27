@@ -17,7 +17,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
-/** The client's ticket page shows no picture from another address, and no link to it. The rule itself: PortalPicturesTest. */
+/** The client's ticket page shows no picture from another address, and nothing in its place. The rule itself: PortalPicturesTest. */
 class PortalOutsidePicturesTest extends TestCase
 {
     use RefreshDatabase;
