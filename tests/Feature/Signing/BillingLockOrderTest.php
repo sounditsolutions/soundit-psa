@@ -17,8 +17,10 @@ use Tests\TestCase;
  * contract, its documents, the profile, the profile's lines. A path with another
  * order could wait for one that waits for it. The records of billing come
  * between the contract and the profile, and a product's volume card comes before
- * the profile. Only reads that ask for a lock are seen here, not the locks a
- * write takes. Synthetic data only.
+ * the profile. An apply locks the documents before the records and a restore the
+ * other way round; both lock the contract first, so for one contract they
+ * take turns. Only reads that ask for a lock are seen here, not the locks a write
+ * takes, and every table such a read names counts. Synthetic data only.
  */
 class BillingLockOrderTest extends TestCase
 {
@@ -55,8 +57,9 @@ class BillingLockOrderTest extends TestCase
         $tables = $outside = [];
         $listening = true;
         DB::listen(function ($query) use (&$tables, &$outside, &$listening, $base): void {
-            if ($listening && preg_match('/^select .*? from [`"](\w+)[`"].*(for update|lock in share mode)/s', $query->sql, $found)) {
-                $tables[] = $found[1];
+            if ($listening && preg_match('/^\s*select\b.*(for update|lock in share mode)/is', $query->sql)) {
+                preg_match_all('/\b(?:from|join)\s+[`"]?(\w+)/i', $query->sql, $found);
+                array_push($tables, ...$found[1]);
                 if ($query->connection->transactionLevel() <= $base) {
                     $outside[] = $query->sql;
                 }

@@ -11,11 +11,15 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Tests\TestCase;
 
-/** What staff read when billing for a signed document is refused, printed or restored. Synthetic data only. */
+/**
+ * What staff read when a change order cannot be made or billing for a signed document is refused or printed, and which
+ * rate bands stop a restore. Synthetic data only.
+ */
 class BillingTextsAndRefusalsTest extends TestCase
 {
     use BuildsChangeOrders, RefreshDatabase;
@@ -142,33 +146,65 @@ class BillingTextsAndRefusalsTest extends TestCase
         return [$exit, Artisan::output()];
     }
 
+    /** The stored profile lines, profiles, contract records and documents. */
+    private function stored(): array
+    {
+        return [
+            $this->profileLines(),
+            DB::table('recurring_invoice_profiles')->orderBy('id')->get()->toArray(),
+            DB::table('contract_activities')->orderBy('id')->get()->toArray(),
+            DB::table('signable_documents')->orderBy('id')->get()->toArray(),
+        ];
+    }
+
     /** Each quiet run is read beside the same run that prints, so an empty output is not just a run that had nothing to say. */
     public function test_quiet_prints_nothing_and_the_exit_code_tells_a_refusal_from_the_rest(): void
     {
         $this->agreement();
         $change = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
-        $before = $this->profileLines();
+        $before = $this->stored();
         $loud = fn (array $with = []): array => [Artisan::call('signing:apply-billing', $with + ['document' => $change->id, '--user' => $this->admin->id]), Artisan::output()];
 
-        $this->assertSame([1, ''], $this->quietly($change, ['--user' => 0]), 'Refused before the document is read');
-        $this->assertSame([1, ''], $this->quietly($change, ['--apply-as-printed' => '20261201-0123456789abcdef']), 'A code that is not this list\'s');
+        // No document has this id, so the reason shows that the user is checked first.
+        $noAdmin = ['document' => 999999, '--user' => 0];
+        $this->assertSame([1, ''], $this->quietly($change, $noAdmin));
+        $this->assertSame([1, "status=refused reason=rerun_forbidden\nNothing was written.\n"], $loud($noAdmin));
+
+        $wrongCode = ['--apply-as-printed' => '20261201-0123456789abcdef'];
+        $this->assertSame([1, ''], $this->quietly($change, $wrongCode));
+        [$exit, $output] = $loud($wrongCode);
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString("status=refused reason=rerun_code_does_not_match\nNothing was written.\n", $output);
+
         $this->assertSame([0, ''], $this->quietly($change), 'The list');
         [$exit, $output] = $loud();
         $this->assertSame(0, $exit);
         $this->assertStringContainsString('"Example care", rate: ', $output);
-        $this->assertSame($before, $this->profileLines(), 'None of these writes');
+        $this->assertEquals($before, $this->stored(), 'None of these writes');
 
-        $code = $this->billing()->rerun($change, $this->admin)['plan']['code'];
-        $this->assertSame([0, ''], $this->quietly($change, ['--apply-as-printed' => $code]), 'The apply');
+        $code = ['--apply-as-printed' => $this->billing()->rerun($change, $this->admin)['plan']['code']];
+        DB::beginTransaction();
+        [$exit, $output] = $loud($code);
+        DB::rollBack();
+        $this->assertSame(0, $exit);
+        $this->assertStringEndsWith("\nstatus=applied\n", $output);
+        $this->assertEquals($before, $this->stored(), 'The apply that printed is rolled back');
+        $this->assertSame([0, ''], $this->quietly($change, $code), 'The apply');
         $this->assertEquals(48, $this->profileLine(0)['unit_price'], 'It wrote, and said nothing');
+
+        $applied = $this->stored();
         $this->assertSame([0, ''], $this->quietly($change), 'Already applied');
         $this->assertSame([0, "status=replayed\nBilling for this document is already applied. Nothing was written.\n"], $loud());
+        $this->assertEquals($applied, $this->stored(), 'Neither of these two writes');
     }
 
     /** @return array<string, array{string}> */
     public static function spelledCodeLengths(): array
     {
-        return ['four digits' => ['\u{000A}'], 'five digits' => ['\u{E0001}'], 'six digits' => ['\u{10FFFF}'], 'no end' => ['\u{']];
+        return [
+            'no digits' => ['\u{}'], 'one digit' => ['\u{A}'], 'four digits' => ['\u{000A}'], 'five digits' => ['\u{E0001}'], 'small letters' => ['\u{e0001}'],
+            'six digits' => ['\u{10FFFF}'], 'eight digits' => ['\u{0000000A}'], 'no end' => ['\u{'], 'no end, then text' => ['\u{41 and more'],
+        ];
     }
 
     #[DataProvider('spelledCodeLengths')]
@@ -208,12 +244,12 @@ class BillingTextsAndRefusalsTest extends TestCase
     }
 
     /**
-     * The reasons written as text in app/Services/Signing in one of the three forms searched for below, apart from the
+     * The reasons written as text under app/Services/Signing in one of the three forms searched for below, apart from the
      * two that have advice. A reason put together in another way is not found; example_new_reason stands for those.
      */
     private function reasonsWithoutAdvice(): array
     {
-        $code = implode('', array_map('file_get_contents', glob(app_path('Services/Signing/*.php'))));
+        $code = implode('', array_map(fn (\SplFileInfo $file): string => file_get_contents($file->getPathname()), File::allFiles(app_path('Services/Signing'))));
         $found = [];
         foreach (["/(?:BillingApplyRefused|ChangeOrderRefused)\\(\\s*'([a-z_]+)'/", "/recordRefusal\\([^;]*?'([a-z_]+)'/", "/'refused:([a-z_]+)'/"] as $pattern) {
             $this->assertGreaterThan(0, preg_match_all($pattern, $code, $match), $pattern);
@@ -237,13 +273,14 @@ class BillingTextsAndRefusalsTest extends TestCase
             ContractActivity::create(['contract_id' => $this->contract->id, 'action' => BillingApplyOnSign::REFUSED,
                 'changes' => ['document_id' => $change->id] + ($reason === 'unknown' ? [] : ['reason' => $reason]), 'created_at' => now()]);
             $html = $this->card()->getContent();
-            $this->assertSame(1, preg_match_all('/<small class="d-block text-danger">(.*?)<\/small>/s', $html, $shown), $reason);
-            $this->assertSame(['signed, billing not applied: '.$reason], $shown[1]);
+            // The whole cell, so advice in any other element of it is seen as well.
+            $this->assertSame(1, preg_match_all('/<td>((?:(?!<\/td>).)*billing not applied(?:(?!<\/td>).)*)<\/td>/s', $html, $cells), $reason);
+            $this->assertSame('signed signed, billing not applied: '.$reason, trim(preg_replace('/\s+/', ' ', strip_tags($cells[1][0]))));
             $this->assertStringNotContainsString('signing:apply-billing', $html, $reason);
         }
     }
 
-    /** An error nobody planned for, made for real: the write of the line fails. */
+    /** An error nobody planned for: the write of the line is stopped before it reaches the database. */
     public function test_an_unexpected_error_is_shown_as_apply_error_without_advice(): void
     {
         $this->agreement();
