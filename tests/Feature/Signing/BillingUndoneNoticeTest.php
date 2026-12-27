@@ -50,10 +50,12 @@ class BillingUndoneNoticeTest extends TestCase
         return $document;
     }
 
+    /** Restores at this time and leaves the clock a day later, so that the date of today is not the date of the restore. */
     private function restoreAt(SignableDocument $document, string $utc): void
     {
         Carbon::setTestNow(Carbon::parse($utc, 'UTC'));
         $this->assertSame('restored', $this->billing()->restore($document, $this->admin));
+        Carbon::setTestNow(Carbon::parse($utc, 'UTC')->addDay());
     }
 
     private function rerun(SignableDocument $document): void
@@ -78,7 +80,7 @@ class BillingUndoneNoticeTest extends TestCase
         $this->assertSame(self::SENTENCE, BillingApplyOnSign::undoneFor($document));
         $page = $this->card();
         $this->assertStringContainsString('<small class="d-block">'.self::SENTENCE.'</small>', $page);
-        // Only the restored document's row says it.
+        // One row says it. For the change order, the agreement's row is on the page too and does not.
         $this->assertSame(1, substr_count($page, 'was undone'));
 
         $this->rerun($document);
@@ -93,8 +95,10 @@ class BillingUndoneNoticeTest extends TestCase
     {
         $document = $this->applied('agreement');
         Setting::setValue('app_timezone', 'America/Los_Angeles');
-        $this->restoreAt($document, '2026-12-20 03:00:00');
-        $this->assertSame(self::SENTENCE, BillingApplyOnSign::undoneFor($document));
+        $this->restoreAt($document, '2027-01-06 03:00:00');
+        $sentence = str_replace('Dec 19, 2026', 'Jan 5, 2027', self::SENTENCE);
+        $this->assertSame($sentence, BillingApplyOnSign::undoneFor($document));
+        $this->assertStringContainsString($sentence, $this->card());
     }
 
     #[DataProvider('kinds')]
