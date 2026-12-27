@@ -242,20 +242,103 @@ class RunScriptActionTest extends TestCase
         );
     }
 
-    public function test_summary_keeps_the_script_name_on_one_line(): void
+    /** @return array<string, array{string, string}> the arguments, and the line the card shows about them */
+    public static function argumentsWithCharactersShownAsCodes(): array
+    {
+        $codes = 'Arguments (some characters are shown as codes): ';
+
+        return [
+            'line break and a second reason' => ["-Mode install\nReason: Made up.", $codes.'-Mode install\nReason: Made up.'],
+            'typed backslash and n' => ['-Mode install\nReason: Made up.', $codes.'-Mode install\\\\nReason: Made up.'],
+            'carriage return and tab' => ["a\r\tb", $codes.'a\r\tb'],
+            'null, escape and a control character above ASCII' => ["a\0\e\u{85}b", $codes.'a\u{0}\u{1B}\u{85}b'],
+            'reading order' => ["a\u{202E}b\u{2066}c", $codes.'a\u{202E}b\u{2066}c'],
+            'zero width' => ["a\u{200B}b\u{FEFF}c", $codes.'a\u{200B}b\u{FEFF}c'],
+            'format character that is not ignorable' => ["a\u{FFF9}b", $codes.'a\u{FFF9}b'],
+            'invisible letter and variation selector' => ["a\u{3164}b\u{FE0F}c", $codes.'a\u{3164}b\u{FE0F}c'],
+            'line and paragraph separator' => ["a\u{2028}b\u{2029}c", $codes.'a\u{2028}b\u{2029}c'],
+            'spaces that are not the ordinary one' => ["a\u{A0}b\u{3000}c d", $codes.'a\u{A0}b\u{3000}c d'],
+            'only a hard space' => ["\u{A0}", $codes.'\u{A0}'],
+            'only a zero-width character' => ["\u{200B}", $codes.'\u{200B}'],
+            'only a line break' => ["\n", $codes.'\n'],
+            'letters that need no code' => ['-Name "Zoë 日本"', 'Arguments: -Name "Zoë 日本"'],
+            'behind a hidden value' => ["a\nb -Password Synthetic1x", 'Arguments (some values are hidden; some characters are shown as codes): a\nb -Password [REDACTED:credential]'],
+        ];
+    }
+
+    #[DataProvider('argumentsWithCharactersShownAsCodes')]
+    public function test_summary_shows_characters_that_cannot_be_seen_as_codes(string $arguments, string $line): void
+    {
+        $action = new RunScriptAction(new ActionRedactor, 'Deploy App');
+
+        $this->assertSame("Run library script #201 (Deploy App)\n".$line, $action->summary(['tactical_script_id' => 201, 'args' => $arguments]));
+        $this->assertSame("Run library script #201 (Deploy App)\n".$line, $action->summary(['tactical_script_id' => 201, 'args' => [$arguments]]));
+        $this->assertSame("Run library script #201 (Deploy App)\nthere are arguments", $action->summaryWithoutArguments(['tactical_script_id' => 201, 'args' => $arguments]));
+    }
+
+    /** @return array<string, array{string, string}> the arguments, and the line the card shows about them */
+    public static function codesAtTheCut(): array
+    {
+        $cut = 'arguments cut after 1000 characters';
+        $both = 'some characters are shown as codes; '.$cut;
+        $a = fn (int $length): string => str_repeat('a', $length);
+
+        return [
+            'code ends at the limit' => [$a(992)."\u{202E}", 'Arguments (some characters are shown as codes): '.$a(992).'\u{202E}'],
+            'long code one over' => [$a(993)."\u{202E}", "Arguments ({$cut}): ".$a(993)],
+            'cut behind the u' => [$a(998)."\u{202E}", "Arguments ({$cut}): ".$a(998)],
+            'cut behind the backslash' => [$a(999)."\n", "Arguments ({$cut}): ".$a(999)],
+            'cut inside a coded backslash' => [$a(999).'\\', "Arguments ({$cut}): ".$a(999)],
+            'cut inside the second of two codes' => [$a(997)."\n\n", "Arguments ({$both}): ".$a(997).'\n'],
+            'letters behind a coded backslash stay' => [$a(996).'\\u{20', "Arguments ({$both}): ".$a(996).'\\\\u{'],
+            'only the part that is cut off has a code' => [$a(1000)."\n", "Arguments ({$cut}): ".$a(1000)],
+        ];
+    }
+
+    #[DataProvider('codesAtTheCut')]
+    public function test_summary_never_cuts_inside_a_code(string $arguments, string $line): void
     {
         $this->assertSame(
-            "Run library script #201 (Deploy App)\nno arguments",
-            (new RunScriptAction(new ActionRedactor, "Deploy\n App"))->summary(['tactical_script_id' => 201]),
+            "Run library script #201 (Deploy App)\n".$line,
+            (new RunScriptAction(new ActionRedactor, 'Deploy App'))->summary(['tactical_script_id' => 201, 'args' => $arguments]),
         );
+    }
+
+    public function test_summary_does_not_show_arguments_that_are_not_valid_utf8(): void
+    {
+        $this->assertSame(
+            "Run library script #201 (name not available)\nthe arguments could not be shown",
+            $this->action->summary(['tactical_script_id' => 201, 'args' => "-Mode \xFF"]),
+        );
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function scriptNames(): array
+    {
+        return [
+            'line break' => ["Deploy\nApp", 'some characters are shown as codes: Deploy\nApp'],
+            'reading order' => ["Deploy \u{202E}App", 'some characters are shown as codes: Deploy \u{202E}App'],
+            'backslash' => ['Deploy\App', 'some characters are shown as codes: Deploy\\\\App'],
+            'only a hard space' => ["\u{A0}", 'some characters are shown as codes: \u{A0}'],
+            'ordinary spaces around it' => [' Deploy App ', 'Deploy App'],
+            'only ordinary spaces' => ['  ', 'name not available'],
+            'not valid UTF-8' => ["Deploy \xFF", 'name not available'],
+        ];
+    }
+
+    #[DataProvider('scriptNames')]
+    public function test_both_summaries_show_the_script_name_with_the_same_codes(string $name, string $shown): void
+    {
+        $action = new RunScriptAction(new ActionRedactor, $name);
+
+        $this->assertSame("Run library script #201 ({$shown})\nno arguments", $action->summary(['tactical_script_id' => 201]));
+        $this->assertSame("Run library script #201 ({$shown})\nno arguments", $action->summaryWithoutArguments(['tactical_script_id' => 201, 'args' => '']));
     }
 
     public function test_the_summary_for_text_that_is_sent_out_names_no_argument(): void
     {
         $action = new RunScriptAction(new ActionRedactor, 'Deploy App');
-        $text = fn (mixed $arguments): string => method_exists($action, 'summaryWithoutArguments')
-            ? $action->summaryWithoutArguments(['tactical_script_id' => 201, 'args' => $arguments])
-            : $action->summary(['tactical_script_id' => 201, 'args' => $arguments]);
+        $text = fn (mixed $arguments): string => $action->summaryWithoutArguments(['tactical_script_id' => 201, 'args' => $arguments]);
 
         $this->assertSame("Run library script #201 (Deploy App)\nthere are arguments", $text(['-Mode', 'install']));
         $this->assertSame("Run library script #201 (Deploy App)\nthere are arguments", $text('-Mode install'));
@@ -278,16 +361,13 @@ class RunScriptActionTest extends TestCase
     #[DataProvider('argumentsOfAnotherForm')]
     public function test_summary_says_when_the_arguments_cannot_be_shown(mixed $arguments): void
     {
-        try {
-            $summary = $this->action->summary(['tactical_script_id' => 201, 'args' => $arguments]);
-        } catch (\ErrorException $e) {
-            $summary = $e->getMessage();
-        }
-
-        $this->assertSame("Run library script #201 (name not available)\nthe arguments could not be shown", $summary);
+        $this->assertSame(
+            "Run library script #201 (name not available)\nthe arguments could not be shown",
+            $this->action->summary(['tactical_script_id' => 201, 'args' => $arguments]),
+        );
     }
 
-    public function test_summary_shows_no_arguments_when_hiding_throws(): void
+    public function test_summary_says_the_arguments_could_not_be_shown_when_hiding_throws(): void
     {
         $redactor = Mockery::mock(ActionRedactor::class, [new WikiRedactor])->makePartial();
         $redactor->shouldReceive('redactParams')->once()->andThrow(new \RuntimeException('Synthetic1x'));

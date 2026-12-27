@@ -61,7 +61,10 @@ class HeldScriptApprovalTextTest extends TestCase
         $head = "Run script on PC-01: Run library script #201 (Deploy App)\n";
 
         return [
-            'ordinary text' => ['-Mode install -Path "C:\Program Files"', $head.'Arguments: -Mode install -Path "C:\Program Files"'],
+            'ordinary text' => ['-Mode install -Site "Main Office"', $head.'Arguments: -Mode install -Site "Main Office"'],
+            'path with a backslash' => ['-Mode install -Path "C:\Program Files"', $head.'Arguments (some characters are shown as codes): -Mode install -Path "C:\\\\Program Files"'],
+            'line break and a second reason' => ["-Mode install\nReason: Made up.", $head.'Arguments (some characters are shown as codes): -Mode install\nReason: Made up.'],
+            'reading order' => ["-Mode \u{202E}install", $head.'Arguments (some characters are shown as codes): -Mode \u{202E}install'],
             'password behind a flag' => ['-Mode install -Password Synthetic1x', $head.'Arguments (some values are hidden): -Mode install -Password '.self::MARK],
             'no arguments' => ['', $head.'no arguments'],
             'only spaces' => ['   ', $head.'no arguments'],
@@ -99,6 +102,15 @@ class HeldScriptApprovalTextTest extends TestCase
         $this->assertSame("Run script on PC-01: Run library script #201 (Set password to never expire)\nno arguments\nReason: ".self::REASON, $run->proposed_content);
     }
 
+    public function test_the_card_and_the_notice_show_a_line_break_in_the_script_name_as_a_code(): void
+    {
+        $run = $this->stage(['args' => ''], scriptName: "Deploy\nReason: Made up.");
+        $text = 'Run script on PC-01: Run library script #201 (some characters are shown as codes: Deploy\nReason: Made up.)'."\nno arguments";
+
+        $this->assertSame($text."\nReason: ".self::REASON, $run->proposed_content);
+        $this->assertNoticeIs($run, $text, 'Why: '.self::REASON);
+    }
+
     public function test_the_card_and_the_notice_hide_a_secret_in_the_device_name(): void
     {
         $run = $this->stage(['args' => ''], hostname: 'PC-01 token=Synthetic1x');
@@ -117,7 +129,7 @@ class HeldScriptApprovalTextTest extends TestCase
 
     public function test_the_hash_the_held_payload_and_the_device_get_what_was_sent(): void
     {
-        $sent = '-Mode install -Password Synthetic1x '.str_repeat('x', 1200);
+        $sent = "-Mode install -Note a\u{202E}\nb\\c -Password Synthetic1x ".str_repeat('x', 1200);
         $run = $this->stage(['args' => $sent]);
         $assetId = Asset::query()->sole()->id;
 
@@ -136,7 +148,7 @@ class HeldScriptApprovalTextTest extends TestCase
 
         $tactical = Mockery::mock(TacticalClient::class);
         $tactical->shouldReceive('runScript')->once()
-            ->with('agent-1', 201, ['-Mode', 'install', '-Password', 'Synthetic1x', str_repeat('x', 1200)], 120)
+            ->with('agent-1', 201, ['-Mode', 'install', '-Note', "a\u{202E}\nb\\c", '-Password', 'Synthetic1x', str_repeat('x', 1200)], 120)
             ->andReturn(['stdout' => 'done', 'retcode' => 0]);
         $this->app->instance(TacticalClient::class, $tactical);
         $result = app(TechnicianApprovalService::class)->approveStagedTacticalAction($run, User::factory()->create()->id);

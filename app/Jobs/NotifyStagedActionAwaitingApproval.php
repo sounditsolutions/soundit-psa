@@ -29,7 +29,9 @@ use Illuminate\Queue\SerializesModels;
  * The cockpit link is the fallback for the full view, not the decision surface.
  *
  * A held script run is the exception: this text goes to Teams and to email, so it names
- * the script and says only whether there are arguments. The arguments are on the cockpit card.
+ * the script and does not print the arguments; they are on the cockpit card. It says whether
+ * there are any, or nothing about them when the stored run has no readable arguments field.
+ * The agent's reason is still sent, with secrets hidden, and it can repeat an argument.
  *
  * WHAT IT MUST NEVER CARRY: a credential. proposed_meta holds the encrypted execution
  * payload, so this deliberately projects named fields rather than dumping meta — and a
