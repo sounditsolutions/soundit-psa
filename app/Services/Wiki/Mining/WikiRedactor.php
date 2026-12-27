@@ -4,7 +4,7 @@ namespace App\Services\Wiki\Mining;
 
 class WikiRedactor
 {
-    /** Without the joined rules only where failsWithoutScriptRules() asks what a text looked like before them. */
+    /** Without the joined rules only inside this class, to read a text as it was read before them. */
     public function __construct(private readonly bool $readsJoined = true) {}
 
     /** The key words. A long word may have letters glued in front (PGPASSWORD, clientSecret). */
