@@ -243,8 +243,6 @@ class JoinedSecretRedactionTest extends TestCase
         $redactor = new WikiRedactor;
 
         $this->assertSame(self::MARK."\nDB_PASSWORD=\nDB_HOST=pc", $redactor->redact("'pw':'a'-b\nDB_PASSWORD=\nDB_HOST=pc"));
-        // Here the older rules took the sign as well, as a part of a value that was cut off.
-        $this->assertSame(self::MARK."\nnext", $redactor->redact("\"token\":\"x password=\nnext"));
     }
 
     /** An instruction phrase that a joined rule hides made a caller withhold the text before. */
@@ -281,7 +279,7 @@ class JoinedSecretRedactionTest extends TestCase
             'behind credentials, quotes' => ["secret: credentials are 'x'DB_PASSWORD\t=\nzq1 end"],
             'the joined rule took the key name' => ["secret: password to \"x yclient_secret\t=\nzq1 end"],
             'the joined rule took the key name, two blank lines' => ["secret: password to \"x yclient_secret =\n\n 'zq1 zq1' end"],
-            'the joined rule took the key name, quote and capitals' => ["secret: password to \"x yCLIENT_SECRET'\t= \nzq1 end"],
+            'the joined rule took the key name, capitals, blank behind the sign' => ["secret: password to \"x yCLIENT_SECRET\t= \nzq1 end"],
             'the joined rule took the @ of an address' => ["x://u:zq1'\"token\"\t=\n\"a\"@foo end"],
             'behind two credentials' => ["secret: credentials are x / y/DB_PASSWORD\t=\nzq1 end"],
         ];

@@ -278,7 +278,7 @@ class WikiRedactor
     ];
 
     /** A key name with its sign at the end of a line, and the value on the next one. */
-    private const KEY_AND_NEXT_LINE = '~'.self::AFFIXED_KEY.'(?:\\\\*+["\'])?+[ \t]*+(?<sign>'.self::SEPARATOR.')[ \t]*+[\r\n]\s*+(?<value>'.self::SENTENCE_WORD.')~i';
+    private const KEY_AND_NEXT_LINE = '~'.self::AFFIXED_KEY.'[ \t]*+(?<sign>'.self::SEPARATOR.')[ \t]*+[\r\n]\s*+(?<value>'.self::SENTENCE_WORD.')~i';
 
     private const MARK = '[REDACTED:credential]';
 
@@ -473,7 +473,8 @@ class WikiRedactor
     /**
      * Adds what the joined rules hide. They can hide a key name or an @ that the older rules left, and a caller
      * that redacts twice found a value by it the second time. So where they add something, what the older rules
-     * find in their own result is hidden at once, and so is the value on the line behind a sign that they hid.
+     * find in their own result is hidden at once, and so is the value on the line behind a sign that the joined
+     * rules hid.
      *
      * @param  list<array<string, string>>  $olderSets
      */
@@ -497,7 +498,7 @@ class WikiRedactor
         }
         $added |= $again;
         foreach ($keys as ['sign' => [, $sign], 'value' => [$value, $start]]) {
-            if ($older[$sign] === "\0" && $joined[$sign] !== "\0") {
+            if ($joined[$sign] !== "\0") {
                 $added = substr_replace($added, str_repeat(self::HIDDEN, strlen($value)), $start, strlen($value));
             }
         }
