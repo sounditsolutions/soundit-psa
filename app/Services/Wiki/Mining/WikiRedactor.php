@@ -261,8 +261,9 @@ class WikiRedactor
      * Values joined to other text. These run on the text as it came in, so a key inside a stretch that the
      * other rules read as the value of an earlier key is still seen.
      *
-     * Still missed: text behind a closing quote that starts with a space, a comma, a semicolon, a closing bracket,
-     * a | or & without a string behind it, a >, a typographic sign, an HTML tag or an escape such as \n.
+     * Still missed, among others: text behind a closing quote that starts with a comma, a semicolon, a closing
+     * bracket, a >, a typographic sign, an HTML tag or an escape such as \n; and text behind a space, a | or an &,
+     * unless a joining sign and a string follow.
      */
     private const JOINED_PATTERNS = [
         // secret: pin is now x, token=a;client_secret=pin is now x
