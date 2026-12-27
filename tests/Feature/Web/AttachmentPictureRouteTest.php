@@ -63,6 +63,7 @@ class AttachmentPictureRouteTest extends TestCase
             'condition that closes its group after a set with a backslash' => ['files/{name}', ['name' => '[x\]([a])|(.*[\])[b]?'], '/attachments/1/a.png'],
             'condition that closes its group after a set with a bracket' => ['files/{name}', ['name' => '[[:alpha:](x[y])|(.*[[:alpha:])[z]'], '/attachments/1/a.png'],
             'condition that closes its group after a negated set that starts with "]"' => ['files/{name}', ['name' => '[^]([a])|(.*[^])[b]'], '/attachments/1/a.png'],
+            'condition that closes its group after a set that starts with "]"' => ['files/{name}', ['name' => '[]([a])|(.*[])[g]'], '/attachments/1/a.png'],
             'condition that closes its group in a fourth part' => ['attachments/{attachment}/{name}/{size}', ['size' => 'x)|(.*'], '/attachments/1/a.png'],
             'condition that ends the search before a fourth part' => ['attachments/{attachment}/{name}/copy', ['name' => '\w+?(*ACCEPT)'], '/attachments/1/a.png'],
             'two optional parameters in a fourth part' => ['attachments/{attachment}/{name}/{size?}.{format?}', [], '/attachments/1/a.png'],
@@ -142,7 +143,7 @@ class AttachmentPictureRouteTest extends TestCase
      * Whether a condition may act outside its own parameter, as "x)|(.*" or "(*ACCEPT)" does. Such a route is
      * counted whatever its address is. A condition stays inside when it is plain (see isPlain) after a letter
      * takes the place of each dot and of each text from a "[" to the next "]" that has no other "[" and no
-     * backslash in it. "[^]" is left as it is: there the "]" belongs to the set and does not end it.
+     * backslash in it. "[]" and "[^]" are left as they are: there the "]" belongs to the set and does not end it.
      * The word edges "[[:<:]]" and "[[:>:]]" pass as inside: a slash and the end of the text are the same to them.
      */
     private function hasOpenCondition(SymfonyRoute $route): bool
@@ -206,9 +207,10 @@ class AttachmentPictureRouteTest extends TestCase
     }
 
     /**
-     * Whether a condition is made only of letters, digits, "_", "-", \d, \w, sets of these, "|", closed groups
-     * and repetitions. None of these accepts a slash. Any other condition may accept one. A set with "--" is
-     * not plain: the first "-" can start a range that has the slash in it.
+     * Whether a condition is made only of ASCII letters and digits, "_", "-", \d, \w, sets of these, "|", closed
+     * groups that open with "(" or "(?:", and the repetitions "+", "*", "?", "{n}", "{n,}" and "{n,m}". None of
+     * these accepts a slash. Any other condition may accept one. A set with "--" is not plain: the first "-" can
+     * start a range that has the slash in it.
      */
     private function isPlain(string $condition): bool
     {
