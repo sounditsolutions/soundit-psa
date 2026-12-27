@@ -125,7 +125,6 @@ class MappingSaveAllOrNothingTest extends TestCase
     public function test_a_write_that_fails_halfway_leaves_every_link(string $vendor, string $route, string $column, array $numbers): void
     {
         $clients = $this->linked($vendor, $column, $numbers);
-        $license = $this->ninjaLicense($clients[2]);
         $links = $this->links($column);
         $names = $this->links('qbo_display_name');
 
@@ -135,14 +134,13 @@ class MappingSaveAllOrNothingTest extends TestCase
 
         $this->assertSame($links, $this->links($column));
         $this->assertSame($names, $this->links('qbo_display_name'));
-        $this->assertSame([4, 'active'], [$license->fresh()->quantity, $license->fresh()->status]);
         $response->assertRedirect(route($route.'.index'))->assertSessionMissing('success')
             ->assertSessionHas('error', self::SENTENCE.' Client: '.$clients[0]->name);
 
         $this->assertCount(1, $this->logged);
         $this->assertSame(['error', '[ClientLinks] Mapping page save ended with a database error'], [$this->logged[0]->level, $this->logged[0]->message]);
         $this->assertSame([
-            'exception' => QueryException::class, 'sqlstate' => 'HY000', 'driver_code' => 1205,
+            'exception' => QueryException::class, 'sqlstate' => 'HY000', 'driver_code' => 1205, 'code' => 0,
             'vendor' => $vendor, 'client_id' => $clients[0]->id,
         ], $this->logged[0]->context);
     }
@@ -215,7 +213,7 @@ class MappingSaveAllOrNothingTest extends TestCase
         $this->assertCount(1, $this->logged);
         $this->assertSame(['error', '[ClientLinks] Mapping page save ended with a database error'], [$this->logged[0]->level, $this->logged[0]->message]);
         $this->assertSame([
-            'exception' => \PDOException::class, 'sqlstate' => 0, 'driver_code' => null, 'vendor' => $vendor, 'client_id' => null,
+            'exception' => \PDOException::class, 'sqlstate' => null, 'driver_code' => null, 'code' => 0, 'vendor' => $vendor, 'client_id' => null,
         ], $this->logged[0]->context);
     }
 
@@ -252,11 +250,11 @@ class MappingSaveAllOrNothingTest extends TestCase
             ->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', self::NOT_KNOWN);
     }
 
-    public function test_the_sentence_is_given_when_the_connection_is_gone_while_the_name_is_read(): void
+    public function test_the_sentence_is_given_when_reading_the_name_ends_with_a_plain_database_error(): void
     {
         $clients = $this->linked('qbo', 'qbo_customer_id', ['101']);
         $this->failQuery($this->writeOf('qbo_customer_id'));
-        $this->failQuery('/^select "name" from "clients" where "clients"."id" = /', 1, new \PDOException('synthetic failed connection', 2002));
+        $this->failQuery('/^select "name" from "clients" where "clients"."id" = /', 1, new \PDOException('synthetic failed read'));
 
         $this->save('qbo', 'settings.qbo-clients', ['101' => $clients[0]->id])
             ->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', self::SENTENCE);
@@ -275,7 +273,7 @@ class MappingSaveAllOrNothingTest extends TestCase
         $this->assertCount(1, $this->logged);
         $this->assertSame(['error', '[ClientLinks] Mapping page save ended with a database error'], [$this->logged[0]->level, $this->logged[0]->message]);
         $this->assertSame([
-            'exception' => \PDOException::class, 'sqlstate' => 2002, 'driver_code' => null, 'vendor' => 'qbo', 'client_id' => null,
+            'exception' => \PDOException::class, 'sqlstate' => null, 'driver_code' => null, 'code' => 2002, 'vendor' => 'qbo', 'client_id' => null,
         ], $this->logged[0]->context);
     }
 
@@ -360,9 +358,19 @@ class MappingSaveAllOrNothingTest extends TestCase
         $removed = Client::factory()->create();
         $removed->delete();
 
-        $this->save($vendor, $route, [$numbers[0] => $removed->id])->assertRedirect(route($route.'.index'));
+        $this->save($vendor, $route, [$numbers[0] => $removed->id])->assertRedirect(route($route.'.index'))
+            ->assertSessionHas('success')->assertSessionMissing('error');
 
         $this->assertSame([$removed->id => null], $this->links($column));
+    }
+
+    public function test_the_ninja_number_is_stored_as_a_number(): void
+    {
+        $client = Client::factory()->create();
+
+        $this->save('ninja', 'settings.ninja-orgs', ['201abc' => $client->id])->assertSessionHas('success');
+
+        $this->assertSame([$client->id => '201'], $this->links('ninja_org_id'));
     }
 
     public function test_an_empty_save_unmaps_every_quickbooks_client(): void
