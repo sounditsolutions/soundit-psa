@@ -12,7 +12,7 @@ class SignalDeliveryState
 {
     public const TERMINAL_STATUSES = ['acked', 'suppressed', 'timed_out', 'failed'];
 
-    /** The fixed text for a failed send: a status number with its standard words, 'connect failed' or the fallback. */
+    /** The fixed text for a failed call: a status number, with its standard words if it has any, 'connect failed' or the fallback. */
     public static function safeFailureMessage(\Throwable|string $error, string $fallback): string
     {
         if ($error instanceof ConnectException) {

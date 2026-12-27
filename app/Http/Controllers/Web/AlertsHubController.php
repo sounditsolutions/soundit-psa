@@ -660,9 +660,8 @@ class AlertsHubController extends Controller
             return;
         }
 
-        // The stored text is a fixed one. The log gets the destination's id and the error's class.
+        // The stored text is a fixed one. The log, written last, gets the destination's id and the error's class.
         $error = SignalDeliveryState::safeFailureMessage($e, 'delivery failed');
-        Log::warning('[Signals] Test send failed', ['destination_id' => $destination->id, 'exception' => $e::class]);
         $delivery->forceFill([
             'status' => 'failed',
             'error' => $error,
@@ -671,6 +670,7 @@ class AlertsHubController extends Controller
             'last_delivery_status' => 'failed',
             'last_error' => $error,
         ])->save();
+        Log::warning('[Signals] Test send failed', ['destination_id' => $destination->id, 'exception' => $e::class]);
     }
 
     private function decorateDestination(SignalDestination $destination): SignalDestination

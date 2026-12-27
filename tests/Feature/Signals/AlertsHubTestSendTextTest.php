@@ -37,8 +37,10 @@ class AlertsHubTestSendTextTest extends TestCase
 
     private const ADDRESS = 'https://hooks.example.com/in/private-aaaa-8888';
 
-    /** Pieces of the example address that are in no fixed text. */
-    private const PIECES = ['https://hooks', '/in/', 'private-', 'aaaa'];
+    private const WAKE_SECRET = 'made-up-7777';
+
+    /** Pieces of the example address, and the wake secret. None is in a fixed text. */
+    private const PIECES = ['https://hooks', '/in/', 'private-', 'aaaa', self::WAKE_SECRET];
 
     /** @var list<string> */
     private array $logged = [];
@@ -49,7 +51,7 @@ class AlertsHubTestSendTextTest extends TestCase
         $this->withoutVite();
         Http::preventStrayRequests();
         Event::listen(MessageLogged::class, function (MessageLogged $log): void {
-            $this->logged[] = $log->message.' '.json_encode($log->context, JSON_UNESCAPED_SLASHES);
+            $this->logged[] = $log->level.' '.$log->message.' '.json_encode($log->context, JSON_UNESCAPED_SLASHES);
         });
     }
 
@@ -101,6 +103,23 @@ class AlertsHubTestSendTextTest extends TestCase
         $this->assertFixedText($destination, 'email failed', null);
     }
 
+    public function test_the_failure_is_stored_when_the_log_cannot_be_written(): void
+    {
+        $destination = SignalDestination::create(['label' => 'Hook', 'type' => 'webhook', 'address' => self::ADDRESS, 'enabled' => true]);
+        $this->app->bind(WebhookSink::class, fn () => new WebhookSink(null, fn () => ['127.0.0.1']));
+        Event::listen(MessageLogged::class, function (MessageLogged $log): void {
+            if (str_starts_with($log->message, '[Signals] Test send failed')) {
+                throw new \RuntimeException('disk full');
+            }
+        });
+
+        $this->signIn(UserRole::Admin);
+        $this->post(route('settings.alerts.destinations.test', $destination))->assertStatus(500);
+
+        $this->assertSame('failed', SignalDelivery::sole()->status);
+        $this->assertSame('delivery failed', $destination->fresh()->last_error);
+    }
+
     public static function wakeFailures(): array
     {
         return [
@@ -114,7 +133,7 @@ class AlertsHubTestSendTextTest extends TestCase
     public function test_a_failed_wake_call_leaves_a_fixed_text(Response|\Throwable $answer, string $text): void
     {
         McpConfig::rotateStaffToken(['poll_signals'], 'desk');
-        $destination = SignalDestination::create(['label' => 'Inbox', 'type' => 'mcp', 'mcp_token_label' => 'desk', 'wake_url' => self::ADDRESS, 'wake_secret' => 'made-up-7777', 'enabled' => true]);
+        $destination = SignalDestination::create(['label' => 'Inbox', 'type' => 'mcp', 'mcp_token_label' => 'desk', 'wake_url' => self::ADDRESS, 'wake_secret' => self::WAKE_SECRET, 'enabled' => true]);
         $this->app->bind(McpSink::class, fn () => new McpSink(new Client(['handler' => HandlerStack::create(new MockHandler([$answer]))])));
         $hosts = $this->hostsOnTheOverview();
 
@@ -122,6 +141,7 @@ class AlertsHubTestSendTextTest extends TestCase
 
         $this->assertSame($text, $destination->fresh()->last_error);
         $this->assertNull(SignalDelivery::sole()->error);
+        $this->assertSame('delivered', SignalDelivery::sole()->status);
         $this->assertPagesShowOnly($destination, $text, $hosts);
     }
 
@@ -176,8 +196,9 @@ class AlertsHubTestSendTextTest extends TestCase
         $this->assertSame($text, SignalDelivery::sole()->error);
         $this->assertSame('failed', SignalDelivery::sole()->status);
         $this->assertSame($text, $destination->fresh()->last_error);
-        $sends = array_values(array_filter($this->logged, fn (string $line) => str_starts_with($line, '[Signals] Test send failed')));
-        $this->assertSame($class === null ? [] : ['[Signals] Test send failed '.json_encode(['destination_id' => $destination->id, 'exception' => $class])], $sends);
+        $this->assertSame('failed', $destination->fresh()->last_delivery_status);
+        $sends = array_values(array_filter($this->logged, fn (string $line) => str_contains($line, '[Signals] Test send failed')));
+        $this->assertSame($class === null ? [] : ['warning [Signals] Test send failed '.json_encode(['destination_id' => $destination->id, 'exception' => $class])], $sends);
         $this->assertPagesShowOnly($destination, $text, $hosts);
     }
 
