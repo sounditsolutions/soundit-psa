@@ -596,6 +596,45 @@ class ControlDOnboardPlanTest extends TestCase
         $this->assertStringContainsString('1 named device: WS-B (asset #'.$asset->id.', agent agent-b)', TechnicianRun::find($staged['run_id'])->proposed_content);
     }
 
+    private const COVERS = 'This approval covers every PC of this client, not only the devices this step starts on. Once the code is in that Tactical field, a Tactical policy that installs Control D with it does so on each PC of the client the policy applies to, when that PC comes online. The PSA does not read that policy.';
+
+    public static function otherDevices(): array
+    {
+        return ['one PC' => [0, 'no other device'], 'two PCs' => [1, '1 other device'], 'four PCs' => [3, '3 other devices']];
+    }
+
+    /** The card says that the approval reaches the client's other PCs, and counts them from the PSA's records. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('otherDevices')]
+    public function test_the_card_says_the_approval_covers_every_pc_of_the_client(int $others, string $count): void
+    {
+        $f = $this->onboarded();
+        $named = $this->linkedAsset($f['client'], 'agent-named', 'WS-NAMED');
+        for ($i = 1; $i <= $others; $i++) {
+            $this->linkedAsset($f['client'], "agent-{$i}", "WS-{$i}");
+        }
+        // None of these is counted: no Tactical link, a removed asset, another client's device.
+        Asset::factory()->create(['client_id' => $f['client']->id, 'name' => 'WS-UNLINKED']);
+        $this->linkedAsset($f['client'], 'agent-removed', 'WS-REMOVED')->delete();
+        $this->linkedAsset(Client::factory()->create(), 'agent-foreign', 'WS-FOREIGN');
+        $this->controlD([]);
+        $staged = $this->stage($f['client'], $f['ticket'], [$named->id]);
+        $this->assertNotContains('GET agents/?client='.self::TC, $this->tacticalRequests(), 'the count needs no agent list from Tactical');
+
+        $this->assertStringContainsString(
+            'It runs on 1 named device: WS-NAMED (asset #'.$named->id.', agent agent-named). '.self::COVERS
+            .' When this was staged, the PSA listed '.$count.' of this client linked to Tactical (servers included). A device is refused if ',
+            TechnicianRun::findOrFail($staged['run_id'])->proposed_content);
+    }
+
+    public function test_the_card_for_all_devices_says_the_same_without_a_count(): void
+    {
+        $f = $this->onboarded();
+        $this->linkedAsset($f['client'], 'agent-a', 'WS-A');
+        $this->controlD([]);
+        $staged = $this->stage($f['client'], $f['ticket'], 'all');
+        $this->assertStringContainsString('when this is approved. '.self::COVERS.' A device is refused if ', TechnicianRun::findOrFail($staged['run_id'])->proposed_content);
+    }
+
     /** Client 46's case: a non-empty field holding a different value refuses: no PUT, no script. */
     public function test_a_differing_non_empty_field_refuses_with_no_write_and_no_script(): void
     {

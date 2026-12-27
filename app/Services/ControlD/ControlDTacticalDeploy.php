@@ -507,4 +507,28 @@ class ControlDTacticalDeploy
 
         return count($names).' named device'.(count($names) === 1 ? '' : 's').': '.implode(', ', $names);
     }
+
+    /**
+     * Plain words for the proposal: who the approval covers. A Tactical policy can install
+     * Control D on any PC of a client whose code is in the client field, so the devices the
+     * step starts on are not all it reaches. The PSA does not read that policy. The count is
+     * from the PSA's own records, with no vendor call.
+     */
+    public static function coverage(Client $client, array $pins): string
+    {
+        $text = 'This approval covers every PC of this client, not only the devices this step starts on. Once the code is in that Tactical field, a Tactical policy that installs Control D with it does so on each PC of the client the policy applies to, when that PC comes online. The PSA does not read that policy.';
+        if (($pins['scope'] ?? null) === self::SCOPE_ALL) {
+            return $text;
+        }
+        $others = Asset::where('client_id', $client->id)
+            ->whereIn('id', TacticalAsset::whereNotNull('asset_id')->select('asset_id'))
+            ->whereNotIn('id', array_column($pins['assets'] ?? [], 0))
+            ->count();
+
+        return $text.' When this was staged, the PSA listed '.match ($others) {
+            0 => 'no other device',
+            1 => '1 other device',
+            default => $others.' other devices',
+        }.' of this client linked to Tactical (servers included).';
+    }
 }
