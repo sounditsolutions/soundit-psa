@@ -3136,6 +3136,12 @@ class IntegrationsController extends Controller
         ]);
 
         $engaged = $validated['engaged'] === '1';
+
+        // Any staff user may engage the stop; only an administrator may release it.
+        if (! $engaged && ! $request->user()?->isAdmin()) {
+            abort(403, 'Administrator access required.');
+        }
+
         Setting::setValue('technician_kill_switch', $engaged ? '1' : '0');
 
         Log::warning('[Technician] Emergency kill switch '.($engaged ? 'ENGAGED' : 'RELEASED'), [

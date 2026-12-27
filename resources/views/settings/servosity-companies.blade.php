@@ -8,9 +8,12 @@
         <div class="d-flex align-items-center justify-content-between mb-3">
             <h2 class="section-title mb-0">Servosity Company Mapping</h2>
             <div class="d-flex gap-2">
-                <a href="{{ route('settings.servosity-companies.auto-match') }}" class="btn btn-outline-primary btn-sm">
-                    <i class="bi bi-magic me-1"></i>Auto-Match by Name
-                </a>
+                <form method="POST" action="{{ route('settings.servosity-companies.auto-match') }}" class="d-inline">
+                    @csrf
+                    <button type="submit" class="btn btn-outline-primary btn-sm">
+                        <i class="bi bi-magic me-1"></i>Auto-Match by Name
+                    </button>
+                </form>
                 <a href="{{ route('settings.integrations') }}" class="btn btn-outline-secondary btn-sm">
                     <i class="bi bi-arrow-left me-1"></i>Back to Integrations
                 </a>
