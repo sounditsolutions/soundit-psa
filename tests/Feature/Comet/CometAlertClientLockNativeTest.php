@@ -22,7 +22,7 @@ use Tests\TestCase;
 
 /**
  * The lock CometAlertService::pickAlert() takes on the first alert of a series,
- * on two connections of a real MariaDB (PSA-570). SQLite drops FOR UPDATE, so
+ * on two connections of a real MariaDB. SQLite drops FOR UPDATE, so
  * there these tests are skipped.
  *
  * A forked child does its first step, says so, waits two seconds and goes on;

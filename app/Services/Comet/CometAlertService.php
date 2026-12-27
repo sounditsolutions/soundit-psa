@@ -34,7 +34,7 @@ use Illuminate\Support\Facades\Log;
  * key would let an unrelated success resolve a different backup's failure,
  * which is the original defect wearing a new key.
  *
- * A MOVED DEVICE GETS ITS OWN ROW (PSA-570): a device can move to another
+ * A MOVED DEVICE GETS ITS OWN ROW: a device can move to another
  * client and keep its Comet number. pickAlert() chooses the row for a
  * failure and for a success alike:
  * - a device record with this Comet number is found: its client decides. The

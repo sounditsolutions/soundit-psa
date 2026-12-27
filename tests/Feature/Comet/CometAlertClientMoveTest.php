@@ -25,7 +25,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
- * PSA-570: after a device has moved to another client, its Comet events are not
+ * After a device has moved to another client, its Comet events are not
  * written into the first client's alert and do not resolve it.
  *
  * Job payloads are serialized by the vendor SDK (\Comet\BackupJobDetail), as in
