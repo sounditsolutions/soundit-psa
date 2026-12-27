@@ -507,4 +507,62 @@ class CippWriteMailboxPr2Test extends TestCase
         $this->assertStringContainsString('internal_message_length', $auditPayload);
         $this->assertStringContainsString('external_message_length', $auditPayload);
     }
+
+    /** A longer key in front of a withheld text must not leave the rest of that text, in the action log or in the audit. */
+    public function test_a_reason_that_repeats_a_withheld_text_behind_a_longer_key_keeps_none_of_it(): void
+    {
+        $this->configureCipp();
+        $this->configureAiActor();
+        $fixture = $this->cippFixture();
+        $token = $this->token(['cipp_set_mailbox_out_of_office', 'cipp_stage_set_mailbox_forwarding']);
+        $client = Mockery::mock(CippRestWriteClient::class);
+        $client->shouldReceive('setMailboxOutOfOffice')->andReturn(['success' => true, 'status' => 200]);
+        $this->app->instance(CippRestWriteClient::class, $client);
+
+        foreach ([
+            ['cipp_set_mailbox_out_of_office', [
+                'state' => 'Enabled', 'internal_message' => 'Away until Monday', 'external_message' => 'Closed for stocktake', 'timezone' => 'UTC',
+                'reason' => 'Set client_secret='.'Away until Monday and "token":'.'Closed for stocktake here.',
+            ], ['until Monday', 'for stocktake']],
+            ['cipp_stage_set_mailbox_forwarding', [
+                'mode' => 'external', 'external_smtp' => 'bob@mail.example', 'keep_copy' => true,
+                'reason' => 'Forward to bob@pc.mytoken: '.'yes, for coverage.',
+            ], ['bob@pc']],
+        ] as [$tool, $extra, $gone]) {
+            $response = $this->callTool($token, $tool, array_merge([
+                'client_id' => $fixture['client']->id, 'person_id' => $fixture['person']->id,
+                'ticket_id' => $fixture['ticket']->id, 'confirm_upn' => 'alex@acme.example',
+            ], $extra));
+            $response->assertOk();
+            $kept = [
+                'audit' => (string) json_encode(McpAuditLog::where('tool_name', $tool)->latest('id')->firstOrFail()->arguments),
+                'action log' => TechnicianActionLog::where('action_type', $tool)->pluck('summary')->implode("\n"),
+            ];
+            foreach ($kept as $where => $text) {
+                $this->assertStringContainsString('REDACTED', $text, "{$tool} {$where}");
+                foreach ($gone as $part) {
+                    $this->assertStringNotContainsString($part, $text, "{$tool} {$where}");
+                }
+            }
+        }
+    }
+
+    public function test_a_withheld_text_with_space_around_it_is_hidden_whole(): void
+    {
+        $reason = 'Set client_secret='.'Away until Monday and more';
+        foreach (['Away until Monday', ' Away until Monday', "Away until Monday\n", "\t Away until Monday \n"] as $message) {
+            foreach (['internal_message', 'external_message', 'external_smtp'] as $key) {
+                $this->assertSame('Set [REDACTED:credential] and more', \App\Services\Mcp\StaffCippWriteToolExecutor::hideCutReasonParts($reason, 'Set [REDACTED:credential] until Monday and more', [$key => $message]), $key.json_encode($message));
+            }
+        }
+    }
+
+    public function test_the_forwarding_address_is_hidden_whole_in_any_mode(): void
+    {
+        $reason = 'to bob@pc.mytoken: yes';
+        $redacted = 'to bob@pc.[REDACTED:credential]';
+        $this->assertSame('to [REDACTED:credential]', \App\Services\Mcp\StaffCippWriteToolExecutor::hideCutReasonParts($reason, $redacted, ['mode' => 'internal', 'external_smtp' => 'bob@pc.mytoken']));
+        // Control: an address that is not in the arguments, in a mode that does not withhold addresses.
+        $this->assertSame($redacted, \App\Services\Mcp\StaffCippWriteToolExecutor::hideCutReasonParts($reason, $redacted, ['mode' => 'internal']));
+    }
 }

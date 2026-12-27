@@ -54,7 +54,7 @@
 
     <div class="row">
         <div class="col-lg-9">
-            <div class="card"><div class="card-body wiki-content">{!! $html !!}</div></div>
+            <div class="card"><div class="card-body wiki-content">{!! App\Helpers\StaffPagePictures::filter($html) !!}</div></div>
         </div>
         <div class="col-lg-3">
             {{-- psa-7ph7: page nav partial — always present (index link, sibling list, search).
