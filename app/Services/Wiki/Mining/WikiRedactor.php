@@ -4,8 +4,11 @@ namespace App\Services\Wiki\Mining;
 
 class WikiRedactor
 {
-    /** Without the joined rules and the "is now" rule only inside this class, to read a text as it was read before them. */
-    public function __construct(private readonly bool $readsJoined = true) {}
+    /**
+     * Without the joined rules or the "is now" rule only inside this class, to read a text as it was read before
+     * them. Without the joined rules the "is now" rule is left out too.
+     */
+    public function __construct(private readonly bool $readsJoined = true, private readonly bool $readsIsNow = true) {}
 
     /** The key words. A long word may have letters glued in front (PGPASSWORD, clientSecret). */
     private const LONG_WORDS = 'password|passwd|pwd|secret|api[_\s-]?key|access[_\s-]?key|auth[_\s-]?token|token|license[_\s-]?key';
@@ -418,38 +421,59 @@ class WikiRedactor
 
     /**
      * Whether the text would still fail scan() after redact() without the script rules and all later ones, or
-     * without the joined and "is now" rules alone. They hide a leftover such as PASSWORD=""."x" that made a caller withhold a
-     * text in which something else can still be read.
+     * without the joined and "is now" rules, or without the "is now" rule alone. They hide a leftover such as
+     * PASSWORD=""."x" that made a caller withhold a text in which something else can still be read. True on an
+     * engine error in the "is now" rule.
      */
     public function failsWithoutScriptRules(string $text): bool
     {
         if ($this->scanWith($this->redactWith($text, []), []) !== []) {
             return true;
         }
-        $before = new self(readsJoined: false);
+        $readers = [new self(readsJoined: false)];
+        // Where the "is now" rule finds nothing, the reader without it gives what redact() gives.
+        foreach (self::IS_NOW_PATTERNS as $pattern) {
+            $found = preg_match($pattern, $text);
+            if ($found === false) {
+                return true;
+            }
+            if ($found === 1) {
+                $readers[] = new self(readsIsNow: false);
+            }
+        }
+        foreach ($readers as $before) {
+            if ($before->scan($before->redact($text)) !== []
+                // Some callers hide the rest of a cut instruction phrase first, and scan what they redact again.
+                || $before->scan($before->redact(RedactedText::redact($before, $text))) !== []) {
+                return true;
+            }
+        }
 
-        return $before->scan($before->redact($text)) !== []
-            // Some callers hide the rest of a cut instruction phrase first, and scan what they redact again.
-            || $before->scan($before->redact(RedactedText::redact($before, $text))) !== [];
+        return false;
     }
 
     /** @return list<array<string, string>> */
     private function laterSets(): array
     {
-        return $this->readsJoined ? [self::SCRIPT_PATTERNS, self::JOINED_PATTERNS, self::IS_NOW_PATTERNS] : [self::SCRIPT_PATTERNS];
+        return match (true) {
+            ! $this->readsJoined => [self::SCRIPT_PATTERNS],
+            ! $this->readsIsNow => [self::SCRIPT_PATTERNS, self::JOINED_PATTERNS],
+            default => [self::SCRIPT_PATTERNS, self::JOINED_PATTERNS, self::IS_NOW_PATTERNS],
+        };
     }
 
     /** @param  list<array<string, string>>  $laterSets  each set is read on the text as it came in */
     private function redactWith(string $text, array $laterSets): string
     {
+        $joinedSets = array_values(array_filter($laterSets, fn (array $set): bool => $set !== self::SCRIPT_PATTERNS));
         $olderSets = [
             self::SECRET_PATTERNS,
             array_replace(array_diff_key(self::SECRET_PATTERNS, ['prefixed key' => '']), self::EARLIER_PATTERNS),
             ...array_filter($laterSets, fn (array $set): bool => $set === self::SCRIPT_PATTERNS),
         ];
         $changed = $this->changed($text, $olderSets);
-        if ($changed !== null && in_array(self::JOINED_PATTERNS, $laterSets, true)) {
-            $changed = $this->withJoined($text, $changed, $olderSets);
+        if ($changed !== null && $joinedSets !== []) {
+            $changed = $this->withJoined($text, $changed, $olderSets, $joinedSets);
         }
         if ($changed === null) {
             return self::MARK;
@@ -493,10 +517,11 @@ class WikiRedactor
      * caller also hides the rest of a cut instruction phrase in between.
      *
      * @param  list<array<string, string>>  $olderSets
+     * @param  list<array<string, string>>  $joinedSets
      */
-    private function withJoined(string $text, string $older, array $olderSets): ?string
+    private function withJoined(string $text, string $older, array $olderSets, array $joinedSets): ?string
     {
-        $joined = $this->changed($text, [self::JOINED_PATTERNS, self::IS_NOW_PATTERNS]);
+        $joined = $this->changed($text, $joinedSets);
         if ($joined === null) {
             return null;
         }

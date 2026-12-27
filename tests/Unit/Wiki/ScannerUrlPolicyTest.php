@@ -105,6 +105,15 @@ class ScannerUrlPolicyTest extends TestCase
         $this->assertEngineErrors('redact', 20);
     }
 
+    public function test_an_engine_error_in_the_is_now_rule_fails_the_check_without_it(): void
+    {
+        $process = new \Symfony\Component\Process\Process([PHP_BINARY, dirname(__DIR__, 2).'/Fixtures/scanner-engine-error.php', 'failsWithoutScriptRules']);
+        $process->mustRun();
+        $data = json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR);
+        $this->assertFalse($data['normal']);
+        $this->assertSame([['result' => true, 'calls' => 1]], $data['rows']);
+    }
+
     private function assertEngineErrors(string $method, int $count): void
     {
         $process = new \Symfony\Component\Process\Process([PHP_BINARY, dirname(__DIR__, 2).'/Fixtures/scanner-engine-error.php', $method]);

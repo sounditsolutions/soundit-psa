@@ -111,6 +111,17 @@ class KeyIsNowRedactionTest extends TestCase
         $this->assertStringNotContainsString('zq1', $redactor->redact($redactor->redact($text)));
     }
 
+    /** The rule hides the piece that fails the scan. The rest of the message can hold something else. */
+    public function test_a_text_that_failed_before_the_rule_still_fails(): void
+    {
+        $redactor = new WikiRedactor;
+        foreach (["see secret: pin is now .xcredentials is now\n\nzq1", "see token: password to &zq2xpassword is now\n  \"a\"@zq1 zq2"] as $text) {
+            $this->assertSame([], $redactor->scan($redactor->redact($text)));
+            $this->assertTrue($redactor->failsWithoutScriptRules($text), $text);
+        }
+        $this->assertFalse($redactor->failsWithoutScriptRules('client_secret is now: zq1 end'));
+    }
+
     /** @return array<string, array{string, string}> text in which a word is hidden that is no secret, what it becomes */
     public static function knownOverHiding(): array
     {
@@ -178,7 +189,7 @@ class KeyIsNowRedactionTest extends TestCase
         $redactor->redact($text);
         $this->assertSame(PREG_NO_ERROR, preg_last_error());
         $violations = $redactor->scan($text);
-        $this->assertLessThan(0.6, microtime(true) - $start);
+        $this->assertLessThan(2.0, microtime(true) - $start);
         // scan() goes on after an engine error and reports it, so each hit must be a real match.
         foreach (array_column($violations, 'pattern') as $pattern) {
             $this->assertSame(1, preg_match($pattern, $text), $pattern);

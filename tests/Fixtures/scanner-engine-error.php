@@ -48,6 +48,9 @@ if ($method === 'scan') {
     $patterns = array_merge($patterns, $reflection->getConstant('INJECTION_PATTERNS'), [$reflection->getConstant('MARKER_PATTERN')]);
 }
 $patterns[] = $reflection->getConstant('CANDIDATE_PATTERN');
+if ($method === 'failsWithoutScriptRules') {
+    $patterns = array_values($reflection->getConstant('IS_NOW_PATTERNS'));
+}
 $rows = [];
 foreach ($patterns as $pattern) {
     $GLOBALS['faultPattern'] = $pattern;
