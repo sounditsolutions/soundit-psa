@@ -2,6 +2,7 @@
 
 namespace App\Services\Level;
 
+use App\Support\ErrorSummary;
 use App\Support\LevelConfig;
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
@@ -360,7 +361,7 @@ class LevelClient
             'method' => $method,
             'endpoint' => $endpoint,
             'status' => $statusCode,
-            'error' => $e->getMessage(),
+            'error' => ErrorSummary::of($e),
         ]);
 
         throw new LevelClientException(
