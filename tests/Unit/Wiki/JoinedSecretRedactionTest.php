@@ -171,6 +171,7 @@ class JoinedSecretRedactionTest extends TestCase
             'closing quote behind a word, tag' => ["'password' => \"a\"-b'<br>next 'c'", "#'<br>next 'c'"],
             'closing quote behind a word, another quote' => ["'password' => \"a\"-b'\"next 'c'", "#'\"next 'c'"],
             'closing quote behind a word, end' => ["'password' => \"a\"-b'", "#'"],
+            'closing quote behind a word and &' => ["'password' => 'a'-b&' next 'c'", "#&' next 'c'"],
             'closing quote behind a sign' => ["'password' => \"a\"-b.' next 'c'", "#' next 'c'"],
             'less than and a blank' => ['"password": "x"< next', '#< next'],
             'bracket on the next line' => ["'password' => 'a'(b\nnext)", "#\nnext)"],
