@@ -18,9 +18,10 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
- * .text-muted in the navy bar of a card header is a quieter white. It keeps Bootstrap's grey
- * in a bar with a bg-* class, and on or in the elements that the rule lists: any with a bg-*
- * class, dropdown menus, modals, form controls, selects and input group text.
+ * .text-muted in the navy bar of a card header is a quieter white. It keeps Bootstrap's grey in
+ * a bar whose class attribute contains "bg-". It also keeps it on or in an element that sits
+ * inside a bar and either has "bg-" in its class attribute or has one of these classes:
+ * dropdown-menu, modal, form-control, form-select, input-group-text.
  *
  * The colour is resolved from the stylesheets by importance, specificity and order. Rules in a
  * media block count as if the block applied. This is not what a browser draws.
@@ -137,8 +138,8 @@ class CardHeaderMutedTextColourTest extends TestCase
             'input group text in a bar' => ['<div class="card-header"><span id="t" class="input-group-text text-muted">x</span></div>'],
             'the dropdown menu itself' => ['<div class="card-header"><ul id="t" class="dropdown-menu text-muted"></ul></div>'],
             'the modal itself' => ['<div class="card-header"><div id="t" class="modal text-muted"></div></div>'],
-            'inside a form control in a bar' => ['<div class="card-header"><div class="form-control">'.$muted.'</div></div>'],
-            'inside a select in a bar' => ['<div class="card-header"><div class="form-select">'.$muted.'</div></div>'],
+            'inside an element with the form-control class in a bar' => ['<div class="card-header"><div class="form-control">'.$muted.'</div></div>'],
+            'inside an element with the form-select class in a bar' => ['<div class="card-header"><div class="form-select">'.$muted.'</div></div>'],
             'inside input group text in a bar' => ['<div class="card-header"><span class="input-group-text">'.$muted.'</span></div>'],
         ];
     }
