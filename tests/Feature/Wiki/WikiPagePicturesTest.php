@@ -55,7 +55,8 @@ class WikiPagePicturesTest extends TestCase
         $this->staff = User::factory()->create()->refresh();
         $this->menuPictures = $this->imgTags($this->show(route('wiki.search')));
         foreach ($this->menuPictures as $picture) {
-            $this->assertStringContainsString('src="'.asset('images').'/', $picture, 'a picture on every screen');
+            $this->assertMatchesRegularExpression('~\ssrc="'.preg_quote(asset('images'), '~').'/[^"]*"~', $picture, 'a menu picture is from the images folder');
+            $this->assertStringNotContainsString('srcset', $picture, 'a menu picture has one address');
         }
         $this->app['auth']->forgetGuards();
         $this->client = Client::factory()->create();
@@ -88,7 +89,7 @@ class WikiPagePicturesTest extends TestCase
 
     public function test_every_way_a_page_is_opened(): void
     {
-        $global = $this->wikiPage(['slug' => 'runbooks/setup', 'kind' => WikiPageKind::Runbook, 'body_md' => "## Accounts\n\nGlobal text ".self::LOGO."\n\n## Hardware\n\nLaptop.\n"]);
+        $global = $this->wikiPage(['slug' => 'runbooks/setup', 'kind' => WikiPageKind::Runbook, 'body_md' => "## Accounts\n\nGlobal text\n\n".self::LOGO."\n\n## Hardware\n\nLaptop.\n"]);
         $address = route('clients.wiki.show', [$this->client, 'runbooks/setup']);
 
         $this->assertFiltered(1, $this->show(route('wiki.show', 'runbooks/setup')), 'a global page');
@@ -96,14 +97,14 @@ class WikiPagePicturesTest extends TestCase
 
         $this->wikiPage([
             'slug' => 'runbooks/setup', 'kind' => WikiPageKind::Deviation, 'parent_page_id' => $global->id,
-            'body_md' => "## Hardware\n\nClient text ".self::LOGO."\n",
+            'body_md' => "## Hardware\n\nClient text\n\n".self::LOGO."\n",
         ], $this->client);
 
         $this->assertFiltered(2, $this->show($address), 'the client page, merged with the global page');
         $alone = $this->show($address.'?merged=0');
         $this->assertFiltered(1, $alone, 'the client page alone');
-        $this->assertStringContainsString('Client text '.self::LOGO_LINK, $alone);
-        $this->assertStringNotContainsString('Global text ', $alone);
+        $this->assertStringContainsString("<p>Client text</p>\n<p>".self::LOGO_LINK.'</p>', $alone);
+        $this->assertStringNotContainsString('Global text', $alone);
     }
 
     public function test_the_layout_of_a_page_stays(): void
