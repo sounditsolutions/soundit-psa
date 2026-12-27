@@ -5,6 +5,7 @@ namespace Tests\Unit\Wiki;
 use App\Services\Wiki\Mining\WikiRedactor;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Process\Process;
 
 /** Secrets joined to other text without a space, or behind a second key name. Every value here is synthetic. */
 class JoinedSecretRedactionTest extends TestCase
@@ -98,6 +99,12 @@ class JoinedSecretRedactionTest extends TestCase
             'less than, digit' => ["'password' => 'a'<9zq1 end", '# end'],
             'less than, later' => ["'password' => 'a'-b<9zq1 end", '# end'],
             'letter outside ASCII' => ["'password' => 'a'\u{e9}zq1 end", '# end'],
+            'Cyrillic letter' => ["'password' => 'a'\u{436}zq1 end", '# end'],
+            'Arabic letter' => ["'password' => 'a'\u{628}zq1 end", '# end'],
+            'Devanagari letter' => ["'password' => 'a'\u{915}zq1 end", '# end'],
+            'Chinese character' => ["'password' => 'a'\u{4e2d}zq1 end", '# end'],
+            'emoji' => ["'password' => 'a'\u{1f511}zq1 end", '# end'],
+            'sign, then a Chinese character' => ["'password' => 'a'-\u{4e2d}zq1 end", '# end'],
             'full-width letter' => ["'password' => 'a'\u{ff41}zq1 end", '# end'],
             'sign, then a letter outside ASCII' => ["'password' => 'a'-\u{e9}zq1 end", '# end'],
             'empty string, hyphen' => ["'password' => ''-zq1 end", '# end'],
@@ -307,6 +314,8 @@ class JoinedSecretRedactionTest extends TestCase
         }
 
         return $texts + [
+            'one long word behind a quote' => ["'password' => 'a'".str_repeat('b', $n * 2)],
+            'one long word behind a sentence' => ['secret: pin is now '.str_repeat('b', $n * 2)],
             'many sentences' => [str_repeat('secret: pin is now x ', $n / 21)],
             'many keys' => [str_repeat('secret: ', $n / 8)],
             'many slashes' => ['secret: credentials are '.str_repeat(' / ', $n / 3)],
@@ -323,6 +332,24 @@ class JoinedSecretRedactionTest extends TestCase
         // scan() goes on after an engine error and reports it, so each hit must be a real match.
         foreach (array_column($violations, 'pattern') as $pattern) {
             $this->assertSame(1, preg_match($pattern, $text), $pattern);
+        }
+    }
+
+    /** Where PHP does not compile patterns, the joined rules must not read a long word again from each letter. */
+    public function test_a_long_word_behind_a_value_takes_few_steps_without_compiled_patterns(): void
+    {
+        // A process of its own: a pattern that this one has compiled stays compiled. The limit is 50 steps for each
+        // letter; a search that starts again at each letter needs millions. A count, not a clock.
+        $code = '$found = preg_match($argv[1], $argv[2].str_repeat("b", 5000)); echo json_encode([ini_get("pcre.jit"), $found, preg_last_error_msg()]);';
+        $patterns = (new \ReflectionClass(WikiRedactor::class))->getConstant('JOINED_PATTERNS');
+        $this->assertSame(['sentence behind a key', 'text joined to a quoted value'], array_keys($patterns));
+        foreach ([['secret: pin is now ', [1, 0]], ["'password' => 'a'", [0, 1]], ['', [0, 0]]] as [$start, $expected]) {
+            foreach (array_values($patterns) as $i => $pattern) {
+                $process = new Process([PHP_BINARY, '-d', 'pcre.jit=0', '-d', 'pcre.backtrack_limit=250000', '-r', $code, $pattern, $start]);
+                $process->mustRun();
+
+                $this->assertSame(['0', $expected[$i], 'No error'], json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR), $start.' '.$i);
+            }
         }
     }
 }

@@ -2,6 +2,10 @@
 
 namespace Tests\Unit\Wiki;
 
+use App\Services\Chet\ChetDataSurfaceTextSanitizer;
+use App\Services\Tactical\Actions\ActionRedactor;
+use App\Services\Technician\PromptFence;
+use App\Services\Wiki\Mining\RedactedText;
 use App\Services\Wiki\Mining\WikiRedactor;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -351,13 +355,78 @@ class SentenceSecretRedactionTest extends TestCase
         }
     }
 
-    /** A result that is handed on inside the class counts for its own text only. */
-    public function test_a_result_that_was_handed_on_is_not_used_for_another_text(): void
+    /** @return array<string, array{string, string}> text, first redaction; # stands for the mark */
+    public static function keysInOtherCharacters(): array
+    {
+        $token = "\u{ff54}\u{ff4f}\u{ff4b}\u{ff45}\u{ff4e}";
+
+        return [
+            'has been changed to' => ["secret has been changed to x{$token}: zq1 end", "secret has been changed to x{$token}: zq1 end"],
+            'set to' => ["secret set to x{$token}: zq1 end", "secret set to x{$token}: zq1 end"],
+            'set to, mathematical letters' => ["secret set to x\u{1d42d}\u{1d428}\u{1d424}\u{1d41e}\u{1d427}: zq1 end", "secret set to x\u{1d42d}\u{1d428}\u{1d424}\u{1d41e}\u{1d427}: zq1 end"],
+            'set to, invisible character' => ["secret set to x-to\u{200b}ken: zq1 end", "secret set to #to\u{200b}ken: zq1 end"],
+            'set to, a value in quotes' => ["secret set to \"a b\"-{$token}\u{ff1a}zq1 end", "secret set to #{$token}\u{ff1a}zq1 end"],
+            'passphrase is' => ["passphrase is x{$token}: zq1 end", "passphrase is x{$token}: zq1 end"],
+            'pin is' => ["pin is 1-{$token}: zq1 end", "pin is #{$token}: zq1 end"],
+            'a longer key name, is' => ["client_secret is 1-{$token}: zq1 end", "client_secret is #{$token}: zq1 end"],
+            'to' => ["token to 1-{$token}: zq1 end", "token to #{$token}: zq1 end"],
+            'to, a long value' => ["token to abcdefghijklmnop-{$token}: zq1 end", "token to #{$token}: zq1 end"],
+            'one word' => ["password reset is now x{$token}: zq1 end", "password reset is now x{$token}: zq1 end"],
+            'five words' => ["password for the old web server is now x{$token}: zq1 end", "password for the old web server is now x{$token}: zq1 end"],
+        ];
+    }
+
+    /**
+     * A caller that folds the text and redacts it again finds the value by its key name, so both stay on the first
+     * pass. Letters that are joined to the key name, as the x here, count as a part of it.
+     */
+    #[DataProvider('keysInOtherCharacters')]
+    public function test_a_key_name_in_other_characters_stays_with_its_value(string $text, string $expected): void
     {
         $redactor = new WikiRedactor;
-        (new \ReflectionProperty(WikiRedactor::class, 'known'))->setValue($redactor, ['another text', 'its result']);
+        $fence = new PromptFence;
+        $redacted = $redactor->redact($text);
 
-        $this->assertSame('secret set to '.self::MARK, $redactor->redact('secret set to zqab'));
+        $this->assertStringNotContainsString('zq1', $redactor->redact($fence->normalizeUntrusted($redacted)));
+        $this->assertStringNotContainsString('zq1', $redactor->redact($fence->normalizeUntrusted(RedactedText::redact($redactor, $text))));
+        $this->assertStringNotContainsString('zq1', (new ChetDataSurfaceTextSanitizer($redactor, $fence))->sanitizedText((new ActionRedactor)->redactString($text), 1000));
+        $this->assertContains('credential', array_column($redactor->scan($fence->normalizeUntrusted($redacted)), 'class'));
+        $this->assertSame(str_replace('#', self::MARK, $expected), $redacted);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function piecesThatRepeat(): array
+    {
+        $rows = [];
+        foreach (['secret set to ', 'secret has been changed to ', 'passphrase is ', 'client_secret is ', 'DB_TOKEN to ', 'pw for Bob is now '] as $form) {
+            $rows[$form] = ["x://u:zq1'\"token\"\t=\n\",@foo {$form}\",@foo secret=q r"];
+        }
+
+        return $rows;
+    }
+
+    /** The text that is kept in front of the last key also stands inside the first value. */
+    #[DataProvider('piecesThatRepeat')]
+    public function test_a_second_pass_shows_no_value_where_kept_text_repeats(string $text): void
+    {
+        $redactor = new WikiRedactor;
+
+        $this->assertStringNotContainsString('zq1', $redactor->redact($redactor->redact($text)));
+        $this->assertStringNotContainsString('zq1', $redactor->redact(RedactedText::redact($redactor, $text)));
+        $this->assertStringNotContainsString('zq1', (new ChetDataSurfaceTextSanitizer($redactor, new PromptFence))->sanitizedText((new ActionRedactor)->redactString($text), 1000));
+    }
+
+    /** One search after another fails, in a process of its own. A part of the text is never given back as the result. */
+    public function test_a_failed_search_in_the_second_reading_withholds_the_whole_text(): void
+    {
+        $process = new Process([PHP_BINARY, dirname(__DIR__, 2).'/Fixtures/sentence-forms-engine-error.php']);
+        $process->mustRun();
+        $row = json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR);
+
+        $this->assertStringEndsWith(' end', $row['normal']);
+        $this->assertNotSame(self::MARK, $row['normal']);
+        $this->assertGreaterThan(20, $row['calls']);
+        $this->assertSame(array_fill(1, $row['calls'], self::MARK), $row['failed']);
     }
 
     /** "password is now x" is left to the "is now" rule, which hides the key word too. */

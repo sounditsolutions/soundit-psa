@@ -10,9 +10,6 @@ class WikiRedactor
      */
     public function __construct(private readonly bool $readsJoined = true, private readonly bool $readsIsNow = true, private readonly bool $readsForms = true) {}
 
-    /** @var array{string, string}|null a text and what redact() gives for it, where withAdded() knows that already */
-    private ?array $known = null;
-
     /** The key words. A long word may have letters glued in front (PGPASSWORD, clientSecret). */
     private const LONG_WORDS = 'password|passwd|pwd|secret|api[_\s-]?key|access[_\s-]?key|auth[_\s-]?token|token|license[_\s-]?key';
 
@@ -237,20 +234,24 @@ class WikiRedactor
     /** Text in brackets on one line, with one more level of the same brackets inside. */
     private const TAIL_BRACKETS = '(?:\((?:[^()\r\n]++|\([^()\r\n]*+\))*+\)|\[(?:[^\[\]\r\n]++|\[[^\[\]\r\n]*+\])*+\]|\{(?:[^{}\r\n]++|\{[^{}\r\n]*+\})*+\})';
 
-    /** A backslash in front of a letter or sign, as in 'a'\zb. One that reads as an escape, such as \n, is not taken. */
+    /**
+     * A backslash in front of a letter or sign, as in 'a'\zb. In front of a character
+     * that JSON escapes with it (\n, \/, \u and so on) it is not taken. Other escapes are, such as \x41.
+     */
     private const TAIL_BACKSLASH = '\\\\(?=[^\s"\'\\\\\/bfnrtu])';
 
     /**
-     * One other character. It stops in front of a key name or a sentence, so that a caller that redacts twice still
-     * finds the key. A space, a sign that ends a value, a quote, a backslash, & and the start of an
-     * HTML tag are not taken.
+     * One other character. It stops in front of a key name or a sentence in plain letters, so that a caller that
+     * redacts twice still finds the key. A space, a sign that ends a value, a quote, & and the start of an HTML tag
+     * are not taken. A backslash is taken only as TAIL_BACKSLASH says, and a backtick only in front of a word.
      */
     private const TAIL_CHARACTER = '(?!'.self::SENTENCE_START.'|'.self::KEY_AHEAD.')(?:[^\s,;}\])"\'\\\\&<`]|<(?![\/!a-z])|`(?=\w)|'.self::TAIL_BACKSLASH.')';
 
     /**
      * What may stand right behind the closing quote for the text there to belong to the value. Signs count only
-     * in front of a word, a string or a bracket: the full stop in '"x". Next' is no part of it. A typographic
-     * quote, a dash or a space outside ASCII is not taken either.
+     * in front of a word, a string, a bracket or any character outside ASCII: the full stop in '"x". Next' is no
+     * part of it. A typographic quote, a dash or a space outside ASCII does not count right behind the closing
+     * quote, but it does behind a sign: '"x"-' and a dash are both taken.
      */
     private const TAIL_START = '(?=\w|[(\[{]|(?:[.+*\/%^\x7e@#$!?:=`-]|\|\|)++(?:[\w(\[{"\'\x80-\xff]|\\\\{1,31}+["\'])|<(?!\s)|'.self::TAIL_BACKSLASH.'|(?!\xe2\x80|\xc2[\xa0-\xbf]|\xe3\x80)[\x80-\xff])';
 
@@ -267,8 +268,9 @@ class WikiRedactor
         .'|ConvertTo-SecureString[ \t]++(?:'.self::SWITCH.')*+)(?:\(\s*+)?+(?:'.self::LEADING_PART.')*+(?:[burfn]{1,2}|[@$]{1,2})?+';
 
     /**
-     * Values joined to other text. These run on the text as it came in, so a key inside a stretch that the
-     * other rules read as the value of an earlier key is still seen.
+     * Values joined to other text. The set runs on the text as it came in, so a key inside a stretch that the
+     * other sets read as the value of an earlier key is still seen. Within the set the second rule reads what the
+     * first one left: in "pw=password is 'a'(x y)" the first takes the key, and "y)" stays.
      *
      * Still missed, among others: text behind a closing quote that starts with a comma, a semicolon, a closing
      * bracket, a >, a typographic sign, an HTML tag or an escape such as \n; and text behind a space, a | or an &,
@@ -469,19 +471,23 @@ class WikiRedactor
     }
 
     /**
-     * Layer 1. A byte is hidden when the current, earlier, script, joined or "is now" rules or the sentence forms
-     * hide it, and each hidden stretch becomes one mark. Engine errors explicitly withhold the WHOLE text, never a partial result.
+     * Layer 1. A byte is hidden when the current, earlier, script, joined or "is now" rules or the sentence forms hide
+     * it, or when the second reading in withAdded() does; withAdded() also says what the last three of these leave. Each
+     * hidden stretch becomes one mark. Engine errors explicitly withhold the WHOLE text, never a partial result.
      */
     public function redact(string $text): string
     {
-        return $this->known !== null && $this->known[0] === $text ? $this->known[1] : $this->redactWith($text, $this->laterSets());
+        return $this->redactWith($text, $this->laterSets());
     }
 
     /**
      * Whether the text would still fail scan() after redact() without the script rules and all later ones, or
-     * without the joined rules and what came after them, or without the "is now" rule and the sentence forms, or
-     * without the sentence forms alone. They hide a leftover such as PASSWORD=""."x" that made a caller withhold a
-     * text in which something else can still be read. True on an engine error in the "is now" rule or the forms.
+     * without the joined rules and what came after them. If the "is now" rule finds something in the text, also whether
+     * it would without that rule and the sentence forms; if the sentence forms do, also without them alone. All but the
+     * first are asked for redact() and for RedactedText::redact(). They are also asked for both results as PromptFence
+     * folds them, and there it counts only if the folded result of all rules passes.
+     * These rules hide a leftover such as PASSWORD=""."x" that made a caller withhold a text in which something else
+     * can still be read. True on an engine error in the "is now" rule, in the sentence forms or in the fold.
      */
     public function failsWithoutScriptRules(string $text): bool
     {
@@ -489,7 +495,7 @@ class WikiRedactor
             return true;
         }
         $readers = [new self(readsJoined: false)];
-        // Where the "is now" rule finds nothing, the reader without it gives what redact() gives.
+        // Where the "is now" rule finds nothing in the text, redact() gives the same without it.
         foreach (self::IS_NOW_PATTERNS as $pattern) {
             $found = preg_match($pattern, $text);
             if ($found === false) {
@@ -507,10 +513,36 @@ class WikiRedactor
         if ($values !== []) {
             $readers[] = new self(readsForms: false);
         }
+        $passes = null; // whether the result of all rules, folded, passes the scan
         foreach ($readers as $before) {
-            if ($before->scan($before->redact($text)) !== []
-                // Some callers hide the rest of a cut instruction phrase first, and scan what they redact again.
-                || $before->scan($before->redact(RedactedText::redact($before, $text))) !== []) {
+            // Some callers hide the rest of a cut instruction phrase too. A scan of that also stands for a scan after one
+            // more redact(): it finds nothing only where redact() changes nothing.
+            $results = array_unique([$before->redact($text), RedactedText::redact($before, $text)]);
+            foreach ($results as $result) {
+                if ($before->scan($result) !== []) {
+                    return true;
+                }
+            }
+            foreach ($results as $result) {
+                $folded = RedactedText::fold($result)[0] ?? null;
+                if ($folded === null) {
+                    return true;
+                }
+                if ($folded !== $result && $before->scan($folded) !== [] && ($passes ??= $this->passesWhenFolded($text))) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /** Whether scan() finds nothing in the result of redact() or of RedactedText::redact() as PromptFence folds it. True on an engine error. */
+    private function passesWhenFolded(string $text): bool
+    {
+        foreach (array_unique([$this->redact($text), RedactedText::redact($this, $text)]) as $result) {
+            $folded = RedactedText::fold($result)[0] ?? null;
+            if ($folded === null || $this->scan($folded) === []) {
                 return true;
             }
         }
@@ -534,11 +566,11 @@ class WikiRedactor
     {
         $changed = $this->hidden($text, $laterSets);
 
-        return $changed === null ? self::MARK : $this->marked($text, $changed);
+        return $changed === null ? self::MARK : $this->withMarks($text, $changed);
     }
 
-    /** The text with one mark for each hidden stretch. */
-    private function marked(string $text, string $changed): string
+    /** The text with one mark in place of each hidden stretch. */
+    private function withMarks(string $text, string $changed): string
     {
         $redacted = '';
         for ($at = 0, $end = strlen($text); $at < $end;) {
@@ -681,13 +713,23 @@ class WikiRedactor
     }
 
     /**
-     * Adds what one more set hides: the joined rules, the "is now" rule or the sentence forms. It can hide a key name
-     * or an @ that the rules before it left, and a caller that redacts twice found a value by it the second time. So
-     * where the set adds something, what the rules before it find in their own result is hidden at once. That result
-     * is read as RedactedText leaves it, because such a caller also hides the rest of a cut instruction phrase in
-     * between.
+     * Adds what one more set hides: the joined rules, the "is now" rule or the sentence forms. The set can take a key
+     * name or an @ by which the rules before it find a value when a caller has them read their own result. So where the
+     * set adds something, that second reading is made here, on the text as redact() leaves it, as RedactedText leaves
+     * it, and as PromptFence leaves that, with its label in place of an override phrase:
+     * - what it finds is hidden at once;
+     * - what it finds only after PromptFence has folded the text is left as the rules before the set leave it, key
+     *   name and value. A caller that folds and redacts again hides it then, and one that folds and scans flags it.
+     *   An instruction phrase or wiki marker that only the folded text shows is left in the same way.
+     *   Where such a stretch overlaps one that is hidden at once, or the text joined to the @ of an address, it is
+     *   hidden whole too: a rule for addresses can take the key name and leave the value.
+     * Where the set would take an @ that can end the user part of an address, that whole stretch stays too: a caller
+     * with rules of its own can hide the space in front of it, and only then do the rules before the set read an address.
+     * What the set hides beside such a stretch can still change how the folded text reads. So the folded result is
+     * read once more, and if a part of what was left is not found there, the set adds nothing to this text.
+     * Null on an engine error, also one in RedactedText, and then the whole text is withheld.
      *
-     * @param  string  $older  what the rules before the set hide, the same as $before finds in this text
+     * @param  string  $older  what the rules before the set hide
      * @param  string|null  $newer  what the set hides, null on an engine error
      * @param  self  $before  reads with the rules before the set
      */
@@ -696,34 +738,167 @@ class WikiRedactor
         if ($newer === null) {
             return null;
         }
-        $added = $older | $newer;
-        // 0xFF at each hidden byte, zero at each kept one.
-        $everyByte = implode('', array_map(chr(...), range(1, 255)));
-        $hidden = strtr($older, $everyByte, str_repeat("\xFF", 255));
-        if (strtr($added, $everyByte, str_repeat("\xFF", 255)) === $hidden) {
-            return $added;
+        $hidden = self::mask($older);
+        if (self::mask($older | $newer) === $hidden) {
+            return $older | $newer;
         }
-        $before->known = [$text, $this->marked($text, $older)];
-        $at = 0;
-        $between = '';
-        foreach (explode(self::MARK, RedactedText::redact($before, $text)) as $kept) {
-            $place = $kept === '' ? $at : strpos($text, $kept, $at);
-            if ($place === false) {
+        $masks = $before->masksCallersRead($text, $hidden);
+        $signs = $this->addressSigns($text, $hidden);
+        $taken = RedactedText::matches('/\xFF++/', self::mask($newer) & ~$hidden);
+        if ($masks === null || $signs === null || $taken === null) {
+            return null;
+        }
+        $withSign = array_filter($taken, fn (array $stretch): bool => strspn($signs, "\0", ...$stretch) < $stretch[1]);
+        $newer &= ~self::mask(self::bytesAt($withSign, strlen($text)));
+        $again = $folded = $phrases = str_repeat("\0", strlen($text));
+        foreach ($masks as $mask) {
+            $read = $this->withFillers($text, $mask);
+            $found = $read === null ? null : $before->hidden($read, $before->laterSets());
+            $foundFolded = $found === null ? null : $before->foundWhenFolded($read);
+            if ($foundFolded === null) {
                 return null;
             }
-            $between .= str_repeat("\xFF", $place - $at).str_repeat("\0", strlen($kept));
-            $at = $place + strlen($kept);
+            $again |= $found;
+            $folded |= $foundFolded[0];
+            $phrases |= $foundFolded[1];
         }
-        $hidden |= str_pad($between, strlen($text), "\0");
-        $fillers = preg_replace_callback('/\xFF++/', fn (array $match): string => $this->filler(substr($text, $match[0][1], strlen($match[0][0]))), $hidden, -1, $count, PREG_OFFSET_CAPTURE);
-        $again = $fillers === null ? null : $before->hidden($fillers | ($text & ~$hidden), $before->laterSets());
+        $stretches = RedactedText::matches('/[^\0]++/', $folded | $phrases);
+        if ($stretches === null) {
+            return null;
+        }
+        if ($stretches === []) {
+            return $older | $again | $newer;
+        }
+        $taking = $again | $signs;
+        $overlapping = array_filter($stretches, fn (array $stretch): bool => strspn($taking, "\0", ...$stretch) < $stretch[1]);
+        $left = self::mask($folded | $phrases);
+        $result = $older | $again | self::bytesAt($overlapping, strlen($text)) | ($newer & ~$left);
+        $masks = $before->masksCallersRead($text, self::mask($result));
+        if ($masks === null) {
+            return null;
+        }
+        foreach ($masks as $mask) {
+            $read = $this->withFillers($text, $mask);
+            $found = $read === null ? null : $before->foundWhenFolded($read);
+            if ($found === null) {
+                return null;
+            }
+            if (trim($left & ~$mask & ~self::mask($found[0] | $found[1]), "\0") !== '') {
+                return $older;
+            }
+        }
 
-        return $again === null ? null : $added | $again;
+        return $result;
+    }
+
+    /**
+     * What is hidden in the text when a caller reads it again: by redact(), by RedactedText::redact(), and by
+     * PromptFence behind that, which puts a label in place of each override phrase. Each different one once, as long
+     * as the text, 0xFF at a hidden byte and zero at a kept one. Null on an engine error.
+     *
+     * @return list<string>|null
+     */
+    private function masksCallersRead(string $text, string $mask): ?array
+    {
+        $hidden = RedactedText::hiddenBytes($this, $text, $this->withMarks($text, $mask), $mask);
+
+        return $hidden === null ? null : array_values(array_unique([$mask, ...array_map(self::mask(...), $hidden)]));
+    }
+
+    /**
+     * A one at each @ behind "://" with no other @ and no slash between, and at the text joined to it, up to the next
+     * space; a zero at every other byte. Characters that PromptFence folds to these signs count as these signs. What is
+     * hidden does not count as an @ or a slash. Null on an engine error.
+     */
+    private function addressSigns(string $text, string $mask): ?string
+    {
+        $read = $this->withFillers($text, $mask);
+        $fold = $read === null ? null : RedactedText::fold($read);
+        $signs = $fold === null ? null : RedactedText::matches('~://[^/@]*+\K@\S*+~', $fold[0]);
+        if ($signs === null) {
+            return null;
+        }
+
+        return self::bytesAt($fold[0] === $read ? $signs : RedactedText::unfold($signs, $fold[1]), strlen($text));
+    }
+
+    /**
+     * What this reader hides in the text as PromptFence folds it, and the instruction phrases and wiki markers that
+     * only the folded text shows, each at its place in the text itself: as long as the text, zero at the other bytes.
+     * Null on an engine error.
+     *
+     * @return array{string, string}|null
+     */
+    private function foundWhenFolded(string $text): ?array
+    {
+        $none = str_repeat("\0", strlen($text));
+        $fold = RedactedText::fold($text);
+        if ($fold === null) {
+            return null;
+        }
+        [$folded, $pieces] = $fold;
+        if ($folded === $text) {
+            return [$none, $none];
+        }
+        $hidden = $this->hidden($folded, $this->laterSets());
+        $runs = $hidden === null ? null : RedactedText::matches('/[^\0]++/', $hidden);
+        $phrases = RedactedText::phrases($this, $folded);
+        if ($runs === null || $phrases === null) {
+            return null;
+        }
+        $found = [];
+        foreach ([$runs, $phrases] as $i => $matches) {
+            $stretches = RedactedText::unfold($matches, $pieces);
+            if ($i === 1) {
+                $stretches = array_filter($stretches, fn (array $stretch, int $j): bool => substr($text, ...$stretch) !== substr($folded, ...$matches[$j]), ARRAY_FILTER_USE_BOTH);
+            }
+            $found[$i] = self::bytesAt($stretches, strlen($text));
+        }
+
+        return $found;
+    }
+
+    /**
+     * A one at each byte of the stretches, and a zero at every other one.
+     *
+     * @param  array<int, array{int, int}>  $stretches  [offset, length], sorted by offset
+     */
+    private static function bytesAt(array $stretches, int $length): string
+    {
+        $bytes = '';
+        foreach ($stretches as [$start, $size]) {
+            // Added at the end only: str_pad() here would copy all of it for each stretch.
+            $bytes .= str_repeat("\0", max(0, $start - strlen($bytes)));
+            $bytes .= str_repeat("\1", max(0, $start + $size - strlen($bytes)));
+        }
+
+        return str_pad($bytes, $length, "\0");
+    }
+
+    /** 0xFF at each byte that is not zero. */
+    private static function mask(string $bytes): string
+    {
+        static $everyByte = null;
+        $everyByte ??= implode('', array_map(chr(...), range(1, 255)));
+
+        return strtr($bytes, $everyByte, str_repeat("\xFF", 255));
+    }
+
+    /** The text with a filler in place of each hidden stretch, so that positions stay the same. Null on an engine error. */
+    private function withFillers(string $text, string $mask): ?string
+    {
+        $fillers = preg_replace_callback('/\xFF++/', fn (array $match): string => $this->filler(substr($text, $match[0][1], strlen($match[0][0]))), $mask, -1, $count, PREG_OFFSET_CAPTURE);
+
+        return $fillers === null ? null : $fillers | ($text & ~$mask);
     }
 
     /**
      * Layer 3 output guard. Every engine error is a credential violation, including
      * injection/marker patterns: inability to assess is never a clean result.
+     *
+     * One order of steps is not covered: a text that was redacted, then stored, then folded to plain letters
+     * (PromptFence) and only then scanned. Such a text can pass here where it was flagged before the joined rules,
+     * the "is now" rule and the sentence forms were added.
      *
      * @return array<int, array{class: string, pattern: string}>
      */
@@ -772,8 +947,8 @@ class WikiRedactor
      * delivered as typed (card Hr8VvKkQ). It runs INJECTION_PATTERNS and
      * MARKER_PATTERN and nothing else: SECRET_PATTERNS, EARLIER_PATTERNS,
      * SCRIPT_PATTERNS, JOINED_PATTERNS, IS_NOW_PATTERNS, SENTENCE_FORMS and the CANDIDATE check are the credential
-     * rule, and that rule is exactly what such a message is no longer subject to. Every engine error is still a violation (class
-     * engine_error), because inability to assess is never a clean result.
+     * rule, and that rule is exactly what such a message is no longer subject to. Every engine error is still a
+     * violation (class engine_error), because inability to assess is never a clean result.
      *
      * Every other caller uses scan() or redact().
      *
