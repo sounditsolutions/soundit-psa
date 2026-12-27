@@ -5,10 +5,10 @@ namespace App\Services\Wiki\Mining;
 class WikiRedactor
 {
     /**
-     * Without the joined rules or the "is now" rule only inside this class, to read a text as it was read before
-     * them. Without the joined rules the "is now" rule is left out too.
+     * Without the joined rules, the "is now" rule or the sentence forms only inside this class, to read a text as
+     * it was read before them. What came after a rule that is left out is left out too.
      */
-    public function __construct(private readonly bool $readsJoined = true, private readonly bool $readsIsNow = true) {}
+    public function __construct(private readonly bool $readsJoined = true, private readonly bool $readsIsNow = true, private readonly bool $readsForms = true) {}
 
     /** The key words. A long word may have letters glued in front (PGPASSWORD, clientSecret). */
     private const LONG_WORDS = 'password|passwd|pwd|secret|api[_\s-]?key|access[_\s-]?key|auth[_\s-]?token|token|license[_\s-]?key';
@@ -294,12 +294,61 @@ class WikiRedactor
      * value there is known by its length, and a caller that redacts twice would no longer find it.
      *
      * The first word of an ordinary sentence goes too, as in "the password is now required". Still missed, among
-     * others: the later words of a value that is not in plain quotes; other words between the key word and "is now",
-     * as in "the password for the router is now x"; and other verbs, as in "password has been changed to x".
+     * others: the later words of a value that is not in plain quotes. SENTENCE_FORMS reads words between the key
+     * word and "is now", and other verbs.
      */
     private const IS_NOW_PATTERNS = [
         'key is now' => '~(?:(?<![\w+/\x80-\xff-])[\w+/\x80-\xff-]*?|)(?:'.self::AFFIXED_KEY.'|passphrase|(?<![A-Za-z0-9])pin)(?:\\\\*+["\'])?+(?:'.self::IS_NOW.self::IS_NOW_VALUE.')++(?:'.self::SENTENCE.')?+~i',
     ];
+
+    /** A key word as the "is now" rule reads it, with the quote that may stand behind it. */
+    private const FORM_KEY = '(?:'.self::AFFIXED_KEY.'|passphrase|(?<![A-Za-z0-9])pin)(?:\\\\*+["\'])?+';
+
+    /**
+     * One to five words, each to the next space, up to "is now". They are read once and never given back, and a
+     * key word counts only in front of a space, so at most five key words read the same word.
+     */
+    private const WORDS_BETWEEN = '(?:\s++(?!is\s++now[\s:=])\S++){1,5}+';
+
+    /**
+     * The value as the "is now" rule reads it: a part in quotes, if there is one, and the rest to the next space or
+     * key name. Then a sentence that is joined to it.
+     */
+    private const FORM_VALUE = '(?<quoted>\(?+(?:(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.'(?:'.self::LATER_QUOTE.')?+(?:'.self::TAIL.')?+)?+)'
+        .'(?<rest>(?:(?!'.self::KEY_AHEAD.')\S)*+)(?<sentence>'.self::SENTENCE.')?+';
+
+    /** Where the next field starts in the rest of a value, as in 'use the token to login","id":5'. */
+    private const NEXT_FIELD = '~\\\\*+["\'][,;:}\])]~';
+
+    /**
+     * Other sentences that tell a value. The name of each pattern says which values it hides, see formValues().
+     * The key word and the words behind it stay.
+     *
+     * Any value: "secret has been changed to x", "secret set to x", "passphrase is x", "password for the router is
+     * now x". With a digit: "pin is 4821". With a digit or of 16 characters or more: "client_secret is x" and
+     * "secret to x". A key word alone in front of "is" or "was", and password, passphrase and pin in front of "to",
+     * are read by SECRET_PATTERNS, which hide any value.
+     *
+     * An ordinary word goes too, as in "the password for the portal is now required". Still missed, by decision: a
+     * pin without a digit behind "is" or "was", and a short value without a digit in the last two forms.
+     */
+    private const SENTENCE_FORMS = [
+        'any' => '~(?:'.self::FORM_KEY.'\s++(?:has\s++been\s++changed|set)\s++to\s++'
+            .'|passphrase(?:\\\\*+["\'])?+\s++(?:is|was)\s++)'.self::FORM_VALUE.'~i',
+        // Apart from the others: the words can hold a sentence of their own, as in "secret set to x, is now y".
+        'any, behind words' => '~'.self::FORM_KEY.self::WORDS_BETWEEN.self::IS_NOW.self::FORM_VALUE.'~i',
+        'digit' => '~(?<![A-Za-z0-9])pin(?:\\\\*+["\'])?+\s++(?:is|was)\s++'.self::FORM_VALUE.'~i',
+        'digit or long' => '~(?:'.self::AFFIXED_KEY.'(?:\\\\*+["\'])?+\s++(?:is|was)|'.self::FORM_KEY.'\s++to)\s++'.self::FORM_VALUE.'~i',
+    ];
+
+    /** From this many characters on, quotes and brackets counted, a value counts as long. */
+    private const LONG_VALUE = 16;
+
+    /**
+     * The search goes on this many bytes in front of the end of a value, for a key word at its end, as in "secret to
+     * token to x1". Not from its start: in a long row of keys and quotes each value can run to the end of the text.
+     */
+    private const READ_AGAIN = 64;
 
     private const MARK = '[REDACTED:credential]';
 
@@ -413,8 +462,8 @@ class WikiRedactor
     }
 
     /**
-     * Layer 1. A byte is hidden when the current, earlier, script, joined or "is now" rules hide it, and
-     * each hidden stretch becomes one mark. Engine errors explicitly withhold the WHOLE text, never a partial result.
+     * Layer 1. A byte is hidden when the current, earlier, script, joined or "is now" rules or the sentence forms
+     * hide it, and each hidden stretch becomes one mark. Engine errors explicitly withhold the WHOLE text, never a partial result.
      */
     public function redact(string $text): string
     {
@@ -423,9 +472,9 @@ class WikiRedactor
 
     /**
      * Whether the text would still fail scan() after redact() without the script rules and all later ones, or
-     * without the joined and "is now" rules, or without the "is now" rule alone. They hide a leftover such as
-     * PASSWORD=""."x" that made a caller withhold a text in which something else can still be read. True on an
-     * engine error in the "is now" rule.
+     * without the joined rules and what came after them, or without the "is now" rule and the sentence forms, or
+     * without the sentence forms alone. They hide a leftover such as PASSWORD=""."x" that made a caller withhold a
+     * text in which something else can still be read. True on an engine error in the "is now" rule or the forms.
      */
     public function failsWithoutScriptRules(string $text): bool
     {
@@ -442,6 +491,14 @@ class WikiRedactor
             if ($found === 1) {
                 $readers[] = new self(readsIsNow: false);
             }
+        }
+        // The same for the sentence forms.
+        $values = $this->allFormValues($text);
+        if ($values === null) {
+            return true;
+        }
+        if ($values !== []) {
+            $readers[] = new self(readsForms: false);
         }
         foreach ($readers as $before) {
             if ($before->scan($before->redact($text)) !== []
@@ -460,7 +517,8 @@ class WikiRedactor
         return match (true) {
             ! $this->readsJoined => [self::SCRIPT_PATTERNS],
             ! $this->readsIsNow => [self::SCRIPT_PATTERNS, self::JOINED_PATTERNS],
-            default => [self::SCRIPT_PATTERNS, self::JOINED_PATTERNS, self::IS_NOW_PATTERNS],
+            ! $this->readsForms => [self::SCRIPT_PATTERNS, self::JOINED_PATTERNS, self::IS_NOW_PATTERNS],
+            default => [self::SCRIPT_PATTERNS, self::JOINED_PATTERNS, self::IS_NOW_PATTERNS, self::SENTENCE_FORMS],
         };
     }
 
@@ -497,10 +555,13 @@ class WikiRedactor
             ...array_filter($laterSets, fn (array $set): bool => $set === self::SCRIPT_PATTERNS),
         ]);
         if ($changed !== null && in_array(self::JOINED_PATTERNS, $laterSets, true)) {
-            $changed = $this->withAdded($text, $changed, self::JOINED_PATTERNS, new self(readsJoined: false));
+            $changed = $this->withAdded($text, $changed, $this->changed($text, [self::JOINED_PATTERNS]), new self(readsJoined: false));
         }
         if ($changed !== null && in_array(self::IS_NOW_PATTERNS, $laterSets, true)) {
-            $changed = $this->withAdded($text, $changed, self::IS_NOW_PATTERNS, new self(readsIsNow: false));
+            $changed = $this->withAdded($text, $changed, $this->changed($text, [self::IS_NOW_PATTERNS]), new self(readsIsNow: false));
+        }
+        if ($changed !== null && in_array(self::SENTENCE_FORMS, $laterSets, true)) {
+            $changed = $this->withAdded($text, $changed, $this->changedByForms($text), new self(readsForms: false));
         }
 
         return $changed;
@@ -526,22 +587,94 @@ class WikiRedactor
     }
 
     /**
-     * Adds what one more set hides, the joined rules or the "is now" rule. It can hide a key name or an @ that the
-     * rules before it left, and a caller that redacts twice found a value by it the second time. So where the set
+     * Each stretch that one of the sentence forms hides, as [offset, length]. Null on an engine error.
+     *
+     * The digit and the length are looked for in the value alone, not in the next field behind it. A mark is no part
+     * of the value: a text that was redacted must not fail the scan by it.
+     *
+     * @param  string  $name  the name of the pattern in SENTENCE_FORMS
+     * @return list<array{int, int}>|null
+     */
+    private function formValues(string $name, string $text): ?array
+    {
+        $values = [];
+        for ($at = 0; ($result = preg_match(self::SENTENCE_FORMS[$name], $text, $match, PREG_OFFSET_CAPTURE, $at)) === 1;) {
+            [$quoted, $start] = $match['quoted'];
+            $rest = $match['rest'][0];
+            $sentence = $match['sentence'][0] ?? '';
+            $length = strlen($quoted.$rest);
+            $at = max($start, $start + $length - self::READ_AGAIN);
+            $any = str_starts_with($name, 'any');
+            $value = $quoted.$rest;
+            if (! $any) {
+                $inQuotes = strpbrk($quoted, '"\'') !== false;
+                $field = preg_split(self::NEXT_FIELD, $rest, 2);
+                if ($field === false) {
+                    return null;
+                }
+                $value = $quoted.($inQuotes && strspn($rest, ',;:}])') > 0 ? '' : $field[0]);
+            }
+            $left = str_replace(self::MARK, '', $value);
+            if (($left === '' && ! ($any && $sentence !== '')) || ($left !== $value && ! preg_match('/[\w\x80-\xff]/', $left))) {
+                continue;
+            }
+            if ($any || strpbrk($left, '0123456789') !== false
+                || ($name === 'digit or long' && mb_strlen($left, 'UTF-8') >= self::LONG_VALUE)) {
+                $values[] = [$start, $length + strlen($sentence)];
+            }
+        }
+
+        return $result === false ? null : $values;
+    }
+
+    /** @return list<array{int, int}>|null the same for all sentence forms */
+    private function allFormValues(string $text): ?array
+    {
+        $values = [];
+        foreach (array_keys(self::SENTENCE_FORMS) as $name) {
+            $more = $this->formValues($name, $text);
+            if ($more === null) {
+                return null;
+            }
+            array_push($values, ...$more);
+        }
+
+        return $values;
+    }
+
+    /** As changed(), for the sentence forms. */
+    private function changedByForms(string $text): ?string
+    {
+        $values = $this->allFormValues($text);
+        if ($values === null) {
+            return null;
+        }
+        sort($values);
+        $changed = '';
+        foreach ($values as [$start, $length]) {
+            $changed = str_pad($changed, $start, "\0");
+            $changed = str_pad($changed, $start + $length, "\xFF");
+        }
+
+        return str_pad($changed, strlen($text), "\0");
+    }
+
+    /**
+     * Adds what one more set hides: the joined rules, the "is now" rule or the sentence forms. It can hide a key
+     * name or an @ that the rules before it left, and a caller that redacts twice found a value by it the second time. So where the set
      * adds something, what the rules before it find in their own result is hidden at once. That result is read as
      * RedactedText leaves it, because such a caller also hides the rest of a cut instruction phrase in between.
      *
      * @param  string  $older  what the rules before the set hide
-     * @param  array<string, string>  $patterns
+     * @param  string|null  $newer  what the set hides, null on an engine error
      * @param  self  $before  reads with the rules before the set
      */
-    private function withAdded(string $text, string $older, array $patterns, self $before): ?string
+    private function withAdded(string $text, string $older, ?string $newer, self $before): ?string
     {
-        $joined = $this->changed($text, [$patterns]);
-        if ($joined === null) {
+        if ($newer === null) {
             return null;
         }
-        $added = $older | $joined;
+        $added = $older | $newer;
         // 0xFF at each hidden byte, zero at each kept one.
         $everyByte = implode('', array_map(chr(...), range(1, 255)));
         $hidden = strtr($older, $everyByte, str_repeat("\xFF", 255));
@@ -586,7 +719,13 @@ class WikiRedactor
         $secrets = array_merge(array_values(self::SECRET_PATTERNS), array_values(self::EARLIER_PATTERNS), ...array_map(array_values(...), $laterSets));
         foreach (['credential' => $secrets, 'injection' => self::INJECTION_PATTERNS, 'marker' => [self::MARKER_PATTERN]] as $class => $patterns) {
             foreach ($patterns as $pattern) {
-                $result = preg_match($pattern, $text);
+                $form = array_search($pattern, self::SENTENCE_FORMS, true);
+                if ($form !== false) {
+                    $values = $this->formValues($form, $text);
+                    $result = $values === null ? false : (int) ($values !== []);
+                } else {
+                    $result = preg_match($pattern, $text);
+                }
                 if ($result === false) {
                     $violations[] = ['class' => 'credential', 'pattern' => $pattern];
                 } elseif ($result === 1) {
@@ -609,8 +748,8 @@ class WikiRedactor
      * Teams message from a sender on the operator allowlist, which is stored and
      * delivered as typed (card Hr8VvKkQ). It runs INJECTION_PATTERNS and
      * MARKER_PATTERN and nothing else: SECRET_PATTERNS, EARLIER_PATTERNS,
-     * SCRIPT_PATTERNS, JOINED_PATTERNS, IS_NOW_PATTERNS and the CANDIDATE check are the credential rule, and that
-     * rule is exactly what such a message is no longer subject to. Every engine error is still a violation (class
+     * SCRIPT_PATTERNS, JOINED_PATTERNS, IS_NOW_PATTERNS, SENTENCE_FORMS and the CANDIDATE check are the credential
+     * rule, and that rule is exactly what such a message is no longer subject to. Every engine error is still a violation (class
      * engine_error), because inability to assess is never a clean result.
      *
      * Every other caller uses scan() or redact().

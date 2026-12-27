@@ -184,7 +184,6 @@ class KeyIsNowRedactionTest extends TestCase
             'word that ends in pin' => ['The spin is now slower'],
             'key name of another kind' => ['token_id is now 5'],
             'plural' => ['The passwords are now longer'],
-            'another word in between' => ['The password reset is now done'],
             'another word than now' => ['The client_secret is nowhere to be found'],
             'nothing behind it' => ['client_secret is now'],
             'a blank behind it' => ['client_secret is now '],

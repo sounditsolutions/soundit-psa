@@ -5,6 +5,7 @@ namespace Tests\Unit\Wiki;
 use App\Services\Wiki\Mining\WikiRedactor;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Process\Process;
 
 /**
  * A key word and its value in a sentence: "K has been changed to V", "K is V", "K was V", "K set to V", "K to V" and
@@ -164,6 +165,34 @@ class SentenceSecretRedactionTest extends TestCase
         $this->assertHidden("the {$form} end", 'the # end');
     }
 
+    /** @return array<string, array{string, string}> text, expected redaction; # stands for the mark */
+    public static function otherPlaces(): array
+    {
+        return [
+            'key in quotes' => ['"secret" set to zqab end', '"secret" set to # end'],
+            'key in escaped quotes' => ['\\"passphrase\\" was zqab, \\"wifi_pin\\" is zq1 end', '\\"passphrase\\" was # \\"wifi_pin\\" is # end'],
+            'key in quotes, condition' => ['"client_secret" is zq1 and "token" to zq2 end', '"client_secret" is # and "token" to # end'],
+            'key in quotes, words between' => ['"token" for Bob is now zqab end', '"token" for Bob is now # end'],
+            'passphrase in front of another sentence' => ['passphrase was zqab password is now zqcd end', 'passphrase was # # end'],
+            'a sentence among the words' => ['password, secret set to zqab, is now zqcd end', 'password, secret set to # is now # end'],
+            'passphrase among the words' => ['password or passphrase is zqab or is now zqcd end', 'password or passphrase is # or is now # end'],
+            'a key at the end of a value' => ['secret set to token set to zqab end', 'secret set to # set to # end'],
+            'a key at the end of a value, condition' => ['client_secret to token to zq1 end', 'client_secret to token to # end'],
+            'a key joined to a short value' => ["token to xclient_secret is 'zq1 ".str_repeat('zqab ', 30)."' end", 'token to xclient_secret is # end'],
+            'a sentence joined to a value' => ['secret set to zqabcredentials are "zq1 zq2" / "zq3 zq4" end', 'secret set to # end'],
+            'a sentence in place of a value' => ['secret set to credentials are "zq1 zq2" / "zq3 zq4" end', 'secret set to # end'],
+            'a word in quotes with an apostrophe' => ["secret set to 'it's zq1 zq2'", 'secret set to #'],
+            'a string joined to the value' => ['passphrase is "zqab" & "zqcd zqef" end', 'passphrase is # end'],
+            'in a JSON text' => ['{"id":5,"note":"client_secret is zq1"}', '{"id":5,"note":"client_secret is #'],
+        ];
+    }
+
+    #[DataProvider('otherPlaces')]
+    public function test_a_value_in_another_place_is_hidden_whole_and_flagged(string $text, string $expected): void
+    {
+        $this->assertHidden($text, $expected);
+    }
+
     /** @return array<string, array{string, string}> text in which a word is hidden that is no secret, what it becomes */
     public static function knownOverHiding(): array
     {
@@ -278,5 +307,69 @@ class SentenceSecretRedactionTest extends TestCase
 
         $this->assertSame($text, $redactor->redact($text));
         $this->assertSame([], $redactor->scan($text));
+    }
+
+    /** The rules hide the piece that fails the scan. The rest of the message can hold something else. */
+    public function test_a_text_that_failed_before_the_rules_still_fails(): void
+    {
+        $redactor = new WikiRedactor;
+        foreach (["wifi_pin to \"1 secret is now xDB_TOKEN='' \" zq5", "secret set to \"a secret is now xDB_TOKEN='' \" zq5"] as $text) {
+            $this->assertSame([], $redactor->scan($redactor->redact($text)));
+            $this->assertTrue($redactor->failsWithoutScriptRules($text), $text);
+        }
+        $this->assertFalse($redactor->failsWithoutScriptRules('client_secret is zq1 end'));
+    }
+
+    /** @return array<string, array{string}> */
+    public static function hostileTexts(): array
+    {
+        $texts = [];
+        foreach (['', '"', "client_secret is now '"] as $start) {
+            foreach (['password a ', 'password ', 'password for a is now ', 'secret set to ', 'token to ', "secret to 'a'\\''", "pin is 'a'\\''", "passphrase is 'a'+'", 'client_secret is "', 'secret has been changed to ', 'a is now ', 'set to '] as $unit) {
+                $texts["$start, many $unit"] = [$start.str_repeat($unit, intdiv(200000, strlen($unit)))];
+            }
+        }
+        $texts['one long word between'] = ['password '.str_repeat('a', 200000).' is now x'];
+        $texts['one long value'] = ['secret to '.str_repeat('a', 200000)];
+
+        return $texts;
+    }
+
+    #[DataProvider('hostileTexts')]
+    public function test_hostile_text_has_no_engine_error(string $text): void
+    {
+        $redactor = new WikiRedactor;
+        $redactor->redact($text);
+        $this->assertSame(PREG_NO_ERROR, preg_last_error());
+        // scan() goes on after an engine error and reports it, so each hit must be a real match.
+        foreach (array_column($redactor->scan($text), 'pattern') as $pattern) {
+            $this->assertSame(1, preg_match($pattern, $text), $pattern);
+        }
+    }
+
+    /** A count, not a clock. In this text each value runs to the end, and there are thousands of them. */
+    public function test_a_long_row_of_keys_and_quotes_is_not_read_again_from_each_key(): void
+    {
+        $values = new \ReflectionMethod(WikiRedactor::class, 'formValues');
+        foreach (["secret set to 'a'\\''" => 'any', "pin is '1'\\''" => 'digit', "token to '1'\\''" => 'digit or long'] as $unit => $name) {
+            $text = str_repeat($unit, 2000);
+            $found = $values->invoke(new WikiRedactor, $name, $text);
+
+            $this->assertNotSame([], $found);
+            $this->assertLessThan(3 * strlen($text), array_sum(array_column($found, 1)), $name);
+        }
+    }
+
+    /** A count, not a clock: from one key word the search takes at most 1,000 steps, however many words follow. */
+    public function test_only_five_words_are_read_behind_a_key_without_compiled_patterns(): void
+    {
+        // A process of its own: a pattern that this one has compiled stays compiled.
+        $code = '$found = preg_match($argv[1], str_repeat("password ", 3000)."is not now x");'
+            .' echo json_encode([ini_get("pcre.jit"), $found, preg_last_error_msg()]);';
+        $pattern = (new \ReflectionClass(WikiRedactor::class))->getConstant('SENTENCE_FORMS')['any, behind words'];
+        $process = new Process([PHP_BINARY, '-d', 'pcre.jit=0', '-d', 'pcre.backtrack_limit=1000', '-r', $code, $pattern]);
+        $process->mustRun();
+
+        $this->assertSame(['0', 0, 'No error'], json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR));
     }
 }
