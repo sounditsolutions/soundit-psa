@@ -10,6 +10,9 @@ class WikiRedactor
      */
     public function __construct(private readonly bool $readsJoined = true, private readonly bool $readsIsNow = true, private readonly bool $readsForms = true) {}
 
+    /** @var array{string, string}|null a text and what redact() gives for it, where withAdded() knows that already */
+    private ?array $known = null;
+
     /** The key words. A long word may have letters glued in front (PGPASSWORD, clientSecret). */
     private const LONG_WORDS = 'password|passwd|pwd|secret|api[_\s-]?key|access[_\s-]?key|auth[_\s-]?token|token|license[_\s-]?key';
 
@@ -471,7 +474,7 @@ class WikiRedactor
      */
     public function redact(string $text): string
     {
-        return $this->redactWith($text, $this->laterSets());
+        return $this->known !== null && $this->known[0] === $text ? $this->known[1] : $this->redactWith($text, $this->laterSets());
     }
 
     /**
@@ -530,9 +533,13 @@ class WikiRedactor
     private function redactWith(string $text, array $laterSets): string
     {
         $changed = $this->hidden($text, $laterSets);
-        if ($changed === null) {
-            return self::MARK;
-        }
+
+        return $changed === null ? self::MARK : $this->marked($text, $changed);
+    }
+
+    /** The text with one mark for each hidden stretch. */
+    private function marked(string $text, string $changed): string
+    {
         $redacted = '';
         for ($at = 0, $end = strlen($text); $at < $end;) {
             $kept = strspn($changed, "\0", $at);
@@ -679,7 +686,7 @@ class WikiRedactor
      * adds something, what the rules before it find in their own result is hidden at once. That result is read as
      * RedactedText leaves it, because such a caller also hides the rest of a cut instruction phrase in between.
      *
-     * @param  string  $older  what the rules before the set hide
+     * @param  string  $older  what the rules before the set hide, the same as $before finds in this text
      * @param  string|null  $newer  what the set hides, null on an engine error
      * @param  self  $before  reads with the rules before the set
      */
@@ -695,6 +702,7 @@ class WikiRedactor
         if (strtr($added, $everyByte, str_repeat("\xFF", 255)) === $hidden) {
             return $added;
         }
+        $before->known = [$text, $this->marked($text, $older)];
         $at = 0;
         $between = '';
         foreach (explode(self::MARK, RedactedText::redact($before, $text)) as $kept) {
