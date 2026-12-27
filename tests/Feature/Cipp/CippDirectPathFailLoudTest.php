@@ -181,7 +181,7 @@ class CippDirectPathFailLoudTest extends TestCase
      * A CippClient that COUNTS upstream calls rather than refusing them.
      *
      * A mock that throws would be caught by the handlers' own `catch (\Throwable)`
-     * and converted into an ['error' => 'CIPP query failed'] result — the test
+     * and converted into an ['error' => ...] result — the test
      * would then pass for entirely the wrong reason, on a tool that still spends
      * the upstream call. Counting lets the test assert the real property: the
      * refusal happens BEFORE CIPP is ever asked.
@@ -242,7 +242,8 @@ class CippDirectPathFailLoudTest extends TestCase
             $result = $executor->execute('cipp_list_conditional_access_policies', []);
 
             $this->assertArrayHasKey('error', $result, "{$label} did not surface the queue-backed read as an error");
-            $this->assertStringContainsString('Still loading data for all tenants', $result['error'], "{$label} lost the upstream reason");
+            // Triage's AI gets a fixed sentence without CIPP's text; the assistant's AI still gets the reason.
+            $this->assertStringContainsString($label === 'triage' ? 'cipp_list_conditional_access_policies failed. Kind: other. This is not an empty result.' : 'Still loading data for all tenants', $result['error'], $label);
             $this->assertSame([], array_values(array_diff(array_keys($result), ['error'])), "{$label} returned rows alongside the error");
         }
     }
