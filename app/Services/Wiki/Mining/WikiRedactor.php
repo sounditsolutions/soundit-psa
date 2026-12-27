@@ -52,8 +52,7 @@ class WikiRedactor
      * A ; or , with a key name joined to it, or several in a row, as in "token=a;client_secret = b". The
      * value in front runs on through those names, so it takes the value behind the last one too. It does not
      * take in a sentence behind them, such as "pin is now x" or "token was x". With a space in front of the
-     * sentence the other rules read it. Without one, as in "token=a;secret=pin is now x", its first word is
-     * read as the value and the x stays.
+     * sentence the other rules read it. Without one, as in "token=a;secret=pin is now x", JOINED_PATTERNS does.
      */
     private const JOINED_KEY = '[;,](?:\w*?'.self::AFFIXED_KEY.'[ \t]*+'.self::SEPARATOR.'[ \t]*+)++(?!(?:password|passphrase|pin)\s+(?:to|is now|set to)\s|credentials?\s+(?:are|is)\s|'.self::PLAIN_KEY.'|\w*?'.self::QUOTED_PAIR.')(?:(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.'(?:'.self::LATER_QUOTE.')?+)?+';
 
@@ -63,7 +62,8 @@ class WikiRedactor
     /**
      * A key name in text joined to a closing quote, in a form that one of the other rules reads. The rules
      * for sentences run later, when the text in front of the name is masked, so letters may touch it here.
-     * A plain key with "is" or "was" counts only at the start of a word: in "'pw':'a'btoken is x" the x stays.
+     * A plain key with "is" or "was" counts only at the start of a word: "'pw':'a'btoken is x" is left to
+     * JOINED_PATTERNS.
      */
     private const KEY_AHEAD = '(?:'.self::AFFIXED_KEY.'(?:\\\\*+["\']\s*+|[ \t]*+)'.self::SEPARATOR.'|'.self::PLAIN_KEY.'|(?:password|passphrase|pin)\s+(?:to|is now|set to)\s|credentials?\s+(?:are|is)\s)';
 
@@ -79,8 +79,8 @@ class WikiRedactor
 
     /**
      * One character on the way to the next space. It stops at the opening quote of a quoted pair, whose value
-     * may hold spaces. A pair that QUOTED_KEY reads only from a letter on is not seen here, so its value can be
-     * hidden to its first space only: 'token=a,"wifi/password":"x y"' and 'token=a,secret":"x y"' keep the y.
+     * may hold spaces. A pair that QUOTED_KEY reads only from a letter on is not seen here, as in
+     * 'token=a,"wifi/password":"x y"' and 'token=a,secret":"x y"'. JOINED_PATTERNS reads its value.
      */
     private const TO_SPACE = '(?:[^\s\\\\"\']|(?!'.self::QUOTED_PAIR.')[\\\\"\'])';
 
@@ -184,7 +184,7 @@ class WikiRedactor
     /** A value without quotes behind ConvertTo-SecureString. It does not start with a quote, $, (, | or -, and is not the mark. */
     private const BARE_ARGUMENT = '(?!\[REDACTED:credential\](?:\s|\z))[^\s"\'$(|-]\S*+';
 
-    /** Secrets as scripts write them. These run on the text as it came in, apart from the rules above. */
+    /** Secrets as scripts write them. These run on the text as it came in, apart from the other rules. */
     private const SCRIPT_PATTERNS = [
         // $cfg['password'] = 'x', os.environ["DB_PASSWORD"] = "x". A comparison is passed over.
         'index' => '~(?:'.self::QUOTED_NAME.'|'.self::AFFIXED_KEY.'\\\\*+["\'])\s*+\]\s*+(?:\?\?|\|\||[.+:])?+=\s*+'.self::SCRIPT_STRING.'~i',
@@ -199,6 +199,75 @@ class WikiRedactor
         'secure string' => '~ConvertTo-SecureString[ \t]++(?:'
             .'(?:'.self::SWITCH.')*+(?:'.self::SCRIPT_STRING.'|'.self::BARE_ARGUMENT.'(?=(?:[ \t]++-(?!AsPlainText)\w++)*+[ \t]++-AsPlainText))'
             .'|(?:(?!-AsPlainText)'.self::SWITCH.')*+-AsPlainText(?:'.self::SWITCH_END.')(?:'.self::SWITCH.')*+'.self::BARE_ARGUMENT.')~i',
+    ];
+
+    /** The start of a sentence that tells a value: "pin is now ", "credentials are ", "token was ". */
+    private const SENTENCE_START = '(?:(?:password|passphrase|pin)\s++(?:to|is now|set to)|credentials?\s++(?:are|is)|'.self::AFFIXED_KEY.'\s++(?:is now|is|was))\s++';
+
+    /** A value to the next space. In quotes it runs to the closing quote and on to the next space. */
+    private const SENTENCE_WORD = '(?:(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.'\S*+|\S++)';
+
+    /** The same, but to a slash at most: "credentials are a / b" holds two values. */
+    private const CREDENTIAL_WORD = '(?:(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.'[^\s\/]*+|[^\s\/]++)';
+
+    /** The whole sentence. */
+    private const SENTENCE = '(?:credentials?\s++(?:are|is)\s++'.self::CREDENTIAL_WORD.'(?:\s*+\/\s*+'.self::CREDENTIAL_WORD.')?+\S*+|'.self::SENTENCE_START.self::SENTENCE_WORD.')';
+
+    /** A quote that opens a string. In front of a space, a sign that ends a value or another quote it closes one. */
+    private const OPENING_QUOTE = '(?=\\\\{0,31}+["\'](?![\s,;:}\])<>"\'\\\\]|\z))';
+
+    /** A string joined with . + & ~ or ||, also with names between, as in "a" & salt & "b". */
+    private const TAIL_STRING = '\s*+(?:[.+&\x7e]|\|\|)\s*+(?:\$?\w++(?:(?:->|::)\$?\w++)*+\s*+(?:[.+&\x7e]|\|\|)\s*+)*+(?:[burfn]{1,2}|[@$]{1,2})?+'.self::OPENING_QUOTE.self::QUOTED_VALUE;
+
+    /** A string right behind a quote and a sign, as in 'a'-' b c'. It may start with a space. */
+    private const TAIL_TOUCHING = '(?<=["\'])(?:[.+*\/%^\x7e&-]|\|\|)(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE;
+
+    /** An apostrophe inside a string for a shell, as in 'it'\''s x', and the string behind it. */
+    private const TAIL_APOSTROPHE = '\'?+(?:\\\\{1,31}+\'|"\'")(?=\')'.self::QUOTED_VALUE;
+
+    /** Text in brackets on one line, with one more level of the same brackets inside. */
+    private const TAIL_BRACKETS = '(?:\((?:[^()\r\n]++|\([^()\r\n]*+\))*+\)|\[(?:[^\[\]\r\n]++|\[[^\[\]\r\n]*+\])*+\]|\{(?:[^{}\r\n]++|\{[^{}\r\n]*+\})*+\})';
+
+    /** A backslash in front of a letter or sign, as in 'a'\zb. One that reads as an escape, such as \n, is not taken. */
+    private const TAIL_BACKSLASH = '\\\\(?=[^\s"\'\\\\\/bfnrtu])';
+
+    /** One other character. A space, a sign that ends a value, a quote, a backslash, & and the start of an HTML tag are not taken. */
+    private const TAIL_CHARACTER = '(?!'.self::SENTENCE_START.')(?:[^\s,;}\])"\'\\\\&<`]|<(?![\/!a-z])|`(?=\w)|'.self::TAIL_BACKSLASH.')';
+
+    /**
+     * What may stand right behind the closing quote for the text there to belong to the value. Signs count only
+     * in front of a word, a string or a bracket: the full stop in '"x". Next' is no part of it. A typographic
+     * quote, a dash or a space outside ASCII is not taken either.
+     */
+    private const TAIL_START = '(?=\w|[(\[{]|(?:[.+*\/%^\x7e@#$!?:=`-]|\|\|)++(?:[\w$(\[{"\'\x80-\xff]|\\\\{1,31}+["\'])|<(?![\/!a-z\s])|'.self::TAIL_BACKSLASH.'|(?!\xe2\x80|\xc2[\xa0-\xbf]|\xe3\x80)[\x80-\xff])';
+
+    /**
+     * Text joined to a closing quote, to the next space or the end of the value. It stops in front of a sentence.
+     * A long row of joining signs or opening brackets is read in steps of 32, so that it stays within the engine's limit.
+     */
+    private const TAIL = '(?:'.self::TAIL_STRING.'|'.self::TAIL_TOUCHING.'|'.self::TAIL_APOSTROPHE.'|'.self::OPENING_QUOTE.self::QUOTED_VALUE.'|'.self::TAIL_START.'(?:'
+        .self::TAIL_STRING.'|'.self::TAIL_TOUCHING.'|'.self::TAIL_APOSTROPHE.'|'.self::OPENING_QUOTE.self::QUOTED_VALUE.'|'.self::TAIL_BRACKETS.'|[.+|\x7e]{1,32}+(?=[.+|\x7e])|[(\[{]{1,32}+(?=[(\[{]{2})|'.self::TAIL_CHARACTER.')++)++';
+
+    /** What stands in front of a value in the script rules. */
+    private const SCRIPT_KEY = '(?:'.self::AFFIXED_KEY.'\\\\*+["\']\s*+\]\s*+(?:\?\?|\|\||[.+:])?+=\s*+'
+        .'|define\s*+\(\s*+\K'.self::QUOTED_NAME.'\s*+,\s*+'
+        .'|setx(?:\.exe)?+(?:[ \t]++/m)*+[ \t]++\K(?:'.self::QUOTED_NAME.'|\w*?'.self::AFFIXED_KEY.')[ \t]++(?:/m[ \t]++)*+'
+        .'|ConvertTo-SecureString[ \t]++(?:'.self::SWITCH.')*+)(?:\(\s*+)?+(?:'.self::LEADING_PART.')*+(?:[burfn]{1,2}|[@$]{1,2})?+';
+
+    /**
+     * Values joined to other text. These run on the text as it came in, so a key inside a stretch that the
+     * other rules read as the value of an earlier key is still seen.
+     *
+     * Still missed: text behind a closing quote that starts like an HTML tag or like an escape such as \n, and
+     * text behind a comma or a semicolon.
+     */
+    private const JOINED_PATTERNS = [
+        // secret: pin is now x, token=a;client_secret=pin is now x
+        'sentence behind a key' => '~'.self::AFFIXED_KEY.'(?:(?:\\\\*+["\']\s*+|[ \t]*+)'.self::SEPARATOR.'\s*+|\s++(?:is|was)\s++)\(?+(?:'.self::SENTENCE.'|\w*?'.self::AFFIXED_KEY.'\s++(?:is now|is|was)\s++'.self::SENTENCE_WORD.')~i',
+        // 'password' => 'a'-b, 'pw':'a'btoken is x, token=a,"wifi/password":"x y"
+        'text joined to a quoted value' => '~(?:(?:'.self::QUOTED_KEY.'\s*+|'.self::AFFIXED_KEY.'[ \t]*+'.self::SEPARATOR.'[ \t]*+|'.self::PLAIN_KEY.')(?:'.self::LEADING_PART.')*+|'.self::SCRIPT_KEY.')'
+            .'(?:'.self::NOT_EMPTY.'(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.'(?:'.self::TAIL_TOUCHING.'|'.self::LATER_QUOTE.')?+(?:'.self::TAIL.')?+|(\\\\{0,31}+)(["\'])\g{-2}\g{-1}'.self::TAIL.')'
+            .self::SENTENCE.'?+~i',
     ];
 
     private const MARK = '[REDACTED:credential]';
@@ -313,25 +382,27 @@ class WikiRedactor
     }
 
     /**
-     * Layer 1. A byte is hidden when the current rules, the earlier ones or the script rules hide it, and
+     * Layer 1. A byte is hidden when the current, earlier, script or joined rules hide it, and
      * each hidden stretch becomes one mark. Engine errors explicitly withhold the WHOLE text, never a partial result.
      */
     public function redact(string $text): string
     {
-        return $this->redactWith($text, self::SCRIPT_PATTERNS);
+        return $this->redactWith($text, [self::SCRIPT_PATTERNS, self::JOINED_PATTERNS]);
     }
 
     /**
-     * Whether the text would still fail scan() after redact() if there were no script rules. They hide a leftover
-     * such as PASSWORD=""."x" that made a caller withhold a text in which something else can still be read.
+     * Whether the text would still fail scan() after redact() without the script rules and the joined ones, or
+     * without the joined ones alone. They hide a leftover such as PASSWORD=""."x" that made a caller withhold a
+     * text in which something else can still be read.
      */
     public function failsWithoutScriptRules(string $text): bool
     {
-        return $this->scanWith($this->redactWith($text, []), []) !== [];
+        return $this->scanWith($this->redactWith($text, []), []) !== []
+            || $this->scanWith($this->redactWith($text, [self::SCRIPT_PATTERNS]), [self::SCRIPT_PATTERNS]) !== [];
     }
 
-    /** @param  array<string, string>  $scriptPatterns */
-    private function redactWith(string $text, array $scriptPatterns): string
+    /** @param  list<array<string, string>>  $laterSets  each set is read on the text as it came in */
+    private function redactWith(string $text, array $laterSets): string
     {
         $current = $this->hide($text, self::SECRET_PATTERNS);
         if ($current === null) {
@@ -341,12 +412,15 @@ class WikiRedactor
         if ($earlier === null) {
             return self::MARK;
         }
-        $script = $scriptPatterns === [] ? $text : $this->hide($text, $scriptPatterns);
-        if ($script === null) {
-            return self::MARK;
+        // Zero bytes are where every set kept the text.
+        $changed = ($current ^ $text) | ($earlier ^ $text);
+        foreach ($laterSets as $patterns) {
+            $hidden = $this->hide($text, $patterns);
+            if ($hidden === null) {
+                return self::MARK;
+            }
+            $changed |= $hidden ^ $text;
         }
-        // Zero bytes are where all three kept the text.
-        $changed = ($current ^ $text) | ($earlier ^ $text) | ($script ^ $text);
         $redacted = '';
         for ($at = 0, $end = strlen($text); $at < $end;) {
             $kept = strspn($changed, "\0", $at);
@@ -368,17 +442,17 @@ class WikiRedactor
      */
     public function scan(string $text): array
     {
-        return $this->scanWith($text, self::SCRIPT_PATTERNS);
+        return $this->scanWith($text, [self::SCRIPT_PATTERNS, self::JOINED_PATTERNS]);
     }
 
     /**
-     * @param  array<string, string>  $scriptPatterns
+     * @param  list<array<string, string>>  $laterSets
      * @return array<int, array{class: string, pattern: string}>
      */
-    private function scanWith(string $text, array $scriptPatterns): array
+    private function scanWith(string $text, array $laterSets): array
     {
         $violations = [];
-        $secrets = array_merge(array_values(self::SECRET_PATTERNS), array_values(self::EARLIER_PATTERNS), array_values($scriptPatterns));
+        $secrets = array_merge(array_values(self::SECRET_PATTERNS), array_values(self::EARLIER_PATTERNS), ...array_map(array_values(...), $laterSets));
         foreach (['credential' => $secrets, 'injection' => self::INJECTION_PATTERNS, 'marker' => [self::MARKER_PATTERN]] as $class => $patterns) {
             foreach ($patterns as $pattern) {
                 $result = preg_match($pattern, $text);
@@ -404,7 +478,7 @@ class WikiRedactor
      * Teams message from a sender on the operator allowlist, which is stored and
      * delivered as typed (card Hr8VvKkQ). It runs INJECTION_PATTERNS and
      * MARKER_PATTERN and nothing else: SECRET_PATTERNS, EARLIER_PATTERNS,
-     * SCRIPT_PATTERNS and the CANDIDATE check are the credential rule, and that
+     * SCRIPT_PATTERNS, JOINED_PATTERNS and the CANDIDATE check are the credential rule, and that
      * rule is exactly what such a message is no longer subject to. Every engine error is still a violation (class
      * engine_error), because inability to assess is never a clean result.
      *
