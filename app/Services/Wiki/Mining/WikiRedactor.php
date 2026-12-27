@@ -4,6 +4,9 @@ namespace App\Services\Wiki\Mining;
 
 class WikiRedactor
 {
+    /** Without the joined rules only where failsWithoutScriptRules() asks what a text looked like before them. */
+    public function __construct(private readonly bool $readsJoined = true) {}
+
     /** The key words. A long word may have letters glued in front (PGPASSWORD, clientSecret). */
     private const LONG_WORDS = 'password|passwd|pwd|secret|api[_\s-]?key|access[_\s-]?key|auth[_\s-]?token|token|license[_\s-]?key';
 
@@ -274,6 +277,9 @@ class WikiRedactor
             .self::SENTENCE.'?+~i',
     ];
 
+    /** A key name with its sign at the end of a line, and the value on the next one. */
+    private const KEY_AND_NEXT_LINE = '~'.self::AFFIXED_KEY.'(?:\\\\*+["\'])?+[ \t]*+(?<sign>'.self::SEPARATOR.')[ \t]*+[\r\n]\s*+(?<value>'.self::SENTENCE_WORD.')~i';
+
     private const MARK = '[REDACTED:credential]';
 
     /** Stands for one hidden byte: neither a space nor a word character. */
@@ -391,7 +397,7 @@ class WikiRedactor
      */
     public function redact(string $text): string
     {
-        return $this->redactWith($text, [self::SCRIPT_PATTERNS, self::JOINED_PATTERNS]);
+        return $this->redactWith($text, $this->laterSets());
     }
 
     /**
@@ -401,29 +407,36 @@ class WikiRedactor
      */
     public function failsWithoutScriptRules(string $text): bool
     {
-        return $this->scanWith($this->redactWith($text, []), []) !== []
-            || $this->scanWith($this->redactWith($text, [self::SCRIPT_PATTERNS]), [self::SCRIPT_PATTERNS]) !== [];
+        if ($this->scanWith($this->redactWith($text, []), []) !== []) {
+            return true;
+        }
+        $before = new self(readsJoined: false);
+
+        return $before->scan($before->redact($text)) !== []
+            // Some callers hide the rest of a cut instruction phrase first, and scan what they redact again.
+            || $before->scan($before->redact(RedactedText::redact($before, $text))) !== [];
+    }
+
+    /** @return list<array<string, string>> */
+    private function laterSets(): array
+    {
+        return $this->readsJoined ? [self::SCRIPT_PATTERNS, self::JOINED_PATTERNS] : [self::SCRIPT_PATTERNS];
     }
 
     /** @param  list<array<string, string>>  $laterSets  each set is read on the text as it came in */
     private function redactWith(string $text, array $laterSets): string
     {
-        $current = $this->hide($text, self::SECRET_PATTERNS);
-        if ($current === null) {
-            return self::MARK;
+        $olderSets = [
+            self::SECRET_PATTERNS,
+            array_replace(array_diff_key(self::SECRET_PATTERNS, ['prefixed key' => '']), self::EARLIER_PATTERNS),
+            ...array_filter($laterSets, fn (array $set): bool => $set !== self::JOINED_PATTERNS),
+        ];
+        $changed = $this->changed($text, $olderSets);
+        if ($changed !== null && in_array(self::JOINED_PATTERNS, $laterSets, true)) {
+            $changed = $this->withJoined($text, $changed, $olderSets);
         }
-        $earlier = $this->hide($text, array_replace(array_diff_key(self::SECRET_PATTERNS, ['prefixed key' => '']), self::EARLIER_PATTERNS));
-        if ($earlier === null) {
+        if ($changed === null) {
             return self::MARK;
-        }
-        // Zero bytes are where every set kept the text.
-        $changed = ($current ^ $text) | ($earlier ^ $text);
-        foreach ($laterSets as $patterns) {
-            $hidden = $this->hide($text, $patterns);
-            if ($hidden === null) {
-                return self::MARK;
-            }
-            $changed |= $hidden ^ $text;
         }
         $redacted = '';
         for ($at = 0, $end = strlen($text); $at < $end;) {
@@ -439,6 +452,60 @@ class WikiRedactor
     }
 
     /**
+     * As long as the text, with a zero byte where every set kept it. Null on an engine error.
+     *
+     * @param  list<array<string, string>>  $sets
+     */
+    private function changed(string $text, array $sets): ?string
+    {
+        $changed = str_repeat("\0", strlen($text));
+        foreach ($sets as $patterns) {
+            $hidden = $this->hide($text, $patterns);
+            if ($hidden === null) {
+                return null;
+            }
+            $changed |= $hidden ^ $text;
+        }
+
+        return $changed;
+    }
+
+    /**
+     * Adds what the joined rules hide. They can hide a key name or an @ that the older rules left, and a caller
+     * that redacts twice found a value by it the second time. So where they add something, what the older rules
+     * find in their own result is hidden at once, and so is the value on the line behind a sign that they hid.
+     *
+     * @param  list<array<string, string>>  $olderSets
+     */
+    private function withJoined(string $text, string $older, array $olderSets): ?string
+    {
+        $joined = $this->changed($text, [self::JOINED_PATTERNS]);
+        if ($joined === null) {
+            return null;
+        }
+        $added = $older | $joined;
+        // 0xFF at each hidden byte, zero at each kept one.
+        $everyByte = implode('', array_map(chr(...), range(1, 255)));
+        $hidden = strtr($older, $everyByte, str_repeat("\xFF", 255));
+        if (strtr($added, $everyByte, str_repeat("\xFF", 255)) === $hidden) {
+            return $added;
+        }
+        $fillers = preg_replace_callback('/\xFF++/', fn (array $match): string => $this->filler(substr($text, $match[0][1], strlen($match[0][0]))), $hidden, -1, $count, PREG_OFFSET_CAPTURE);
+        $again = $fillers === null ? null : $this->changed($fillers | ($text & ~$hidden), $olderSets);
+        if ($again === null || preg_match_all(self::KEY_AND_NEXT_LINE, $text, $keys, PREG_SET_ORDER | PREG_OFFSET_CAPTURE) === false) {
+            return null;
+        }
+        $added |= $again;
+        foreach ($keys as ['sign' => [, $sign], 'value' => [$value, $start]]) {
+            if ($older[$sign] === "\0" && $joined[$sign] !== "\0") {
+                $added = substr_replace($added, str_repeat(self::HIDDEN, strlen($value)), $start, strlen($value));
+            }
+        }
+
+        return $added;
+    }
+
+    /**
      * Layer 3 output guard. Every engine error is a credential violation, including
      * injection/marker patterns: inability to assess is never a clean result.
      *
@@ -446,7 +513,7 @@ class WikiRedactor
      */
     public function scan(string $text): array
     {
-        return $this->scanWith($text, [self::SCRIPT_PATTERNS, self::JOINED_PATTERNS]);
+        return $this->scanWith($text, $this->laterSets());
     }
 
     /**

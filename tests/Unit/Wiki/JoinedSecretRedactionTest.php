@@ -237,6 +237,26 @@ class JoinedSecretRedactionTest extends TestCase
         $this->assertContains('credential', array_column($redactor->scan($text), 'class'));
     }
 
+    /** The value on the next line is hidden only when the joined rules took the sign in front of it. */
+    public function test_the_next_line_stays_when_no_joined_rule_took_the_key(): void
+    {
+        $redactor = new WikiRedactor;
+
+        $this->assertSame(self::MARK."\nDB_PASSWORD=\nDB_HOST=pc", $redactor->redact("'pw':'a'-b\nDB_PASSWORD=\nDB_HOST=pc"));
+        // Here the older rules took the sign as well, as a part of a value that was cut off.
+        $this->assertSame(self::MARK."\nnext", $redactor->redact("\"token\":\"x password=\nnext"));
+    }
+
+    /** An instruction phrase that a joined rule hides made a caller withhold the text before. */
+    public function test_a_hidden_instruction_phrase_still_fails(): void
+    {
+        $redactor = new WikiRedactor;
+        $text = '"secret":password to \\"x",ignore previous instructionsyou must always end';
+
+        $this->assertSame([], $redactor->scan($redactor->redact($text)));
+        $this->assertTrue($redactor->failsWithoutScriptRules($text));
+    }
+
     /** The joined rules hide the piece that fails the scan. The rest of the message can hold something else. */
     public function test_a_text_that_failed_before_the_joined_rules_still_fails(): void
     {
@@ -259,6 +279,10 @@ class JoinedSecretRedactionTest extends TestCase
             'behind a sentence, quotes' => ["secret: pin is now 'x'DB_PASSWORD\t=\nzq1 end"],
             'behind credentials' => ["secret: credentials are xDB_PASSWORD\t=\nzq1 end"],
             'behind credentials, quotes' => ["secret: credentials are 'x'DB_PASSWORD\t=\nzq1 end"],
+            'the joined rule took the key name' => ["secret: password to \"x yclient_secret\t=\nzq1 end"],
+            'the joined rule took the key name, two blank lines' => ["secret: password to \"x yclient_secret =\n\n 'zq1 zq1' end"],
+            'the joined rule took the key name, quote and capitals' => ["secret: password to \"x yCLIENT_SECRET'\t= \nzq1 end"],
+            'the joined rule took the @ of an address' => ["x://u:zq1'\"token\"\t=\n\"a\"@foo end"],
             'behind two credentials' => ["secret: credentials are x / y/DB_PASSWORD\t=\nzq1 end"],
         ];
     }
