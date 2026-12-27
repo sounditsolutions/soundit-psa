@@ -191,4 +191,21 @@ class ProfileStaleRunDateTest extends TestCase
 
         $this->assertEquals($stored, $this->stored());
     }
+
+    public function test_a_page_that_never_had_the_opened_date_is_refused_until_it_is_reloaded(): void
+    {
+        $page = $this->open();
+        $this->runBilling();
+        unset($page['opened_next_run_date']);
+        $this->save($page)->assertSessionHasErrors(['opened_next_run_date' => self::NOT_SENT]);
+
+        $again = $this->open();
+
+        $this->assertSame(['next_run_date' => '2026-08-01', 'opened_next_run_date' => ''], $again);
+        $this->save($again)->assertSessionHasErrors(['opened_next_run_date' => self::NOT_SENT]);
+        $this->assertSame('2026-09-01', $this->profile->fresh()->next_run_date->toDateString());
+
+        $this->open();
+        $this->assertSame(['next_run_date' => '2026-09-01', 'opened_next_run_date' => '2026-09-01'], $this->open());
+    }
 }
