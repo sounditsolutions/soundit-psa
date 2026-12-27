@@ -149,8 +149,8 @@ h1, h2, h3, h4, h5, h6 {
     color: inherit;
 }
 
-/* .text-muted in the navy bar is a quieter white. It keeps its own grey in a bar whose class attribute
-   contains "bg-", and on or in the elements listed here when they sit inside a bar. */
+/* .text-muted inside the navy bar is a quieter white. It keeps its own grey when the class attribute of the
+   nearest bar around it contains "bg-", and on or in the elements listed here when they sit inside a bar. */
 .card-header:not([class*="bg-"]) .text-muted:not(
     .card-header :is([class*="bg-"], .dropdown-menu, .modal, .form-control, .form-select, .input-group-text),
     .card-header :is([class*="bg-"], .dropdown-menu, .modal, .form-control, .form-select, .input-group-text) *

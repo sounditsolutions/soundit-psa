@@ -18,10 +18,10 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
- * .text-muted in the navy bar of a card header is a quieter white. It keeps Bootstrap's grey in
- * a bar whose class attribute contains "bg-". It also keeps it on or in an element that sits
- * inside a bar and either has "bg-" in its class attribute or has one of these classes:
- * dropdown-menu, modal, form-control, form-select, input-group-text.
+ * .text-muted inside the navy bar of a card header is a quieter white. It keeps Bootstrap's grey
+ * when the class attribute of the nearest bar around it contains "bg-". It also keeps it on or in
+ * an element that sits inside a bar and either has "bg-" in its class attribute or has one of
+ * these classes: dropdown-menu, modal, form-control, form-select, input-group-text.
  *
  * The colour is resolved from the stylesheets by importance, specificity and order. Rules in a
  * media block count as if the block applied. This is not what a browser draws.
@@ -115,6 +115,20 @@ class CardHeaderMutedTextColourTest extends TestCase
         ));
     }
 
+    public function test_a_navy_bar_inside_a_white_bar_is_reached(): void
+    {
+        $this->assertSame(self::QUIET_WHITE, $this->targetColour(
+            '<div class="card-header bg-white"><div class="card-header"><span id="t" class="text-muted">x</span></div></div>',
+        ));
+    }
+
+    public function test_muted_text_deeper_in_the_navy_bar_is_reached(): void
+    {
+        $this->assertSame(self::QUIET_WHITE, $this->targetColour(
+            '<div class="card-header"><div class="d-flex"><small id="t" class="text-muted">x</small></div></div>',
+        ));
+    }
+
     #[DataProvider('greyPlaces')]
     public function test_muted_text_in_a_place_the_rule_leaves_out_keeps_its_grey(string $html): void
     {
@@ -130,11 +144,13 @@ class CardHeaderMutedTextColourTest extends TestCase
             'white bar' => ['<div class="card-header bg-white fw-semibold">'.$muted.'</div>'],
             'light green bar' => ['<div class="card-header bg-success bg-opacity-10">'.$muted.'</div>'],
             'dropdown menu in a bar' => ['<div class="card-header"><ul class="dropdown-menu"><li>'.$muted.'</li></ul></div>'],
+            'dropdown menu deeper in a bar' => ['<div class="card-header"><div class="dropdown"><ul class="dropdown-menu"><li>'.$muted.'</li></ul></div></div>'],
+            'the form-control element deeper in a bar' => ['<div class="card-header"><div class="input-group"><input id="t" class="form-control text-muted"></div></div>'],
             'modal in a bar' => ['<div class="card-header"><div class="modal"><div class="modal-body">'.$muted.'</div></div></div>'],
             'inside a light badge in a bar' => ['<div class="card-header"><span class="badge bg-light">'.$muted.'</span></div>'],
             'the light badge itself' => ['<div class="card-header"><span id="t" class="badge bg-white text-muted">x</span></div>'],
-            'input in a bar' => ['<div class="card-header"><input id="t" class="form-control text-muted"></div>'],
-            'select in a bar' => ['<div class="card-header"><select id="t" class="form-select text-muted"></select></div>'],
+            'an input with the form-control class in a bar' => ['<div class="card-header"><input id="t" class="form-control text-muted"></div>'],
+            'a select with the form-select class in a bar' => ['<div class="card-header"><select id="t" class="form-select text-muted"></select></div>'],
             'input group text in a bar' => ['<div class="card-header"><span id="t" class="input-group-text text-muted">x</span></div>'],
             'the dropdown menu itself' => ['<div class="card-header"><ul id="t" class="dropdown-menu text-muted"></ul></div>'],
             'the modal itself' => ['<div class="card-header"><div id="t" class="modal text-muted"></div></div>'],
