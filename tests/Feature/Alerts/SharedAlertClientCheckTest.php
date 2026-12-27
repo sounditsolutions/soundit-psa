@@ -294,11 +294,12 @@ class SharedAlertClientCheckTest extends TestCase
         $owner = Client::factory()->create();
         $alert = $this->alert(AlertSource::Tactical, $this->nameKey(), $owner);
         $senders = [
-            'agent-other' => [Client::factory()->create(), 'skipped', AlertStatus::Active],
-            'agent-no-client' => [null, 'skipped', AlertStatus::Active],
-            'agent-owner' => [$owner, 'processed', AlertStatus::Resolved],
+            'agent-other' => [Client::factory()->create(), 'alert_resolved', 'skipped', "Refusing to resolve alert {$alert->id}: it belongs to a different client than the one this tactical message was matched to.", AlertStatus::Active],
+            'agent-no-client' => [null, 'alert_resolved', 'skipped', "Refusing to resolve alert {$alert->id}: it belongs to a client and this tactical message was matched to none.", AlertStatus::Active],
+            'agent-owner-failure' => [$owner, 'alert_failure', 'processed', null, AlertStatus::Active],
+            'agent-owner' => [$owner, 'alert_resolved', 'processed', null, AlertStatus::Resolved],
         ];
-        foreach ($senders as $agentId => [$client, $webhookStatus, $alertStatus]) {
+        foreach ($senders as $agentId => [$client, $event, $webhookStatus, $reason, $alertStatus]) {
             $this->tacticalDevice($client, $agentId);
             $ticket = Ticket::factory()->create();
             TechnicianRun::create([
@@ -307,9 +308,9 @@ class SharedAlertClientCheckTest extends TestCase
                 'state' => TechnicianRunState::QueuedOffline, 'queued_agent_id' => $agentId,
                 'queued_dedup_key' => $agentId, 'queued_at' => now()->subMinutes(5), 'expires_at' => now()->addDay(),
             ]);
-            $webhook = $this->tacticalWebhook('alert_resolved', $agentId);
+            $webhook = $this->tacticalWebhook($event, $agentId);
             ProcessTacticalWebhook::dispatchSync($webhook->id);
-            $this->assertSame([$webhookStatus, $alertStatus], [$webhook->fresh()->status, $alert->fresh()->status], $agentId);
+            $this->assertSame([$webhookStatus, $reason, $alertStatus], [$webhook->fresh()->status, $webhook->fresh()->error, $alert->fresh()->status], $agentId);
         }
 
         $this->assertSame(['agent-owner'], Queue::pushed(SweepQueuedActionsForAgent::class)->map->agentId->all());

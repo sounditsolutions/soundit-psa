@@ -129,7 +129,7 @@ class AlertServiceReviveTest extends TestCase
 
     public function test_revives_normally_when_the_resolved_alert_has_no_client(): void
     {
-        // The refusal must only fire when both sides have a client.
+        // The refusal fires only when the alert has a client.
         // A resolved alert with a null client_id (e.g. one raised before a
         // client could be resolved) must not block revival just because the
         // incoming payload supplies one.
