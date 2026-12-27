@@ -81,6 +81,8 @@ class KeyIsNowRedactionTest extends TestCase
             'behind a joined key, set to' => ['token=a;client_secret=password is now set to: "zq1 zq2" end', '# end'],
             'behind a word joined to the quotes' => ['client_secret is now "a"-xpin is now: "zq1 zq2" end', '# end'],
             'behind a joined text, pin' => ["'pw':'a'-pin is now: zq1 end", '# end'],
+            'behind a value in the same word, key with a colon' => ['client_secret is now xtoken: is now zq1 end', '# end'],
+            'blanks before set to' => ['client_secret is now  set to zq1 end', '# end'],
             'two sentences' => ['pwd is now zq1, client_secret is now zq2 end', '# # end'],
         ];
     }
@@ -142,6 +144,7 @@ class KeyIsNowRedactionTest extends TestCase
             'another word in between' => ['The password reset is now done'],
             'another word than now' => ['The client_secret is nowhere to be found'],
             'nothing behind it' => ['client_secret is now'],
+            'a blank behind it' => ['client_secret is now '],
         ];
     }
 
