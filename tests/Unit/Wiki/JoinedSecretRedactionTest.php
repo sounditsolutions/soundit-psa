@@ -24,6 +24,8 @@ class JoinedSecretRedactionTest extends TestCase
             'joined key, text behind the quotes' => ['token=a,secret=pin is now "zq1 zq2"zq3 end', '# end'],
             'joined key, credentials' => ['token=a;secret=credentials are zq1 / zq2 end', '# end'],
             'joined key, one credential, both in quotes' => ['token=a;secret=credential is "zq1 zq2"/"zq3 zq4" end', '# end'],
+            'joined key, credentials, text behind the quotes' => ['token=a;secret=credentials are "zq1 zq2"zq3 / "zq4 zq5" end', '# end'],
+            'joined key, credentials, two slashes' => ['token=a;secret=credentials are zq1 / zq2/zq3 end', '# end'],
             // A quoted pair joined behind another value.
             'joined pair, slash in the key' => ['token=a,"wifi/password":"zq1 zq2" end', '# end'],
             'joined pair, start of the key cut off' => ['token=a,secret":"zq1 zq2" end', '# end'],
@@ -35,6 +37,9 @@ class JoinedSecretRedactionTest extends TestCase
             // A key word glued to a closing quote.
             'glued key, is' => ["'pw':'a'btoken is zq1 end", '# end'],
             'glued key, was' => ["'pw':'a'btoken was zq1 end", '# end'],
+            'glued key, is now' => ["'pw':'a'btoken is now zq1 end", '# end'],
+            'glued credentials' => ["'pw':'a'bcredentials are zq1 / zq2 end", '# end'],
+            'glued credential' => ["'pw':'a'bcredential is zq1 / zq2 end", '# end'],
             'glued key behind a hyphen' => ["'pw':'a'-btoken is zq1 end", '# end'],
             'glued key, plain key in front' => ["pw='a'btoken is zq1 end", '# end'],
             'glued key, value in quotes' => ["'pw':'a'btoken is \"zq1 zq2\" end", '# end'],
@@ -60,6 +65,12 @@ class JoinedSecretRedactionTest extends TestCase
             'hyphen and a string that starts with a space, later' => ["'password' => 'a'-'b'-' zq1 zq2' end", '# end'],
             'many brackets, the last ones closed' => ["'password' => 'a'((((b(zq1) zq2) end", '# end'],
             'hyphen and a string that is not closed' => ["'password' => 'a'-'zq1 zq2", '#'],
+            'ampersand and a string that starts with a space' => ["'password' => 'a'&' zq1 zq2' end", '# end'],
+            'two hyphens' => ["'password' => 'a'--zq1 end", '# end'],
+            'two hyphens and a string' => ["'password' => 'a'--'zq1 zq2' end", '# end'],
+            'hyphen and brackets' => ["'password' => 'a'-(zq1 zq2) end", '# end'],
+            'two bars, no string' => ["'password' => 'a'||zq1 end", '# end'],
+            'two strings in a row' => ["'password' => 'a'-b\"c d\"-e\"zq1 zq2\" end", '# end'],
             'string of the other kind' => ["'password' => 'a'\"zq1 zq2\" end", '# end'],
             'letters and a string' => ["'password' => 'a'b\"zq1 zq2\" end", '# end'],
             'apostrophe for a shell' => ["password='it'\\''s zq1 zq2' end", '# end'],
@@ -69,6 +80,7 @@ class JoinedSecretRedactionTest extends TestCase
             'joined with ||' => ["'password' => 'a' || 'zq1 zq2' end", '# end'],
             'joined with a tilde' => ["'password' => 'a' ~ 'zq1 zq2' end", '# end'],
             'joined with a name between' => ['password = "a" & $x->salt & "zq1 zq2" end', '# end'],
+            'joined with & and a plus' => ["'password' => 'a' & b + 'zq1 zq2' end", '# end'],
             'joined with a letter in front of the quote' => ["'password' => 'a' & b'zq1 zq2' end", '# end'],
             'joined with a sign in front of the quote' => ["'password' => 'a' & @'zq1 zq2' end", '# end'],
             'call with a string' => ["'password' => 'a'.foo(\"zq1 zq2\") end", '# end'],
@@ -84,13 +96,19 @@ class JoinedSecretRedactionTest extends TestCase
             'empty string, hyphen' => ["'password' => ''-zq1 end", '# end'],
             'empty string, brackets' => ["'password' => ''(zq1 zq2) end", '# end'],
             'empty string, joined to a string' => ["'password' => '' & 'zq1 zq2' end", '# end'],
+            'JSON-encoded, two hyphens' => ['{\\"password\\":\\"a\\"--\\"zq1 zq2\\"}', '{#}'],
             'JSON-encoded' => ['{\\"password\\":\\"a\\"-\\"zq1 zq2\\"}', '{#}'],
             'plain key' => ["password='a'(zq1 zq2) end", '# end'],
+            'plain key, longer name' => ["DB_PASSWORD='a'(zq1 zq2) end", '# end'],
+            'plain key, is' => ["password is 'a'(zq1 zq2) end", '# end'],
+            'variable first, then a hyphen' => ["'password' => \$x . 'a'-zq1 end", '# end'],
             'parts joined, then a hyphen' => ["'password' => '' . 'a'-zq1 end", '# end'],
             'index' => ["\$cfg['password'] = 'a'-zq1;", '$cfg[#;'],
             'index, brackets' => ["\$cfg['password'] = ('a'(zq1 zq2));", '$cfg[#);'],
             'index, empty first part, letter in front' => ["\$cfg['password'] = '' . b'a'-zq1;", '$cfg[#;'],
             'index, added to' => ["\$cfg['password'] ??= 'a'-zq1;", '$cfg[#;'],
+            'index, added to with a full stop' => ["\$cfg['password'] .= 'a'-zq1;", '$cfg[#;'],
+            'index, variable first' => ["\$cfg['password'] = \$x . 'a'-zq1;", '$cfg[#;'],
             'index, bars' => ["cfg['password'] ||= 'a'-zq1;", 'cfg[#;'],
             'define' => ["define('DB_PASSWORD', 'a'-zq1);", 'define(#);'],
             'setx' => ['setx /M DB_PASSWORD "a"-zq1 end', 'setx /M # end'],
@@ -108,6 +126,18 @@ class JoinedSecretRedactionTest extends TestCase
         $this->assertSame(str_replace('#', self::MARK, $expected), $redacted);
         $this->assertContains('credential', array_column($redactor->scan($text), 'class'));
         $this->assertSame($redacted, $redactor->redact($redacted));
+    }
+
+    /** @return array<string, array{string}> */
+    public static function signs(): array
+    {
+        return array_map(fn (string $sign): array => [$sign], array_combine($signs = ['.', '+', '*', '/', '%', '^', '~', '@', '#', '$', '!', '?', ':', '=', '`', '-'], $signs));
+    }
+
+    #[DataProvider('signs')]
+    public function test_a_word_behind_a_quote_and_a_sign_is_hidden(string $sign): void
+    {
+        $this->assertSame(self::MARK.' end', (new WikiRedactor)->redact("'password' => 'a'{$sign}zq1 end"));
     }
 
     /** @return array<string, array{string, string}> text around a value, and what stays of it */
@@ -135,6 +165,14 @@ class JoinedSecretRedactionTest extends TestCase
             'next command' => ["mysql --password=\"x\" || echo 'failed'", "mysql --# || echo 'failed'"],
             'next line in a JSON log' => ['{"log":"\\"password\\":\\"a\\"\\nnext line"}', '{"log":"#\\nnext line"}'],
             'closing quote behind a space' => ["'password' => 'a' & ' b", "# & ' b"],
+            'closing quote behind a word, semicolon' => ["'password' => \"a\"-b';next 'c'", "#';next 'c'"],
+            'closing quote behind a word, bracket' => ["'password' => \"a\"-b')next 'c'", "#')next 'c'"],
+            'closing quote behind a word, tag' => ["'password' => \"a\"-b'<br>next 'c'", "#'<br>next 'c'"],
+            'closing quote behind a word, another quote' => ["'password' => \"a\"-b'\"next 'c'", "#'\"next 'c'"],
+            'closing quote behind a word, end' => ["'password' => \"a\"-b'", "#'"],
+            'closing quote behind a sign' => ["'password' => \"a\"-b.' next 'c'", "#' next 'c'"],
+            'less than and a blank' => ['"password": "x"< next', '#< next'],
+            'bracket on the next line' => ["'password' => 'a'(b\nnext)", "#\nnext)"],
             'or with a variable' => ["\$password = 'a' || \$b", '$# || $b'],
             'code quote' => ['`"password": "x"` is the default', '`#` is the default'],
         ];
@@ -201,11 +239,35 @@ class JoinedSecretRedactionTest extends TestCase
     public function test_a_text_that_failed_before_the_joined_rules_still_fails(): void
     {
         $redactor = new WikiRedactor;
-        $text = "\$cfg['password']=\"a\"bpassword=\"\" zq1";
+        $text = 'setx DB_TOKEN "a"bpin to zq1 zq2';
 
         $this->assertSame([], $redactor->scan($redactor->redact($text)));
         $this->assertTrue($redactor->failsWithoutScriptRules($text));
+        $this->assertTrue($redactor->failsWithoutScriptRules("'pw':'a'bPASSWORD=\"\".\"zq1x\" zq2x"));
         $this->assertFalse($redactor->failsWithoutScriptRules("'password' => 'a'-zq1 end"));
+    }
+
+    /** @return array<string, array{string}> */
+    public static function keysBehindAValue(): array
+    {
+        return [
+            'behind a closing quote' => ["'pw':'a'DB_PASSWORD\t=\nzq1 end"],
+            'behind a hyphen' => ["'pw':'a'-DB_PASSWORD\t=\nzq1 end"],
+            'behind a sentence' => ["secret: pin is now xDB_PASSWORD\t=\nzq1 end"],
+            'behind a sentence, quotes' => ["secret: pin is now 'x'DB_PASSWORD\t=\nzq1 end"],
+            'behind credentials' => ["secret: credentials are xDB_PASSWORD\t=\nzq1 end"],
+            'behind credentials, quotes' => ["secret: credentials are 'x'DB_PASSWORD\t=\nzq1 end"],
+            'behind two credentials' => ["secret: credentials are x / y/DB_PASSWORD\t=\nzq1 end"],
+        ];
+    }
+
+    /** Some callers redact twice. The first pass leaves the key name, so that the second one finds the value. */
+    #[DataProvider('keysBehindAValue')]
+    public function test_a_second_pass_still_finds_a_key_behind_a_hidden_value(string $text): void
+    {
+        $redactor = new WikiRedactor;
+
+        $this->assertStringNotContainsString('zq1', $redactor->redact($redactor->redact($text)));
     }
 
     /** @return array<string, array{string}> */
