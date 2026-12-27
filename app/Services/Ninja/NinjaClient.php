@@ -2,6 +2,7 @@
 
 namespace App\Services\Ninja;
 
+use App\Support\ErrorSummary;
 use App\Support\NinjaConfig;
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
@@ -133,7 +134,7 @@ class NinjaClient
         } catch (NinjaClientException $e) {
             Log::warning('[NinjaClient] Failed to fetch device detail', [
                 'device_id' => $deviceId,
-                'error' => $e->getMessage(),
+                'error' => ErrorSummary::of($e),
             ]);
             throw $e;
         }
@@ -479,7 +480,7 @@ class NinjaClient
             ]);
         } catch (GuzzleException $e) {
             Log::error('NinjaRMM API token request failed', [
-                'error' => $e->getMessage(),
+                'error' => ErrorSummary::of($e),
             ]);
             throw new NinjaClientException(
                 'Failed to obtain NinjaRMM API token: '.$e->getMessage(),
@@ -524,7 +525,7 @@ class NinjaClient
             'method' => $method,
             'endpoint' => $endpoint,
             'status' => $statusCode,
-            'error' => $e->getMessage(),
+            'error' => ErrorSummary::of($e),
         ]);
 
         throw new NinjaClientException(
