@@ -3,6 +3,7 @@
 namespace App\Services\Comet;
 
 use App\Models\Asset;
+use App\Support\ErrorSummary;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
 
@@ -97,7 +98,7 @@ class CometJobService
         try {
             $allJobs = $this->client->getJobsForUser($asset->comet_username);
         } catch (CometClientException $e) {
-            Log::warning("[Comet Jobs] Failed to fetch jobs for {$asset->comet_username}: {$e->getMessage()}");
+            Log::warning("[Comet Jobs] Failed to fetch jobs for asset {$asset->id}: ".ErrorSummary::of($e));
 
             return $this->unavailable(
                 'lookup_failed',
