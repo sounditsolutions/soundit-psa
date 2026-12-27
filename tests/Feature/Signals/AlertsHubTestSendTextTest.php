@@ -37,10 +37,10 @@ class AlertsHubTestSendTextTest extends TestCase
 
     private const ADDRESS = 'https://hooks.example.com/in/private-aaaa-8888';
 
-    private const WAKE_SECRET = 'made-up-7777';
+    private const WAKE_KEY = 'made-up-7777';
 
     /** Pieces of the example address, and the wake secret. None is in a fixed text. */
-    private const PIECES = ['https://hooks', '/in/', 'private-', 'aaaa', self::WAKE_SECRET];
+    private const PIECES = ['https://hooks', '/in/', 'private-', 'aaaa', self::WAKE_KEY];
 
     /** @var list<string> */
     private array $logged = [];
@@ -133,7 +133,7 @@ class AlertsHubTestSendTextTest extends TestCase
     public function test_a_failed_wake_call_leaves_a_fixed_text(Response|\Throwable $answer, string $text): void
     {
         McpConfig::rotateStaffToken(['poll_signals'], 'desk');
-        $destination = SignalDestination::create(['label' => 'Inbox', 'type' => 'mcp', 'mcp_token_label' => 'desk', 'wake_url' => self::ADDRESS, 'wake_secret' => self::WAKE_SECRET, 'enabled' => true]);
+        $destination = SignalDestination::create(['label' => 'Inbox', 'type' => 'mcp', 'mcp_token_label' => 'desk', 'wake_url' => self::ADDRESS, 'wake_secret' => self::WAKE_KEY, 'enabled' => true]);
         $this->app->bind(McpSink::class, fn () => new McpSink(new Client(['handler' => HandlerStack::create(new MockHandler([$answer]))])));
         $hosts = $this->hostsOnTheOverview();
 
