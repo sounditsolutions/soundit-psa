@@ -122,9 +122,9 @@ class HeldScriptApprovalTextTest extends TestCase
 
     public function test_the_card_keeps_the_reason_as_written(): void
     {
-        $run = $this->stage(['args' => '', 'reason' => 'Use -Password Synthetic1x here.']);
+        $run = $this->stage(['args' => '', 'reason' => 'Use -Password Synthetic1x │ here.']);
 
-        $this->assertStringEndsWith("\nReason: Use -Password Synthetic1x here.", $run->proposed_content);
+        $this->assertStringEndsWith("\nReason: Use -Password Synthetic1x │ here.", $run->proposed_content);
     }
 
     public function test_the_hash_the_held_payload_and_the_device_get_what_was_sent(): void
@@ -217,12 +217,12 @@ class HeldScriptApprovalTextTest extends TestCase
     {
         $run = $this->stage(['args' => '']);
         $run->update([
-            'action_type' => 'tactical_stage_command',
-            'proposed_content' => 'Run command on PC-01: made up',
-            'proposed_meta' => ['reasons' => ['Use -Mode install -User sam']],
+            'action_type' => 'tactical_stage_reboot',
+            'proposed_content' => "Reboot PC-01.\n│ &amp; <b>",
+            'proposed_meta' => ['reasons' => ['Use -Mode install -User sam │ &amp;']],
         ]);
 
-        $this->assertNoticeIs($run, 'Run command on PC-01: made up', 'Why: Use -Mode install -User sam', 'Tactical command');
+        $this->assertNoticeIs($run, "Reboot PC-01.\n│ &amp; <b>", 'Why: Use -Mode install -User sam │ &amp;', 'Tactical reboot');
     }
 
     /** Runs the notice job with the real notifier and compares the whole text in Teams and in the email. */

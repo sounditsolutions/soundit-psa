@@ -1014,7 +1014,8 @@ class StaffTacticalActionToolExecutor
                 }
             }
         }
-        $proposedContent = $display."\nReason: ".$reason;
+        // On the card of a held command only the lines of the command carry the mark.
+        $proposedContent = $display."\nReason: ".($directTool === 'tactical_run_command' ? RunCommandAction::withoutLineMark($reason) : $reason);
 
         // Keyed on the DB's own idempotency invariant (technician_runs_idempotency:
         // ticket_id + action_type + content_hash is UNIQUE) — a run with this EXACT
@@ -2039,8 +2040,12 @@ class StaffTacticalActionToolExecutor
             return $this->redactor->redactString('Run script on '.$this->targetHostname($asset)).': '.$action->summary($params);
         }
 
+        // approvalText() hides secrets itself, before it adds the marks and the fixed words.
+        if ($directTool === 'tactical_run_command') {
+            return $action->approvalText($params, $this->targetHostname($asset));
+        }
+
         $summary = match ($directTool) {
-            'tactical_run_command' => 'Run command on '.$this->targetHostname($asset).': '.$action->summary($params),
             'tactical_reboot_device' => 'Reboot '.$this->targetHostname($asset).'.',
             'tactical_shutdown_device' => (new ShutdownAction)->summary([]).' Target: '.$this->targetHostname($asset).'.',
             'tactical_recover_mesh' => 'Recover Mesh agent services on '.$this->targetHostname($asset).'.',

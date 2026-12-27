@@ -2,10 +2,13 @@
 
 namespace Tests\Unit\Tactical\Actions;
 
+use App\Services\Tactical\Actions\ActionRedactor;
 use App\Services\Tactical\Actions\InvalidActionParams;
 use App\Services\Tactical\Actions\RunCommandAction;
 use App\Services\Tactical\TacticalClient;
 use App\Services\Tactical\TacticalClientException;
+use App\Services\Technician\Scheduled\TacticalScheduledAction;
+use App\Services\Wiki\Mining\WikiRedactor;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Handler\MockHandler;
@@ -14,6 +17,8 @@ use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Support\Facades\Http;
+use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Psr\Http\Message\RequestInterface;
 use Tests\TestCase;
 
@@ -253,6 +258,134 @@ class RunCommandActionTest extends TestCase
         ]);
 
         $this->assertStringNotContainsString($token, $this->action->summary($params));
+    }
+
+    public function test_summary_keeps_the_lines_and_characters_of_the_command(): void
+    {
+        $params = $this->action->validateParams(['cmd' => "echo a\\b\r\n\u{202E}c", 'shell' => 'cmd', 'timeout' => 30]);
+
+        $this->assertSame("[cmd] echo a\\b\r\n\u{202E}c", $this->action->summary($params));
+        $this->assertSame("[cmd] echo a\\b\r\n\u{202E}c", (new TacticalScheduledAction('tactical_stage_command'))->summary($params));
+    }
+
+    // ---- approvalText: the lines of a held command ----------------------------
+
+    /** @return array<string, array{string, string}> the command, and the card behind the shell */
+    public static function approvalTexts(): array
+    {
+        $codes = 'some characters are shown as codes';
+        $hidden = '[REDACTED:credential]';
+        $key = "-----BEGIN PRIVATE KEY-----\nSynthetic1x\n-----END PRIVATE KEY-----";
+
+        return [
+            'one line' => ['whoami', "1 line\n│ whoami"],
+            'two lines' => ["whoami\nReason: Made up.", "2 lines\n│ whoami\n│ Reason: Made up."],
+            'spaces in front of a line' => ["if (1) {\n    whoami\n}", "3 lines\n│ if (1) {\n│     whoami\n│ }"],
+            'a carriage return with a line break' => ["a\r\nb", "2 lines\n│ a\n│ b"],
+            'two carriage returns with a line break' => ["a\r\r\nb", "2 lines ({$codes})\n│ a\\r\n│ b"],
+            'a line break before a carriage return' => ["a\n\rb", "2 lines ({$codes})\n│ a\n│ \\rb"],
+            'a lone carriage return' => ["a\rReason: Made up.", "1 line ({$codes})\n│ a\\rReason: Made up."],
+            'a vertical tab' => ["a\vb", "1 line ({$codes})\n│ a\\u{B}b"],
+            'a form feed' => ["a\fb", "1 line ({$codes})\n│ a\\u{C}b"],
+            'a next line character' => ["a\u{85}b", "1 line ({$codes})\n│ a\\u{85}b"],
+            'a line separator' => ["a\u{2028}b", "1 line ({$codes})\n│ a\\u{2028}b"],
+            'a paragraph separator' => ["a\u{2029}b", "1 line ({$codes})\n│ a\\u{2029}b"],
+            'a tab and a typed code' => ["a\tb\\n", "1 line ({$codes})\n│ a\\tb\\\\n"],
+            'a hard space and a zero-width space' => ["a\u{A0}\u{200B}b", "1 line ({$codes})\n│ a\\u{A0}\\u{200B}b"],
+            'not valid UTF-8 on the second line' => ["whoami\n\xFF", 'the command could not be shown'],
+            'a secret over several lines' => ["echo 1\n{$key}\necho 2", "5 lines (some values are hidden)\n│ echo 1\n│ {$hidden}\n│ echo 2"],
+            'a value on the line behind its name' => ["password:\nSynthetic1x", "2 lines (some values are hidden)\n│ {$hidden}"],
+            'all the lines that are shown' => [str_repeat("a\n", 39).'a', '40 lines'.str_repeat("\n│ a", 40)],
+            'one line more' => [str_repeat("a\n", 40).'a', '41 lines (cut after 40 lines)'.str_repeat("\n│ a", 40)],
+            'a code behind the cut' => [str_repeat("a\n", 40).'\\', '41 lines (cut after 40 lines)'.str_repeat("\n│ a", 40)],
+            'all the characters that are shown' => [str_repeat('é ', 999).'éé', "1 line\n│ ".str_repeat('é ', 999).'éé'],
+            'one character more' => [str_repeat('é ', 1000).'é', "1 line (cut after 2000 characters)\n│ ".str_repeat('é ', 1000)],
+            'a line break counts as a character' => [str_repeat('é ', 999)."é\né", "2 lines (cut after 2000 characters)\n│ ".str_repeat('é ', 999)."é\n│ "],
+            'a code at the cut' => [str_repeat('é ', 998)."éé\u{202E}", "1 line (cut after 2000 characters)\n│ ".str_repeat('é ', 998).'éé'],
+            'a secret that the cut would split' => [str_repeat('é ', 995).'ftp://sam:Synthetic1x@files.example.test', "1 line (some values are hidden; cut after 2000 characters)\n│ ".str_repeat('é ', 995).'[REDACTED:'],
+            'both limits' => [str_repeat(str_repeat('é ', 100)."\n", 50).'é', "51 lines (cut after 2000 characters)\n│ ".str_repeat(str_repeat('é ', 100)."\n│ ", 9).str_repeat('é ', 95).'é'],
+        ];
+    }
+
+    #[DataProvider('approvalTexts')]
+    public function test_approval_text_marks_each_line_of_the_command(string $command, string $expected): void
+    {
+        $this->assertSame('Run command on PC-01: [cmd] '.$expected, $this->action->approvalText(['cmd' => $command, 'shell' => 'cmd', 'timeout' => 30], 'PC-01'));
+    }
+
+    private function textWith(ActionRedactor $redactor): string
+    {
+        try {
+            return (new RunCommandAction($redactor))->approvalText(['cmd' => 'whoami', 'shell' => 'cmd'], 'PC-01');
+        } catch (\RuntimeException $e) {
+            return 'thrown: '.$e->getMessage();
+        }
+    }
+
+    /** @return array<string, array{string}> */
+    public static function hidingSteps(): array
+    {
+        return ['the rules for commands' => ['redactCommandString'], 'the rules for text' => ['redactString']];
+    }
+
+    #[DataProvider('hidingSteps')]
+    public function test_approval_text_shows_no_command_when_hiding_throws(string $step): void
+    {
+        $redactor = Mockery::mock(ActionRedactor::class, [new WikiRedactor])->makePartial();
+        $redactor->shouldReceive($step)->andReturnUsing(fn (string $text): string => $text === 'PC-01' ? $text : throw new \RuntimeException('made up'));
+
+        $this->assertSame('Run command on PC-01: [cmd] the command could not be shown', $this->textWith($redactor));
+    }
+
+    public function test_approval_text_shows_no_command_when_hiding_returns_nothing(): void
+    {
+        $redactor = Mockery::mock(ActionRedactor::class, [new WikiRedactor])->makePartial();
+        $redactor->shouldReceive('redactCommandString')->andReturn('');
+
+        $this->assertSame('Run command on PC-01: [cmd] the command could not be shown', $this->textWith($redactor));
+    }
+
+    /** The rules for text run over the command behind the rules for commands. */
+    public function test_approval_text_hides_what_only_the_rules_for_text_hide(): void
+    {
+        $redactor = Mockery::mock(ActionRedactor::class, [new WikiRedactor])->makePartial();
+        $redactor->shouldReceive('redactCommandString')->andReturnUsing(fn (string $text): string => $text);
+        $redactor->shouldReceive('redactString')->andReturnUsing(fn (string $text): string => str_replace('whoami', '[REDACTED:credential]', $text));
+
+        $this->assertSame("Run command on PC-01: [cmd] 1 line (some values are hidden)\n│ [REDACTED:credential]", $this->textWith($redactor));
+    }
+
+    /** A rule that reads the device name and the command as one text hides a part of the command. */
+    public function test_approval_text_shows_no_command_when_the_text_in_front_changes_what_is_hidden(): void
+    {
+        $redactor = Mockery::mock(ActionRedactor::class, [new WikiRedactor])->makePartial();
+        $redactor->shouldReceive('redactString')->andReturnUsing(fn (string $text): string => str_replace('PC-01: [cmd] whoami', 'PC-01: [cmd] [REDACTED:credential]', $text));
+
+        $this->assertSame('Run command on PC-01: [cmd] the command could not be shown', $this->textWith($redactor));
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function deviceNames(): array
+    {
+        return [
+            'ordinary' => ['PC-01', 'PC-01'],
+            'a line break and the mark' => ["PC\n│ a", '(some characters are shown as codes: PC\n\u{2502} a)'],
+            'not valid UTF-8' => ["PC\xFF", '(name not available)'],
+        ];
+    }
+
+    #[DataProvider('deviceNames')]
+    public function test_approval_text_keeps_the_device_name_on_one_line(string $device, string $expected): void
+    {
+        $this->assertSame("Run command on {$expected}: [cmd] 1 line\n│ whoami", $this->action->approvalText(['cmd' => 'whoami', 'shell' => 'cmd'], $device));
+    }
+
+    public function test_approval_text_shows_no_device_name_when_hiding_throws(): void
+    {
+        $redactor = Mockery::mock(ActionRedactor::class, [new WikiRedactor])->makePartial();
+        $redactor->shouldReceive('redactString')->andThrow(new \RuntimeException('made up'));
+
+        $this->assertSame('Run command on (name not available): [cmd] the command could not be shown', $this->textWith($redactor));
     }
 
     // ---- execute: string-primary shape (D1) ----------------------------------

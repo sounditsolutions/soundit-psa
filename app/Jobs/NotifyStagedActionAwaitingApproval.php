@@ -6,7 +6,9 @@ use App\Enums\TechnicianRunState;
 use App\Models\TacticalScript;
 use App\Models\TechnicianRun;
 use App\Services\Tactical\Actions\ActionRedactor;
+use App\Services\Tactical\Actions\RunCommandAction;
 use App\Services\Tactical\Actions\RunScriptAction;
+use App\Services\Tactical\Actions\VisibleCodes;
 use App\Services\Technician\Notify\OperatorNotifier;
 use App\Support\StagedActionLabels;
 use Illuminate\Bus\Queueable;
@@ -32,6 +34,10 @@ use Illuminate\Queue\SerializesModels;
  * the script and does not print the arguments; they are on the cockpit card. It says whether
  * there are any, or nothing about them when the stored run has no readable arguments field.
  * The agent's reason is still sent, with secrets hidden, and it can repeat an argument.
+ *
+ * A held command is sent as it stands on the card. The email keeps its lines and their marks.
+ * Teams gets it on one line, with the line breaks as codes: it reads the text as Markdown,
+ * where a single line break need not start a new line.
  *
  * WHAT IT MUST NEVER CARRY: a credential. proposed_meta holds the encrypted execution
  * payload, so this deliberately projects named fields rather than dumping meta — and a
@@ -70,21 +76,30 @@ class NotifyStagedActionAwaitingApproval implements ShouldQueue
         $subjectLine = $ticket?->subject ?? '(no subject)';
         $actionLabel = StagedActionLabels::humanLabel($run->action_type);
 
-        $subject = "{$actionLabel} approval: {$clientName} ticket #{$run->ticket_id}";
+        // In the notice of a held command only the lines of the command carry the mark.
+        $beside = fn (?string $text): ?string => $text !== null && $this->isCommandRun($run) ? RunCommandAction::withoutLineMark($this->withoutEntities($text)) : $text;
 
-        $body = implode("\n", array_filter([
-            "{$clientName} — ticket #{$run->ticket_id}: {$subjectLine}",
+        $subject = $beside("{$actionLabel} approval: {$clientName} ticket #{$run->ticket_id}");
+
+        $body = fn (string $does): string => implode("\n", array_filter([
+            $beside("{$clientName} — ticket #{$run->ticket_id}: {$subjectLine}"),
             "Awaiting your approval: {$actionLabel}",
             '',
             'What it will do:',
-            $this->whatItWillDo($run),
+            $does,
             '',
-            $this->reasonLine($run),
+            $beside($this->reasonLine($run)),
             '',
             'Approve or deny: '.rtrim(config('app.url'), '/').'/cockpit',
         ], fn (?string $line) => $line !== null));
 
-        $notifier->notify($subject, $body);
+        if ($this->isCommandRun($run)) {
+            $notifier->notify($subject, $body($this->commandText($run, oneLine: false)), $body($this->commandText($run, oneLine: true)));
+
+            return;
+        }
+
+        $notifier->notify($subject, $body($this->whatItWillDo($run)));
     }
 
     private function isAwaitingApproval(TechnicianRun $run): bool
@@ -99,6 +114,56 @@ class NotifyStagedActionAwaitingApproval implements ShouldQueue
     private function isScriptRun(TechnicianRun $run): bool
     {
         return $run->action_type === 'tactical_stage_script';
+    }
+
+    private function isCommandRun(TechnicianRun $run): bool
+    {
+        return $run->action_type === 'tactical_stage_command';
+    }
+
+    /**
+     * The stored text of a held command without its reason. Both channels read Markdown, so
+     * the command stands in code spans. A stored text without marked lines is not sent.
+     */
+    private function commandText(TechnicianRun $run, bool $oneLine): string
+    {
+        $mark = RunCommandAction::LINE_MARK;
+        if (preg_match("~\\A([^\n]*: \\[[a-z]+\\] [0-9]+ lines?)(?: \\(([^\n]*)\\))?\n((?:{$mark} [^\n]*+\n)++)Reason: ~", (string) $run->proposed_content, $found) !== 1) {
+            return 'Run command: the command could not be shown';
+        }
+        $lines = array_map(fn (string $line): string => substr($line, strlen($mark.' ')), explode("\n", rtrim($found[3], "\n")));
+
+        // A code span on the same line would end at a backtick, and a tag could start a new line.
+        $asText = fn (string $text): string => strtr($this->withoutEntities($text), ['`' => '\u{60}', '<' => '\u{3C}']);
+        $head = $asText($found[1]);
+        $command = $oneLine
+            ? ': `'.$asText(implode('\n', $lines)).'`'
+            : "\n\n".implode("\n", array_map(fn (string $line): string => "> {$mark} ".$this->codeSpan($line), $lines));
+
+        $words = array_filter([$found[2]]);
+        if (! str_contains($found[2], VisibleCodes::SHOWN) && ($head !== $found[1] || ($oneLine && str_contains($command, '\\')))) {
+            $words[] = VisibleCodes::SHOWN;
+        }
+
+        return $head.($words !== [] ? ' ('.implode('; ', $words).')' : '').$command;
+    }
+
+    /** The & that starts an HTML entity as its code: an entity is shown as the character it names. In raw HTML the ; behind a number can be missing. */
+    private function withoutEntities(string $text): string
+    {
+        return (string) preg_replace('~&(?=#|[A-Za-z0-9]+;)~', '\u{26}', $text);
+    }
+
+    /** Its delimiter is one backtick longer than the longest row of backticks in the text. */
+    private function codeSpan(string $text): string
+    {
+        if ($text === '') {
+            return '';
+        }
+        preg_match_all('~`+~', $text, $rows);
+        $delimiter = str_repeat('`', max([0, ...array_map('strlen', $rows[0])]) + 1);
+
+        return "{$delimiter} {$text} {$delimiter}";
     }
 
     private function whatItWillDo(TechnicianRun $run): string

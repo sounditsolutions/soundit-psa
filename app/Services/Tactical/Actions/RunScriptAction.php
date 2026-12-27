@@ -27,18 +27,6 @@ class RunScriptAction implements TacticalAction
     /** How many characters summary() shows for the arguments, counted as they stand on the card: each character of a code counts. */
     private const SHOWN_MAX = 1000;
 
-    /**
-     * What the summaries show as a code: control characters, format characters, other
-     * characters that Unicode says to leave invisible, line and paragraph separators,
-     * every space but the ordinary one, and the backslash that starts a code.
-     */
-    private const SHOWN_AS_CODE = '~[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\\\\]|(?! )\p{Zs}~u';
-
-    /** The longest start of a coded text that does not end inside a code. */
-    private const WHOLE_CODES = '~\A(?:[^\\\\]|\\\\(?:[\\\\nrt]|u\{[0-9A-F]+\}))*+~u';
-
-    private const CODES_SHOWN = 'some characters are shown as codes';
-
     /** @param  string|null  $scriptName  only for the summaries; it is not part of the params */
     public function __construct(
         private readonly ActionRedactor $redactor = new ActionRedactor,
@@ -89,7 +77,7 @@ class RunScriptAction implements TacticalAction
 
     /**
      * The script and its arguments, for staff who decide on the run. The arguments
-     * are what ActionRedactor::redactParams() keeps, then coded by withCodes(), then
+     * are what ActionRedactor::redactParams() keeps, then coded by VisibleCodes, then
      * cut. What is said about them stands in front of them.
      */
     public function summary(array $params): string
@@ -117,10 +105,10 @@ class RunScriptAction implements TacticalAction
     private function scriptLine(array $params): string
     {
         $name = trim((string) $this->scriptName, ' ');
-        $shown = $this->withCodes($name);
+        $shown = VisibleCodes::in($name);
         $words = match (true) {
             $shown === null, $shown === '' => 'name not available',
-            $shown !== $name => self::CODES_SHOWN.': '.$shown,
+            $shown !== $name => VisibleCodes::SHOWN.': '.$shown,
             default => $shown,
         };
 
@@ -139,15 +127,15 @@ class RunScriptAction implements TacticalAction
             $kept = null;
         }
         $text = $this->asText($kept);
-        $coded = $text === null ? null : $this->withCodes($text);
-        if ($coded === null || preg_match(self::WHOLE_CODES, mb_substr($coded, 0, self::SHOWN_MAX), $whole) !== 1) {
+        $coded = $text === null ? null : VisibleCodes::in($text);
+        $shown = $coded === null ? null : VisibleCodes::cut($coded, self::SHOWN_MAX);
+        if ($shown === null) {
             return 'the arguments could not be shown';
         }
-        $shown = $whole[0];
 
         $words = implode('; ', array_filter([
             $kept !== $arguments ? 'some values are hidden' : null,
-            str_contains($shown, '\\') ? self::CODES_SHOWN : null,
+            str_contains($shown, '\\') ? VisibleCodes::SHOWN : null,
             $shown !== $coded ? 'arguments cut after '.self::SHOWN_MAX.' characters' : null,
         ]));
 
@@ -157,18 +145,6 @@ class RunScriptAction implements TacticalAction
     private function isEmpty(mixed $arguments): bool
     {
         return $arguments === [] || (is_string($arguments) && trim($arguments, ' ') === '');
-    }
-
-    /** The text with each character of SHOWN_AS_CODE as \n, \r, \t, \\ or \u{hex}; null when it is not valid UTF-8. */
-    private function withCodes(string $text): ?string
-    {
-        return preg_replace_callback(self::SHOWN_AS_CODE, fn (array $found): string => match ($found[0]) {
-            "\n" => '\n',
-            "\r" => '\r',
-            "\t" => '\t',
-            '\\' => '\\\\',
-            default => sprintf('\u{%X}', mb_ord($found[0], 'UTF-8')),
-        }, $text);
     }
 
     /** A text, or a list of texts and numbers joined by spaces; null for any other form. */
