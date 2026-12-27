@@ -62,7 +62,7 @@ class ClientMappingSave
      * staff: NOT_SAVED when $save did not start, or when its own error comes back
      * after the undo; NOT_KNOWN when $save started and the error is from the commit,
      * from the undo, or after either. Any other error is thrown on, unless a database
-     * error from the undo takes its place.
+     * error from the undo, or after it, takes its place.
      *
      * @param  Closure(self): void  $save
      * @return string|null the sentence, or null when the save is done
@@ -92,8 +92,9 @@ class ClientMappingSave
         } catch (PDOException $e) {
             Log::error('[ClientLinks] Mapping page save ended with a database error', [
                 'exception' => $e::class,
-                'sqlstate' => $e->errorInfo[0] ?? $e->getCode(),
+                'sqlstate' => $e->errorInfo[0] ?? null,
                 'driver_code' => $e->errorInfo[1] ?? null,
+                'code' => $e->getCode(),
                 'vendor' => $this->vendor,
                 'client_id' => $this->writing,
             ]);
