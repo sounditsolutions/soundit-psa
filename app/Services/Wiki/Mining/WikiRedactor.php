@@ -748,6 +748,10 @@ class WikiRedactor
      * Layer 3 output guard. Every engine error is a credential violation, including
      * injection/marker patterns: inability to assess is never a clean result.
      *
+     * One order of steps is not covered: a text that was redacted, then stored, then folded to plain letters
+     * (PromptFence) and only then scanned. Such a text can pass here where it was flagged before the joined and
+     * "is now" rules were added.
+     *
      * @return array<int, array{class: string, pattern: string}>
      */
     public function scan(string $text): array

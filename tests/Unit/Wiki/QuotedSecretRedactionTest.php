@@ -5,6 +5,7 @@ namespace Tests\Unit\Wiki;
 use App\Services\Wiki\Mining\WikiRedactor;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Process\Process;
 
 /** Every value here is synthetic. Some texts are joined from two parts, so that a credential scan of the source passes them. */
 class QuotedSecretRedactionTest extends TestCase
@@ -407,19 +408,67 @@ the pcs', ok"],
     }
 
     #[DataProvider('hostileTexts')]
-    public function test_hostile_text_is_fast_and_has_no_engine_error(string $text): void
+    public function test_hostile_text_has_no_engine_error(string $text): void
     {
         $redactor = new WikiRedactor;
-        $start = microtime(true);
         $redactor->redact($text);
         $this->assertSame(PREG_NO_ERROR, preg_last_error());
         $violations = $redactor->scan($text);
         $this->assertSame(PREG_NO_ERROR, preg_last_error());
-        $this->assertLessThan(0.3, microtime(true) - $start);
         // scan() goes on after an engine error and reports it, so each hit must be a real match.
         foreach (array_column($violations, 'pattern') as $pattern) {
             $this->assertSame(1, preg_match($pattern, $text), $pattern);
         }
+    }
+
+    /** @return array<string, array{string, int}> a text with a secret behind or in a run, a place inside that run */
+    public static function placesInsideARun(): array
+    {
+        return [
+            'backslashes in front of a quoted key' => [str_repeat('\\', 6).'"password":"zq1"', 2],
+            'long word with padding' => [str_repeat('zq1a', 12).'==', 4],
+            'letters in front of a key word' => ['aaaa_password=zq1', 2],
+        ];
+    }
+
+    /**
+     * In these texts the secret is found from the start of the run and from no place inside it. A rule that also finds
+     * it from inside can start again at each place of a longer run, and its work then grows with the square of the length.
+     */
+    #[DataProvider('placesInsideARun')]
+    public function test_no_rule_finds_the_secret_from_inside_the_run(string $text, int $inside): void
+    {
+        $class = new \ReflectionClass(WikiRedactor::class);
+        $foundFrom = [0 => [], $inside => []];
+        foreach (['SECRET_PATTERNS', 'EARLIER_PATTERNS', 'SCRIPT_PATTERNS', 'JOINED_PATTERNS', 'IS_NOW_PATTERNS'] as $set) {
+            foreach ($class->getConstant($set) as $key => $pattern) {
+                foreach ($foundFrom as $place => $found) {
+                    // With "A" the pattern is tried at this one place only.
+                    $result = preg_match($pattern.'A', $text, $match, 0, $place);
+                    $this->assertNotFalse($result, $set.' '.$key);
+                    if ($result === 1) {
+                        $foundFrom[$place][] = $set.' '.$key;
+                    }
+                }
+            }
+        }
+
+        $this->assertNotSame([], $foundFrom[0]);
+        $this->assertSame([], $foundFrom[$inside]);
+    }
+
+    /** The value of a field in a web address ends at the next &. The rule must not read the text behind it for that. */
+    public function test_a_web_address_field_is_not_read_past_its_end(): void
+    {
+        // A process of its own: a pattern that this one has compiled stays compiled.
+        // One start place and at most 1,000 steps there. A count, not a clock: a busy machine changes nothing.
+        $code = '$found = preg_match($argv[1]."A", "?a_token=x&".str_repeat(" b", 2500), $match, 0, 1);'
+            .' echo json_encode([ini_get("pcre.jit"), $found, $match[0] ?? null, preg_last_error_msg()]);';
+        $pattern = (new \ReflectionClass(WikiRedactor::class))->getConstant('SECRET_PATTERNS')['prefixed key'];
+        $process = new Process([PHP_BINARY, '-d', 'pcre.jit=0', '-d', 'pcre.backtrack_limit=1000', '-r', $code, $pattern]);
+        $process->mustRun();
+
+        $this->assertSame(['0', 1, 'a_token=x', 'No error'], json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR));
     }
 
     public function test_an_engine_error_withholds_the_whole_text(): void
