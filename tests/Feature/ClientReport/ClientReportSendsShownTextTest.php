@@ -283,6 +283,28 @@ class ClientReportSendsShownTextTest extends TestCase
         $this->assertStringContainsString('AI answer number 1 ', $this->pageText($page->assertDontSee(self::REPLACED)));
     }
 
+    /** @return array<string, array{array<string, string>}> */
+    public static function unusableWeeks(): array
+    {
+        return ['no week' => [[]], 'blank week' => [['week' => ' ']], 'a week that is not a date' => [['week' => 'not-a-date']]];
+    }
+
+    /** @param array<string, string> $query */
+    #[DataProvider('unusableWeeks')]
+    public function test_a_page_without_a_usable_week_shows_a_new_report_and_says_so_after_a_send(array $query): void
+    {
+        // The kept report is for the current week, which is also the week this page falls back to.
+        $this->travelTo(self::WEEK.' 12:00:00');
+        $page = $this->open();
+        $this->press($this->form($page))->assertSessionHas('weekly_report_shown', $this->form($page)['shown']);
+
+        $after = $this->get(route('clients.weekly-report', ['client' => $this->client] + $query))->assertOk()->assertSee(self::REPLACED);
+
+        $this->assertSame(self::WEEK, $this->form($after)['week']);
+        $this->assertStringContainsString('AI answer number 2 ', $this->pageText($after));
+        $this->assertNotSame($this->form($page)['shown'], $this->form($after)['shown']);
+    }
+
     public function test_the_cache_drops_the_kept_texts_after_thirty_minutes(): void
     {
         $this->freezeTime();
