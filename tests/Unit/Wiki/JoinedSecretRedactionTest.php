@@ -100,7 +100,7 @@ class JoinedSecretRedactionTest extends TestCase
             'JSON-encoded' => ['{\\"password\\":\\"a\\"-\\"zq1 zq2\\"}', '{#}'],
             'plain key' => ["password='a'(zq1 zq2) end", '# end'],
             'plain key, longer name' => ["DB_PASSWORD='a'(zq1 zq2) end", '# end'],
-            'plain key, is' => ["password is 'a'(zq1 zq2) end", '# end'],
+            'plain key, is, then brackets' => ["password is 'a'(zq1 zq2) end", '# end'],
             'variable first, then a hyphen' => ["'password' => \$x . 'a'-zq1 end", '# end'],
             'parts joined, then a hyphen' => ["'password' => '' . 'a'-zq1 end", '# end'],
             'index' => ["\$cfg['password'] = 'a'-zq1;", '$cfg[#;'],
@@ -166,6 +166,7 @@ class JoinedSecretRedactionTest extends TestCase
             'next line in a JSON log' => ['{"log":"\\"password\\":\\"a\\"\\nnext line"}', '{"log":"#\\nnext line"}'],
             'closing quote behind a space' => ["'password' => 'a' & ' b", "# & ' b"],
             'closing quote behind a word, semicolon' => ["'password' => \"a\"-b';next 'c'", "#';next 'c'"],
+            'closing quote behind a word, colon' => ["'password' => \"a\"-b':next 'c'", "#':next 'c'"],
             'closing quote behind a word, bracket' => ["'password' => \"a\"-b')next 'c'", "#')next 'c'"],
             'closing quote behind a word, tag' => ["'password' => \"a\"-b'<br>next 'c'", "#'<br>next 'c'"],
             'closing quote behind a word, another quote' => ["'password' => \"a\"-b'\"next 'c'", "#'\"next 'c'"],
@@ -276,7 +277,7 @@ class JoinedSecretRedactionTest extends TestCase
         $n = 100000;
         $texts = [];
         foreach (["'password' => 'a'", "'password' => 'a'-", "'password' => 'a'("] as $start) {
-            foreach (["'a'", "-'a'", '(a)', '(', '((a)', '[', '-b', " & 'a'", '||', '++', '|', "\\''", "'pw':'a'b", ' / ', '""'] as $unit) {
+            foreach (["'a'", "-'a'", '(a)', '(', '((a)', '[', '-b', " & 'a'", '||', '++', '|', "\\''", "'pw':'a'b", ' / ', '""', "''.", "''-", '.'] as $unit) {
                 $texts["$start, many $unit"] = [$start.str_repeat($unit, intdiv($n * 2, strlen($unit)))];
             }
         }

@@ -201,8 +201,8 @@ class WikiRedactor
             .'|(?:(?!-AsPlainText)'.self::SWITCH.')*+-AsPlainText(?:'.self::SWITCH_END.')(?:'.self::SWITCH.')*+'.self::BARE_ARGUMENT.')~i',
     ];
 
-    /** The start of a sentence that tells a value: "pin is now ", "credentials are ", "token was ". */
-    private const SENTENCE_START = '(?:(?:password|passphrase|pin)\s++(?:to|is now|set to)|credentials?\s++(?:are|is)|'.self::AFFIXED_KEY.'\s++(?:is now|is|was))\s++';
+    /** The start of a sentence that tells one value: "pin is now ", "token was ". */
+    private const SENTENCE_START = '(?:(?:password|passphrase|pin)\s++(?:to|is now|set to)|'.self::AFFIXED_KEY.'\s++(?:is now|is|was))\s++';
 
     /** A value to the next space or key name. In quotes it runs to the closing quote and on from there. */
     private const SENTENCE_WORD = '(?:(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.'(?:(?!'.self::KEY_AHEAD.')\S)*+|(?:(?!'.self::KEY_AHEAD.')\S)++)';
@@ -213,17 +213,14 @@ class WikiRedactor
     /** The whole sentence. */
     private const SENTENCE = '(?:credentials?\s++(?:are|is)\s++'.self::CREDENTIAL_WORD.'(?:\s*+\/\s*+'.self::CREDENTIAL_WORD.')?+(?:(?!'.self::KEY_AHEAD.')\S)*+|'.self::SENTENCE_START.self::SENTENCE_WORD.')';
 
-    /**
-     * A quote that opens a string. In front of a space, a sign that ends a value or another quote it closes one.
-     * The quote of a quoted key is left to the rule for that key.
-     */
-    private const OPENING_QUOTE = '(?!'.self::QUOTED_PAIR.')(?=\\\\{0,31}+["\'](?![\s,;:}\])<>"\'\\\\]|\z))';
+    /** A quote that opens a string. In front of a space, a sign that ends a value or another quote it closes one. */
+    private const OPENING_QUOTE = '(?=\\\\{0,31}+["\'](?![\s,;:}\])<>"\'\\\\]|\z))';
 
     /** A string joined with . + & ~ or ||, also with names between, as in "a" & salt & "b". */
     private const TAIL_STRING = '\s*+(?:[.+&\x7e]|\|\|)\s*+(?:\$?\w++(?:(?:->|::)\$?\w++)*+\s*+(?:[.+&\x7e]|\|\|)\s*+)*+(?:[burfn]{1,2}|[@$]{1,2})?+'.self::OPENING_QUOTE.self::QUOTED_VALUE;
 
     /** A string right behind a quote and a sign, as in 'a'-' b c'. It may start with a space. */
-    private const TAIL_TOUCHING = '(?<=["\'])(?:[.+*\/%^\x7e&-]|\|\|)(?!'.self::QUOTED_PAIR.')(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE;
+    private const TAIL_TOUCHING = '(?<=["\'])(?:[.+*\/%^\x7e&-]|\|\|)(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE;
 
     /** An apostrophe inside a string for a shell, as in 'it'\''s x', and the string behind it. */
     private const TAIL_APOSTROPHE = '\'?+(?:\\\\{1,31}+\'|"\'")(?=\')'.self::QUOTED_VALUE;
@@ -250,10 +247,9 @@ class WikiRedactor
 
     /**
      * Text joined to a closing quote, to the next space or the end of the value. It stops in front of a sentence.
-     * A long row of joining signs or opening brackets is read in steps of 32, so that it stays within the engine's limit.
      */
     private const TAIL = '(?:'.self::TAIL_STRING.'|'.self::TAIL_TOUCHING.'|'.self::TAIL_APOSTROPHE.'|'.self::OPENING_QUOTE.self::QUOTED_VALUE.'|'.self::TAIL_START.'(?:'
-        .self::TAIL_TOUCHING.'|'.self::TAIL_BRACKETS.'|[.+|\x7e]{1,32}+(?=[.+|\x7e])|[(\[{]{1,32}+(?=[(\[{]{2})|'.self::TAIL_CHARACTER.')++)++';
+        .self::TAIL_BRACKETS.'|'.self::TAIL_CHARACTER.')++)++';
 
     /** What stands in front of a value in the script rules. */
     private const SCRIPT_KEY = '(?:'.self::AFFIXED_KEY.'\\\\*+["\']\s*+\]\s*+(?:\?\?|\|\||[.+:])?+=\s*+'
