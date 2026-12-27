@@ -53,6 +53,7 @@ class SigningLocksNativeTest extends TestCase
     {
         $agreement = $this->agreementNotApplied();
         [$other, $token] = $this->sentAgreement();
+        $this->editProfile(0, ['unit_price' => '40.00']); // Not the signed price, so an apply would show.
         $before = $this->profileLines();
         $pid = $this->startChild(function (callable $pause) use ($other, $token): string {
             $paused = false;
@@ -77,6 +78,7 @@ class SigningLocksNativeTest extends TestCase
     public function test_an_apply_waits_for_a_profile_save_and_then_refuses_native_mariadb(): void
     {
         $agreement = $this->agreementNotApplied();
+        $this->editProfile(0, ['unit_price' => '40.00']); // Not the signed price, so an apply would show.
         $before = $this->profileLines();
         $pid = $this->startChild(function (callable $pause): string {
             DB::transaction(function () use ($pause): void {
@@ -132,12 +134,14 @@ class SigningLocksNativeTest extends TestCase
 
     public function test_a_restore_waits_for_a_profile_move_and_then_refuses_native_mariadb(): void
     {
+        $this->editProfile(0, ['unit_price' => '40.00']); // The apply writes 45.00, so a restore would show.
         $agreement = $this->agreement();
         $elsewhere = Contract::withoutEvents(fn () => Contract::create([
             'client_id' => $this->contract->client_id, 'name' => 'Another example contract',
             'type' => 'breakfix', 'status' => 'active', 'start_date' => '2026-01-01',
         ]));
         $before = $this->profileLines();
+        $this->assertSame('45.00', $this->profileLine(0)['unit_price'], 'The apply must have written the signed price');
         $pid = $this->startChild(function (callable $pause) use ($elsewhere): string {
             DB::transaction(function () use ($pause, $elsewhere): void {
                 DB::table('recurring_invoice_profiles')->where('id', $this->profile->id)->update(['contract_id' => $elsewhere->id]);
