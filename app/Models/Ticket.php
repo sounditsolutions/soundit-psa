@@ -9,6 +9,7 @@ use App\Enums\TicketSource;
 use App\Enums\TicketStatus;
 use App\Enums\TicketType;
 use App\Enums\WhoType;
+use App\Support\CheckOutput;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -22,6 +23,9 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 class Ticket extends Model
 {
     use HasFactory, SoftDeletes;
+
+    /** Sources of tickets made from a monitoring alert; their description can hold check output. */
+    private const MONITORING_ALERT_SOURCES = [TicketSource::Alert, TicketSource::TacticalRmm];
 
     protected $fillable = [
         'halo_id',
@@ -316,7 +320,18 @@ class Ticket extends Model
         return $query->open()->overdue();
     }
 
-    public function scopeSearch(Builder $query, ?string $term): Builder
+    /**
+     * The search a client gets. For a monitoring-alert ticket whose text has "check" and, anywhere
+     * after it, "output", only the description before a plain "Check Output:" can match, and
+     * search_keywords, which are written from the whole description, cannot. Without that plain
+     * label the description is not searched at all, even when the ticket holds no check output.
+     */
+    public function scopeClientSearch(Builder $query, ?string $term): Builder
+    {
+        return $this->scopeSearch($query, $term, forClient: true);
+    }
+
+    public function scopeSearch(Builder $query, ?string $term, bool $forClient = false): Builder
     {
         if (! $term) {
             return $query;
@@ -324,7 +339,7 @@ class Ticket extends Model
 
         $term = trim($term);
 
-        return $query->where(function (Builder $outer) use ($term) {
+        return $query->where(function (Builder $outer) use ($term, $forClient) {
             // ID-shortcut lookups
             if (preg_match('/^T-?(\d+)$/i', $term, $matches)) {
                 $outer->orWhere('id', $matches[1]);
@@ -345,13 +360,14 @@ class Ticket extends Model
                 return;
             }
 
-            $outer->orWhere(function (Builder $tokensGroup) use ($tokens) {
+            $outer->orWhere(function (Builder $tokensGroup) use ($tokens, $forClient) {
                 foreach ($tokens as $token) {
-                    $tokensGroup->where(function (Builder $cols) use ($token) {
+                    $tokensGroup->where(function (Builder $cols) use ($token, $forClient) {
                         $cols->where('subject', 'like', "%{$token}%")
-                            ->orWhere('description', 'like', "%{$token}%")
+                            ->orWhere(fn (Builder $q) => $forClient
+                                ? self::whereClientTextMatches($q, $token)
+                                : $q->where('description', 'like', "%{$token}%")->orWhere('search_keywords', 'like', "%{$token}%"))
                             ->orWhere('resolution', 'like', "%{$token}%")
-                            ->orWhere('search_keywords', 'like', "%{$token}%")
                             ->orWhere('category', 'like', "%{$token}%")
                             ->orWhere('subcategory', 'like', "%{$token}%")
                             ->orWhereExists(function ($sub) use ($token) {
@@ -367,6 +383,28 @@ class Ticket extends Model
                 }
             });
         });
+    }
+
+    /** The description and search_keywords part of clientSearch(). */
+    private static function whereClientTextMatches(Builder $query, string $token): void
+    {
+        $like = "%{$token}%";
+        $label = 'check output:';
+        // Wider than CheckOutput's label, so a ticket it would cut is never searched whole. Some
+        // that it would not cut are left out too.
+        $mayHoldOutput = '%check%output%';
+        // Empty when the label is not in the text.
+        $before = 'substr(description, 1, instr(lower(description), ?) - 1)';
+
+        $query->where(fn (Builder $q) => $q
+            ->where(fn (Builder $whole) => $whole
+                ->whereNotIn('source', self::MONITORING_ALERT_SOURCES)
+                ->orWhereRaw("coalesce(description, '') not like ? and coalesce(description_html, '') not like ?", [$mayHoldOutput, $mayHoldOutput]))
+            ->where(fn (Builder $text) => $text->where('description', 'like', $like)->orWhere('search_keywords', 'like', $like))
+        )->orWhere(fn (Builder $q) => $q
+            ->whereRaw("{$before} like ?", [$label, $like])
+            ->whereRaw("{$before} not like ?", [$label, $mayHoldOutput])
+        );
     }
 
     /**
@@ -489,6 +527,35 @@ class Ticket extends Model
         }
 
         return null;
+    }
+
+    /** Whether this is a monitoring-alert ticket whose description holds check output. */
+    private function holdsCheckOutput(): bool
+    {
+        return in_array($this->source, self::MONITORING_ALERT_SOURCES, true)
+            && (CheckOutput::isIn($this->description) || CheckOutput::isIn($this->description_html));
+    }
+
+    /**
+     * The description as a client may read it: the stored text, without the check output on a
+     * monitoring-alert ticket. Nothing is shown when only the stored rendering has the label,
+     * because the output cannot then be found in the plain text.
+     */
+    public function getClientDescriptionAttribute(): ?string
+    {
+        if (! $this->holdsCheckOutput()) {
+            return $this->description;
+        }
+
+        return CheckOutput::isIn($this->description) ? CheckOutput::cut($this->description) : '';
+    }
+
+    /** client_description as HTML. A stored rendering is not used when there is output to leave out. */
+    public function getClientRenderedDescriptionAttribute(): ?string
+    {
+        return $this->holdsCheckOutput()
+            ? \App\Helpers\MarkdownRenderer::render($this->client_description)
+            : $this->rendered_description;
     }
 
     public function getDisplayIdAttribute(): string

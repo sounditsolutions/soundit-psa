@@ -17,8 +17,12 @@ class WikiTicketContext
 
     public function __construct(private readonly WikiRedactor $redactor) {}
 
-    /** Bounded, pre-redacted mining context for one closed ticket. */
-    public function build(Ticket $ticket): string
+    /**
+     * Bounded, pre-redacted mining context for one closed ticket.
+     *
+     * @param  bool  $withholdCheckOutput  Leave check output out of the description (client-facing drafts)
+     */
+    public function build(Ticket $ticket, bool $withholdCheckOutput = false): string
     {
         // Degrade, never throw (r1 diff:14): contribute nothing for an unverified form ticket.
         if ($ticket->isUnverifiedContactIntake()) {
@@ -27,7 +31,8 @@ class WikiTicketContext
 
         $parts = [];
         $parts[] = 'TICKET #'.$ticket->id.': '.$ticket->subject;
-        $parts[] = "DESCRIPTION:\n".$this->clip((string) $ticket->description, self::MAX_BODY);
+        $description = $withholdCheckOutput ? $ticket->client_description : $ticket->description;
+        $parts[] = "DESCRIPTION:\n".$this->clip((string) $description, self::MAX_BODY);
         $parts[] = "RESOLUTION:\n".$this->clip((string) $ticket->resolution, self::MAX_BODY);
 
         $notes = $ticket->notes()->automationVisible()

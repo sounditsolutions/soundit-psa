@@ -185,7 +185,7 @@ class HuntressService
                 'ticket_id' => $duplicate->id,
             ]);
 
-            return T2TFieldMapper::ticketToCwFormat($duplicate);
+            return HuntressFieldMapper::ticketToCwFormat($duplicate);
         }
 
         // source_alert_id for the unified Alert — use incident report URL if extracted, else synthesize
@@ -258,7 +258,33 @@ class HuntressService
                 'source' => 'huntress',
             ]);
 
-            return T2TFieldMapper::ticketToCwFormat($ticket);
+            return HuntressFieldMapper::ticketToCwFormat($ticket);
+        }
+
+        // An alert, in any status, is linked or changed only when its client is the ticket's
+        // client. None on both sides counts as the same: as integers none is 0, which no client
+        // has. Otherwise the ticket is kept on its own, with no alert and no link record.
+        $keyedAlert = Alert::where('source', AlertSource::Huntress)
+            ->where('source_alert_id', $alertSourceId)
+            ->first();
+
+        if ($keyedAlert && (int) $keyedAlert->client_id !== (int) $ticket->client_id) {
+            // Numbers only: no title, text or link.
+            Log::warning('[Huntress CW] Alert client is not the ticket client; alert left unchanged', [
+                'alert_id' => $keyedAlert->id,
+                'alert_client_id' => $keyedAlert->client_id,
+                'ticket_id' => $ticket->id,
+                'ticket_client_id' => $ticket->client_id,
+            ]);
+
+            Log::info('[Huntress CW] Created ticket without an alert', [
+                'ticket_id' => $ticket->id,
+                'client_id' => $ticket->client_id,
+                'priority' => $priority->value,
+                'source' => 'huntress',
+            ]);
+
+            return HuntressFieldMapper::ticketToCwFormat($ticket);
         }
 
         // Create unified Alert in Ticketed status — CW compat requires ticket, alert provides monitoring visibility
@@ -303,7 +329,7 @@ class HuntressService
             'source' => 'huntress',
         ]);
 
-        return T2TFieldMapper::ticketToCwFormat($ticket);
+        return HuntressFieldMapper::ticketToCwFormat($ticket);
     }
 
     /**
@@ -371,7 +397,7 @@ class HuntressService
             }
         }
 
-        return T2TFieldMapper::ticketToCwFormat($ticket);
+        return HuntressFieldMapper::ticketToCwFormat($ticket);
     }
 
     /**

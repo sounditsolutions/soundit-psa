@@ -279,6 +279,7 @@ class AssetSourcesAutoElevateTest extends TestCase
 
     public function test_retry_after_42_yields_retry_after_s_42_and_a_cooldown_of_42(): void
     {
+        $this->freezeTime();
         // M1.4: the vendor's plain-integer Retry-After (0..300) is used.
         $asset = $this->linkedAsset();
         $this->fakeOne($asset, Http::response('', 429, ['Retry-After' => '42']));
@@ -302,6 +303,7 @@ class AssetSourcesAutoElevateTest extends TestCase
 
     public function test_a_second_sync_now_inside_the_cooldown_sends_no_request(): void
     {
+        $this->freezeTime();
         // M1.5: the 429 writes the vendor cooldown; another asset's Sync now is refused unsent.
         $client = Client::factory()->create(['autoelevate_company_id' => self::COMPANY]);
         $a = $this->linkedAsset($client);
@@ -365,6 +367,7 @@ class AssetSourcesAutoElevateTest extends TestCase
 
     public function test_the_hourly_command_after_an_interactive_429_skips_and_calls_no_vendor(): void
     {
+        $this->freezeTime();
         $asset = $this->linkedAsset();
         $this->fakeOne($asset, Http::response('', 429, ['Retry-After' => '42']));
         $this->sync($asset)->assertJsonPath('reason', 'vendor_429');

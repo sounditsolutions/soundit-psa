@@ -769,7 +769,7 @@
                         {{-- Display mode --}}
                         <div id="siteNotesDisplay">
                             @if($client->site_notes_html)
-                                <div class="note-body">{!! $client->site_notes_html !!}</div>
+                                <div class="note-body">{!! App\Helpers\StaffPagePictures::filter($client->site_notes_html) !!}</div>
                             @else
                                 <p class="text-muted mb-0">No site notes yet. Click Edit to document this client's environment, key contacts, and special procedures.</p>
                             @endif
@@ -818,7 +818,7 @@
                         {{-- Display mode --}}
                         <div id="credentialsDisplay">
                             @if($client->credentials)
-                                <div class="note-body">{!! $client->credentials_rendered !!}</div>
+                                <div class="note-body">{!! App\Helpers\StaffPagePictures::filter($client->credentials_rendered) !!}</div>
                             @else
                                 <p class="text-muted mb-0">No credentials stored. Click Edit to add vault references, access codes, and site-specific credentials.</p>
                             @endif
@@ -1747,7 +1747,7 @@
     // Lazy EasyMDE initializer — only creates editor on first Edit click
     function initEditor(textareaId) {
         var el = document.getElementById(textareaId);
-        if (!el || el.dataset.easymdeInit) return null;
+        if (!window.EasyMDE || !el || el.dataset.easymdeInit) return null;
         el.dataset.easymdeInit = 'true';
 
         var rows = parseInt(el.rows) || 4;
@@ -1773,6 +1773,9 @@
             minHeight: (rows * 24) + 'px',
             autoDownloadFontAwesome: false,
             forceSync: true,
+            previewRender: function(text, preview) {
+                return window.renderMarkdownPreview(this.parent, text, preview);
+            },
             renderingConfig: { codeSyntaxHighlighting: false }
         });
 

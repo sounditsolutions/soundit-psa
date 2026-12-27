@@ -285,6 +285,13 @@
     var quantityTypeOptions = @json(collect($quantityTypes)->map(fn($qt) => ['value' => $qt->value, 'label' => $qt->label()]));
     var licenseTypeOptions = @json($licenseTypes->map(fn($lt) => ['id' => $lt->id, 'name' => $lt->name]));
 
+    function esc(str) {
+        if (!str) return '';
+        var div = document.createElement('div');
+        div.textContent = str;
+        return div.innerHTML;
+    }
+
     function updateBar() {
         var displayCount = selectAllFilter ? totalFilterCount : selectedIds.size;
         countEl.textContent = displayCount + ' selected';
@@ -393,7 +400,7 @@
             });
             var ltOpts = '<option value="">— Keep current —</option>';
             licenseTypeOptions.forEach(function(lt) {
-                ltOpts += '<option value="' + lt.id + '">' + lt.name + '</option>';
+                ltOpts += '<option value="' + lt.id + '">' + esc(lt.name) + '</option>';
             });
             body.innerHTML = '<p class="small text-muted mb-3">Leave fields on "Keep current" to preserve existing values.</p>' +
                 '<div class="mb-3">' +

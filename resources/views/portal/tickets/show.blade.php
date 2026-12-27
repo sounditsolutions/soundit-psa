@@ -70,17 +70,17 @@
         <h6 class="mb-0">Conversation</h6>
     </div>
     <div class="card-body">
-        @if($notes->isEmpty() && $ticket->description)
+        @if($notes->isEmpty() && $ticket->client_description)
             <div class="portal-note note-client mb-3">
                 <div class="fw-semibold small mb-1 d-flex align-items-center gap-1">
                     <x-avatar :avatarUrl="$ticket->contact?->avatar_url" :name="$ticket->contact?->fullName ?? 'You'" :size="24" />
                     {{ $ticket->contact?->full_name ?? 'You' }}
                     <span class="text-muted fw-normal">&middot; {{ ($ticket->opened_at ?? $ticket->created_at)->toAppTz()->format('M j, Y g:i A') }}</span>
                 </div>
-                <div class="note-body">{!! $ticket->rendered_description !!}</div>
-                @if($ticket->attachments->where('is_inline', false)->isNotEmpty())
+                <div class="note-body">{!! $ticket->client_rendered_description !!}</div>
+                @if($ticketFiles->isNotEmpty())
                     <div class="mt-2">
-                        @foreach($ticket->attachments->where('is_inline', false) as $att)
+                        @foreach($ticketFiles as $att)
                             <a href="{{ route('portal.attachments.show', [$att->id, $att->filename]) }}" class="badge bg-light text-dark border me-1" target="_blank">
                                 <i class="bi bi-paperclip me-1"></i>{{ $att->original_filename }}
                                 <span class="text-muted">({{ number_format($att->size_bytes / 1024, 0) }} KB)</span>

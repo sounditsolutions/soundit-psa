@@ -1073,7 +1073,8 @@
                                             </form>
                                         @endunless
                                         <form method="POST" action="{{ route('assets.remove-user', [$asset, $user]) }}" class="d-inline"
-                                              onsubmit="return confirm('Remove {{ $user->full_name }} from this device?')">
+                                              data-confirm="Remove {{ $user->full_name }} from this device?"
+                                              onsubmit="return confirm(this.dataset.confirm)">
                                             @csrf
                                             @method('DELETE')
                                             <button type="submit" class="btn btn-outline-danger btn-sm py-0 px-1" title="Remove">
@@ -2341,7 +2342,7 @@ function renderNetwork(data) {
             + '<td>' + esc(iface.subnetMask || '-') + '</td>'
             + '<td>' + esc(iface.gateway || iface.defaultGateway || '-') + '</td>'
             + '<td class="small">' + esc(dns) + '</td>'
-            + '<td>' + speed + '</td></tr>';
+            + '<td>' + esc(speed) + '</td></tr>';
     });
     html += '</tbody></table></div>';
     return html;
@@ -2368,7 +2369,7 @@ function renderStorage(data) {
             html += '<tr><td>' + esc(d.model || '-') + '</td><td>' + cap + '</td>'
                 + '<td>' + esc(d.mediaType || '-') + '</td>'
                 + '<td>' + esc(d.interfaceType || '-') + '</td>'
-                + '<td>' + smartBadge + '</td><td>' + temp + '</td></tr>';
+                + '<td>' + smartBadge + '</td><td>' + esc(temp) + '</td></tr>';
         });
         html += '</tbody></table></div>';
     }
