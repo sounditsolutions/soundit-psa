@@ -62,13 +62,14 @@ class AttachmentPictureRouteTest extends TestCase
             'condition that closes its group after an escaped bracket' => ['files/{name}', ['name' => '\[x)|(.*|]d'], '/attachments/1/a.png'],
             'condition that closes its group after a set with a backslash' => ['files/{name}', ['name' => '[x\]([a])|(.*[\])[b]?'], '/attachments/1/a.png'],
             'condition that closes its group after a set with a bracket' => ['files/{name}', ['name' => '[[:alpha:](x[y])|(.*[[:alpha:])[z]'], '/attachments/1/a.png'],
+            'condition that closes its group after a negated set that starts with "]"' => ['files/{name}', ['name' => '[^]([a])|(.*[^])[b]'], '/attachments/1/a.png'],
             'condition that closes its group in a fourth part' => ['attachments/{attachment}/{name}/{size}', ['size' => 'x)|(.*'], '/attachments/1/a.png'],
             'condition that ends the search before a fourth part' => ['attachments/{attachment}/{name}/copy', ['name' => '\w+?(*ACCEPT)'], '/attachments/1/a.png'],
             'two optional parameters in a fourth part' => ['attachments/{attachment}/{name}/{size?}.{format?}', [], '/attachments/1/a.png'],
             'two optional parameters without a sign between them' => ['attachments/{attachment}/{name}/{size?}{format?}', [], '/attachments/1/a.png'],
             'condition with a tilde in a set' => ['{area}/{id}/{name}', ['area' => '[a~]ttachments'], '/attachments/1/a.png'],
             'condition in the address' => ['attachments/{path<.+>}', [], '/attachments/1/a.png'],
-            'condition on a parameter that is never left out' => ['attachments/{!path}', ['path' => '.*'], '/attachments/1/a.png'],
+            '"!" before the name of a parameter with a condition' => ['attachments/{!path}', ['path' => '.*'], '/attachments/1/a.png'],
             'default in the address' => ['attachments/{attachment}/{name}/{size?full}', [], '/attachments/1/a.png'],
         ];
     }
@@ -140,12 +141,14 @@ class AttachmentPictureRouteTest extends TestCase
     /**
      * Whether a condition may act outside its own parameter, as "x)|(.*" or "(*ACCEPT)" does. Such a route is
      * counted whatever its address is. A condition stays inside when it is plain (see isPlain) after a letter
-     * takes the place of each dot and of each set without a bracket or a backslash in it.
+     * takes the place of each dot and of each text from a "[" to the next "]" that has no other "[" and no
+     * backslash in it. "[^]" is left as it is: there the "]" belongs to the set and does not end it.
+     * The word edges "[[:<:]]" and "[[:>:]]" pass as inside: a slash and the end of the text are the same to them.
      */
     private function hasOpenCondition(SymfonyRoute $route): bool
     {
         return collect($route->getRequirements())
-            ->contains(fn (string $condition) => ! $this->isPlain(preg_replace('~\.|\[[^][\\\\]+\]~', 'x', $condition)));
+            ->contains(fn (string $condition) => ! $this->isPlain(preg_replace('~\.|\[(?!\^\])[^][\\\\]+\]~', 'x', $condition)));
     }
 
     /**
