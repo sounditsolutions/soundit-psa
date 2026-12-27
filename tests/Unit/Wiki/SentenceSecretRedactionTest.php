@@ -191,6 +191,8 @@ class SentenceSecretRedactionTest extends TestCase
             'a key at the end of a value, condition' => ['client_secret to token to zq1 end', 'client_secret to token to # end'],
             'a key joined to a short value' => ["token to xclient_secret is 'zq1 ".str_repeat('zqab ', 30)."' end", 'token to xclient_secret is # end'],
             'a sentence joined to a value' => ['secret set to zqabcredentials are "zq1 zq2" / "zq3 zq4" end', 'secret set to # end'],
+            'a sentence joined to a value, capitals' => ['secret set to zqabCREDENTIALS ARE "zq1 zq2" / "zq3 zq4" end', 'secret set to # end'],
+            'a value that starts at the closing quote of another' => ['secret set to "a token set to "zq1 zq2" end', 'secret set to # end'],
             'a sentence in place of a value' => ['secret set to credentials are "zq1 zq2" / "zq3 zq4" end', 'secret set to # end'],
             'a word in quotes with an apostrophe' => ["secret set to 'it's zq1 zq2'", 'secret set to #'],
             'a string joined to the value' => ['passphrase is "zqab" & "zqcd zqef" end', 'passphrase is # end'],
@@ -310,6 +312,7 @@ class SentenceSecretRedactionTest extends TestCase
             'another word than now' => ['The password for Bob is nowhere to be found'],
             'nothing behind it' => ['client_secret has been changed to'],
             'a mark' => ['pass set to '.self::MARK.', passphrase is '.self::MARK.', client_secret is '.self::MARK.' and token to '.self::MARK.'"}'],
+            'another key without a value behind it' => ['client_secret set to password is'],
             'a blank behind it' => ['client_secret set to '],
         ];
     }

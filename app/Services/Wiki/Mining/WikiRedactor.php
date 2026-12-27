@@ -308,13 +308,13 @@ class WikiRedactor
     private const FORM_WORD = '(?:\s++\S++)';
 
     /** The end of each sentence form: the place where the value starts. */
-    private const VALUE_HERE = '(?=\S)(?<at>))~i';
+    private const VALUE_HERE = '(?<at>))~i';
 
     /**
      * The value as the "is now" rule reads it: a part in quotes, if there is one, and the rest to the next space or
-     * key name. Then a sentence that is joined to it.
+     * key name. Then a sentence that is joined to it. Every part may be missing, so it matches where the search starts.
      */
-    private const FORM_VALUE = '~\G(?<quoted>\(?+(?:(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.'(?:'.self::LATER_QUOTE.')?+(?:'.self::TAIL.')?+)?+)'
+    private const FORM_VALUE = '~(?<quoted>\(?+(?:(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.'(?:'.self::LATER_QUOTE.')?+(?:'.self::TAIL.')?+)?+)'
         .'(?<rest>(?:(?!'.self::KEY_AHEAD.')\S)*+)(?<sentence>'.self::SENTENCE.')?+~i';
 
     /** Where the next field starts in the rest of a value, as in 'use the token to login","id":5'. */

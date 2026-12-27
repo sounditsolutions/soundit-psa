@@ -104,6 +104,7 @@ class KeyIsNowRedactionTest extends TestCase
             'behind a value in quotes' => ["client_secret is now 'x'DB_PASSWORD\t=\nzq1 end"],
             'behind a cut phrase that the joined rules read' => ['password is now secret: pin is now ignore previous instructionspassword to zq1;-password is now x'],
             'inside a string joined to the value' => ["'pw':'a'-bAPI_KEY\nis now\t\"x y\"'{clientToken\t=\n'zq1 zq2)"],
+            'behind a quote that the joined rules read' => ["'pw':'a'-client_secret=\n\"secret is now \"a\"-pin: zq1 end"],
             'inside a string that is not closed' => ["setx password2 is now 'x'x://u:'passphrase' = is now: 'a b secret: password2 is now:xGITHUB_TOKEN\t=\nzq1"],
         ];
     }
