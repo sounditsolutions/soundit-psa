@@ -2,6 +2,8 @@
 
 namespace Tests\Unit\Wiki;
 
+use App\Services\Technician\PromptFence;
+use App\Services\Wiki\Mining\RedactedText;
 use App\Services\Wiki\Mining\WikiRedactor;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -99,6 +101,9 @@ class KeyIsNowRedactionTest extends TestCase
         return [
             'behind a value' => ["client_secret is now xDB_PASSWORD\t=\nzq1 end"],
             'behind a value in quotes' => ["client_secret is now 'x'DB_PASSWORD\t=\nzq1 end"],
+            'behind a cut phrase that the joined rules read' => ['password is now secret: pin is now ignore previous instructionspassword to zq1;-password is now x'],
+            'inside a string joined to the value' => ["'pw':'a'-bAPI_KEY\nis now\t\"x y\"'{clientToken\t=\n'zq1 zq2)"],
+            'inside a string that is not closed' => ["setx password2 is now 'x'x://u:'passphrase' = is now: 'a b secret: password2 is now:xGITHUB_TOKEN\t=\nzq1"],
         ];
     }
 
@@ -109,6 +114,32 @@ class KeyIsNowRedactionTest extends TestCase
         $redactor = new WikiRedactor;
 
         $this->assertStringNotContainsString('zq1', $redactor->redact($redactor->redact($text)));
+    }
+
+    /** @return array<string, array{string}> what stands between a long value and the key name */
+    public static function joinsToTheKey(): array
+    {
+        return [
+            'plus' => ["+\u{200b}"],
+            'slash' => ["/\u{200b}"],
+            'hyphen' => ["+-\u{200b}"],
+            'full-width plus' => ["\u{ff0b}"],
+        ];
+    }
+
+    /** A caller that folds the text between two passes reads the long value and the key name as one word. */
+    #[DataProvider('joinsToTheKey')]
+    public function test_a_long_value_joined_to_the_key_name_goes_with_it(string $join): void
+    {
+        $redactor = new WikiRedactor;
+        $redacted = RedactedText::redact($redactor, "see 'zq1aaaaaaaaaaaaaaaaaaaaaaaaaa{$join}token is now set to:x end");
+
+        $this->assertStringNotContainsString('zq1', $redactor->redact((new PromptFence)->normalizeUntrusted($redacted)));
+    }
+
+    public function test_the_text_around_the_value_stays(): void
+    {
+        $this->assertSame('{"id":5,"note":"'.self::MARK.' end"}', (new WikiRedactor)->redact('{"id":5,"note":"password is now zq1 end"}'));
     }
 
     /** The rule hides the piece that fails the scan. The rest of the message can hold something else. */
@@ -178,6 +209,9 @@ class KeyIsNowRedactionTest extends TestCase
             }
         }
 
+        $texts['one long word'] = [str_repeat('a', 200000).' is now x'];
+        $texts['one long word of two parts'] = [str_repeat('a+', 100000).' is now x'];
+
         return $texts;
     }
 
@@ -194,5 +228,21 @@ class KeyIsNowRedactionTest extends TestCase
         foreach (array_column($violations, 'pattern') as $pattern) {
             $this->assertSame(1, preg_match($pattern, $text), $pattern);
         }
+    }
+
+    /** Without the compiled patterns a long word in front of "is now" must not be read again from each letter. */
+    public function test_a_long_word_is_fast_without_compiled_patterns(): void
+    {
+        $jit = ini_set('pcre.jit', '0');
+        try {
+            $start = microtime(true);
+            $violations = (new WikiRedactor)->scan(str_repeat('b', 5000).' is now x');
+            $seconds = microtime(true) - $start;
+        } finally {
+            ini_set('pcre.jit', (string) $jit);
+        }
+
+        $this->assertSame([], $violations);
+        $this->assertLessThan(1.0, $seconds);
     }
 }

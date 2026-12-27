@@ -290,13 +290,15 @@ class WikiRedactor
      * A key word, "is now" and a value, as in "password is now x", "pin is now set to: x" and "secret: is now 'x y'".
      * These run on the text as it came in, apart from the joined rules, so that neither takes a key from the other.
      * The value can end in a key word of its own, as in "secret is now xpin is now: y", so "is now" may follow again.
+     * Letters, digits, + / _ - and characters outside ASCII joined to the front of the key word go with it: a long
+     * value there is known by its length, and a caller that redacts twice would no longer find it.
      *
      * The first word of an ordinary sentence goes too, as in "the password is now required". Still missed, among
      * others: the later words of a value that is not in plain quotes; other words between the key word and "is now",
      * as in "the password for the router is now x"; and other verbs, as in "password has been changed to x".
      */
     private const IS_NOW_PATTERNS = [
-        'key is now' => '~(?:(?<!\w)\w*?|)(?:'.self::AFFIXED_KEY.'|passphrase|(?<![A-Za-z0-9])pin)(?:\\\\*+["\'])?+(?:'.self::IS_NOW.self::IS_NOW_VALUE.')++(?:'.self::SENTENCE.')?+~i',
+        'key is now' => '~(?:(?<![\w+/\x80-\xff-])[\w+/\x80-\xff-]*?|)(?:'.self::AFFIXED_KEY.'|passphrase|(?<![A-Za-z0-9])pin)(?:\\\\*+["\'])?+(?:'.self::IS_NOW.self::IS_NOW_VALUE.')++(?:'.self::SENTENCE.')?+~i',
     ];
 
     private const MARK = '[REDACTED:credential]';
@@ -465,16 +467,7 @@ class WikiRedactor
     /** @param  list<array<string, string>>  $laterSets  each set is read on the text as it came in */
     private function redactWith(string $text, array $laterSets): string
     {
-        $joinedSets = array_values(array_filter($laterSets, fn (array $set): bool => $set !== self::SCRIPT_PATTERNS));
-        $olderSets = [
-            self::SECRET_PATTERNS,
-            array_replace(array_diff_key(self::SECRET_PATTERNS, ['prefixed key' => '']), self::EARLIER_PATTERNS),
-            ...array_filter($laterSets, fn (array $set): bool => $set === self::SCRIPT_PATTERNS),
-        ];
-        $changed = $this->changed($text, $olderSets);
-        if ($changed !== null && $joinedSets !== []) {
-            $changed = $this->withJoined($text, $changed, $olderSets, $joinedSets);
-        }
+        $changed = $this->hidden($text, $laterSets);
         if ($changed === null) {
             return self::MARK;
         }
@@ -489,6 +482,28 @@ class WikiRedactor
         }
 
         return $redacted;
+    }
+
+    /**
+     * As long as the text, with a zero byte where all rules kept it. Null on an engine error.
+     *
+     * @param  list<array<string, string>>  $laterSets
+     */
+    private function hidden(string $text, array $laterSets): ?string
+    {
+        $changed = $this->changed($text, [
+            self::SECRET_PATTERNS,
+            array_replace(array_diff_key(self::SECRET_PATTERNS, ['prefixed key' => '']), self::EARLIER_PATTERNS),
+            ...array_filter($laterSets, fn (array $set): bool => $set === self::SCRIPT_PATTERNS),
+        ]);
+        if ($changed !== null && in_array(self::JOINED_PATTERNS, $laterSets, true)) {
+            $changed = $this->withAdded($text, $changed, self::JOINED_PATTERNS, new self(readsJoined: false));
+        }
+        if ($changed !== null && in_array(self::IS_NOW_PATTERNS, $laterSets, true)) {
+            $changed = $this->withAdded($text, $changed, self::IS_NOW_PATTERNS, new self(readsIsNow: false));
+        }
+
+        return $changed;
     }
 
     /**
@@ -511,17 +526,18 @@ class WikiRedactor
     }
 
     /**
-     * Adds what the joined rules and the "is now" rule hide. They can hide a key name or an @ that the older rules left, and a caller
-     * that redacts twice found a value by it the second time. So where they add something, what the older rules
-     * find in their own result is hidden at once. That result is read as RedactedText leaves it, because such a
-     * caller also hides the rest of a cut instruction phrase in between.
+     * Adds what one more set hides, the joined rules or the "is now" rule. It can hide a key name or an @ that the
+     * rules before it left, and a caller that redacts twice found a value by it the second time. So where the set
+     * adds something, what the rules before it find in their own result is hidden at once. That result is read as
+     * RedactedText leaves it, because such a caller also hides the rest of a cut instruction phrase in between.
      *
-     * @param  list<array<string, string>>  $olderSets
-     * @param  list<array<string, string>>  $joinedSets
+     * @param  string  $older  what the rules before the set hide
+     * @param  array<string, string>  $patterns
+     * @param  self  $before  reads with the rules before the set
      */
-    private function withJoined(string $text, string $older, array $olderSets, array $joinedSets): ?string
+    private function withAdded(string $text, string $older, array $patterns, self $before): ?string
     {
-        $joined = $this->changed($text, $joinedSets);
+        $joined = $this->changed($text, [$patterns]);
         if ($joined === null) {
             return null;
         }
@@ -533,16 +549,18 @@ class WikiRedactor
             return $added;
         }
         $at = 0;
-        foreach (explode(self::MARK, RedactedText::redact(new self(readsJoined: false), $text)) as $kept) {
+        $between = '';
+        foreach (explode(self::MARK, RedactedText::redact($before, $text)) as $kept) {
             $place = $kept === '' ? $at : strpos($text, $kept, $at);
             if ($place === false) {
                 return null;
             }
-            $hidden = substr_replace($hidden, str_repeat("\xFF", $place - $at), $at, $place - $at);
+            $between .= str_repeat("\xFF", $place - $at).str_repeat("\0", strlen($kept));
             $at = $place + strlen($kept);
         }
+        $hidden |= str_pad($between, strlen($text), "\0");
         $fillers = preg_replace_callback('/\xFF++/', fn (array $match): string => $this->filler(substr($text, $match[0][1], strlen($match[0][0]))), $hidden, -1, $count, PREG_OFFSET_CAPTURE);
-        $again = $fillers === null ? null : $this->changed($fillers | ($text & ~$hidden), $olderSets);
+        $again = $fillers === null ? null : $before->hidden($fillers | ($text & ~$hidden), $before->laterSets());
 
         return $again === null ? null : $added | $again;
     }
