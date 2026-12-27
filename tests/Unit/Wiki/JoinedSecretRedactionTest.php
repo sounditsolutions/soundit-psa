@@ -52,6 +52,12 @@ class JoinedSecretRedactionTest extends TestCase
             'plain key, bracket' => ['secret: (pin is now zq1) end', '# end'],
             'plain key, credentials' => ['password: credentials are zq1 / zq2 end', '# end'],
             'plain key, two blanks' => ['secret:  pin  is now  zq1 end', '# end'],
+            // The same without "is now", which a rule of its own reads.
+            'plain key, two blanks, set to' => ['secret:  pin  set to  zq1 end', '# end'],
+            'plain key, two blanks, was' => ['secret: DB_TOKEN  was  zq1 end', '# end'],
+            'plain key, bracket, set to' => ['secret: (pin set to zq1) end', '# end'],
+            'quoted key, slash in the name, password to' => ['token=a,"wifi/password": password to zq1 end', '# end'],
+            'quoted key, slash in the name, token was' => ['token=a,"wifi/password":token was zq1 end', '# end'],
             // Text behind a closing quote.
             'hyphen' => ["'password' => 'a'-zq1 end", '# end'],
             'brackets' => ["'password' => 'a'(zq1 zq2)zq3 end", '# end'],
