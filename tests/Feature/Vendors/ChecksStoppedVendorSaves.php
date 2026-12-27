@@ -82,13 +82,24 @@ trait ChecksStoppedVendorSaves
     }
 
     /**
-     * Exactly the given input goes back to the form. Nothing else in the session may hold an address.
+     * The input as a browser posts it: with the form's token, and with the method when it is not POST.
      *
-     * @param  array<string, string>  $input  empty when no form may get any
+     * @param  array<string, string>  $input
+     * @return array<string, string>
      */
-    private function assertSessionKeepsNoAddress(string $name, array $input): void
+    private function asPosted(string $method, array $input): array
     {
-        $this->assertEquals($input, session('_old_input', []), "{$name}: the input kept for the form");
+        return ['_token' => 'example-token'] + ($method === 'post' ? [] : ['_method' => strtoupper($method)]) + $input;
+    }
+
+    /**
+     * Exactly the given input is kept for the form. Nothing else in the session may hold an address.
+     *
+     * @param  array<string, string>|null  $input  null when no input may be kept at all
+     */
+    private function assertSessionKeepsNoAddress(string $name, ?array $input): void
+    {
+        $this->assertSame($input, session('_old_input'), "{$name}: the input kept for the form");
         $kept = serialize(Arr::except(session()->all(), '_old_input'));
         $this->assertStringNotContainsString(self::ADDRESS_END, $kept, "{$name}: the session");
     }
@@ -101,10 +112,12 @@ trait ChecksStoppedVendorSaves
         $this->logged = [];
 
         // The Referer is another page on purpose: the answer must still land on the form or button's page.
-        $response = $this->from(route('dashboard'))->$method($url, $input);
+        $posted = $this->asPosted($method, $input);
+        $response = $this->from(route('dashboard'))->post($url, $posted);
         $this->assertSame([302, $page], [$response->status(), $response->headers->get('Location')], $name);
         $response->assertSessionMissing('success');
-        $this->assertSessionKeepsNoAddress($name, $input);
+        // A contact's button shows the sentence from an error bag and keeps no input.
+        $this->assertSessionKeepsNoAddress($name, $around === null ? $posted : null);
         $sqlstate = [1205 => 'HY000', 1213 => '40001'][$driverCode];
         $this->assertSame(["warning [Vendors] Vendor save stopped by a lock sqlstate=\"{$sqlstate}\" driver_code={$driverCode}"], $this->logged, $name);
 

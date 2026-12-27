@@ -90,6 +90,7 @@ class VendorSaveStoppedTest extends TestCase
         return [
             'refused value' => [$tooLong, 'code 22001, driver code 1406'],
             'record changed, the same SQLSTATE as a timeout' => [$changed, 'code HY000, driver code 1020'],
+            'record changed in a nested transaction' => [self::nested($changed), 'code HY000, driver code 1020'],
             'lock table full, a code between the two' => [$tableFull, 'code HY000, driver code 1206'],
             'duplicate key' => [$duplicate, 'code 23000, driver code 1062'],
             'lost connection, the same SQLSTATE as a timeout' => [$lost, 'code HY000, driver code 2006'],
@@ -109,8 +110,8 @@ class VendorSaveStoppedTest extends TestCase
 
         foreach ($saves as $name => [$method, $url, $input, $page]) {
             $this->logged = [];
-            $this->$method($url, $input)->assertStatus(500)->assertDontSee(self::SENTENCE)->assertDontSee(self::ADDRESS_END);
-            $this->assertSessionKeepsNoAddress($name, []);
+            $this->post($url, $this->asPosted($method, $input))->assertStatus(500)->assertDontSee(self::SENTENCE)->assertDontSee(self::ADDRESS_END);
+            $this->assertSessionKeepsNoAddress($name, null);
             $this->assertCount(1, $this->logged, $name);
             $this->assertStringStartsWith("error A vendor save met a database error ({$codes}). userId=", $this->logged[0], $name);
             $this->assertStringNotContainsString(self::ADDRESS_END, $this->logged[0], $name);

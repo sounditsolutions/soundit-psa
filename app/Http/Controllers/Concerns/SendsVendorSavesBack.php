@@ -31,7 +31,8 @@ trait SendsVendorSavesBack
         } catch (ValidationException $e) {
             throw $e->errorBag($bag ?? $e->errorBag)->redirectTo($url);
         } catch (PDOException $e) {
-            // Each nested transaction wraps a timeout or deadlock in an exception that has no codes of its own.
+            // Each nested transaction wraps a concurrency error, such as a timeout or deadlock, in an exception that
+            // has no codes of its own.
             for ($cause = $e; $cause instanceof DeadlockException; $cause = $cause->getPrevious());
             $code = $cause?->getCode();
             $driverCode = $cause->errorInfo[1] ?? null;
