@@ -231,18 +231,20 @@ class KeyIsNowRedactionTest extends TestCase
         }
     }
 
-    /** Where PHP does not compile patterns, a long word in front of "is now" must not be read again from each letter. */
+    /** Where PHP does not compile patterns, this rule must not read a long word in front of "is now" again from each letter. */
     public function test_a_long_word_is_fast_without_compiled_patterns(): void
     {
         // A process of its own: a pattern that this one has compiled stays compiled.
-        $code = 'require $argv[1]; $start = microtime(true); $found = (new '.WikiRedactor::class.')->scan(str_repeat("b", 5000)." is now x");'
+        $code = '$start = microtime(true); $found = preg_match($argv[1], str_repeat("b", 5000)." is now x");'
             .' echo json_encode([ini_get("pcre.jit"), $found, microtime(true) - $start]);';
-        $process = new Process([PHP_BINARY, '-d', 'pcre.jit=0', '-r', $code, (string) (new \ReflectionClass(WikiRedactor::class))->getFileName()]);
-        $process->mustRun();
-        [$jit, $found, $seconds] = json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR);
+        foreach ((new \ReflectionClass(WikiRedactor::class))->getConstant('IS_NOW_PATTERNS') as $pattern) {
+            $process = new Process([PHP_BINARY, '-d', 'pcre.jit=0', '-r', $code, $pattern]);
+            $process->mustRun();
+            [$jit, $found, $seconds] = json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR);
 
-        $this->assertSame('0', $jit);
-        $this->assertSame([], $found);
-        $this->assertLessThan(1.0, $seconds);
+            $this->assertSame('0', $jit);
+            $this->assertSame(0, $found);
+            $this->assertLessThan(1.0, $seconds);
+        }
     }
 }
