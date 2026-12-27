@@ -22,7 +22,9 @@ use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Testing\TestResponse;
 use Mockery\MockInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -103,21 +105,22 @@ class AlertsHubTestSendTextTest extends TestCase
         $this->assertFixedText($destination, 'email failed', null);
     }
 
-    public function test_the_failure_is_stored_when_the_log_cannot_be_written(): void
+    public function test_the_admin_sees_the_failure_when_the_log_cannot_be_written(): void
     {
         $destination = SignalDestination::create(['label' => 'Hook', 'type' => 'webhook', 'address' => self::ADDRESS, 'enabled' => true]);
-        $this->app->bind(WebhookSink::class, fn () => new WebhookSink(null, fn () => ['127.0.0.1']));
-        Event::listen(MessageLogged::class, function (MessageLogged $log): void {
-            if (str_starts_with($log->message, '[Signals] Test send failed')) {
-                throw new \RuntimeException('disk full');
-            }
-        });
+        $this->app->bind(WebhookSink::class, fn () => new WebhookSink(new Client(['handler' => HandlerStack::create(new MockHandler([new \RuntimeException('no route')]))])));
+        Exceptions::fake();
+        // A path below a file: the log handler cannot open it.
+        config(['logging.default' => 'broken', 'logging.channels.broken' => ['driver' => 'single', 'path' => __FILE__.'/none.log']]);
 
-        $this->signIn(UserRole::Admin);
-        $this->post(route('settings.alerts.destinations.test', $destination))->assertStatus(500);
+        $this->press($destination)->assertSessionHas('error', 'Test signal failed: delivery failed');
 
         $this->assertSame('failed', SignalDelivery::sole()->status);
+        $this->assertSame('delivery failed', SignalDelivery::sole()->error);
+        $this->assertSame('failed', $destination->fresh()->last_delivery_status);
         $this->assertSame('delivery failed', $destination->fresh()->last_error);
+        $this->expectException(\UnexpectedValueException::class);
+        Log::warning('control: this log cannot be written');
     }
 
     public static function wakeFailures(): array
