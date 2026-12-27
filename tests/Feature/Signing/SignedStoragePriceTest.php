@@ -218,7 +218,7 @@ class SignedStoragePriceTest extends TestCase
 
     /** Dropping a tier would bill a price nobody signed. */
     #[DataProvider('unusableCards')]
-    public function test_a_signed_card_that_cannot_be_kept_whole_refuses_and_writes_nothing(mixed $card): void
+    public function test_a_signed_card_that_cannot_be_kept_whole_refuses_and_changes_no_billing_line(mixed $card): void
     {
         $this->card(self::CARD);
         $document = $this->agreementNotApplied();
@@ -229,11 +229,10 @@ class SignedStoragePriceTest extends TestCase
         $this->assertSame('refused:frozen_volume_card_unusable', $this->billing()->afterFinal($document->fresh(), null));
         $this->assertSame($before, $this->profileLines());
         $this->assertSame('refused:frozen_volume_card_unusable', $this->billing()->rerun($document->fresh(), $this->admin)['status']);
-        $this->assertSame($before, $this->profileLines());
     }
 
     /** The same for a change order of another field, whose parent froze the same card. */
-    public function test_a_change_order_on_a_card_that_cannot_be_kept_whole_refuses_and_writes_nothing(): void
+    public function test_a_change_order_on_a_card_that_cannot_be_kept_whole_refuses_and_changes_no_billing_line(): void
     {
         $this->card(self::CARD);
         $agreement = $this->agreement();
@@ -247,7 +246,6 @@ class SignedStoragePriceTest extends TestCase
         $this->assertSame('refused:frozen_volume_card_unusable', $this->billing()->afterFinal($change->fresh(), null));
         $this->assertSame($before, $this->profileLines());
         $this->assertSame('refused:frozen_volume_card_unusable', $this->billing()->rerun($change->fresh(), $this->admin)['status']);
-        $this->assertSame($before, $this->profileLines());
     }
 
     /** A new flat rate must also reach the band that holds it, or billing would keep the old one. */

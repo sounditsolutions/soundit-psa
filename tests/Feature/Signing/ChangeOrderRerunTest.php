@@ -699,7 +699,7 @@ class ChangeOrderRerunTest extends TestCase
         $this->assertRerunApplies($change);
     }
 
-    /** The other way round: a line the change order moves off the storage basis has no use for a card, so it is not refused. */
+    /** The other way round: a line the change order moves off the storage basis has no use for a card, so the product's new card does not stop the run by hand. Signing refuses the changed basis itself. */
     public function test_a_basis_changed_from_storage_applies_though_the_product_got_a_card(): void
     {
         $sku = $this->storage(null);
