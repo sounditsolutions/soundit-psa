@@ -89,6 +89,8 @@ class PowerDmarcClientKeyProofTest extends TestCase
             'drift' => new Response(200, [], '{"message":"ok"}'),
             'object' => new Response(200, [], '{"data":{"error":{"code":1}}}'),
             'words' => new Response(200, [], '{"data":["denied"]}'),
+            'blank rows' => new Response(200, [], '{"data":[{},{}]}'),
+            'one blank row' => new Response(200, [], '{"data":[{"name":"a"},{}]}'),
             'other 403' => new \RuntimeException('not an answer from PowerDMARC', 403),
             '429' => new Response(429, ['Retry-After' => '0'], '{}'),
             'cut off' => new RequestException('transfer closed', new Request('GET', 'x'), new Response(200)),
@@ -155,6 +157,10 @@ class PowerDmarcClientKeyProofTest extends TestCase
             'null data' => [['health', 'null'], false, true, $say($kept, $unread, 'passed')],
             'data is an object' => [['health', 'object'], false, true, $say($kept, $unread, 'passed')],
             'data is a list of words' => [['health', 'words'], false, true, $say($kept, $unread, 'passed')],
+            'rows without a field, health refused' => [['403', 'blank rows'], false, true, $say($kept, $unread, 'refused (HTTP 403)')],
+            'rows without a field, health passed' => [['health', 'blank rows'], false, true, $say($kept, $unread, 'passed')],
+            'one row without a field' => [['health', 'one blank row'], false, true, $say($kept, $unread, 'passed')],
+            'empty, health rows without a field' => [['blank rows', 'empty'], false, true, $say($kept, self::NO_ROWS, $unread, self::EMPTY_LIMIT)],
             'an error with code 403 that is no answer' => [['health', 'other 403'], false, true, $say($kept, $unread, 'passed')],
         ];
     }

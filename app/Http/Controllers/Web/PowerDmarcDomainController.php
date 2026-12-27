@@ -501,8 +501,9 @@ class PowerDmarcDomainController extends Controller
      * a timeout or an answer without `data`. It is never matched in the
      * exception text, where a domain id of 403 would look like a refusal.
      *
-     * `data` must be a list of rows, as the vendor's spec shapes both reads.
-     * Anything else is an answer we cannot read, not an empty one.
+     * `data` must be a list of rows, as the vendor's spec shapes both reads, and
+     * each row must have at least one field. Anything else is an answer we cannot
+     * read, not an empty one.
      *
      * @param  callable(): array<string, mixed>  $read
      * @return array{result: 'rows'|'empty'|'refused'|'failed', text: string}
@@ -523,7 +524,7 @@ class PowerDmarcDomainController extends Controller
                 : 'failed (no answer, or one that could not be read)'];
         }
 
-        if (! is_array($data) || ! array_is_list($data) || array_filter($data, 'is_array') !== $data) {
+        if (! is_array($data) || ! array_is_list($data) || array_filter($data, fn ($row) => is_array($row) && $row !== []) !== $data) {
             return ['result' => 'failed', 'text' => 'failed (no answer, or one that could not be read)'];
         }
 
