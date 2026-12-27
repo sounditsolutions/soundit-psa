@@ -322,7 +322,7 @@ class TriageVendorErrorTextTest extends TestCase
 
         $this->assertSame(['tool' => 'search_tickets', 'error' => NinjaClientException::class.' HTTP 503'], $this->contextOf('[AiClient] Tool execution failed'));
         $this->assertNoErrorText();
-        $this->assertSame(json_encode(['error' => 'search_tickets failed. Kind: other. This is not an empty result.']), $this->toolResult());
+        $this->assertSame(json_encode(['error' => 'search_tickets failed. Kind: other. HTTP status: 503. This is not an empty result.']), $this->toolResult());
     }
 
     /** @return array<string, array{string, string|int|null, string|int|null}> the service's answer, the type and the code that are logged */
