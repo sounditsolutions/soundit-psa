@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Models\Ticket;
 use App\Models\TriageRun;
 use App\Services\Triage\TriagePipeline;
+use Illuminate\Contracts\Database\LostConnectionDetector;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\DB;
@@ -78,12 +79,16 @@ class RunTriagePipeline implements ShouldQueue
             Log::error('[Triage] Job failed', [
                 'ticket_id' => $this->ticketId,
                 'mode' => $this->mode,
-                'error' => $e->getMessage(),
+                'error' => TriagePipeline::describeError($e),
             ]);
 
-            // Only rethrow for retry if we have attempts left
+            // Only throw for a retry if we have attempts left
             if ($this->attempts() < $this->tries) {
-                throw $e;
+                // The queue worker logs what is thrown here, with its text and any previous error.
+                // It stops after an error whose text its own check takes for a lost database connection.
+                // That check reads only the new text, so the words "Lost connection" pass its answer on.
+                $lost = app(LostConnectionDetector::class)->causedByLostConnection($e) ? ' ("Lost connection" check matched)' : '';
+                throw new \RuntimeException('Triage job failed: '.TriagePipeline::describeError($e).$lost);
             }
         }
     }
