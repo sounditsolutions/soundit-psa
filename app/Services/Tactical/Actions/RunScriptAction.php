@@ -24,6 +24,9 @@ class RunScriptAction implements TacticalAction
 
     private const TIMEOUT_DEFAULT = 120;
 
+    /** #8354: the one sentence staff see when a script run has no known outcome. */
+    public const OUTCOME_UNKNOWN_MESSAGE = 'The script was sent, but Tactical gave no answer that shows whether it ran. It may have run. Do not run it again before checking the device.';
+
     public function __construct(
         private readonly ActionRedactor $redactor = new ActionRedactor,
     ) {}
@@ -80,6 +83,12 @@ class RunScriptAction implements TacticalAction
         return trim("Run library script #{$scriptId} {$redactedArgs}");
     }
 
+    /**
+     * #8354: `ok` needs a numeric return code. Every other answer is
+     * outcome_unknown with its text kept. That covers every bare string: Tactical's
+     * "timeout" and "natsdown" arrive as one, and so does a script's own output
+     * when its history row could not be read, and nothing tells them apart.
+     */
     public function execute(TacticalClient $client, string $agentId, array $params): TacticalActionResult
     {
         $raw = $client->runScript(
@@ -101,7 +110,17 @@ class RunScriptAction implements TacticalAction
             $stderr = null;
         }
 
-        return TacticalActionResult::ok((string) $stdout, $this->retcode($result), $stderr !== null && (string) $stderr !== '' ? (string) $stderr : null);
+        $stdout = (string) $stdout;
+        $stderr = $stderr !== null && (string) $stderr !== '' ? (string) $stderr : null;
+        $retcode = $this->retcode($result);
+
+        if ($retcode === null) {
+            $answer = trim($stdout."\n".$stderr);
+
+            return TacticalActionResult::outcomeUnknown(self::OUTCOME_UNKNOWN_MESSAGE, $answer !== '' ? $answer : null);
+        }
+
+        return TacticalActionResult::ok($stdout, $retcode, $stderr);
     }
 
     /** @return array<string, mixed> */
