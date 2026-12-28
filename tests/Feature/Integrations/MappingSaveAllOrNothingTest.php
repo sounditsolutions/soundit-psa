@@ -328,6 +328,47 @@ class MappingSaveAllOrNothingTest extends TestCase
         $this->assertSame('synthetic programming error', $this->logged[0]->message);
     }
 
+    public function test_an_error_after_the_commit_that_is_not_from_the_database_is_not_hidden(): void
+    {
+        $clients = $this->linked('qbo', 'qbo_customer_id', ['101']);
+        Event::listen(TransactionCommitted::class, fn () => throw new \LogicException('synthetic programming error'));
+
+        $response = $this->save('qbo', 'settings.qbo-clients', ['102' => $clients[0]->id]);
+
+        $this->assertSame('102', $this->links('qbo_customer_id')[$clients[0]->id]);
+        $response->assertStatus(500)->assertSessionMissing('error');
+    }
+
+    public function test_a_runtime_error_during_the_writes_is_not_taken_for_a_database_error(): void
+    {
+        $clients = $this->linked('qbo', 'qbo_customer_id', ['101']);
+        $links = $this->links('qbo_customer_id');
+        $this->failQuery($this->writeOf('qbo_customer_id'), 1, new \RuntimeException('synthetic runtime error'));
+
+        $response = $this->save('qbo', 'settings.qbo-clients', ['102' => $clients[0]->id]);
+
+        $response->assertStatus(500)->assertSessionMissing('error');
+        $this->assertSame($links, $this->links('qbo_customer_id'));
+    }
+
+    public function test_a_code_that_is_not_a_number_is_logged_as_it_is(): void
+    {
+        $clients = $this->linked('qbo', 'qbo_customer_id', ['101']);
+        $error = new class('synthetic failure') extends \PDOException
+        {
+            protected $code = 'HY000';
+        };
+        $error->errorInfo = ['HY000', 1205, 'synthetic failure'];
+        $this->failQuery($this->writeOf('qbo_customer_id'), 1, new QueryException('testing', 'update', [], $error));
+
+        $this->save('qbo', 'settings.qbo-clients', ['102' => $clients[0]->id]);
+
+        $this->assertCount(1, $this->logged);
+        $this->assertSame([
+            'exception' => QueryException::class, 'sqlstate' => 'HY000', 'driver_code' => 1205, 'code' => 'HY000', 'vendor' => 'qbo', 'client_id' => $clients[0]->id,
+        ], $this->logged[0]->context);
+    }
+
     /** @param  list<string>  $numbers */
     #[DataProvider('pages')]
     public function test_a_save_that_works_moves_keeps_and_unmaps(string $vendor, string $route, string $column, array $numbers): void
