@@ -13,8 +13,10 @@ use App\Models\WikiFact;
 use App\Models\WikiLink;
 use App\Models\WikiPage;
 use App\Models\WikiRun;
+use App\Support\ErrorSummary;
 use App\Support\WikiBudget;
 use App\Support\WikiConfig;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 
 class WikiMaintainService
@@ -29,6 +31,10 @@ class WikiMaintainService
 
     /**
      * Run all five maintenance sweeps and record one ledger row for today.
+     *
+     * The row is closed as failed if a sweep threw (the exception goes on) or if failed
+     * clients stopped the overview rebuild. Otherwise it is completed, also when some
+     * clients failed or the daily token limit ended the rebuild: regen says so.
      *
      * @return array<string, mixed> the stage_results stored on the maintain run
      */
@@ -46,18 +52,36 @@ class WikiMaintainService
             ['status' => WikiRunStatus::Running->value, 'triggered_by' => $triggeredBy, 'errors' => null],
         );
 
-        $results = [
-            'stale' => $this->stalenessSweep(),
-            'contradictions' => $this->contradictionSweep(),
-            'lint' => $this->linkLint(),
-            'open_tickets' => $this->staleOpenTicketSweep(),
-            'regen' => $this->regenStaleOverviews(),
+        $sweeps = [
+            'stale' => $this->stalenessSweep(...),
+            'contradictions' => $this->contradictionSweep(...),
+            'lint' => $this->linkLint(...),
+            'open_tickets' => $this->staleOpenTicketSweep(...),
+            'regen' => $this->regenStaleOverviews(...),
         ];
 
+        $results = [];
+        foreach ($sweeps as $stage => $sweep) {
+            try {
+                $results[$stage] = $sweep();
+            } catch (\Throwable $e) {
+                $run->update([
+                    'status' => WikiRunStatus::Failed->value,
+                    'stages_completed' => array_keys($results),
+                    'stage_results' => $results,
+                    'errors' => [['stage' => $stage, 'message' => ErrorSummary::of($e)]],
+                ]);
+
+                throw $e;
+            }
+        }
+
+        $stopped = $results['regen']['stopped'] ?? null;
         $run->update([
-            'status' => WikiRunStatus::Completed->value,
-            'stages_completed' => array_keys($results),
+            'status' => ($stopped ? WikiRunStatus::Failed : WikiRunStatus::Completed)->value,
+            'stages_completed' => array_keys($stopped ? Arr::except($results, 'regen') : $results),
             'stage_results' => $results,
+            'errors' => $stopped ? [['stage' => 'regen', 'message' => $stopped]] : null,
         ]);
 
         return $results;
@@ -195,24 +219,56 @@ class WikiMaintainService
      * Backstop for sync-driven fact changes (the sync writer never dispatches a recompose).
      * compose() returns a WikiComposeOutcome; only clients whose facts changed actually spend tokens
      * (hash-skip before any AI call), so O(clients) attempts is cheap.
+     *
+     * A failed client is counted and the walk goes on, until too many failed in a row or in
+     * total. compose() has logged the failure and closed that client's run. Only a composed
+     * client resets the count in a row: a skipped one made no AI call, and a quarantined one
+     * is no failure but gave no overview either, so it is only counted.
+     *
+     * @return array{composed: int, failed: int, quarantined: int, skipped?: string, stopped?: string}
      */
     private function regenStaleOverviews(): array
     {
+        $result = ['composed' => 0, 'failed' => 0, 'quarantined' => 0];
+        $failedInRow = 0;
+        $maxInRow = WikiConfig::maintainMaxFailedInRow();
+        $maxTotal = WikiConfig::maintainMaxFailedTotal();
+
         if (WikiBudget::dailyLimitReached()) {
-            return ['skipped' => 'budget', 'composed' => 0];
+            return ['skipped' => 'budget'] + $result;
         }
 
-        $composed = 0;
-        Client::query()->eachById(function (Client $client) use (&$composed) {
+        Client::query()->eachById(function (Client $client) use (&$result, &$failedInRow, $maxInRow, $maxTotal) {
             if (WikiBudget::dailyLimitReached()) {
+                $result['skipped'] = 'budget';
+
                 return false; // halt the chunk walk cleanly
             }
-            if ($this->composer->compose($client) === WikiComposeOutcome::Composed) {
-                $composed++;
+
+            try {
+                $outcome = $this->composer->compose($client);
+            } catch (\Throwable) {
+                $result['failed']++;
+                $failedInRow++;
+
+                if ($failedInRow >= $maxInRow) {
+                    $result['stopped'] = "{$failedInRow} failed clients in a row";
+                } elseif ($result['failed'] >= $maxTotal) {
+                    $result['stopped'] = "{$result['failed']} failed clients in total";
+                }
+
+                return ! isset($result['stopped']);
+            }
+
+            if ($outcome === WikiComposeOutcome::Composed) {
+                $result['composed']++;
+                $failedInRow = 0;
+            } elseif ($outcome === WikiComposeOutcome::Quarantined) {
+                $result['quarantined']++;
             }
         });
 
-        return ['composed' => $composed];
+        return $result;
     }
 
     /**
