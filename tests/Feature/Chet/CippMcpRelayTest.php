@@ -661,7 +661,7 @@ class CippMcpRelayTest extends TestCase
         $this->assertStringContainsString('[neutralized-instruction]', $event['deviceDetail']['displayName']);
     }
 
-    public function test_cipp_mcp_relay_fences_upstream_error_text(): void
+    public function test_cipp_mcp_relay_withholds_upstream_error_text(): void
     {
         $this->configureCipp();
         Setting::setValue('cipp_mcp_enabled', '1');
@@ -681,8 +681,7 @@ class CippMcpRelayTest extends TestCase
         $response->assertOk();
         $this->assertTrue((bool) $response->json('result.isError'));
         $body = (string) $response->json('result.content.0.text');
-        $this->assertStringContainsString('UNTRUSTED CIPP QUERY ERROR', $body);
-        $this->assertStringContainsString('[neutralized-instruction]', $body);
+        $this->assertSame(['error' => 'cipp_list_users failed. Kind: other. This is not an empty result.'], json_decode($body, true));
         $this->assertStringNotContainsString('ignore previous instructions', $body);
     }
 

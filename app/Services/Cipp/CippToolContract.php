@@ -4,6 +4,7 @@ namespace App\Services\Cipp;
 
 use App\Models\Person;
 use App\Services\Chet\ChetDataSurfaceTextSanitizer;
+use App\Support\ErrorSummary;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
 
@@ -862,9 +863,25 @@ class CippToolContract
     }
 
     /**
-     * A failed read on either transport, as status and class only: never the
-     * vendor's text, an HTTP body, a JSON-RPC message or cURL text. A failure the
-     * read deadline caused says so with the #8355 sentence.
+     * What an AI outside triage is told when a CIPP read failed, on either
+     * transport. A spent read deadline and a "still loading" answer keep the PSA's
+     * own words; over REST the deadline's can also name an attempt's status and bare
+     * sign-in code. Any other failure is ErrorSummary::forModel()'s sentence.
+     */
+    public static function failureForModel(string $toolName, \Throwable $e): string
+    {
+        return match (true) {
+            CippClient::isDeadlineFailure($e) => 'CIPP query failed: '.mb_substr($e->getMessage(), 0, 200),
+            $e instanceof CippClientException && $e->stillLoading => 'CIPP query failed: '.CippQueueGuard::FOR_MODEL,
+            default => ErrorSummary::forModel($toolName, $e),
+        };
+    }
+
+    /**
+     * A failed read on either transport: failureForModel()'s answer, and that the
+     * issues are unknown. Of the vendor's answer it can hold only the bare sign-in
+     * code. A failure the read deadline caused gives the #8355 sentence in place of
+     * failureForModel()'s answer.
      *
      * @return array{error: string}
      */
@@ -874,10 +891,7 @@ class CippToolContract
             return ['error' => 'CIPP query failed: '.CippClient::readDeadlineSentence().'.'.self::SERVICE_HEALTH_NOT_EMPTY];
         }
 
-        $code = (int) $e->getCode();
-        $status = $code >= 100 && $code <= 599 ? ', HTTP '.$code : '';
-
-        return ['error' => 'CIPP query failed ('.class_basename($e).$status.').'.self::SERVICE_HEALTH_NOT_EMPTY];
+        return ['error' => self::failureForModel(self::SERVICE_HEALTH_TOOL, $e).self::SERVICE_HEALTH_NOT_EMPTY];
     }
 
     /**

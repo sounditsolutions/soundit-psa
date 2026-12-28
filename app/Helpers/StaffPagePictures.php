@@ -3,12 +3,14 @@
 namespace App\Helpers;
 
 /**
- * Prepares stored or rendered HTML for a staff page: a picture stays only when its address is an
- * attachment of this site. Any other picture becomes its alt text, or "[picture]". placeholder()
- * decides whether that text gets a link.
+ * Prepares stored or rendered HTML for a page: a picture stays only when its address is an
+ * attachment of this site.
  *
- * Called in the staff views, where the text is printed. Stored texts, outgoing mail and the
- * portal do not use it.
+ * filter() is for staff pages: any other picture becomes its alt text, or "[picture]".
+ * placeholder() decides whether that text gets a link. forPortal() is for the client's ticket page:
+ * any other picture is taken out, and nothing stands in its place.
+ *
+ * Called in the views, where the text is printed. Stored texts and outgoing mail do not use it.
  *
  * The HTML is read tag by tag. Pictures are replaced as above, attributes that load something are
  * left out, and style and script elements go with their text. Any other tag that is not copied (see
@@ -17,7 +19,7 @@ namespace App\Helpers;
  */
 class StaffPagePictures
 {
-    /** Tags that are copied, but an input of the type image is a picture. A name with a colon or a hyphen is copied too. */
+    /** Tags that are copied, but an input whose type this class reads as image is a picture. A name with a colon or a hyphen is copied too. */
     private const TAGS = [
         'a', 'abbr', 'acronym', 'address', 'article', 'aside', 'b', 'bdi', 'bdo', 'big', 'blockquote',
         'body', 'br', 'button', 'caption', 'center', 'cite', 'code', 'col', 'colgroup', 'dd', 'del',
@@ -42,26 +44,49 @@ class StaffPagePictures
 
     private const SPACE = '\t\n\f\r ';
 
+    private const SPACE_SIGNS = "\t\n\f\r ";
+
     public static function filter(?string $html): string
+    {
+        return self::prepare($html, false);
+    }
+
+    /**
+     * The same rule for a page that a client reads, but nothing stands in the place of a picture that
+     * does not stay. The tags of a link around it go too, unless the link also holds text (see
+     * isBlank()), a kept picture or an input tag that is no picture (see pictureAddress()). They stay
+     * when the link has no end tag, or when another link starts before its end tag.
+     */
+    public static function forPortal(?string $html): string
+    {
+        return self::prepare($html, true);
+    }
+
+    private static function prepare(?string $html, bool $takeOut): string
     {
         $html = (string) $html;
 
         try {
-            return self::rewrite($html);
+            return self::rewrite($html, $takeOut);
         } catch (\Throwable) {
             // For example a limit of the regex engine: the tags of the text are removed, and each line break gets a br tag.
             return nl2br(e(strip_tags($html), false));
         }
     }
 
-    private static function rewrite(string $html): string
+    private static function rewrite(string $html, bool $takeOut): string
     {
         $out = '';
         $at = 0;
         $inLink = false;
+        // The start tag of the open link in $out, as [position, length]; whether a picture was taken out of it, and whether it shows anything.
+        $link = null;
+        $lostPicture = $shows = false;
 
         while (($open = strpos($html, '<', $at)) !== false) {
-            $out .= substr($html, $at, $open - $at);
+            $text = substr($html, $at, $open - $at);
+            $out .= $text;
+            $shows = $shows || ! self::isBlank($text);
 
             if (self::match('~\G<(/?)([a-z][^'.self::SPACE.'/>]*)~i', $html, $open, $m)) {
                 $name = strtolower($m[2]);
@@ -73,6 +98,15 @@ class StaffPagePictures
                 $copied = in_array($name, self::TAGS, true) || strpbrk($name, ':-') !== false;
 
                 if ($m[1] === '/') {
+                    if ($name === 'a' && $link !== null) {
+                        [$from, $length] = $link;
+                        $link = null;
+                        if ($lostPicture && ! $shows) {
+                            $out = substr_replace($out, '', $from, $length);
+
+                            continue;
+                        }
+                    }
                     $out .= $copied ? substr($html, $open, $at - $open) : '';
                     $inLink = $inLink && $name !== 'a';
 
@@ -81,10 +115,18 @@ class StaffPagePictures
 
                 $address = self::pictureAddress($name, $attributes);
                 $kept = $address !== null && $name === 'img' && self::isAttachment($address);
-                if ($address !== null && ! $kept) {
+                if ($address !== null && ! $kept && $takeOut) {
+                    $lostPicture = true;
+                } elseif ($address !== null && ! $kept) {
                     $out .= self::placeholder($address, self::value($attributes, 'alt') ?? '', $inLink);
                 } elseif ($kept || $copied) {
-                    $out .= self::tag($html, $open, $at, $attributes, $kept);
+                    $tag = self::tag($html, $open, $at, $attributes, $kept);
+                    if ($name === 'a') {
+                        $link = [strlen($out), strlen($tag)];
+                        $lostPicture = $shows = false;
+                    }
+                    $out .= $tag;
+                    $shows = $shows || $kept || $name === 'input';
                     $inLink = $inLink || $name === 'a';
                 } elseif ($name === 'style' || $name === 'script') {
                     $at = self::match('~</'.$name.'['.self::SPACE.'/>]~i', $html, $at, $m, $close) ? $close : strlen($html);
@@ -103,11 +145,21 @@ class StaffPagePictures
             } else {
                 // Escaped before another "<", so that it cannot join the text after a tag that is left out.
                 $at = $open + 1;
+                $shows = true;
                 $out .= ($html[$at] ?? '') === '<' ? '&lt;' : '<';
             }
         }
 
         return $out.substr($html, $at);
+    }
+
+    /**
+     * Whether the text is empty or only spaces, tabs, line breaks, form feeds and no-break spaces, the
+     * last written as the sign itself, &nbsp; or &#160;. Anything else counts as text, seen or not.
+     */
+    private static function isBlank(string $text): bool
+    {
+        return trim(strtr($text, ['&nbsp;' => '', '&#160;' => '', "\u{a0}" => '']), self::SPACE_SIGNS) === '';
     }
 
     /**

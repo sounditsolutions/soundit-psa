@@ -80,6 +80,8 @@ class StaffPagePicturesTest extends TestCase
             'encoded backslash, upper case' => ['/attachments/1/a%5Cb.png', null],
             'encoded percent' => ['/attachments/1/a%252fb.png', null],
             'encoded control character' => ['/attachments/1/a%0ab.png', null],
+            'encoded control character 10' => ['/attachments/1/a%10b.png', null],
+            'encoded control character 1f' => ['/attachments/1/a%1Fb.png', null],
             'encoded DEL' => ['/attachments/1/a%7fb.png', null],
             'broken encoding' => ['/attachments/1/a%zz.png', null],
             'backslash' => ['/attachments/1/a\\b.png', null],
@@ -168,6 +170,11 @@ class StaffPagePicturesTest extends TestCase
         $this->assertSame(
             '<a href="https://example.com/">See <b>Logo</b></a> '.self::LINK.'Two</a>',
             StaffPagePictures::filter('<a href="https://example.com/">See <b><img src="'.self::OUTSIDE.'" alt="Logo"></b></a> <img src="'.self::OUTSIDE.'" alt="Two">'),
+        );
+        // The end tag of another element does not end the link.
+        $this->assertSame(
+            '<a href="https://example.com/">See <b>x</b> Logo</a>',
+            StaffPagePictures::filter('<a href="https://example.com/">See <b>x</b> <img src="'.self::OUTSIDE.'" alt="Logo"></a>'),
         );
         $own = '<A HREF="https://example.com/"><img src="/attachments/1/a.png"></A>';
         $this->assertSame($own, StaffPagePictures::filter($own));
@@ -296,13 +303,13 @@ class StaffPagePicturesTest extends TestCase
         $before = ini_set('pcre.backtrack_limit', '1');
         $jit = ini_set('pcre.jit', '0');
         try {
-            $result = StaffPagePictures::filter('<p>Text &amp; more</p><img src="'.self::OUTSIDE.'"><img src="/attachments/1/a.png">');
+            $result = StaffPagePictures::filter('<p>Text &amp; more, 1 < 2 & "3"</p><img src="'.self::OUTSIDE.'"><img src="/attachments/1/a.png">');
         } finally {
             ini_set('pcre.backtrack_limit', $before);
             ini_set('pcre.jit', $jit);
         }
 
-        $this->assertSame('Text &amp; more', $result);
+        $this->assertSame('Text &amp; more, 1 &lt; 2 &amp; &quot;3&quot;', $result);
     }
 
     public function test_a_long_text_is_read(): void
