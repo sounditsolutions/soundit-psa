@@ -343,7 +343,8 @@ class TacticalReadOnlyToolset
                     ', and output, plus',
                     ', and stdout_withheld (whether the check wrote anything to standard output; the text is withheld), plus',
                     $tool['description'],
-                ).' Error output and other check details are neither shown nor flagged.';
+                ).' Error output and other check details are neither shown nor flagged.'
+                    .' Each check also has check_id, policy_id (the automation policy it comes from, null for a check of the device itself), run_interval in seconds (0 = the check interval of the agent), alert_severity, email_alert, text_alert and dashboard_alert. "unknown" in one of these means that Tactical\'s value was missing or unreadable, not that it is off. Tactical uses alert_severity only for ping, service and event log checks.';
             }
 
             return $tool;
@@ -2285,6 +2286,7 @@ class TacticalReadOnlyToolset
             $mismatch = TacticalPlatform::checkScriptMismatch($check, $platform);
 
             return [
+                ...$this->checkSettings($check),
                 'name' => $check['name'] ?? $check['readable_desc'] ?? 'Unknown',
                 'check_type' => isset($check['check_type']) && is_scalar($check['check_type'])
                     ? (string) $check['check_type']
@@ -2314,6 +2316,32 @@ class TacticalReadOnlyToolset
             'checks_summary' => TacticalFieldMap::checksSummaryLine($counts['total'], $counts['failing'], $counts['passing']),
             'coverage_note' => self::COVERAGE_NOTE,
             'checks' => $mapped,
+        ];
+    }
+
+    /**
+     * How a check is set up (checks/models.py). A value that is missing or of
+     * another type is 'unknown', never null, 0 or false.
+     *
+     * @param  array<string, mixed>  $check
+     * @return array<string, mixed>
+     */
+    private function checkSettings(array $check): array
+    {
+        $id = fn (mixed $value): int|string => is_int($value) && $value > 0 ? $value : 'unknown';
+        $flag = fn (string $key): bool|string => is_bool($check[$key] ?? null) ? $check[$key] : 'unknown';
+        $isNull = fn (string $key): bool => array_key_exists($key, $check) && $check[$key] === null;
+        $interval = $check['run_interval'] ?? null;
+        $severity = $check['alert_severity'] ?? null;
+
+        return [
+            'check_id' => $id($check['id'] ?? null),
+            'policy_id' => $isNull('policy') ? null : $id($check['policy'] ?? null),
+            'run_interval' => is_int($interval) && $interval >= 0 ? $interval : 'unknown',
+            'alert_severity' => $isNull('alert_severity') ? null : (in_array($severity, ['info', 'warning', 'error'], true) ? $severity : 'unknown'),
+            'email_alert' => $flag('email_alert'),
+            'text_alert' => $flag('text_alert'),
+            'dashboard_alert' => $flag('dashboard_alert'),
         ];
     }
 

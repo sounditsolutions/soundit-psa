@@ -878,6 +878,18 @@ class TacticalCheckEditDeleteTest extends TestCase
         $this->assertSame('unknown', $this->ok($this->callTool(self::UPDATE, $this->agentCheck(31, ['run_interval' => 1800])))['check']['alert_severity']);
     }
 
+    public function test_the_call_log_keeps_the_check_id_the_typed_name_and_the_typed_number_of_tasks(): void
+    {
+        $this->callTool(self::DELETE, $this->agentCheck(31, ['confirm_check_name' => 'Update check', 'confirm_task_count' => 2]));
+        $arguments = McpAuditLog::query()->where('tool_name', self::DELETE)->sole()->arguments;
+
+        $this->assertSame(31, $arguments['check_id']);
+        $this->assertSame('Update check', $arguments['confirm_check_name']);
+        $this->assertSame(2, $arguments['confirm_task_count']);
+        $this->callTool(self::UPDATE, $this->agentCheck(32, ['run_interval' => 900]));
+        $this->assertSame(32, McpAuditLog::query()->where('tool_name', self::UPDATE)->sole()->arguments['check_id']);
+    }
+
     public function test_a_credential_in_a_check_name_is_hidden(): void
     {
         $this->checks[31]['name'] = 'Check password=Example-Pass-7431';
