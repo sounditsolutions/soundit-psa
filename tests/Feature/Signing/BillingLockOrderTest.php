@@ -5,11 +5,13 @@ namespace Tests\Feature\Signing;
 use App\Models\SignableDocument;
 use App\Models\Sku;
 use App\Services\Signing\BillingApplyOnSign;
+use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\Query\Grammars\SQLiteGrammar;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Tests\TestCase;
 
 /**
@@ -19,7 +21,8 @@ use Tests\TestCase;
  * between the contract and the profile, and a product's volume card comes before
  * the profile. An apply locks the documents before the records and a restore the
  * other way round; both lock the contract first, so for one contract they
- * take turns. Only reads that ask for a lock are seen here, not the locks a write
+ * take turns. That needs a lock on the contract that is not shared, and one
+ * transaction around all of them, so both are checked too. Only reads that ask for a lock are seen here, not the locks a write
  * takes, and every table such a read names counts. Synthetic data only.
  */
 class BillingLockOrderTest extends TestCase
@@ -54,12 +57,20 @@ class BillingLockOrderTest extends TestCase
             });
         }
         $base = $connection->transactionLevel();
-        $tables = $outside = [];
+        $tables = $outside = $sharedContract = $transactions = [];
+        $begun = 0;
         $listening = true;
-        DB::listen(function ($query) use (&$tables, &$outside, &$listening, $base): void {
+        Event::listen(function (TransactionBeginning $event) use (&$begun, $base): void {
+            $begun += $event->connection->transactionLevel() === $base + 1 ? 1 : 0;
+        });
+        DB::listen(function ($query) use (&$tables, &$outside, &$sharedContract, &$transactions, &$begun, &$listening, $base): void {
             if ($listening && preg_match('/^\s*select\b.*(for update|lock in share mode)/is', $query->sql)) {
                 preg_match_all('/\b(?:from|join)\s+[`"]?(\w+)/i', $query->sql, $found);
                 array_push($tables, ...$found[1]);
+                $transactions[] = $begun;
+                if (in_array('contracts', $found[1], true) && stripos($query->sql, 'for update') === false) {
+                    $sharedContract[] = $query->sql;
+                }
                 if ($query->connection->transactionLevel() <= $base) {
                     $outside[] = $query->sql;
                 }
@@ -72,6 +83,8 @@ class BillingLockOrderTest extends TestCase
             $connection->setQueryGrammar($original);
         }
         $this->assertSame([], $outside, 'A lock taken outside the transaction ends with its own query');
+        $this->assertSame([], $sharedContract, 'Two paths can hold a shared lock at once');
+        $this->assertCount(1, array_unique($transactions), 'A lock ends with its transaction, so all must be taken in one');
 
         return array_values(array_unique($tables));
     }

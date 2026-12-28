@@ -87,15 +87,15 @@ class BillingTextsAndRefusalsTest extends TestCase
         $this->assertGenerateSays('chain_orphan_final', 'A final change order does not lead back to the signed agreement.');
     }
 
-    /** The number in both sentences is the version of the change order with the bad link, 7 here, and not of its parent. */
+    /** The number in both sentences is the version of the change order with the bad link, 3 here, and not of its parent or of the newest one. */
     public function test_a_parent_that_is_not_final_and_a_broken_link_name_the_change_order(): void
     {
         $agreement = $this->agreement();
-        $parent = $this->changeOrderRow($agreement, 3, $agreement->id, 'sent');
-        $this->changeOrderRow($agreement, 7, $parent->id);
-        $this->assertGenerateSays('chain_parent_not_final', 'Change order 7 is final, but the document it changes is not.');
+        $parent = $this->changeOrderRow($agreement, 7, $agreement->id, 'sent');
+        $this->changeOrderRow($agreement, 3, $parent->id);
+        $this->assertGenerateSays('chain_parent_not_final', 'Change order 3 is final, but the document it changes is not.');
         $parent->update(['status' => 'void']);
-        $this->assertGenerateSays('chain_broken_link', 'Change order 7 does not point to a usable agreement or change order on this contract.');
+        $this->assertGenerateSays('chain_broken_link', 'Change order 3 does not point to a usable agreement or change order on this contract.');
     }
 
     // ---- INSTALL and the help ----
@@ -146,7 +146,7 @@ class BillingTextsAndRefusalsTest extends TestCase
         return [$exit, Artisan::output()];
     }
 
-    /** The stored profile lines, profiles, contract records and documents. */
+    /** The stored profile lines, profiles, contract records, documents, contracts and contract lines. */
     private function stored(): array
     {
         return [
@@ -154,6 +154,8 @@ class BillingTextsAndRefusalsTest extends TestCase
             DB::table('recurring_invoice_profiles')->orderBy('id')->get()->toArray(),
             DB::table('contract_activities')->orderBy('id')->get()->toArray(),
             DB::table('signable_documents')->orderBy('id')->get()->toArray(),
+            DB::table('contracts')->orderBy('id')->get()->toArray(),
+            DB::table('contract_lines')->orderBy('id')->get()->toArray(),
         ];
     }
 
@@ -202,8 +204,8 @@ class BillingTextsAndRefusalsTest extends TestCase
     public static function spelledCodeLengths(): array
     {
         return [
-            'no digits' => ['\u{}'], 'one digit' => ['\u{A}'], 'four digits' => ['\u{000A}'], 'five digits' => ['\u{E0001}'], 'small letters' => ['\u{e0001}'],
-            'six digits' => ['\u{10FFFF}'], 'eight digits' => ['\u{0000000A}'], 'no end' => ['\u{'], 'no end, then text' => ['\u{41 and more'],
+            'no digits' => ['\u{}'], 'one digit' => ['\u{A}'], 'two digits' => ['\u{41}'], 'three digits' => ['\u{00A}'], 'four digits' => ['\u{000A}'], 'five digits' => ['\u{E0001}'], 'small letters' => ['\u{e0001}'],
+            'six digits' => ['\u{10FFFF}'], 'seven digits' => ['\u{000000A}'], 'eight digits' => ['\u{0000000A}'], 'no end' => ['\u{'], 'no end, then text' => ['\u{41 and more'],
         ];
     }
 
