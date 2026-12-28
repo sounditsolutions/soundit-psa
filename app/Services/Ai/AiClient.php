@@ -367,7 +367,7 @@ class AiClient
                         $resultStr = substr($resultStr, 0, 50_000)."\n\n[TRUNCATED — result exceeded 50,000 characters]";
                     }
                 } catch (\Throwable $e) {
-                    $resultStr = json_encode(['error' => $e->getMessage()]);
+                    $resultStr = json_encode(['error' => ErrorSummary::forModel($toolName, $e)]);
                     Log::warning('[AiClient] Tool execution failed', [
                         'tool' => $toolName,
                         'error' => ErrorSummary::of($e),
