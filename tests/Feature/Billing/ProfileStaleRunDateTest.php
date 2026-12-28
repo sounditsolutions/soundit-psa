@@ -39,7 +39,10 @@ class ProfileStaleRunDateTest extends TestCase
             'contract_id' => $contract->id, 'name' => 'Example profile', 'is_active' => true,
             'billing_period' => 'monthly', 'billing_day' => 1, 'payment_terms_days' => 30, 'next_run_date' => '2026-08-01',
         ]);
-        $this->profile->lines()->create(['description' => 'Example care', 'quantity_type' => 'fixed', 'fixed_quantity' => 2, 'unit_price' => '40.00', 'is_taxable' => false, 'sort_order' => 0]);
+        $line = ['description' => 'Example care', 'quantity_type' => 'fixed', 'fixed_quantity' => 2, 'unit_price' => '40.00', 'is_taxable' => false, 'sort_order' => 0];
+        $source = $this->profile->lines()->create($line);
+        // A save that replaces the profile's lines clears this link.
+        $contract->lines()->create($line + ['version' => 1, 'source' => 'backfill', 'source_profile_line_id' => $source->id]);
         $this->actingAs(User::factory()->create());
     }
 
@@ -82,11 +85,11 @@ class ProfileStaleRunDateTest extends TestCase
         return array_column(app(BillingService::class)->generateInvoicesForDueProfiles(), 'status');
     }
 
-    /** Every stored row a save can touch. */
+    /** The rows of the profile, its lines, their licence types and the contract lines that point at them. */
     private function stored(): array
     {
         return array_map(fn (string $table): array => DB::table($table)->orderBy('id')->get()->all(),
-            ['recurring_invoice_profiles', 'recurring_invoice_profile_lines', 'recurring_invoice_profile_line_license_types']);
+            ['recurring_invoice_profiles', 'recurring_invoice_profile_lines', 'recurring_invoice_profile_line_license_types', 'contract_lines']);
     }
 
     public function test_a_page_opened_before_a_run_saves_nothing_and_the_profile_keeps_billing(): void
@@ -169,6 +172,35 @@ class ProfileStaleRunDateTest extends TestCase
         $this->assertEquals($stored, $this->stored());
     }
 
+    /** @return array<string, array{0: string}> */
+    public static function datesStaffSet(): array
+    {
+        return ['earlier month' => ['2026-07-15'], 'later in the same month' => ['2026-08-20']];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('datesStaffSet')]
+    public function test_a_page_opened_before_staff_moved_the_date_is_refused(string $moved): void
+    {
+        $page = $this->open();
+        $this->save(['next_run_date' => $moved] + $page)->assertSessionHas('success');
+        $stored = $this->stored();
+
+        $this->save($page)->assertSessionHas('warning', self::REFUSED)->assertSessionMissing('success');
+
+        $this->assertSame($moved, $this->profile->fresh()->next_run_date->toDateString());
+        $this->assertEquals($stored, $this->stored());
+    }
+
+    public function test_the_browser_is_asked_not_to_restore_either_date(): void
+    {
+        $html = $this->get(route('profiles.show', $this->profile))->assertOk()->getContent();
+
+        foreach (['next_run_date', 'opened_next_run_date'] as $name) {
+            $this->assertSame(1, preg_match('/<input[^>]*\sname="'.$name.'"[^>]*>/', $html, $input), $name);
+            $this->assertStringContainsString(' autocomplete="off"', $input[0], $name);
+        }
+    }
+
     public function test_a_page_that_failed_another_check_keeps_the_date_it_was_opened_with(): void
     {
         $page = $this->open();
@@ -188,6 +220,7 @@ class ProfileStaleRunDateTest extends TestCase
         foreach ([[], ['opened_next_run_date' => ''], ['opened_next_run_date' => 'not a date']] as $sent) {
             $this->save($sent + ['next_run_date' => '2026-08-01'])->assertSessionHasErrors(['opened_next_run_date' => self::NOT_SENT]);
         }
+        $this->get(route('profiles.show', $this->profile))->assertSee(self::NOT_SENT);
 
         $this->assertEquals($stored, $this->stored());
     }

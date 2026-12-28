@@ -217,7 +217,8 @@ class InvoiceRunLockNativeTest extends TestCase
      * Staff save only a new rate while a run holds the profile and has not read the
      * lines. The save must wait at the profile. If it took the lines first, each
      * would wait for the other and the database would end one as a deadlock. The run
-     * has then moved the run date, so the save is refused and stores nothing.
+     * has then moved the run date, so the save is refused and stores nothing. A save
+     * that waits for a writer that leaves the date alone goes on and stores its lines.
      */
     public function test_a_staff_save_of_the_lines_waits_for_a_run_native_mariadb(): void
     {
@@ -237,5 +238,17 @@ class InvoiceRunLockNativeTest extends TestCase
         $this->assertSame('40.00', $this->profile->lines()->sole()->unit_price, 'The refused save stored no line');
         $this->assertSame($form['next_run_date'], Invoice::sole()->invoice_date->toDateString());
         $this->assertGreaterThan($form['next_run_date'], $this->profile->fresh()->next_run_date->toDateString(), 'The save did not put the run date back');
+        $this->assertSame([true, false], [session()->has('warning'), session()->has('success')]);
+
+        $date = $this->profile->fresh()->next_run_date->toDateString();
+        $pid = $this->startChild('recurring_invoice_profiles', fn (): string => DB::transaction(
+            fn (): string => RecurringInvoiceProfile::query()->lockForUpdate()->findOrFail($this->profile->id)->name));
+        [$save, $waited] = $this->timed(fn (): string => (string) $this->actingAs($user)->patch(route('profiles.update', $this->profile),
+            ['next_run_date' => $date, 'opened_next_run_date' => $date] + $form)->getStatusCode());
+
+        $this->assertSame(['holder' => 'Example profile', 'save' => '302'], ['holder' => $this->childResult($pid), 'save' => $save]);
+        $this->assertGreaterThan(1.0, $waited, 'The second save must have waited for the lock');
+        $this->assertSame(['48.00'], $this->profile->lines()->pluck('unit_price')->all(), 'The second save stored its line');
+        $this->assertTrue(session()->has('success'));
     }
 }

@@ -97,7 +97,7 @@
                     </div>
                     <div class="mb-3">
                         <label for="next_run_date" class="form-label">Next Run Date</label>
-                        <input type="date" class="form-control" id="next_run_date" name="next_run_date"
+                        <input type="date" class="form-control" id="next_run_date" name="next_run_date" autocomplete="off"
                                value="{{ old('next_run_date', $profile->next_run_date->format('Y-m-d')) }}" required>
                         @if($profile->next_run_date->isPast())
                             @php
