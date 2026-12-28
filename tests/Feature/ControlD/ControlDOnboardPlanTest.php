@@ -596,7 +596,7 @@ class ControlDOnboardPlanTest extends TestCase
         $this->assertStringContainsString('1 named device: WS-B (asset #'.$asset->id.', agent agent-b)', TechnicianRun::find($staged['run_id'])->proposed_content);
     }
 
-    private const COVERS = 'This approval is not only for the devices this step starts on: it also covers every PC of this client on which a Tactical policy installs Control D with this client\'s code from that field. The PSA does not read Tactical policies, so this card cannot say whether there is one, which PCs it applies to or when it runs.';
+    private const COVERS = 'If a Tactical policy installs Control D with this client\'s code from that field, this approval also covers every device of this client that the policy applies to, not only the devices this step starts on. The PSA does not read Tactical policies, so this card cannot say whether there is one, which devices it applies to or when it runs.';
 
     public static function otherDevices(): array
     {
@@ -604,9 +604,9 @@ class ControlDOnboardPlanTest extends TestCase
             'two named, no other' => [2, 0, 'no other device'], 'two named, two others' => [2, 2, '2 other devices']];
     }
 
-    /** The card says that the approval reaches the client's other PCs, and counts them from the PSA's records. */
+    /** The card says what the approval covers if a Tactical policy installs Control D, and counts the client's other linked devices from the PSA's records. */
     #[\PHPUnit\Framework\Attributes\DataProvider('otherDevices')]
-    public function test_the_card_says_the_approval_covers_every_pc_of_the_client(int $named, int $others, string $count): void
+    public function test_the_card_says_what_the_approval_can_cover_and_counts_the_other_devices(int $named, int $others, string $count): void
     {
         $f = $this->onboarded();
         $ids = [];

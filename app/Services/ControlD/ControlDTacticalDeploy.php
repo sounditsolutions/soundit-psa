@@ -516,7 +516,7 @@ class ControlDTacticalDeploy
      */
     public static function coverage(Client $client, array $pins): string
     {
-        $text = 'This approval is not only for the devices this step starts on: it also covers every PC of this client on which a Tactical policy installs Control D with this client\'s code from that field. The PSA does not read Tactical policies, so this card cannot say whether there is one, which PCs it applies to or when it runs.';
+        $text = 'If a Tactical policy installs Control D with this client\'s code from that field, this approval also covers every device of this client that the policy applies to, not only the devices this step starts on. The PSA does not read Tactical policies, so this card cannot say whether there is one, which devices it applies to or when it runs.';
         if (($pins['scope'] ?? null) === self::SCOPE_ALL) {
             return $text;
         }
