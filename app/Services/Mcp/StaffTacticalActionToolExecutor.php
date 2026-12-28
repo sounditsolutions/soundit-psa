@@ -29,6 +29,7 @@ use App\Services\Tactical\Actions\ShutdownAction;
 use App\Services\Tactical\Actions\TacticalAction;
 use App\Services\Tactical\Actions\TacticalActionResult;
 use App\Services\Tactical\DetailSyncResult;
+use App\Services\Tactical\MatchingSendLock;
 use App\Services\Tactical\TacticalActionConfirmToken;
 use App\Services\Tactical\TacticalActionService;
 use App\Services\Tactical\TacticalClient;
@@ -782,6 +783,32 @@ class StaffTacticalActionToolExecutor
             return ['error' => $error];
         }
 
+        // Taken before the checks on earlier calls, and given back only when this call has its
+        // own technician_action_logs row, which is what those checks read. So a matching call
+        // through this tool is refused by the lock or sees that row. When the lock is not held,
+        // dispatch() refuses, writes its row and says why. Null for a tool that has no lock.
+        $matchingSend = $this->bus->takeMatchingSendLock($action, $asset, $params);
+        try {
+            if ($matchingSend === null || $matchingSend->isHeld()) {
+                $refusal = $this->refusalFromEarlierCalls($tool, $clientId, $ticket, $asset, $contentHash, $actorLabel);
+                if ($refusal !== null) {
+                    return $refusal;
+                }
+            }
+
+            return $this->dispatchAndAudit($tool, $action, $params, $clientId, $ticket, $asset, $contentHash, $reason, $actorLabel, $matchingSend);
+        } finally {
+            $matchingSend?->release();
+        }
+    }
+
+    /**
+     * The direct lane's own checks: an identical call in the last 24 hours, or a cooldown.
+     *
+     * @return array<string, mixed>|null the answer to the caller, or null when nothing holds the call
+     */
+    private function refusalFromEarlierCalls(string $tool, int $clientId, ?Ticket $ticket, Asset $asset, string $contentHash, string $actorLabel): ?array
+    {
         if ($this->alreadyExecuted($tool, $clientId, $contentHash)) {
             $this->auditAttempt($tool, 'blocked', $clientId, $ticket, $asset, $contentHash, "Duplicate {$tool} suppressed; no {$tool} was sent.", $actorLabel);
 
@@ -807,10 +834,29 @@ class StaffTacticalActionToolExecutor
             return ['error' => "{$tool} cooldown active for this target; no {$tool} was sent."];
         }
 
+        return null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $params
+     * @return array<string, mixed>
+     */
+    private function dispatchAndAudit(string $tool, TacticalAction $action, array $params, int $clientId, ?Ticket $ticket, Asset $asset, string $contentHash, string $reason, string $actorLabel, ?MatchingSendLock $matchingSend): array
+    {
         $token = $this->confirmTokenFor($action, $asset, $params, null);
-        $result = $this->bus->dispatch($action, $asset, null, $params, $token, $actorLabel, $ticket?->id);
+        $result = $this->bus->dispatch($action, $asset, null, $params, $token, $actorLabel, $ticket?->id, $matchingSend);
         $status = $result->isOk() ? 'executed' : $result->status;
-        $this->auditAttempt($tool, $status, $clientId, $ticket, $asset, $contentHash, $this->directSummary($tool, $asset, $reason, $result), $actorLabel);
+        try {
+            $this->auditAttempt($tool, $status, $clientId, $ticket, $asset, $contentHash, $this->directSummary($tool, $asset, $reason, $result), $actorLabel);
+        } catch (\Throwable $e) {
+            // The 24-hour check of this tool has no row to read, so the lock is not given back
+            // unless the bus refused the call before a send.
+            if (! in_array($result->status, ['denied', 'rejected', 'blocked'], true)) {
+                $matchingSend?->keepUntilItEnds();
+            }
+
+            throw $e;
+        }
 
         if (! $result->isOk()) {
             return [

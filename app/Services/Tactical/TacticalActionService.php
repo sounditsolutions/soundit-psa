@@ -24,7 +24,14 @@ use Illuminate\Support\Str;
  *   2. authorize — single-tier capability gate (else `denied`)
  *   3. validate  — action->validateParams (InvalidActionParams ⇒ `rejected`)
  *   4. confirm   — destructive actions require a valid confirm token (else `blocked`)
- *   5. execute   — a run_command matching one that ended `outcome_unknown`
+ *   5. execute   — run_command and run_script take the matching-send lock
+ *                  first (MatchingSendLock). When another request has it, or
+ *                  when the cache cannot say, the action is `blocked`, not
+ *                  sent. The lock is given back after the row of step 6 is
+ *                  written; if that row cannot be written after a send, the
+ *                  lock stays until it ends by itself. It covers sends through
+ *                  this bus only. Under the lock,
+ *                  a run_command matching one that ended `outcome_unknown`
  *                  on this agent within the hold window is `blocked`, not
  *                  sent (#3971); a run_script with the same script id and
  *                  matching arguments likewise (#8354). Otherwise action->execute, catching
@@ -74,6 +81,10 @@ class TacticalActionService
      *                                   the AI-triage path passes 'ai-triage')
      * @param  int|null  $ticketId  ticket-originated paths pass the ticket id so
      *                              the audit row carries per-incident ITIL history (m1)
+     * @param  MatchingSendLock|null  $matchingSend  a lock the caller took with
+     *                                               takeMatchingSendLock() and gives back itself. It is
+     *                                               used when it is the lock for this command or script;
+     *                                               otherwise dispatch() takes and gives back its own
      */
     public function dispatch(
         TacticalAction $action,
@@ -83,6 +94,7 @@ class TacticalActionService
         ?string $confirmToken = null,
         ?string $actorLabel = null,
         ?int $ticketId = null,
+        ?MatchingSendLock $matchingSend = null,
     ): TacticalActionResult {
         $correlationId = (string) Str::uuid();
         $agentId = $target->tacticalAsset?->agent_id;
@@ -139,6 +151,46 @@ class TacticalActionService
             }
         }
 
+        // Taken before the 24-hour holds are read, so that a matching send which was
+        // still open has written its row by the time they are.
+        $key = $this->matchingSendKey($action, $agentId, $params);
+        $ownLock = null;
+        if ($key === null) {
+            $matchingSend = null;
+        } elseif ($matchingSend === null || ! $matchingSend->isFor($key)) {
+            $matchingSend = $ownLock = MatchingSendLock::take($key);
+        }
+
+        try {
+            return $this->checkHoldsAndSend($action, $target, $actor, $label, $agentId, $params, $ticketId, $correlationId, $matchingSend);
+        } finally {
+            $ownLock?->release();
+        }
+    }
+
+    /**
+     * Steps 5 to 7 of dispatch(), under the matching-send lock when the action has one.
+     *
+     * @param  array<string, mixed>  $params  post-validateParams
+     */
+    private function checkHoldsAndSend(
+        TacticalAction $action,
+        Asset $target,
+        ?User $actor,
+        string $label,
+        string $agentId,
+        array $params,
+        ?int $ticketId,
+        string $correlationId,
+        ?MatchingSendLock $matchingSend,
+    ): TacticalActionResult {
+        if ($matchingSend !== null && ! $matchingSend->isHeld()) {
+            return $this->audit(
+                $action, $target, $actor, $label, $agentId, $params, $ticketId, $correlationId,
+                TacticalActionResult::blocked($this->notSentMessage($action, $matchingSend->state), $matchingSend->state),
+            );
+        }
+
         // #3971: a run_command whose last matching send to this agent ended
         // `outcome_unknown` may have run, so it is not sent again on the
         // assumption that it did not. Held here, at the chokepoint every lane
@@ -191,9 +243,86 @@ class TacticalActionService
         }
 
         // 6 + 7. audit and return.
-        return $this->audit(
-            $action, $target, $actor, $label, $agentId, $params, $ticketId, $correlationId, $result,
-        );
+        try {
+            return $this->audit(
+                $action, $target, $actor, $label, $agentId, $params, $ticketId, $correlationId, $result,
+            );
+        } catch (\Throwable $e) {
+            // No row shows this send, so nothing but the lock holds a repeat.
+            $matchingSend?->keepUntilItEnds();
+
+            throw $e;
+        }
+    }
+
+    /**
+     * The matching-send lock for a caller that has checks of its own to make under it. The
+     * caller passes it to dispatch() and gives it back. Null when the action has no such
+     * lock, or when dispatch() would refuse before it takes one (no agent, params not valid).
+     *
+     * @param  array<string, mixed>  $params  as they would be passed to dispatch()
+     */
+    public function takeMatchingSendLock(TacticalAction $action, Asset $target, array $params): ?MatchingSendLock
+    {
+        $agentId = $target->tacticalAsset?->agent_id;
+        if (empty($agentId)) {
+            return null;
+        }
+
+        try {
+            $key = $this->matchingSendKey($action, $agentId, $action->validateParams($params));
+        } catch (InvalidActionParams) {
+            return null;
+        }
+
+        return $key === null ? null : MatchingSendLock::take($key);
+    }
+
+    /**
+     * Null for every action but run_command and run_script. The key is a hash, so it holds
+     * no command text.
+     *
+     * @param  array<string, mixed>  $params  post-validateParams
+     */
+    private function matchingSendKey(TacticalAction $action, string $agentId, array $params): ?string
+    {
+        if (! $this->isRunCommand($action) && ! $this->isRunScript($action)) {
+            return null;
+        }
+
+        return 'tactical-matching-send:'.hash('sha256', serialize([
+            $action->key(), $agentId, $this->comparedParams($action, $this->redactor->redactParams($params)),
+        ]));
+    }
+
+    /**
+     * What makes two commands, or two script runs, on one agent match. The 24-hour holds and
+     * the matching-send lock both compare exactly this.
+     *
+     * @param  array<string, mixed>  $redacted  redacted params, as the audit row stores them
+     * @return array<int, mixed>
+     */
+    private function comparedParams(TacticalAction $action, array $redacted): array
+    {
+        return $this->isRunScript($action)
+            ? [$redacted['tactical_script_id'] ?? null, $redacted['args'] ?? null]
+            : [$redacted['shell'] ?? null, $redacted['cmd'] ?? null];
+    }
+
+    /** What staff and agents read when the matching-send lock refused a command or a script. */
+    private function notSentMessage(TacticalAction $action, string $lockState): string
+    {
+        $busy = $lockState === MatchingSendLock::BUSY;
+
+        if ($this->isRunScript($action)) {
+            return 'This script was not sent. '.($busy
+                ? 'The same script with matching arguments was started on this device less than '.MatchingSendLock::SECONDS.' seconds ago. Check the result of that one before you send it again.'
+                : 'The check for a matching script in progress could not be made. Try again.');
+        }
+
+        return 'This command was not sent. '.($busy
+            ? 'A matching command to this device was started less than '.MatchingSendLock::SECONDS.' seconds ago. Check the result of that one before you send it again.'
+            : 'The check for a matching command in progress could not be made. Try again.');
     }
 
     /**
@@ -270,7 +399,7 @@ class TacticalActionService
      */
     private function scriptHeldUntil(TacticalAction $action, string $agentId, array $params): ?CarbonInterface
     {
-        $redacted = $this->redactor->redactParams($params);
+        $compared = $this->comparedParams($action, $this->redactor->redactParams($params));
 
         $row = TacticalActionLog::query()
             ->where('action_key', $action->key())
@@ -280,8 +409,7 @@ class TacticalActionService
             ->orderByDesc('created_at')
             ->get(['params', 'created_at'])
             ->first(fn (TacticalActionLog $row): bool => is_array($row->params)
-                && ($row->params['tactical_script_id'] ?? null) === ($redacted['tactical_script_id'] ?? null)
-                && ($row->params['args'] ?? null) === ($redacted['args'] ?? null));
+                && $this->comparedParams($action, $row->params) === $compared);
 
         return $row?->created_at?->copy()->addHours(self::OUTCOME_UNKNOWN_HOLD_HOURS);
     }
@@ -307,7 +435,7 @@ class TacticalActionService
      */
     private function commandOutcomeUnknownRecently(TacticalAction $action, string $agentId, array $params): bool
     {
-        $redacted = $this->redactor->redactParams($params);
+        $compared = $this->comparedParams($action, $this->redactor->redactParams($params));
 
         return TacticalActionLog::query()
             ->where('action_key', $action->key())
@@ -316,8 +444,7 @@ class TacticalActionService
             ->where('created_at', '>=', now()->subHours(self::OUTCOME_UNKNOWN_HOLD_HOURS))
             ->get(['params'])
             ->contains(fn (TacticalActionLog $row): bool => is_array($row->params)
-                && ($row->params['shell'] ?? null) === ($redacted['shell'] ?? null)
-                && ($row->params['cmd'] ?? null) === ($redacted['cmd'] ?? null));
+                && $this->comparedParams($action, $row->params) === $compared);
     }
 
     /**

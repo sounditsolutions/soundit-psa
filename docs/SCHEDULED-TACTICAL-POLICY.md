@@ -96,7 +96,11 @@ reboot/shutdown/recovery/maintenance/service results; a raw command receipt is m
 reservations because the send itself was observed. Bus refusals decided before execution
 (`denied`/`rejected`/`blocked`) and any binding failure before the send settle `failed`,
 which claims no execution, records the operator-visible reason `no_vendor_request`
-rather than a vendor receipt, and releases the reservations too. That reason is supplied
+rather than a vendor receipt, and releases the reservations too. A command that the bus
+refuses because a matching command to the device is in progress records
+`matching_send_in_progress` instead, and one refused because that check could not be made
+records `matching_send_check_failed`; the ticket note and the cockpit then say in words that
+the command was not sent and why. Neither is tried again. These reasons are supplied
 by the Tactical dispatcher, which reaches `failed` only before the send; the shared
 coordinator never infers it from the outcome, so an adapter whose `failed` is derived
 from a vendor response body still records `vendor_receipt`. Unexpected bodies, transport
