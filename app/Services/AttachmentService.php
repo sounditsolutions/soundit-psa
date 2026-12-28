@@ -266,8 +266,9 @@ class AttachmentService
     /**
      * Scan a body for attachment URLs and link matching unlinked attachments to the given model.
      * Used after note creation to re-link ticket-level uploads to the specific note.
+     * With $exceptStaffUploads, for a text a client wrote, a file staff uploaded stays where it is.
      */
-    public function linkAttachmentsFromBody(string $body, string $attachableType, int $attachableId, int $ticketId): void
+    public function linkAttachmentsFromBody(string $body, string $attachableType, int $attachableId, int $ticketId, bool $exceptStaffUploads = false): void
     {
         // Find all attachment URLs in the body: /attachments/{id}/{filename}
         preg_match_all('#/attachments/(\d+)/#', $body, $matches);
@@ -282,6 +283,7 @@ class AttachmentService
         Attachment::whereIn('id', $ids)
             ->where('attachable_type', 'App\\Models\\Ticket')
             ->where('attachable_id', $ticketId)
+            ->when($exceptStaffUploads, fn ($q) => $q->whereNull('uploaded_by'))
             ->update([
                 'attachable_type' => $attachableType,
                 'attachable_id' => $attachableId,
