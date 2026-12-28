@@ -30,7 +30,7 @@ use App\Services\Tactical\TacticalClient;
  */
 class RunCommandAction implements TacticalAction
 {
-    /** #9584: the one sentence staff see when a command has no known outcome. */
+    /** The message TacticalActionService puts in the result of a run_command that ends `outcome_unknown` (#3971, #9584). */
     public const OUTCOME_UNKNOWN_MESSAGE = 'The command was sent, but Tactical gave no answer that shows whether it ran. It may have run. Do not run it again before checking the device.';
 
     private const TIMEOUT_MIN = 10;

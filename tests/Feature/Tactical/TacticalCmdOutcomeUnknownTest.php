@@ -70,7 +70,7 @@ class TacticalCmdOutcomeUnknownTest extends TestCase
         );
     }
 
-    private function dispatchCmdFailingWith(\Throwable|Response $e): \App\Services\Tactical\Actions\TacticalActionResult
+    private function dispatchCmdFailingWith(\Throwable $e): \App\Services\Tactical\Actions\TacticalActionResult
     {
         $http = new GuzzleClient(['base_uri' => 'https://t.example.com/', 'handler' => HandlerStack::create(new MockHandler([$e]))]);
         $bus = new TacticalActionService(new TacticalClient($http));
@@ -161,6 +161,8 @@ class TacticalCmdOutcomeUnknownTest extends TestCase
         $ticket->assets()->attach($asset->id);
         $body = ['hostname' => 'WORKSTATION-01', 'shell' => 'powershell', 'cmd' => 'Long-Job', 'timeout' => 25];
 
+        $sentAt = now()->startOfSecond();
+        $this->travelTo($sentAt);
         $first = $this->actingAs($user)->postJson(route('assets.run-tactical-command', $asset), $body);
         $first->assertStatus(500);
         $this->assertSame(self::SENTENCE, $first->json('error'));
@@ -174,19 +176,45 @@ class TacticalCmdOutcomeUnknownTest extends TestCase
         $this->assertSame(self::HELD, $fromTicket->json('error'));
         $this->assertCount(1, $history, 'no second send inside the hold');
 
-        $this->travel(TacticalActionService::OUTCOME_UNKNOWN_HOLD_HOURS)->hours();
-        $this->travel(1)->minutes();
+        $this->travelTo($sentAt->copy()->addHours(23)->addMinutes(59));
+        $late = $this->actingAs($user)->postJson(route('assets.run-tactical-command', $asset), $body);
+        $this->assertSame(self::HELD, $late->json('error'));
+        $this->assertCount(1, $history, 'still held one minute before the 24 hours end');
+
+        $this->travelTo($sentAt->copy()->addHours(24)->addMinute());
         $this->actingAs($user)->postJson(route('assets.run-tactical-command', $asset), $body);
         $this->assertCount(2, $history, 'sent again once the hold has ended');
     }
 
-    public function test_a_500_on_the_send_stays_an_error_and_sets_no_hold(): void
+    /** @return array<string, array{int}> */
+    public static function otherServerErrors(): array
     {
-        $result = $this->dispatchCmdFailingWith(new Response(500, [], ''));
+        return array_combine(
+            array_map(fn (int $s): string => "HTTP {$s}", $codes = [500, 501, 505, 520, 521, 522, 523, 525, 599]),
+            array_map(fn (int $s): array => [$s], $codes),
+        );
+    }
 
-        $this->assertSame('error', $result->status);
-        $this->assertSame('Tactical API error (HTTP 500)', $result->message);
+    #[DataProvider('otherServerErrors')]
+    public function test_another_server_error_on_the_send_stays_an_error_and_sets_no_hold(int $status): void
+    {
+        $history = [];
+        $stack = HandlerStack::create(new MockHandler([new Response($status, [], ''), new Response(200, [], (string) json_encode('done'))]));
+        $stack->push(Middleware::history($history));
+        $bus = new TacticalActionService(new TacticalClient(new GuzzleClient(['base_uri' => 'https://t.example.com/', 'handler' => $stack])));
+        $action = new RunCommandAction;
+        $actor = User::factory()->create();
+        $asset = $this->asset();
+        $params = ['shell' => 'powershell', 'cmd' => 'Long-Job', 'timeout' => 25];
+        $send = fn () => $bus->dispatch($action, $asset, $actor, $params, TacticalActionConfirmToken::issue($action->key(), 'AGENT-1', $actor->id, $action->payloadHash($action->validateParams($params))));
+
+        $first = $send();
+        $this->assertSame('error', $first->status);
+        $this->assertSame("Tactical API error (HTTP {$status})", $first->message);
         $this->assertSame('error', TacticalActionLog::sole()->result_status);
+
+        $this->assertSame('ok', $send()->status);
+        $this->assertCount(2, $history, 'the same command is sent again');
     }
 
     #[DataProvider('proxyErrors')]

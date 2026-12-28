@@ -229,6 +229,7 @@ class TacticalCmdOutcomeUnknownRetryTest extends TestCase
 
         $retry = json_decode($this->text($this->callTool($token, 'tactical_run_command', $this->runArgs($f['client']))), true);
         $this->assertSame('blocked', $retry['tactical_status']);
+        $this->assertSame('An identical tactical_run_command was sent within the last 24 hours and its outcome is unknown; it may have run. No tactical_run_command was sent: identical re-sends are refused for 24 hours after an unknown outcome. Check the device to find out whether it ran.', $retry['error'], 'the refusal of the MCP tool, not the one of the action bus');
     }
 
     /** #9584 */
@@ -298,11 +299,18 @@ class TacticalCmdOutcomeUnknownRetryTest extends TestCase
     }
 
     /** #6197: an outcome-unknown whose close loses the fence does not say the run is closed. */
-    public function test_an_outcome_unknown_whose_close_loses_the_claim_does_not_say_closed(): void
+    /** @return array<string, array{int|null}> */
+    public static function unknownOutcomes(): array
+    {
+        return ['timeout after the send' => [null]] + self::proxyErrors();
+    }
+
+    #[DataProvider('unknownOutcomes')]
+    public function test_an_outcome_unknown_whose_close_loses_the_claim_does_not_say_closed(?int $status): void
     {
         $f = $this->fixture();
         $token = McpConfig::rotateStaffToken(allowedTools: ['tactical_stage_command'], label: 'opsbot');
-        $failure = $this->sentThenTimedOut();
+        $failure = $status === null ? $this->sentThenTimedOut() : $this->httpError($status);
 
         [$run, $approval] = $this->stageAndApproveLosingTheClaim($f, $token, fn () => throw $failure);
 
