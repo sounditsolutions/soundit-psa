@@ -49,8 +49,8 @@ class TacticalTwinSendTest extends TestCase
     use RefreshDatabase;
 
     private const BUSY = [
-        'command' => 'This command was not sent. A matching command to this device was started less than 90 seconds ago. Check the result of that one before you send it again.',
-        'script' => 'This script was not sent. The same script with matching arguments was started on this device less than 90 seconds ago. Check the result of that one before you send it again.',
+        'command' => 'This command was not sent. A matching command to this device was started or requested less than 90 seconds ago. Check the result of that one before you send it again.',
+        'script' => 'This script was not sent. The same script with matching arguments was started or requested on this device less than 90 seconds ago. Check the result of that one before you send it again.',
     ];
 
     private const UNAVAILABLE = [

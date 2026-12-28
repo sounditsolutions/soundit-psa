@@ -351,7 +351,7 @@ class ScheduledTacticalTest extends TestCase
     public static function matchingSendRefusals(): array
     {
         return [
-            'busy' => ['held', 'matching_send_in_progress', 'This command was not sent. When this schedule ran, a matching command to this device had been started less than 90 seconds before. This schedule does not try again. Check the result of that command before you schedule this one again.'],
+            'busy' => ['held', 'matching_send_in_progress', 'This command was not sent. When this schedule ran, a matching command to this device had been started or requested less than 90 seconds before. This schedule does not try again. Check the result of that command before you schedule this one again.'],
             'cache failure' => ['unavailable', 'matching_send_check_failed', 'This command was not sent. The check for a matching command in progress could not be made. This schedule does not try again.'],
         ];
     }

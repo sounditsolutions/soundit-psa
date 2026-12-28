@@ -316,12 +316,12 @@ class TacticalActionService
 
         if ($this->isRunScript($action)) {
             return 'This script was not sent. '.($busy
-                ? 'The same script with matching arguments was started on this device less than '.MatchingSendLock::SECONDS.' seconds ago. Check the result of that one before you send it again.'
+                ? 'The same script with matching arguments was started or requested on this device less than '.MatchingSendLock::SECONDS.' seconds ago. Check the result of that one before you send it again.'
                 : 'The check for a matching script in progress could not be made. Try again.');
         }
 
         return 'This command was not sent. '.($busy
-            ? 'A matching command to this device was started less than '.MatchingSendLock::SECONDS.' seconds ago. Check the result of that one before you send it again.'
+            ? 'A matching command to this device was started or requested less than '.MatchingSendLock::SECONDS.' seconds ago. Check the result of that one before you send it again.'
             : 'The check for a matching command in progress could not be made. Try again.');
     }
 

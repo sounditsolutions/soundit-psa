@@ -15,7 +15,7 @@ final class ScheduledOutbox
      * note and the cockpit. Only commands reach them: a script cannot be scheduled.
      */
     public const NOT_SENT = [
-        'matching_send_in_progress' => 'This command was not sent. When this schedule ran, a matching command to this device had been started less than '.MatchingSendLock::SECONDS.' seconds before. This schedule does not try again. Check the result of that command before you schedule this one again.',
+        'matching_send_in_progress' => 'This command was not sent. When this schedule ran, a matching command to this device had been started or requested less than '.MatchingSendLock::SECONDS.' seconds before. This schedule does not try again. Check the result of that command before you schedule this one again.',
         'matching_send_check_failed' => 'This command was not sent. The check for a matching command in progress could not be made. This schedule does not try again.',
     ];
 
