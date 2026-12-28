@@ -40,6 +40,29 @@ class Attachment extends Model
         ], true);
     }
 
+    /**
+     * Whether the portal may show this file, which hangs on the ticket itself. A file with no
+     * staff uploader (from a mail or a portal upload) may be shown. A staff upload stays on the
+     * ticket until a note with its address is saved, so it can be meant for a private note: it is
+     * shown only when a note the portal shows holds its address and staff wrote or edited that
+     * note. An address in a text only a client wrote does not count, because a client can type any
+     * address. The ticket's description does not count: it does not record who wrote it.
+     */
+    public function isPortalVisibleOnTicket(Ticket $ticket): bool
+    {
+        if ($this->uploaded_by === null) {
+            return true;
+        }
+
+        $address = "%/attachments/{$this->id}/%";
+
+        return TicketNote::portalVisible()
+            ->where('ticket_id', $ticket->id)
+            ->where(fn ($q) => $q->whereNotNull('author_id')->orWhereNotNull('edited_by'))
+            ->where(fn ($q) => $q->where('body', 'like', $address)->orWhere('body_html', 'like', $address))
+            ->exists();
+    }
+
     // ── Accessors ──
 
     public function getUrlAttribute(): string
