@@ -242,8 +242,9 @@ class WikiRedactor
 
     /**
      * One other character. It stops in front of a key name or a sentence in plain letters, so that a caller that
-     * redacts twice still finds the key. An ASCII space, a sign that ends a value, a quote, & and the start of an
-     * HTML tag are not taken. A space outside ASCII is. A backslash is taken only as TAIL_BACKSLASH says, and a backtick only in front of a word.
+     * redacts twice still finds the key. An ASCII space, a sign that ends a value, an ASCII quote, & and the start
+     * of an HTML tag are not taken. A space or a quote outside ASCII is. A backslash is taken only as TAIL_BACKSLASH
+     * says, and a backtick only in front of a word.
      */
     private const TAIL_CHARACTER = '(?!'.self::SENTENCE_START.'|'.self::KEY_AHEAD.')(?:[^\s,;}\])"\'\\\\&<`]|<(?![\/!a-z])|`(?=\w)|'.self::TAIL_BACKSLASH.')';
 
@@ -258,9 +259,8 @@ class WikiRedactor
     private const TAIL_START = '(?=\w|[(\[{]|(?:[.+*\/%^\x7e@#$!?:=`-]|\|\|)++(?:[\w(\[{"\'\x80-\xff]|\\\\{1,31}+["\'])|<(?!\s)|'.self::TAIL_BACKSLASH.'|(?!\xe2\x80|\xc2[\xa0-\xbf]|\xe3\x80)[\x80-\xff])';
 
     /**
-     * Text joined to a closing quote, to the next ASCII space or the end of the value. Joined strings, and brackets as
-     * TAIL_BRACKETS reads them, are taken with the spaces and sentences in them. Outside those it stops in front of a
-     * sentence or a key name.
+     * Text joined to a closing quote. Joined strings, and brackets as TAIL_BRACKETS reads them, are taken with the
+     * spaces and sentences in them. Other text is taken one TAIL_CHARACTER at a time.
      */
     private const TAIL = '(?:'.self::TAIL_STRING.'|'.self::TAIL_TOUCHING.'|'.self::TAIL_APOSTROPHE.'|'.self::OPENING_QUOTE.self::QUOTED_VALUE.'|'.self::TAIL_START.'(?:'
         .self::TAIL_BRACKETS.'|'.self::TAIL_CHARACTER.')++)++';
@@ -437,8 +437,8 @@ class WikiRedactor
      * without that rule alone. The last two are asked for redact() and for RedactedText::redact(). They are also asked
      * for both results as PromptFence folds them, and there it counts only if the folded result of all rules passes.
      * These rules hide a leftover such as PASSWORD=""."x" that made a caller withhold a text in which something else
-     * can still be read. True on an engine error in the first search with the "is now" rule or in the fold. On one in a
-     * later search redact() withholds the whole text, and this can be false.
+     * can still be read. True on an engine error in the first search with the "is now" rule, and where a result cannot
+     * be folded here. An engine error in another search does not always make this true.
      */
     public function failsWithoutScriptRules(string $text): bool
     {
@@ -480,7 +480,10 @@ class WikiRedactor
         return false;
     }
 
-    /** Whether scan() finds nothing in the result of redact() or of RedactedText::redact() as PromptFence folds it. True on an engine error. */
+    /**
+     * Whether scan() finds nothing in the result of redact() or of RedactedText::redact() as PromptFence folds it.
+     * True if a result cannot be folded. An engine error in scan() counts as something found.
+     */
     private function passesWhenFolded(string $text): bool
     {
         foreach (array_unique([$this->redact($text), RedactedText::redact($this, $text)]) as $result) {
