@@ -532,9 +532,9 @@ class WikiRedactor
      * if the folded result of all rules passes, or that without the sentence forms and the "is now set to" rule, or
      * that without this rule alone.
      * These rules hide a leftover such as PASSWORD=""."x" that made a caller withhold a text in which something else
-     * can still be read. True on an engine error in the first search with the "is now" rule, the
-     * sentence forms or the "is now set to" rule, and where a result cannot be folded here. An engine error in another
-     * search does not always make this true.
+     * can still be read. True on an engine error in the first search with the "is now" rule, the sentence forms or the
+     * "is now set to" rule, and where a result cannot be folded here. An engine error in another search does not always
+     * make this true.
      */
     public function failsWithoutScriptRules(string $text): bool
     {
@@ -782,9 +782,10 @@ class WikiRedactor
 
     /**
      * Adds what one more set hides: the joined rules, the "is now" rule, the sentence forms or the "is now set to"
-     * rule. The set can take a key name or an @ by which the rules before it find a value when a caller has them read their own result. So where the
-     * set adds something, that second reading is made here, on the text as redact() leaves it, as RedactedText leaves
-     * it, and as PromptFence leaves that, with its label in place of an override phrase:
+     * rule. The set can take a key name or an @ by which the rules before it find a value when a caller has them read
+     * their own result. So where the set adds something, that second reading is made here, on the text as redact()
+     * leaves it, as RedactedText leaves it, and as PromptFence leaves that, with its label in place of an override
+     * phrase:
      * - what it finds is hidden at once;
      * - what it finds only after PromptFence has folded the text is left as the rules before the set leave it, key
      *   name and value. A caller that folds and redacts again hides it then, and one that folds and scans flags it.
