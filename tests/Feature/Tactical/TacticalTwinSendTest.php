@@ -24,8 +24,10 @@ use App\Services\Tactical\TacticalActionService;
 use App\Services\Tactical\TacticalClient;
 use App\Support\McpConfig;
 use GuzzleHttp\Client as GuzzleClient;
+use GuzzleHttp\Exception\ServerException;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Promise\Create;
+use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Log\Events\MessageLogged;
@@ -355,6 +357,20 @@ class TacticalTwinSendTest extends TestCase
         }
     }
 
+    public function test_a_caller_gets_no_lock_for_a_send_that_the_bus_would_refuse_first(): void
+    {
+        $store = HookedLockStore::install();
+        $bus = app(TacticalActionService::class);
+        $noAgent = Asset::factory()->create(['client_id' => $this->client->id]);
+
+        foreach (['command', 'script'] as $kind) {
+            [$action, $params] = $this->action($kind);
+            $this->assertNull($bus->takeMatchingSendLock($action, $noAgent, $params));
+            $this->assertNull($bus->takeMatchingSendLock($action, $this->assets['PC-01'], ['timeout' => 'x'] + $params));
+        }
+        $this->assertSame([], $store->names);
+    }
+
     /** @return array<string, array{string, string, string}> */
     public static function cacheFailures(): array
     {
@@ -422,6 +438,23 @@ class TacticalTwinSendTest extends TestCase
         $this->assertSame(1, $ran);
         $this->assertSame(1, $this->posts);
         $this->assertSame(['executed', 'blocked'], TechnicianActionLog::orderBy('id')->pluck('result_status')->all());
+    }
+
+    /** The second send has begun and is about to take the lock; the first runs from start to end just before it does, and its answer does not show whether it ran. */
+    #[DataProvider('kinds')]
+    public function test_the_bus_reads_its_24_hour_hold_under_the_lock(string $kind): void
+    {
+        $this->whileOpen = fn () => throw new ServerException('synthetic', new Request('POST', 'https://t.example.com/'), new Response(504));
+        $first = null;
+        HookedLockStore::install()->beforeTake = function () use ($kind, &$first): void {
+            $first = $this->dispatch($kind)->status;
+        };
+
+        $second = $this->dispatch($kind);
+
+        $this->assertSame(['outcome_unknown', 'blocked', 1], [$first, $second->status, $this->posts]);
+        $this->assertStringContainsString('It was not sent again.', (string) $second->message);
+        $this->assertNull($second->matchingSend, 'the 24-hour hold refused it, not the lock');
     }
 
     /** The second call comes when the bus has answered the first, just before the tool writes its own row. */
