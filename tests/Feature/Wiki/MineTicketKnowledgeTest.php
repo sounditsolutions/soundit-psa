@@ -14,7 +14,9 @@ use App\Models\WikiRun;
 use App\Services\Ai\AiClient;
 use App\Services\Wiki\WikiSkeletonService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Log;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
@@ -284,8 +286,13 @@ class MineTicketKnowledgeTest extends TestCase
         WikiFact::query()->forceDelete();
 
         $ticket = $this->makeClosedTicketWithResolution($client, $resolution);
+        $logged = [];
+        Log::listen(function (MessageLogged $line) use (&$logged): void {
+            $logged[] = [$line->level, $line->message, $line->context];
+        });
         MineTicketKnowledge::dispatchSync($ticket->id);
 
+        $this->assertSame([['warning', '[MineTicketKnowledge] Ticket quarantined — its text failed the withholding check', ['ticket_id' => $ticket->id]]], $logged);
         $this->assertSame([], WikiFact::pluck('statement')->all());
         $this->assertSame(1, $asked);
         $run = WikiRun::where('subject_id', $ticket->id)->sole();

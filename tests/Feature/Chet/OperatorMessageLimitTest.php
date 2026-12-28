@@ -113,6 +113,8 @@ class OperatorMessageLimitTest extends TestCase
             'message in pieces under the limit' => ['post_to_operator', ['category' => 'reply', 'message' => [RecordingWikiRedactor::text(8000), RecordingWikiRedactor::text(8001)]], ['category' => 'reply', 'message' => $withheld, 'message_length' => 16001], 'Array to string conversion'],
             'text as the name of an entry' => ['post_to_operator', ['category' => 'reply', 'message' => [$long => 'hi']], ['category' => 'reply', 'message' => $withheld, 'message_length' => 20002], 'Array to string conversion'],
             'text as the name of an argument' => ['post_to_operator', ['category' => 'reply', $long => 'hi'], ['category' => 'reply', 'argument_with_a_long_name' => $withheld, 'argument_with_a_long_name_length' => 20002], 'Unsupported MCP argument(s): '],
+            'text as the names of two arguments' => ['post_to_operator', ['category' => 'reply', $long => 'hi', 'x'.$long => 'hey'], ['category' => 'reply', 'argument_with_a_long_name' => $withheld, 'argument_with_a_long_name_length' => 20002, 'argument_with_a_long_name_2' => $withheld, 'argument_with_a_long_name_2_length' => 20004], 'Unsupported MCP argument(s): '],
+            'text as a name beside an argument with the name used for it' => ['post_to_operator', ['category' => 'reply', $long => 'hi', 'argument_with_a_long_name' => 'short'], ['category' => 'reply', 'argument_with_a_long_name' => 'short', 'argument_with_a_long_name_2' => $withheld, 'argument_with_a_long_name_2_length' => 20002], 'Unsupported MCP argument(s): '],
             'operator tool with a wrong capital' => ['Post_To_Operator', ['category' => 'reply', 'message' => $long], ['category' => 'reply', 'message' => $withheld, 'message_length' => 20000], 'Tool not allowed'],
             'a length sent by the caller' => ['teams_post_message', ['chat_or_channel' => 'operator', 'body' => $long, 'body_length' => 5], ['chat_or_channel' => 'operator', 'body' => $withheld, 'body_length' => 20000], 'Unsupported MCP argument(s): body_length'],
         ];
@@ -133,7 +135,8 @@ class OperatorMessageLimitTest extends TestCase
 
         $audit = $this->callWith(['post_to_operator', 'teams_post_message'], $tool, $arguments);
 
-        $this->assertSame([], $this->redactor->taken(self::LIMIT));
+        // 100, not the limit: a piece of the text would be a text of its own. Names and short values are given.
+        $this->assertSame([], $this->redactor->taken(100));
         $this->assertEquals($kept, $audit->arguments);
         $this->assertSame(['error', 'mcp-staff:synthetic-limit'], [$audit->status, $audit->actor_label]);
         $this->assertStringContainsString($refusal, $audit->error_message);
@@ -166,7 +169,9 @@ class OperatorMessageLimitTest extends TestCase
         $this->assertSame([RecordingWikiRedactor::mark($body)], $taken['redact']);
         $this->assertSame(12000, max(array_column(array_merge(...array_values($taken)), 0)));
         $this->assertSame('success', $audit->status);
-        $this->assertSame(['body', 'chat_or_channel'], collect($audit->arguments)->keys()->sort()->values()->all());
+        // The row holds the redacted text, so the one redact() was the audit row's.
+        $this->assertEquals(['chat_or_channel' => 'operator', 'body' => (new WikiRedactor)->redact($body)], $audit->arguments);
+        $this->assertNotSame($body, $audit->arguments['body']);
         $sent = Http::recorded(fn (Request $request): bool => str_ends_with($request->url(), '/activities'));
         $this->assertCount(1, $sent);
         $this->assertSame(hash('sha256', $body), hash('sha256', $sent->first()[0]['text']));

@@ -304,7 +304,8 @@ class WikiRedactor
      *
      * The first word of an ordinary sentence goes too, as in "the password is now required". Still missed, among
      * others: the later words of a value that is not in plain quotes. SENTENCE_FORMS reads words between the key
-     * word and "is now", and other verbs. SET_TO_PATTERNS reads the later words behind "is now set to".
+     * word and "is now", and the verbs "has been changed to", "set to", "is", "was" and "to". SET_TO_PATTERNS reads the
+     * later words behind "is now set to".
      */
     private const IS_NOW_PATTERNS = [
         'key is now' => '~(?:(?<![\w+/\x80-\xff-])[\w+/\x80-\xff-]*?|)(?:'.self::AFFIXED_KEY.'|passphrase|(?<![A-Za-z0-9])pin)(?:\\\\*+["\'])?+(?:'.self::IS_NOW.self::IS_NOW_VALUE.')++(?:'.self::SENTENCE.')?+~i',
@@ -367,6 +368,9 @@ class WikiRedactor
     /** Where the next field starts in the rest of a value, as in 'use the token to login","id":5'. */
     private const NEXT_FIELD = '~\\\\*+["\'][,;:}\])]~';
 
+    /** Beside a mark, only a value with one of these holds something to hide. */
+    private const WORD_CHARACTER = '/[\w\x80-\xff]/';
+
     /**
      * Other sentences that tell a value. Each pattern finds the place where a value starts, and its name says which
      * values are hidden there, see formValues(). The key word and the words behind it stay.
@@ -377,7 +381,9 @@ class WikiRedactor
      * and pin in front of "to", are read by SECRET_PATTERNS, which hide any value.
      *
      * An ordinary word goes too, as in "the password for the portal is now required". Still missed, by decision: a
-     * pin without a digit behind "is" or "was", and a short value without a digit in the last two forms.
+     * pin without a digit behind "is" or "was", and a short value without a digit in the last two forms. Missed too are
+     * other verbs, as in "client_secret was changed to x" and "client_secret was reset to x", and words in front of
+     * "is" or "was" alone, as in "password for the router was x1".
      */
     private const SENTENCE_FORMS = [
         'any' => '~'.self::FORM_KEY.'(?=\s++(?:has\s++been\s++changed|set)\s++to\s++'.self::VALUE_HERE,
@@ -517,10 +523,33 @@ class WikiRedactor
      * sentence forms hide it, or when the second reading in withAdded() does; withAdded() also says what the last four of
      * these leave. Each hidden stretch becomes one mark. Engine errors explicitly withhold the WHOLE text, never a
      * partial result.
+     *
+     * The sentence forms and the "is now set to" rule can hide the word by which scan() flagged a value and leave the
+     * value. A caller that scans a copy of the result would then store it. So where the result without these rules fails
+     * the scan and the result with them passes, the whole text is withheld, and also if one of those scans has an engine error.
      */
     public function redact(string $text): string
     {
-        return $this->redactWith($text, $this->laterSets());
+        $sets = $this->laterSets();
+        $older = null;
+        $changed = $this->hidden($text, $sets, $older);
+        if ($changed === null) {
+            return self::MARK;
+        }
+        $result = $this->withMarks($text, $changed);
+        // Only for the reader with all rules: failsWithoutScriptRules() needs what the other ones leave.
+        if ($older === null || ! in_array(self::SET_TO_PATTERNS, $sets, true)) {
+            return $result;
+        }
+        $before = $this->withMarks($text, $older);
+        if ($before === $result) {
+            return $result;
+        }
+        $failed = false;
+        $flagged = $this->scanWith($before, (new self(readsForms: false))->laterSets(), $failed) !== [];
+        $passes = $flagged && $this->scanWith($result, $sets, $failed) === [];
+
+        return $failed || $passes ? self::MARK : $result;
     }
 
     /**
@@ -654,8 +683,9 @@ class WikiRedactor
      * As long as the text, with a zero byte where all rules kept it. Null on an engine error.
      *
      * @param  list<array<string, string>>  $laterSets
+     * @param  string|null  $beforeForms  set to the same without the sentence forms and what came after them, if they are read
      */
-    private function hidden(string $text, array $laterSets): ?string
+    private function hidden(string $text, array $laterSets, ?string &$beforeForms = null): ?string
     {
         $changed = $this->changed($text, [
             self::SECRET_PATTERNS,
@@ -669,6 +699,7 @@ class WikiRedactor
             $changed = $this->withAdded($text, $changed, $this->changed($text, [self::IS_NOW_PATTERNS]), new self(readsIsNow: false));
         }
         if ($changed !== null && in_array(self::SENTENCE_FORMS, $laterSets, true)) {
+            $beforeForms = $changed;
             $changed = $this->withAdded($text, $changed, $this->changedByForms($text), new self(readsForms: false));
         }
         if ($changed !== null && in_array(self::SET_TO_PATTERNS, $laterSets, true)) {
@@ -736,8 +767,17 @@ class WikiRedactor
                 $value = $quoted.($inQuotes && strspn($rest, ',;:}])') > 0 ? '' : $field[0]);
             }
             $left = str_replace(self::MARK, '', $value);
-            if (($left === '' && ! ($any && $sentence !== '')) || ($left !== $value && ! preg_match('/[\w\x80-\xff]/', $left))) {
+            if ($left === '' && ! ($any && $sentence !== '')) {
                 continue;
+            }
+            if ($left !== $value) {
+                $hasWord = preg_match(self::WORD_CHARACTER, $left);
+                if ($hasWord === false) {
+                    return null;
+                }
+                if ($hasWord === 0) {
+                    continue;
+                }
             }
             if ($any || strpbrk($left, '0123456789') !== false
                 || ($name === 'digit or long' && mb_strlen($left, 'UTF-8') >= self::LONG_VALUE)) {
@@ -978,9 +1018,10 @@ class WikiRedactor
 
     /**
      * @param  list<array<string, string>>  $laterSets
+     * @param  bool  $failed  set to true on an engine error, which also counts as a violation
      * @return array<int, array{class: string, pattern: string}>
      */
-    private function scanWith(string $text, array $laterSets): array
+    private function scanWith(string $text, array $laterSets, bool &$failed = false): array
     {
         $violations = [];
         $secrets = array_merge(array_values(self::SECRET_PATTERNS), array_values(self::EARLIER_PATTERNS), ...array_map(array_values(...), $laterSets));
@@ -994,6 +1035,7 @@ class WikiRedactor
                     $result = preg_match($pattern, $text);
                 }
                 if ($result === false) {
+                    $failed = true;
                     $violations[] = ['class' => 'credential', 'pattern' => $pattern];
                 } elseif ($result === 1) {
                     $violations[] = ['class' => $class, 'pattern' => $pattern];
@@ -1002,6 +1044,7 @@ class WikiRedactor
         }
         $result = $this->hideDistinctive($text);
         if ($result === null) {
+            $failed = true;
             $violations[] = ['class' => 'credential', 'pattern' => self::CANDIDATE_PATTERN];
         } elseif ($result !== $text) {
             $violations[] = ['class' => 'credential', 'pattern' => self::CANDIDATE_PATTERN];

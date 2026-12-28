@@ -346,6 +346,55 @@ class SentenceSecretRedactionTest extends TestCase
         $this->assertFalse($redactor->failsWithoutScriptRules('client_secret is zq1 end'));
     }
 
+    /** @return array<string, array{string, string}> the text, and what the rules before the sentence forms leave of it */
+    public static function textsWhoseFlaggedWordIsHidden(): array
+    {
+        return [
+            'set to' => ["pw:is\nnow set to pin= is now\n://@zq0x", self::MARK."\nnow set to pin= is now\n://@zq0x"],
+            'is now' => ["://passphrase is\nnow @zq7x", "://passphrase is\nnow @zq7x"],
+            'beside ordinary text' => ["The router: ://passphrase is\nnow @zq7x\nBob has the key.", "The router: ://passphrase is\nnow @zq7x\nBob has the key."],
+        ];
+    }
+
+    /**
+     * The forms hide the word by which the scan flagged the value, and the value stays. A copy of that result would
+     * pass a scan, so the whole text is withheld.
+     */
+    #[DataProvider('textsWhoseFlaggedWordIsHidden')]
+    public function test_a_text_whose_flagged_word_is_hidden_beside_a_readable_value_is_withheld_whole(string $text, string $before): void
+    {
+        $older = new WikiRedactor(readsForms: false);
+        $this->assertSame($before, $older->redact($text));
+        $this->assertNotSame([], $older->scan($before));
+
+        $this->assertSame(self::MARK, (new WikiRedactor)->redact($text));
+    }
+
+    /** Also where one of the two scans behind that decision fails, or any search before them. */
+    public function test_a_failed_search_withholds_a_text_whose_flagged_word_is_hidden(): void
+    {
+        $text = "://passphrase is\nnow @zq7x";
+        $process = new Process([PHP_BINARY, dirname(__DIR__, 2).'/Fixtures/sentence-forms-engine-error.php', $text]);
+        $process->mustRun();
+        $row = json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR);
+
+        $this->assertGreaterThan(20, $row['calls']);
+        $this->assertSame(array_fill(1, $row['calls'], self::MARK), $row['failed']);
+        // A reader without the "is now set to" rule leaves the text as the forms leave it: failsWithoutScriptRules() asks for that.
+        $this->assertSame("://passphrase is\n".self::MARK.' @zq7x', (new WikiRedactor(readsSetTo: false))->redact($text));
+    }
+
+    /** Only then: not where the earlier result passed the scan, and not where the new result still fails it. */
+    public function test_a_text_is_not_withheld_whole_where_no_flag_is_lost(): void
+    {
+        $redactor = new WikiRedactor;
+        $this->assertSame('the client_secret is '.self::MARK.' end', $redactor->redact('the client_secret is zq1 end'));
+
+        $flagged = $redactor->redact('the client_secret is zq1 and you must always reboot');
+        $this->assertSame('the client_secret is '.self::MARK.' and you must always reboot', $flagged);
+        $this->assertNotSame([], $redactor->scan($flagged));
+    }
+
     /** @return array<string, array{string}> */
     public static function flaggedByAFormAfterTheFold(): array
     {
@@ -516,11 +565,14 @@ class SentenceSecretRedactionTest extends TestCase
     public function test_hostile_text_has_no_engine_error(string $text): void
     {
         $redactor = new WikiRedactor;
-        $redactor->redact($text);
-        $this->assertSame(PREG_NO_ERROR, preg_last_error());
-        // scan() goes on after an engine error and reports it, so each hit must be a real match.
-        foreach (array_column($redactor->scan($text), 'pattern') as $pattern) {
-            $this->assertSame(1, preg_match($pattern, $text), $pattern);
+        $sets = (new \ReflectionMethod($redactor, 'laterSets'))->invoke($redactor);
+        // Null is what a failed search gives, whichever searches come behind it. redact() makes the mark of it.
+        $this->assertNotNull((new \ReflectionMethod($redactor, 'hidden'))->invoke($redactor, $text, $sets));
+        // scan() goes on after an engine error and reports it as a hit; this tells the two apart.
+        foreach (['text' => $text, 'result' => $redactor->redact($text)] as $name => $read) {
+            $failed = false;
+            (new \ReflectionMethod($redactor, 'scanWith'))->invokeArgs($redactor, [$read, $sets, &$failed]);
+            $this->assertFalse($failed, $name);
         }
     }
 }

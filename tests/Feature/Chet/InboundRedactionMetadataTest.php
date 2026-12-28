@@ -143,14 +143,15 @@ class InboundRedactionMetadataTest extends TestCase
     }
 
     /**
-     * The redacted text passes the scan: the word that flagged its last line is hidden, the value there is not.
-     * Only the check of the text as it came in withholds the message.
+     * The rules hide the word that flagged the last line and not the value there. redact() gives the mark alone, because
+     * a copy of the rest would pass a scan. The mark passes the scan too, so only the check of the text as it came in
+     * withholds the message.
      */
     public function test_a_message_whose_flagged_word_is_hidden_beside_a_readable_value_is_withheld(): void
     {
         $text = "pw:is\nnow set to pin= is now\n://@zq0x";
         $redactor = app(WikiRedactor::class);
-        $this->assertSame("[REDACTED:credential]\n://@zq0x", $redactor->redact($text));
+        $this->assertSame('[REDACTED:credential]', $redactor->redact($text));
         $this->assertSame([], $redactor->scan($redactor->redact($text)));
 
         foreach (['sanitizeForPromptWithMeta', 'sanitizeForStorage'] as $method) {
