@@ -62,7 +62,7 @@ class AiClient
      *
      * @return array<string, mixed>
      *
-     * @throws AiJsonException if the answer gives no JSON object or array
+     * @throws AiJsonException if parseJson() reads no JSON object or array from the answer
      */
     public function completeJson(string $system, string $userMessage, int $maxTokens = 2048): array
     {
@@ -515,7 +515,7 @@ class AiClient
         );
     }
 
-    /** A type or code from the service's error, never a sentence: its message can quote what we sent. */
+    /** A type, code or stop reason from the service, never a sentence: that can quote what we sent. */
     private static function errorWord(mixed $value): string|int|null
     {
         return is_int($value) || (is_string($value) && preg_match('/\A[A-Za-z0-9_.-]{1,64}\z/', $value)) ? $value : null;
@@ -646,7 +646,7 @@ class AiClient
             'response_length' => strlen($text),
         ]);
 
-        throw new AiJsonException($response->stopReason, $jsonError, strlen($text));
+        throw new AiJsonException((string) (self::errorWord($response->stopReason) ?? 'unknown'), $jsonError, strlen($text));
     }
 
     // ── Helper: Build assistant content for tool loop ──

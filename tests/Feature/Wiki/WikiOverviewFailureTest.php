@@ -137,6 +137,24 @@ class WikiOverviewFailureTest extends TestCase
         $this->assertSame(['failed', 'completed'], $this->composeStatuses());
     }
 
+    public function test_a_type_error_does_not_stop_the_next_client(): void
+    {
+        $this->clients(2);
+        // The stop reason is a list, which the typed answer object refuses: an Error, not an Exception.
+        $answer = json_decode((string) $this->good()->getBody(), true);
+        $this->aiAnswers([new Response(200, [], json_encode(['stop_reason' => ['a']] + $answer)), $this->good()]);
+
+        try {
+            $regen = app(WikiMaintainService::class)->run()['regen'];
+        } catch (\Throwable $e) {
+            $regen = $e::class;
+        }
+
+        $this->assertSame(['composed' => 1, 'failed' => 1, 'quarantined' => 0], $regen);
+        $this->assertSame(['failed', 'completed'], $this->composeStatuses());
+        $this->assertSame(['TypeError'], array_column(array_column($this->failureLines(), 'context'), 'message'));
+    }
+
     public function test_when_both_limits_are_reached_at_once_the_first_one_is_named(): void
     {
         Setting::setValue('wiki_maintain_max_failed_total', '3');
@@ -234,7 +252,7 @@ class WikiOverviewFailureTest extends TestCase
         [$client] = $this->clients(1);
         $page = WikiPage::forClient($client->id)->where('kind', WikiPageKind::Environment->value)->first();
         $this->fact($page, 'Two servers, both old');
-        $thrown = new \LogicException(self::CLIENT_NAME.' '.self::ANSWER_TEXT);
+        $thrown = new \TypeError(self::CLIENT_NAME.' '.self::ANSWER_TEXT); // an Error, not an Exception
         $this->mock(WikiFactService::class)->shouldReceive('markDisputed')->andThrow($thrown);
         $this->aiAnswers([]);
 
@@ -246,7 +264,7 @@ class WikiOverviewFailureTest extends TestCase
         }
 
         $this->assertSame($thrown, $caught);
-        $this->assertMaintain('failed', ['stale'], [['stage' => 'contradictions', 'message' => 'LogicException']], null);
+        $this->assertMaintain('failed', ['stale'], [['stage' => 'contradictions', 'message' => 'TypeError']], null);
         $this->assertEquals(['stale' => ['total' => 0, 'by_client' => []]], WikiRun::where('run_type', 'maintain')->sole()->stage_results);
         $this->assertNothingPrivate();
     }
@@ -303,9 +321,9 @@ class WikiOverviewFailureTest extends TestCase
         $this->assertNothingPrivate();
     }
 
-    public function test_the_row_is_closed_also_when_the_log_cannot_be_written(): void
+    public function test_a_log_that_throws_neither_leaves_the_row_open_nor_hides_the_failure(): void
     {
-        $this->clients(1);
+        [$client] = $this->clients(1);
         $this->aiAnswers([$this->bad(200, 30)]);
         Event::listen(MessageLogged::class, function (MessageLogged $e) {
             if (str_starts_with($e->message, '[WikiOverview]')) {
@@ -313,8 +331,14 @@ class WikiOverviewFailureTest extends TestCase
             }
         });
 
-        app(WikiMaintainService::class)->run();
+        try {
+            app(WikiOverviewComposer::class)->compose($client);
+            $caught = null;
+        } catch (\Throwable $e) {
+            $caught = $e::class;
+        }
 
+        $this->assertSame('App\Services\Ai\AiJsonException', $caught);
         $this->assertSame(['failed'], $this->composeStatuses());
         $this->assertSame(230, WikiBudget::tokensUsedToday());
     }
@@ -480,6 +504,8 @@ class WikiOverviewFailureTest extends TestCase
     /** Neither the answer's text nor the client's name, in the log at any level or in any run row. */
     private function assertNothingPrivate(): void
     {
+        // json_encode() shows nothing of an exception, but the log file would show its message.
+        array_walk_recursive($this->log, fn ($value) => $this->assertFalse($value instanceof \Throwable, 'An exception in a log line'));
         $written = json_encode([$this->log, WikiRun::all()->toArray()], JSON_THROW_ON_ERROR);
         foreach ([self::CLIENT_NAME, self::ANSWER_TEXT] as $private) {
             $this->assertSame(0, substr_count($written, $private), $private);

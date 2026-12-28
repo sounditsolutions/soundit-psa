@@ -57,7 +57,8 @@ PROMPT;
      * stopped without probing the DB. Existing callers that already discard the
      * void return are unaffected — PHP allows ignoring a return value.
      *
-     * A failure is logged, closes the run row if there is one, and is thrown again.
+     * A failure closes the run row if there is one and is thrown again, also when the
+     * log line about it cannot be written.
      */
     public function compose(Client $client): WikiComposeOutcome
     {
@@ -70,15 +71,17 @@ PROMPT;
 
             try {
                 Log::warning('[WikiOverview] Compose failed', ['client_id' => $client->id] + $reason);
-            } finally { // the row is closed also when the log cannot be written
-                if ($run) {
-                    $tokens = $this->tokensSince($tokensBefore);
-                    $run->update([
-                        'status' => WikiRunStatus::Failed->value,
-                        'errors' => [['stage' => 'compose'] + $reason],
-                        'ai_tokens_used' => array_sum($tokens) > 0 ? $tokens : null,
-                    ]);
-                }
+            } catch (\Throwable) {
+                // $e says what went wrong here; the log's own failure must not replace it.
+            }
+
+            if ($run) {
+                $tokens = $this->tokensSince($tokensBefore);
+                $run->update([
+                    'status' => WikiRunStatus::Failed->value,
+                    'errors' => [['stage' => 'compose'] + $reason],
+                    'ai_tokens_used' => array_sum($tokens) > 0 ? $tokens : null,
+                ]);
             }
 
             throw $e;

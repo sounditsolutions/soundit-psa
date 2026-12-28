@@ -221,8 +221,8 @@ class WikiMaintainService
      * (hash-skip before any AI call), so O(clients) attempts is cheap.
      *
      * A failed client is counted and the walk goes on, until too many failed with no success
-     * between them, or in total. compose() logs the failure and closes that client's run if it
-     * had one. Only a composed client is a success here: a skipped one made no AI call, and a
+     * between them, or in total. Logging the failure and closing that client's run, if it had
+     * one, is compose()'s part. Only a composed client is a success here: a skipped one made no AI call, and a
      * quarantined one is no failure but gave no overview either, so it is only counted.
      *
      * @return array{composed: int, failed: int, quarantined: int, skipped?: string, stopped?: string}

@@ -29,6 +29,8 @@ class AiClientJsonFailureTest extends TestCase
             'the braced part is the last one tried' => ["Here it is: {\"a\": \"b\nc\"}", 'Control character error, possibly incorrectly encoded'],
             'valid JSON, but a number' => ['42', 'Not an object or array'],
             'empty' => ['', 'Syntax error'],
+            // It holds an array, but outside a fence only braces are looked for.
+            'an array after other text' => ['Here: ["a"]', 'Syntax error'],
         ];
     }
 
@@ -50,6 +52,14 @@ class AiClientJsonFailureTest extends TestCase
     {
         $this->assertSame('unknown', $this->failure('anthropic', ['content' => [['type' => 'text', 'text' => 'no']]])->stopReason);
         $this->assertSame('unknown', $this->failure('openai', ['choices' => [['message' => ['content' => 'no']]]])->stopReason);
+    }
+
+    public function test_a_stop_reason_that_is_not_one_word_is_unknown(): void
+    {
+        $sentence = 'stopped at: Two servers';
+
+        $this->assertSame('unknown', $this->failure('anthropic', ['content' => [['type' => 'text', 'text' => 'no']], 'stop_reason' => $sentence])->stopReason);
+        $this->assertSame('unknown', $this->failure('openai', ['choices' => [['message' => ['content' => 'no'], 'finish_reason' => $sentence]]])->stopReason);
     }
 
     public function test_the_other_provider_gives_its_finish_reason(): void
