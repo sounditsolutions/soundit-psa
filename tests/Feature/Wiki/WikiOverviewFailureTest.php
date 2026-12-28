@@ -27,6 +27,7 @@ use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /** One client's failed overview: what the walk, both run rows, the log and the command make of it. */
@@ -106,8 +107,8 @@ class WikiOverviewFailureTest extends TestCase
     public function test_it_stops_after_ten_failed_clients_in_total(): void
     {
         $this->clients(16);
-        $pair = [$this->bad(), $this->bad(), $this->good()];
-        $this->aiAnswers([...$pair, ...$pair, ...$pair, ...$pair, ...$pair, $this->good()]);
+        $three = [$this->bad(), $this->bad(), $this->good()];
+        $this->aiAnswers([...$three, ...$three, ...$three, ...$three, ...$three, $this->good()]);
 
         app(WikiMaintainService::class)->run();
 
@@ -125,7 +126,7 @@ class WikiOverviewFailureTest extends TestCase
     {
         $this->clients(2);
         // Valid JSON, but the text is a list. PHP's warning becomes an ErrorException, which is no RuntimeException.
-        $this->aiAnswers([$this->answer('{"overview_md": ["a"]}'), $this->good()]);
+        $this->aiAnswers([$this->answer('{"overview_md": ["a"]}', 'end_turn', 200, 30), $this->good()]);
 
         try {
             $regen = app(WikiMaintainService::class)->run()['regen'];
@@ -135,6 +136,7 @@ class WikiOverviewFailureTest extends TestCase
 
         $this->assertSame(['composed' => 1, 'failed' => 1, 'quarantined' => 0], $regen);
         $this->assertSame(['failed', 'completed'], $this->composeStatuses());
+        $this->assertEquals(['input' => 200, 'output' => 30], WikiRun::where('run_type', 'compose')->orderBy('id')->first()->ai_tokens_used);
     }
 
     public function test_a_type_error_does_not_stop_the_next_client(): void
@@ -321,13 +323,23 @@ class WikiOverviewFailureTest extends TestCase
         $this->assertNothingPrivate();
     }
 
-    public function test_a_log_that_throws_neither_leaves_the_row_open_nor_hides_the_failure(): void
+    /** @return array<string, array{\Throwable}> */
+    public static function logFailures(): array
+    {
+        return [
+            'an exception' => [new \UnexpectedValueException('The log cannot be written')],
+            'an error' => [new \TypeError('The log cannot be written')],
+        ];
+    }
+
+    #[DataProvider('logFailures')]
+    public function test_a_log_that_throws_neither_leaves_the_row_open_nor_hides_the_failure(\Throwable $logFailure): void
     {
         [$client] = $this->clients(1);
         $this->aiAnswers([$this->bad(200, 30)]);
-        Event::listen(MessageLogged::class, function (MessageLogged $e) {
+        Event::listen(MessageLogged::class, function (MessageLogged $e) use ($logFailure) {
             if (str_starts_with($e->message, '[WikiOverview]')) {
-                throw new \UnexpectedValueException('The log cannot be written');
+                throw $logFailure;
             }
         });
 
@@ -504,7 +516,7 @@ class WikiOverviewFailureTest extends TestCase
     /** Neither the answer's text nor the client's name, in the log at any level or in any run row. */
     private function assertNothingPrivate(): void
     {
-        // json_encode() shows nothing of an exception, but the log file would show its message.
+        // json_encode() does not write an exception's message, but the log file would show it.
         array_walk_recursive($this->log, fn ($value) => $this->assertFalse($value instanceof \Throwable, 'An exception in a log line'));
         $written = json_encode([$this->log, WikiRun::all()->toArray()], JSON_THROW_ON_ERROR);
         foreach ([self::CLIENT_NAME, self::ANSWER_TEXT] as $private) {

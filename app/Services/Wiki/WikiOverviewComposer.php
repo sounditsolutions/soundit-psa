@@ -58,7 +58,7 @@ PROMPT;
      * void return are unaffected — PHP allows ignoring a return value.
      *
      * A failure closes the run row if there is one and is thrown again, also when the
-     * log line about it cannot be written.
+     * log line about it cannot be written. If closing the row fails, that error is thrown.
      */
     public function compose(Client $client): WikiComposeOutcome
     {

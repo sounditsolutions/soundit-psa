@@ -43,8 +43,9 @@ class AiClientJsonFailureTest extends TestCase
             'usage' => ['input_tokens' => 7, 'output_tokens' => 3],
         ]);
 
-        $this->assertSame(['max_tokens', $jsonError, strlen($answer)], [$e->stopReason, $e->jsonError, $e->answerLength]);
+        $this->assertSame(['stopReason' => 'max_tokens', 'jsonError' => $jsonError, 'answerLength' => strlen($answer)], get_object_vars($e));
         $this->assertSame('Failed to parse JSON from AI response', $e->getMessage());
+        $this->assertNull($e->getPrevious());
         $this->assertInstanceOf(\RuntimeException::class, $e);
     }
 
@@ -54,10 +55,15 @@ class AiClientJsonFailureTest extends TestCase
         $this->assertSame('unknown', $this->failure('openai', ['choices' => [['message' => ['content' => 'no']]]])->stopReason);
     }
 
-    public function test_a_stop_reason_that_is_not_one_word_is_unknown(): void
+    /** @return array<string, array{string}> */
+    public static function stopReasonsThatAreNotOneWord(): array
     {
-        $sentence = 'stopped at: Two servers';
+        return ['with a colon' => ['stopped at: Two servers'], 'only letters and spaces' => ['Two servers'], '65 letters' => [str_repeat('a', 65)]];
+    }
 
+    #[DataProvider('stopReasonsThatAreNotOneWord')]
+    public function test_a_stop_reason_that_is_not_one_word_is_unknown(string $sentence): void
+    {
         $this->assertSame('unknown', $this->failure('anthropic', ['content' => [['type' => 'text', 'text' => 'no']], 'stop_reason' => $sentence])->stopReason);
         $this->assertSame('unknown', $this->failure('openai', ['choices' => [['message' => ['content' => 'no'], 'finish_reason' => $sentence]]])->stopReason);
     }
