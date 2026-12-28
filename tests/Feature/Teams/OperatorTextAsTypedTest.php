@@ -6,13 +6,16 @@ use App\Models\OperatorInbox;
 use App\Models\Setting;
 use App\Services\Chet\OperatorBridgeTextSanitizer;
 use App\Services\Chet\OperatorBridgeTools;
+use App\Services\Wiki\Mining\WikiRedactor;
 use App\Support\TeamsBotConfig;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Feature\Teams\Concerns\SendsSignedOperatorTurns;
+use Tests\Support\RecordingWikiRedactor;
 use Tests\TestCase;
 
 /**
@@ -447,5 +450,83 @@ class OperatorTextAsTypedTest extends TestCase
         $this->assertStringContainsString('a row withheld at ingest stays withheld', $description);
         $this->assertStringContainsString('their rows are credential-redacted again at poll, but the row is cut to 6,000 characters before redaction, so a credential across the cut can surface as a short fragment.', $description);
         $this->assertStringContainsString('A message from any other sender is credential-redacted.', $description);
+    }
+
+    private function recordingRedactor(): RecordingWikiRedactor
+    {
+        $redactor = new RecordingWikiRedactor;
+        $this->app->instance(WikiRedactor::class, $redactor);
+
+        return $redactor;
+    }
+
+    /** @return array<string, array{bool, int}> on the allowlist or not, characters typed */
+    public static function inboundLengths(): array
+    {
+        return [
+            'other sender, over the limit' => [false, 20000],
+            'other sender, at the limit' => [false, 16000],
+            'allowlisted sender, over the limit' => [true, 20000],
+            'allowlisted sender, at the limit' => [true, 16000],
+        ];
+    }
+
+    /** The limit counts characters: the text at the limit has more than 16,000 bytes and is read whole. */
+    #[DataProvider('inboundLengths')]
+    public function test_the_redactor_is_given_at_most_16000_characters_of_an_inbound_message(bool $allowlisted, int $length): void
+    {
+        $sender = $this->operatorUser('aad-synthetic-sender', $allowlisted);
+        $typed = RecordingWikiRedactor::text($length);
+        $this->assertGreaterThan(16000, strlen(mb_substr($typed, 0, 16000)));
+        $redactor = $this->recordingRedactor();
+
+        $row = $this->sendTurn($sender, $typed);
+
+        $this->assertSame($length, $row->text_chars);
+        $this->assertSame($allowlisted
+            ? ['scanInjectionAndMarkers' => [RecordingWikiRedactor::mark(mb_substr($typed, 0, 16000))]]
+            : RecordingWikiRedactor::fullCheckOf($typed, 16000), $redactor->taken());
+    }
+
+    public function test_a_failed_inbox_insert_gives_the_redactor_nothing_more(): void
+    {
+        $sender = $this->operatorUser('aad-synthetic-colleague', allowlisted: false);
+        $typed = RecordingWikiRedactor::text(20000);
+        DB::statement("CREATE TRIGGER synthetic_refuse_inbox BEFORE INSERT ON operator_inbox BEGIN SELECT RAISE(ABORT, 'synthetic forced failure'); END");
+        $redactor = $this->recordingRedactor();
+
+        $this->postTurn($sender, $typed)->assertStatus(500);
+
+        $this->assertSame(RecordingWikiRedactor::fullCheckOf($typed, 16000), $redactor->taken());
+    }
+
+    /** @return array<string, array{string, bool, bool}> kind, has a sender, sender on the allowlist */
+    public static function polledRows(): array
+    {
+        return [
+            'other sender' => ['human', true, false],
+            'allowlisted sender' => ['human', true, true],
+            'no sender' => ['human', false, false],
+            'agent to agent' => ['agent', true, true],
+        ];
+    }
+
+    /** The row holds more than the store writes, so the cut under test is the poll's own. */
+    #[DataProvider('polledRows')]
+    public function test_the_redactor_is_given_at_most_6000_characters_of_a_polled_row(string $kind, bool $sender, bool $allowlisted): void
+    {
+        $user = $this->operatorUser('aad-synthetic-sender', $allowlisted);
+        $stored = RecordingWikiRedactor::text(20000);
+        $row = OperatorInbox::create([
+            'conversation_id' => 'a:synthetic-operator-lane', 'kind' => $kind, 'sender_user_id' => $sender ? $user->id : null,
+            'text' => $stored, 'text_chars' => 20000, 'text_redacted' => false, 'ts' => now(),
+        ]);
+        $redactor = $this->recordingRedactor();
+
+        $this->assertArrayHasKey($row->id, $this->pollLane());
+
+        $this->assertSame($kind === 'human' && $allowlisted
+            ? ['scanInjectionAndMarkers' => [RecordingWikiRedactor::mark(mb_substr($stored, 0, 6000))]]
+            : RecordingWikiRedactor::fullCheckOf($stored, 6000), $redactor->taken());
     }
 }

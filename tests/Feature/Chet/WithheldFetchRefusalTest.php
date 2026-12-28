@@ -4,9 +4,11 @@ namespace Tests\Feature\Chet;
 
 use App\Models\OperatorInbox;
 use App\Models\Setting;
+use App\Models\User;
 use App\Services\Chet\OperatorBridgeTextSanitizer;
 use App\Services\Chet\TeamsMessageAttachments;
 use App\Services\Graph\GraphClient;
+use App\Services\Wiki\Mining\WikiRedactor;
 use App\Support\McpConfig;
 use App\Support\TeamsPersonaConfig;
 use GuzzleHttp\Handler\MockHandler;
@@ -16,6 +18,8 @@ use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Testing\TestResponse;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Support\RecordingWikiRedactor;
 use Tests\TestCase;
 
 /**
@@ -181,6 +185,31 @@ class WithheldFetchRefusalTest extends TestCase
                 $this->assertImageReturned($r);
             }
         }
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function senders(): array
+    {
+        return ['other sender' => [false], 'allowlisted sender' => [true]];
+    }
+
+    /** The row holds more than the store writes, so the cut under test is the fetcher's own. */
+    #[DataProvider('senders')]
+    public function test_the_fetcher_gives_the_redactor_at_most_6000_characters_of_a_row(bool $allowlisted): void
+    {
+        $sender = User::factory()->create();
+        Setting::setValue('teams_operator_allowlist_user_ids', json_encode($allowlisted ? [$sender->id] : []));
+        $stored = RecordingWikiRedactor::text(20000);
+        $this->row(['text' => $stored, 'kind' => 'human', 'sender_user_id' => $sender->id]);
+        $redactor = new RecordingWikiRedactor;
+        $this->app->instance(WikiRedactor::class, $redactor);
+
+        $this->fetch()->assertOk();
+
+        // The audit row of the call also gives the three short arguments.
+        $this->assertSame($allowlisted
+            ? ['scanInjectionAndMarkers' => [RecordingWikiRedactor::mark(mb_substr($stored, 0, 6000))]]
+            : RecordingWikiRedactor::fullCheckOf($stored, 6000), $redactor->taken(over: 100));
     }
 
     // ── helpers ──

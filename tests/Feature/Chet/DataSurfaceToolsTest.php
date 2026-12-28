@@ -12,13 +12,17 @@ use App\Services\Chet\TeamsChatReadToolset;
 use App\Services\Cipp\CippClient;
 use App\Services\Graph\GraphClient;
 use App\Services\Tactical\TacticalClient;
+use App\Services\Technician\PromptFence;
+use App\Services\Wiki\Mining\WikiRedactor;
 use App\Support\McpConfig;
 use App\Support\McpToolSurface;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Testing\TestResponse;
 use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
 use ReflectionMethod;
 use Tests\Support\CreatesMappedTacticalAgents;
+use Tests\Support\RecordingWikiRedactor;
 use Tests\TestCase;
 
 class DataSurfaceToolsTest extends TestCase
@@ -1029,5 +1033,40 @@ class DataSurfaceToolsTest extends TestCase
 
         $this->assertLessThanOrEqual(12_000, mb_strlen($text));
         $this->assertStringNotContainsString('TAIL_MARKER', $text);
+    }
+
+    /** @return array<string, array{string, array<string, mixed>, int}> tool, arguments, times the text is read */
+    public static function chatReads(): array
+    {
+        return [
+            'history' => ['get_teams_chat_history', ['chat_id' => 'chat-1', 'limit' => 1], 1],
+            // Once to look for the words, once more to return the message that holds them.
+            'search' => ['teams_search_channel', ['chat_or_channel' => 'operator', 'query' => 'redacted'], 2],
+            'last message of a chat' => ['list_teams_chats', [], 1],
+        ];
+    }
+
+    /** The cut counts characters of the message as Teams sends it. */
+    #[DataProvider('chatReads')]
+    public function test_a_teams_chat_read_gives_the_redactor_at_most_12000_characters_of_a_message(string $tool, array $arguments, int $times): void
+    {
+        $this->configureTeamsBot();
+        Setting::setValue('teams_chet_conversation_id', 'chat-1');
+        $typed = RecordingWikiRedactor::text(20000);
+        $message = ['id' => 'message-1', 'body' => ['contentType' => 'text', 'content' => $typed]];
+        $graph = Mockery::mock(GraphClient::class);
+        $graph->shouldReceive('getAllPages')->andReturn([$message]);
+        $graph->shouldReceive('get')->andReturn(['id' => 'chat-1', 'lastMessagePreview' => $message]);
+        $this->app->instance(GraphClient::class, $graph);
+        $token = $this->chetToken([$tool]);
+        $redactor = new RecordingWikiRedactor;
+        $this->app->instance(WikiRedactor::class, $redactor);
+
+        $response = $this->callTool($token, $tool, $arguments);
+
+        $this->assertFalse((bool) $response->json('result.isError'), (string) $response->json('result.content.0.text'));
+        $read = RecordingWikiRedactor::mark((new PromptFence)->normalizeUntrusted(trim(mb_substr($typed, 0, 12000))));
+        // The phrase search is made because the text holds something to hide.
+        $this->assertSame(['redact' => array_fill(0, $times, $read), 'scanInjectionAndMarkers' => array_fill(0, $times, $read)], $redactor->taken(over: 100));
     }
 }
