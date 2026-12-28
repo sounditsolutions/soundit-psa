@@ -85,7 +85,7 @@ class ProfileStaleRunDateTest extends TestCase
         return array_column(app(BillingService::class)->generateInvoicesForDueProfiles(), 'status');
     }
 
-    /** The rows of the profile, its lines, their licence types and the contract lines that point at them. */
+    /** Every row of these four tables. */
     private function stored(): array
     {
         return array_map(fn (string $table): array => DB::table($table)->orderBy('id')->get()->all(),
@@ -196,8 +196,8 @@ class ProfileStaleRunDateTest extends TestCase
         $html = $this->get(route('profiles.show', $this->profile))->assertOk()->getContent();
 
         foreach (['next_run_date', 'opened_next_run_date'] as $name) {
-            $this->assertSame(1, preg_match('/<input[^>]*\sname="'.$name.'"[^>]*>/', $html, $input), $name);
-            $this->assertStringContainsString(' autocomplete="off"', $input[0], $name);
+            $this->assertSame(1, preg_match_all('/<input[^>]*\sname="'.$name.'"[^>]*>/', $html, $inputs), $name);
+            $this->assertStringContainsString(' autocomplete="off"', $inputs[0][0], $name);
         }
     }
 

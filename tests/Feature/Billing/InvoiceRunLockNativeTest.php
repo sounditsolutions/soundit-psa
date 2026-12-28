@@ -218,7 +218,7 @@ class InvoiceRunLockNativeTest extends TestCase
      * lines. The save must wait at the profile. If it took the lines first, each
      * would wait for the other and the database would end one as a deadlock. The run
      * has then moved the run date, so the save is refused and stores nothing. A save
-     * that waits for a writer that leaves the date alone goes on and stores its lines.
+     * that waits for a change of only the profile's name goes on and stores its line.
      */
     public function test_a_staff_save_of_the_lines_waits_for_a_run_native_mariadb(): void
     {
@@ -241,13 +241,15 @@ class InvoiceRunLockNativeTest extends TestCase
         $this->assertSame([true, false], [session()->has('warning'), session()->has('success')]);
 
         $date = $this->profile->fresh()->next_run_date->toDateString();
-        $pid = $this->startChild('recurring_invoice_profiles', fn (): string => DB::transaction(
-            fn (): string => RecurringInvoiceProfile::query()->lockForUpdate()->findOrFail($this->profile->id)->name));
-        [$save, $waited] = $this->timed(fn (): string => (string) $this->actingAs($user)->patch(route('profiles.update', $this->profile),
-            ['next_run_date' => $date, 'opened_next_run_date' => $date] + $form)->getStatusCode());
+        $pid = $this->startChild('recurring_invoice_profiles', fn (): string => DB::transaction(function (): string {
+            RecurringInvoiceProfile::query()->lockForUpdate()->findOrFail($this->profile->id)->update(['name' => 'Changed name']);
 
-        $this->assertSame(['holder' => 'Example profile', 'save' => '302'], ['holder' => $this->childResult($pid), 'save' => $save]);
-        $this->assertGreaterThan(1.0, $waited, 'The second save must have waited for the lock');
+            return 'changed';
+        }));
+        [$save] = $this->timed(fn (): string => (string) $this->actingAs($user)->patch(route('profiles.update', $this->profile),
+            ['next_run_date' => $date, 'opened_next_run_date' => $date] + $form)->getStatusCode());
+        $this->assertSame(['other' => 'changed', 'save' => '302'], ['other' => $this->childResult($pid), 'save' => $save]);
+        $this->assertSame('Example profile', $this->profile->fresh()->name, 'The second save read the profile after the other change');
         $this->assertSame(['48.00'], $this->profile->lines()->pluck('unit_price')->all(), 'The second save stored its line');
         $this->assertTrue(session()->has('success'));
     }
