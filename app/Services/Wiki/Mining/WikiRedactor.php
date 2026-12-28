@@ -529,8 +529,8 @@ class WikiRedactor
      * rules change the result and the result without them has a credential flag. Another flag in the new result does not
      * matter: the copy can be cut, or PromptFence can replace the flagged words. If the result without these rules has
      * only an instruction or marker flag, the text is withheld where the new result passes the scan. An engine error in
-     * a scan made here withholds it too. A reader without the "is now set to" rule or an earlier one withholds only on an
-     * engine error in its own rules.
+     * a scan made here withholds it too. A reader without the "is now set to" rule or an earlier one scans nothing here
+     * and withholds only on an engine error while it looks for what to hide.
      */
     public function redact(string $text): string
     {

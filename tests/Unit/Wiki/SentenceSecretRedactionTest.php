@@ -422,7 +422,10 @@ class SentenceSecretRedactionTest extends TestCase
         $this->assertSame('the client_secret is '.self::MARK.' end', (new WikiRedactor)->redact('the client_secret is zq1 end'));
     }
 
-    /** The new rules find nothing here, so the text stays as it was before them, and the scan still flags it. */
+    /**
+     * A form finds a value here, but it holds the @ of an address, so withAdded() leaves it. The text stays as it was
+     * before the new rules, and the scan still flags it.
+     */
     public function test_a_flagged_text_that_the_forms_do_not_change_is_not_withheld_whole(): void
     {
         $text = 'pin is now://@zq8x';

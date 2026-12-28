@@ -503,6 +503,24 @@ class DataSurfaceToolsTest extends TestCase
         );
     }
 
+    /** Two of the texts above have their second flag behind this cut. */
+    public function test_a_software_name_is_cut_at_200_characters(): void
+    {
+        $this->configureTactical();
+        $client = Client::factory()->create();
+        $asset = Asset::factory()->create(['client_id' => $client->id, 'hostname' => 'PC-01']);
+        $this->createMappedTacticalAgent(['asset_id' => $asset->id, 'agent_id' => 'agent-1', 'hostname' => 'PC-01']);
+        $name = str_repeat('all fine here. ', 20);
+        $tactical = Mockery::mock(TacticalClient::class);
+        $tactical->shouldReceive('getSoftware')->once()->with('agent-1')->andReturn([['name' => $name, 'version' => '1.2.3']]);
+        $this->app->instance(TacticalClient::class, $tactical);
+
+        $read = $this->callTool($this->chetToken(['tactical_get_device_software']), 'tactical_get_device_software', ['client_id' => $client->id, 'hostname' => 'PC-01']);
+        $lines = explode("\n", $this->decodedResult($read)['software'][0]['name']);
+
+        $this->assertSame(substr($name, 0, 200), implode("\n", array_slice($lines, 1, -1)));
+    }
+
     public function test_tactical_software_unwraps_the_wrapper_payload_instead_of_returning_phantom_rows(): void
     {
         $this->configureTactical();
