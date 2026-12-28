@@ -1793,10 +1793,10 @@ class McpStaffController extends Controller
     }
 
     /**
-     * What the caller is told when an error escapes a tool: a fixed sentence for a
-     * failed NinjaRMM, Level, Tactical or CIPP call, the error's text for any other
-     * class. The CIPP write classes keep their text, which can say that a change may
-     * have been made.
+     * What the caller is told when an error escapes a tool. It goes by the class of
+     * that error: ErrorSummary::forModel()'s sentence for the NinjaRMM, Level, Tactical
+     * and CIPP client errors, the error's text for any other. The CIPP write classes
+     * keep their text, which can say that a change may have been made.
      */
     private function failureText(string $tool, \Throwable $e): string
     {

@@ -865,7 +865,8 @@ class CippToolContract
     /**
      * What an AI outside triage is told when a CIPP read failed, on either
      * transport. A spent read deadline and a "still loading" answer keep the PSA's
-     * own words; any other failure is ErrorSummary's fixed sentence.
+     * own words; over REST the deadline's can also name an attempt's status and bare
+     * sign-in code. Any other failure is ErrorSummary::forModel()'s sentence.
      */
     public static function failureForModel(string $toolName, \Throwable $e): string
     {

@@ -569,7 +569,7 @@ class CippClient
         sleep($seconds);
     }
 
-    /** How much of an answer, in bytes, is searched for a sign-in code. */
+    /** A sign-in code that ends further into an answer than this, in bytes, is not used. */
     private const SIGN_IN_CODE_BOUND = 65536;
 
     /**

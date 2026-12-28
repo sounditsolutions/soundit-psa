@@ -36,9 +36,9 @@ use Psr\Http\Message\StreamInterface;
 use Tests\TestCase;
 
 /**
- * What an AI is told when a CIPP read failed: never CIPP's text. Most failures give a
- * fixed sentence, some with the bare sign-in code; the cases below show which keep the
- * PSA's own words.
+ * What an AI is told when a CIPP read failed: nothing of CIPP's text but the bare sign-in
+ * code. Most failures give a fixed sentence; the cases below show which keep the PSA's
+ * own words.
  */
 class CippFailedReadAnswerTest extends TestCase
 {
@@ -312,7 +312,7 @@ class CippFailedReadAnswerTest extends TestCase
         $this->assertAnswer('cipp_list_message_trace failed. Kind: sign-in error reported by CIPP. Code: AADSTS700003. This is not an empty result.', $this->ask($surface, 'cipp_list_message_trace'));
     }
 
-    /** A mail's subject can hold a code too; only CIPP's reason is searched. */
+    /** A mail's subject can hold a code too; when CIPP's reason is a text, only that is searched. */
     public function test_a_code_in_a_traced_mail_is_not_the_reason(): void
     {
         $body = fn (string $reason): string => json_encode(['Results' => [['Subject' => 'AADSTS900001']], 'Metadata' => ['Error' => $reason]]);
@@ -424,6 +424,10 @@ class CippFailedReadAnswerTest extends TestCase
 
         $this->rest(new Response(200, [], $queue));
         $this->assertAnswer('cipp_list_users failed. Kind: other. This is not an empty result.', $this->ask('triage', 'cipp_list_users'));
+
+        // The service health tool adds that the issues are unknown.
+        $this->rest(new Response(200, [], $queue));
+        $this->assertAnswer($ours.' This is NOT an empty result: the issues are unknown.', $this->serviceHealth());
 
         $this->relay(Http::response(json_encode(['jsonrpc' => '2.0', 'id' => 1, 'result' => ['content' => [['type' => 'text', 'text' => $queue]]]])));
         $this->assertAnswer($ours, $this->ask('assistant', 'cipp_list_users'));

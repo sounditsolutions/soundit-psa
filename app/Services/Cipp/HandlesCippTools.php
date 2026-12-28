@@ -144,8 +144,8 @@ trait HandlesCippTools
      * api/ListServiceHealthIssues with TenantFilter = the resolved tenant and no
      * other parameter (never Open or UseReportDB; issue_id is applied to the reply).
      * The reply body is judged as received, before it is decoded, by the shared
-     * contract; a failure answers with a fixed sentence, including when the
-     * REST client cannot be built (see cippDispatch()).
+     * contract. A failure gives CippToolContract::serviceHealthFailure()'s answer,
+     * including when the REST client cannot be built (see cippDispatch()).
      */
     private function cippListServiceHealthIssues(array $input): array
     {
@@ -158,7 +158,6 @@ trait HandlesCippTools
             try {
                 $reply = app(CippClient::class)->getDecoded('api/ListServiceHealthIssues', ['TenantFilter' => $tenantDomain], $deadline);
             } catch (\Throwable $e) {
-                // A fixed sentence to the caller, never the exception's text.
                 Log::warning($this->cippLogPrefix().' CIPP query failed', ['endpoint' => 'api/ListServiceHealthIssues', 'exception' => $e::class, 'error' => mb_substr($e->getMessage(), 0, 500)]);
 
                 return CippToolContract::serviceHealthFailure($e);

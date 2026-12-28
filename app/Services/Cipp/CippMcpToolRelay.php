@@ -178,8 +178,8 @@ class CippMcpToolRelay
      * cipp_list_service_health_issues over the relay. It alone reads the reply
      * through callToolReply(), which reports how the reply arrived, because its
      * contract refuses anything but one text block holding a JSON list; every
-     * other tool takes callTool() exactly as before. A failure answers with a fixed
-     * sentence, as the direct leg does.
+     * other tool takes callTool() exactly as before. A failed call gives
+     * CippToolContract::serviceHealthFailure()'s answer, as on the direct leg.
      *
      * @param  array{tool: string, arguments: array<string, mixed>}  $prepared
      * @return array<string, mixed>
