@@ -46,6 +46,19 @@ class NinjaWebhook extends Model
         ]);
     }
 
+    /**
+     * Failed after one try, with no retry to come. markFailed() below leaves the
+     * row 'pending' until its third call.
+     */
+    public function markRefused(string $error): void
+    {
+        $this->increment('attempts');
+        $this->update([
+            'error' => $error,
+            'status' => 'failed',
+        ]);
+    }
+
     public function markFailed(string $error): void
     {
         $this->increment('attempts');

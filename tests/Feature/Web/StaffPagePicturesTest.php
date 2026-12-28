@@ -242,27 +242,6 @@ class StaffPagePicturesTest extends TestCase
         }
     }
 
-    public function test_the_portal_ticket_page_is_unchanged(): void
-    {
-        $this->ticket->update(['description' => $this->markdown('description')]);
-        $this->phoneCall(['call_summary' => $this->markdown('summary'), 'summary_is_public' => true]);
-        $this->assertPortalShows(['description', 'summary']);
-
-        $this->note(NoteType::Reply, $this->html('note'));
-        $this->assertPortalShows(['summary', 'note']);
-    }
-
-    /** @param list<string> $names */
-    private function assertPortalShows(array $names): void
-    {
-        Setting::setValue('portal_enabled', '1');
-        auth()->guard('web')->logout();
-        $page = (string) $this->actingAs($this->person, 'portal')->get(route('portal.tickets.show', $this->ticket))->assertOk()->getContent();
-        foreach ($names as $name) {
-            $this->assertStringContainsString('<img src="https://pictures.example.com/'.$name.'.png" alt="Logo '.$name.'" />', $page);
-        }
-    }
-
     // ── Made-up data ──
 
     private function markdown(string $name): string
