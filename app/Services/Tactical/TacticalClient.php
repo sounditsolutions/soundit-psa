@@ -901,6 +901,9 @@ class TacticalClient
      * and the reserve leave, and each later read may use what is still left. A
      * history read that fails or runs out of time never discards the POST's answer:
      * that answer is returned as it came.
+     *
+     * #9581: when the POST throws, the history is not read again. A new row can be
+     * another run of the same script, and there is no answer to compare it with.
      */
     public function runScript(string $agentId, int $scriptId, ?array $args = null, int $timeout = 120): mixed
     {
