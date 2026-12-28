@@ -53,9 +53,9 @@ class TriageRunScriptBusTest extends TestCase
         ]);
 
         $this->bindClient([
-            new Response(200, [], json_encode([])),
+            new Response(200, [], json_encode(['count' => 0, 'results' => []])),
             new Response(200, [], json_encode('diag output')),
-            new Response(200, [], json_encode([['id' => 1, 'script' => 201, 'script_results' => ['stdout' => 'diag output', 'stderr' => '', 'retcode' => 0]]])),
+            new Response(200, [], json_encode(['count' => 1, 'results' => [['id' => 1, 'script' => 201, 'script_results' => ['stdout' => 'diag output', 'stderr' => '', 'retcode' => 0]]]])),
         ]);
 
         $out = (new TriageToolExecutor($ticket))->execute('tactical_run_diagnostic', [
