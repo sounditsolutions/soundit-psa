@@ -44,10 +44,10 @@ class RunCommandAction implements TacticalAction
     /** Stands in front of each line that approvalText() shows of the command. The command can hold it too. */
     public const LINE_MARK = '│';
 
-    /** The most lines approvalText() shows, counted after secrets are hidden. */
+    /** The most lines of the command that approvalText() shows, counted after secrets are hidden. */
     private const SHOWN_LINES = 40;
 
-    /** The most characters approvalText() shows of the command, counted as they stand on the card: each character of a code counts, each line break counts as one, the marks do not count. */
+    /** The most characters approvalText() shows of the command, counted as they stand on the card: each character of a code counts, each line break counts as one, the mark and the space in front of each line do not count. */
     private const SHOWN_MAX = 2000;
 
     public function __construct(
@@ -151,9 +151,9 @@ class RunCommandAction implements TacticalAction
 
     /**
      * The device and the command, for staff who decide on a held run. Secrets are hidden
-     * first, then characters are coded by VisibleCodes, then the text is cut. Each line
-     * that is left stands behind LINE_MARK. The number of lines of the command, and what
-     * is said about it, stand in front of them.
+     * first, then characters are coded by VisibleCodes, then the command is cut. Each line
+     * of it that is left stands behind LINE_MARK. The number of lines of the command, and
+     * what is said about it, stand in front of them.
      *
      * @param  array<string, mixed>  $params  post-validateParams
      */

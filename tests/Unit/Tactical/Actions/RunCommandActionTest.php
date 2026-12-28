@@ -362,7 +362,7 @@ class RunCommandActionTest extends TestCase
         return ['the command is hidden' => ['PC-01: [cmd] [REDACTED:credential]'], 'its text stands only in front' => ['whoami: [cmd] [REDACTED:credential]']];
     }
 
-    /** A rule that reads the device name and the command as one text hides a part of the command. */
+    /** The rules can hide something else when they read the command together with the text in front of it. */
     #[DataProvider('textsInContext')]
     public function test_approval_text_shows_no_command_when_the_text_in_front_changes_what_is_hidden(string $inContext): void
     {
