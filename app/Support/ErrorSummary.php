@@ -20,7 +20,7 @@ final class ErrorSummary
     /** CIPP's answer holds a Microsoft sign-in code. Whose sign-in it is about is not known here. */
     private const CIPP_REPORTED = 'sign-in error reported by CIPP';
 
-    /** The PSA got no token for CIPP's REST API, for any reason: refused, no answer in time, or an answer without a token. */
+    /** The PSA's token request for CIPP's REST API failed, or its answer held no token. One that the read deadline ended is not this kind. */
     private const CIPP_SIGN_IN = "the PSA's own sign-in to CIPP failed";
 
     /** For a log line: the class, a database error's codes, and the HTTP status of a vendor or AI call. */

@@ -373,7 +373,7 @@ class CippReadDeadlineTest extends TestCase
         $this->assertSame(60, $this->history[1]['options']['timeout']);
     }
 
-    public function test_comparison_non_deadline_failures_keep_base_contract(): void
+    public function test_comparison_non_deadline_failures_do_not_give_the_deadline_sentence(): void
     {
         $id = '11111111-1111-4111-8111-111111111111';
         foreach ([new Response(500), new Response(200, [], '{"QueueMessage":"synthetic vendor marker"}')] as $response) {

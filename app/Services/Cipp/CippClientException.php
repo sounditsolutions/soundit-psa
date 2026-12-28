@@ -11,7 +11,7 @@ class CippClientException extends \RuntimeException
     /**
      * @param  ?int  $httpStatus  the failed HTTP status, from ExecMCP or a failed message trace; any other REST failure has it on its previous exception
      * @param  ?string  $signInCode  the bare AADSTS code in CIPP's answer (CippClient::signInErrorCode())
-     * @param  bool  $ownSignInFailed  the PSA got no token for CIPP's REST API
+     * @param  bool  $ownSignInFailed  the PSA's token request for CIPP's REST API failed or brought no token; not set when the read deadline ended it
      * @param  bool  $stillLoading  CIPP answered with a queue marker (CippQueueGuard)
      */
     public function __construct(

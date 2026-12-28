@@ -123,6 +123,14 @@ class CippFailedReadAnswerTest extends TestCase
         $this->assertAnswer("cipp_list_users failed. Kind: the PSA's own sign-in to CIPP failed. This is not an empty result.", $this->ask('assistant', 'cipp_list_users'));
     }
 
+    /** The sign-in's own time limit, with time left before the read deadline: not "timed out". */
+    public function test_a_sign_in_without_an_answer_is_the_same_kind(): void
+    {
+        $this->signInAnswers(new ConnectException(self::TEXT, new Request('POST', 'token'), null, ['errno' => CURLE_OPERATION_TIMEDOUT]));
+
+        $this->assertAnswer("cipp_list_users failed. Kind: the PSA's own sign-in to CIPP failed. This is not an empty result.", $this->ask('assistant', 'cipp_list_users'));
+    }
+
     /** @return array<string, array{int, string}> */
     public static function statuses(): array
     {
@@ -158,6 +166,14 @@ class CippFailedReadAnswerTest extends TestCase
             $this->relay($this->execMcpAnswer($how, self::TEXT));
             $this->assertAnswer("cipp_list_users failed. Kind: other.{$tail} This is not an empty result.", $this->ask($surface, 'cipp_list_users'));
         }
+    }
+
+    /** The code is found in a JSON answer that has no Metadata.Error too. */
+    public function test_exec_mcp_gives_the_code_of_a_json_answer(): void
+    {
+        $this->relay($this->execMcpAnswer('tool', json_encode(['Results' => self::WITH_CODE])));
+
+        $this->assertAnswer('cipp_list_users failed. Kind: sign-in error reported by CIPP. Code: AADSTS700003. This is not an empty result.', $this->ask('assistant', 'cipp_list_users'));
     }
 
     /** The code stands after 800 other characters. For two of the three, the exception's own text keeps only 500. */
@@ -308,8 +324,10 @@ class CippFailedReadAnswerTest extends TestCase
             $this->assertAnswer("cipp_list_message_trace failed. Kind: sign-in error reported by CIPP.{$tail} Code: AADSTS700003. This is not an empty result.", $this->ask('assistant', 'cipp_list_message_trace'));
         }
 
-        $this->relay($this->execMcpAnswer('tool', $body(self::TEXT)));
-        $this->assertAnswer('cipp_list_message_trace failed. Kind: other. This is not an empty result.', $this->ask('assistant', 'cipp_list_message_trace'));
+        foreach ([self::TEXT, ''] as $reason) {
+            $this->relay($this->execMcpAnswer('tool', $body($reason)));
+            $this->assertAnswer('cipp_list_message_trace failed. Kind: other. This is not an empty result.', $this->ask('assistant', 'cipp_list_message_trace'));
+        }
         $this->relay($this->execMcpAnswer('tool', $body(self::WITH_CODE)));
         $this->assertAnswer('cipp_list_message_trace failed. Kind: sign-in error reported by CIPP. Code: AADSTS700003. This is not an empty result.', $this->ask('assistant', 'cipp_list_message_trace'));
     }
@@ -465,7 +483,7 @@ class CippFailedReadAnswerTest extends TestCase
 
     // ── The exception ──
 
-    public function test_the_text_and_code_of_the_exceptions_are_unchanged(): void
+    public function test_the_text_and_code_of_three_exceptions_are_unchanged(): void
     {
         $this->rest(new Response(500, [], self::WITH_CODE));
         $rest = $this->thrownBy(fn () => app(CippClient::class)->get('api/ListUsers'));
@@ -558,7 +576,7 @@ class CippFailedReadAnswerTest extends TestCase
     }
 
     /** The real REST client without a token, whose sign-in gets this answer. */
-    private function signInAnswers(Response $answer): void
+    private function signInAnswers(Response|ConnectException $answer): void
     {
         Cache::forget('cipp_oauth_token');
         $client = new class([], app(CacheInterface::class), $this->http()) extends CippClient

@@ -877,9 +877,10 @@ class CippToolContract
     }
 
     /**
-     * A failed read on either transport, as ErrorSummary's fixed sentence: never the
-     * vendor's text, an HTTP body, a JSON-RPC message or cURL text. A failure the
-     * read deadline caused says so with the #8355 sentence.
+     * A failed read on either transport: failureForModel()'s answer, and that the
+     * issues are unknown. Of the vendor's answer it can hold only the bare sign-in
+     * code. A failure the read deadline caused gives the #8355 sentence in place of
+     * failureForModel()'s answer.
      *
      * @return array{error: string}
      */

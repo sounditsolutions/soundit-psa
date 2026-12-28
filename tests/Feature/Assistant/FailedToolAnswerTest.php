@@ -44,9 +44,9 @@ use Tests\TestCase;
 
 /**
  * What the AI is told outside triage when a NinjaRMM, Level or Tactical read fails, when
- * the assistant cannot create a ticket, and when an error escapes a tool. Over staff MCP,
- * only an escaped client error of a vendor gives the fixed sentence; escaped() has the
- * classes that keep their text.
+ * the assistant cannot create a ticket, and when an error escapes a tool. Of the errors
+ * that escape a staff MCP tool, only a client error of NinjaRMM, Level, Tactical or CIPP
+ * that is not a CIPP write gives the fixed sentence; escaped() has examples of both.
  */
 class FailedToolAnswerTest extends TestCase
 {
@@ -65,6 +65,9 @@ class FailedToolAnswerTest extends TestCase
     private Ticket $ticket;
 
     private Asset $asset;
+
+    /** Requests that reached a vendor's handler(). */
+    private int $asked = 0;
 
     /** @var array<int, array<string, mixed>> requests sent to the AI */
     private array $sent = [];
@@ -238,6 +241,7 @@ class FailedToolAnswerTest extends TestCase
             $this->assertSame(['error' => 'NinjaRMM integration is switched off'], $this->assistant($tool, $input));
         }
         $this->assertSame(['error' => 'Level integration is switched off'], $this->assistant('level_get_device', ['device_id' => 'lvl-1']));
+        $this->assertSame(0, $this->asked, 'A switched-off integration must not be asked.');
     }
 
     /** Each vendor has its own switch. */
@@ -314,9 +318,13 @@ class FailedToolAnswerTest extends TestCase
     /** A vendor whose every answer has this status, or that gives none in time. */
     private function handler(?int $status): HandlerStack
     {
-        $answer = fn (Request $request): Response => $status === null
-            ? throw new ConnectException(self::TEXT, $request, null, ['errno' => CURLE_OPERATION_TIMEDOUT])
-            : new Response($status, [], json_encode(['message' => self::TEXT]));
+        $answer = function (Request $request) use ($status): Response {
+            $this->asked++;
+
+            return $status === null
+                ? throw new ConnectException(self::TEXT, $request, null, ['errno' => CURLE_OPERATION_TIMEDOUT])
+                : new Response($status, [], json_encode(['message' => self::TEXT]));
+        };
 
         return HandlerStack::create(new MockHandler(array_fill(0, 12, $answer)));
     }
