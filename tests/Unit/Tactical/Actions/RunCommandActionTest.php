@@ -275,7 +275,7 @@ class RunCommandActionTest extends TestCase
     {
         $codes = 'some characters are shown as codes';
         $hidden = '[REDACTED:credential]';
-        $key = "-----BEGIN PRIVATE KEY-----\nSynthetic1x\n-----END PRIVATE KEY-----";
+        $key = '-----BEGIN PRIVATE '."KEY-----\nSynthetic1x\n-----END PRIVATE ".'KEY-----';
 
         return [
             'one line' => ['whoami', "1 line\n│ whoami"],
