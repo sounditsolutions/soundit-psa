@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Web;
 
 use App\Http\Controllers\Controller;
+use App\Models\NinjaWebhook;
 use App\Models\Setting;
 use App\Models\TacticalWebhook;
 use App\Services\Agent\Intake\EmailTriageWatch;
@@ -490,6 +491,7 @@ class IntegrationsController extends Controller
             ->where('processed_at', '>=', now()->subDay())
             ->count();
         $tacticalWebhookFailed = TacticalWebhook::where('status', 'failed')->count();
+        $ninjaWebhookFailed = NinjaWebhook::where('status', 'failed')->count();
 
         // AI Assistant settings.
         //
@@ -672,6 +674,7 @@ class IntegrationsController extends Controller
             'screenconnectBaseUrl', 'screenconnectWebhookSecret', 'screenconnectEnabled', 'screenconnectConfigured',
             'tacticalConfigured', 'tacticalApiUrl', 'tacticalWebUrl', 'tacticalConnected', 'tacticalEnabled',
             'tacticalWebhookLastAt', 'tacticalWebhookProcessed24h', 'tacticalWebhookFailed',
+            'ninjaWebhookFailed',
             'users',
         ));
     }

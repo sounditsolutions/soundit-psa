@@ -9,6 +9,7 @@ use App\Enums\TicketStatus;
 use App\Enums\TicketType;
 use App\Enums\WhoType;
 use App\Http\Controllers\Controller;
+use App\Http\Controllers\Portal\Concerns\ChecksPortalTicketAccess;
 use App\Models\Ticket;
 use App\Models\TicketNote;
 use App\Services\AttachmentService;
@@ -20,6 +21,8 @@ use Illuminate\View\View;
 
 class PortalTicketController extends Controller
 {
+    use ChecksPortalTicketAccess;
+
     public function __construct(
         private readonly TicketService $ticketService,
     ) {}
@@ -74,8 +77,10 @@ class PortalTicketController extends Controller
             ->get();
 
         $ticket->loadMissing('contract', 'assignee', 'attachments');
+        $ticketFiles = $ticket->attachments->where('is_inline', false)
+            ->filter(fn ($file) => $file->isPortalVisibleOnTicket($ticket));
 
-        return view('portal.tickets.show', compact('ticket', 'notes', 'publicCalls'));
+        return view('portal.tickets.show', compact('ticket', 'notes', 'publicCalls', 'ticketFiles'));
     }
 
     public function create(Request $request): View
@@ -236,14 +241,10 @@ class PortalTicketController extends Controller
 
     private function authorizePortalAccess(Ticket $ticket, int $clientId, $person): void
     {
-        abort_if($ticket->isUnverifiedContactIntake(), 404);
+        $refusal = $this->portalTicketRefusal($ticket, $clientId, $person);
 
-        if ($ticket->client_id !== $clientId) {
-            abort(403);
-        }
-
-        if (! $person->company_wide_access && $ticket->contact_id !== $person->id) {
-            abort(403);
+        if ($refusal !== null) {
+            abort($refusal);
         }
     }
 }

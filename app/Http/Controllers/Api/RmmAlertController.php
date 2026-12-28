@@ -81,25 +81,17 @@ class RmmAlertController extends Controller
             ->where('source_alert_id', $data['source_alert_id'])
             ->first();
 
-        // AlertService::upsert matches purely on source + source_alert_id, with
-        // no client scoping. Its re-fire branch never updates client_id, but
-        // its revive branch (a resolved row recurring under the same key)
-        // does - that's exactly the hazard: if two different clients ever
-        // posted the same source_alert_id, upsert could silently move the
-        // FIRST client's resolved alert onto the second client's payload - a
-        // write against the wrong client on a live billing system.
-        // AlertService itself refuses that specific move with
-        // AlertClientConflictException (see its revive branch); this guard
-        // answers the same situation with a clean 422 before upsert ever
-        // runs, and the catch below maps that exception to the same 422. The RMM's key convention (<clientId>:<requirement>) prevents
-        // the collision in practice, but that is a caller convention, not a
-        // server-side invariant, so it is guarded here too. Checked against
-        // ANY status, not just open ones: now that a resolved alert can be
-        // revived by upsert, a resolved row under someone else's client is
-        // just as much a hazard as an open one. Compared as integers - the
-        // model attribute is a native int, and $data['client_id'] was
-        // normalised above, but the cast stays here too as the guard's own
-        // guarantee against a future caller of this branch skipping that step.
+        // AlertService::upsert finds an alert by source + source_alert_id alone. It
+        // refuses an alert of another client, open or resolved, with
+        // AlertClientConflictException; the catch below maps that to the same 422.
+        // This guard answers before upsert runs, and it is stricter: it also
+        // refuses an alert that has no client, which upsert would update. The RMM's
+        // key convention (<clientId>:<requirement>) prevents the collision in
+        // practice, but that is a caller convention, not a server-side invariant.
+        // Compared as integers - the model attribute is a native int, and
+        // $data['client_id'] was normalised above, but the cast stays here too as
+        // the guard's own guarantee against a future caller of this branch skipping
+        // that step.
         if ($anyUnderKey !== null && (int) $anyUnderKey->client_id !== (int) $data['client_id']) {
             return self::crossClientRefusal();
         }
