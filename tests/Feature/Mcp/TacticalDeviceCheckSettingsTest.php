@@ -94,6 +94,13 @@ class TacticalDeviceCheckSettingsTest extends TestCase
         return ['text' => ['x'], 'number as text' => ['0'], 'negative' => [-1], 'list' => [[]], 'fraction' => [1.5]];
     }
 
+    public function test_zero_is_no_id(): void
+    {
+        $check = $this->read([['id' => 0, 'policy' => 0] + self::ROW])[0];
+
+        $this->assertSame(['unknown', 'unknown'], [$check['check_id'], $check['policy_id']]);
+    }
+
     #[DataProvider('malformed')]
     public function test_malformed_values_are_unknown_and_not_off(mixed $value): void
     {

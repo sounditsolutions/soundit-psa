@@ -2119,7 +2119,7 @@ class StaffTacticalAdminToolExecutor
         if (! isset($resolved['error'])) {
             $typed = $this->requiredString($arguments, 'confirm_check_name');
             if ($resolved['name'] === '') {
-                $resolved['error'] = 'Tactical gave no name and no readable_desc for this check, so the typed name cannot be compared. Nothing was sent.';
+                $resolved['error'] = 'Tactical gave no name and no readable_desc that can be read for this check, so the typed name cannot be compared. Nothing was sent.';
             } elseif ($typed === null || strcasecmp($typed, $resolved['name']) !== 0) {
                 $resolved['error'] = "The typed check name does not match this Tactical check. The name compared is the check's name in Tactical or, when that is empty, its readable_desc. Nothing was sent.";
             }
@@ -2133,7 +2133,9 @@ class StaffTacticalAdminToolExecutor
             if ($taskCount === null) {
                 $resolved['error'] = 'Tactical did not say readably how many tasks are assigned to this check. Nothing was sent.';
             } elseif (($countGiven || $taskCount > 0) && $typedCount !== $taskCount && $typedCount !== (string) $taskCount) {
-                $resolved['error'] = "{$taskCount} task(s) are assigned to this check. Deleting it leaves them in Tactical without a check, so a task that runs when this check fails is no longer started by it. To delete the check, repeat the call with confirm_task_count {$taskCount}. Nothing was sent.";
+                $resolved['error'] = $taskCount === 0
+                    ? 'No tasks are assigned to this check, which is not the number typed. To delete the check, repeat the call with confirm_task_count 0 or without it. Nothing was sent.'
+                    : "{$taskCount} task(s) are assigned to this check. Deleting it leaves them in Tactical without a check, so a task that runs when this check fails is no longer started by it. To delete the check, repeat the call with confirm_task_count {$taskCount}. Nothing was sent.";
             }
         }
         $targetClientId = array_key_exists('client_id', $resolved) ? $resolved['client_id'] : $clientId;
@@ -2164,7 +2166,7 @@ class StaffTacticalAdminToolExecutor
         $message = match ($gone) {
             true => $answered ? 'Tactical check deleted; it is gone from the list read afterwards.' : "{$sent}. The check is gone from the list read afterwards.",
             false => "{$sent}. The check was still in the list read afterwards. Read the list again before trying again.",
-            null => "{$sent}, and the list could not be read afterwards. It is not known whether the check is gone. Read the list before trying again.",
+            null => "{$sent}. It is not known whether the check is gone: reading afterwards did not show it. Read the list before trying again.",
         };
 
         $taskNote = $taskCount === 0
@@ -2233,8 +2235,10 @@ class StaffTacticalAdminToolExecutor
     }
 
     /**
-     * The check named by check_id, proved to belong to the named agent or policy by
-     * a live read, with the target confirmed. Sends nothing but reads.
+     * The check named by check_id, found in the live list of the named agent or
+     * policy, with the target confirmed. A policy's check must name that policy. An
+     * agent's check must have no policy and name an agent; that agent's number is not
+     * compared, because the PSA does not hold it. Sends nothing but reads.
      *
      * @return array{target?: array<string, mixed>, client_id?: ?int, check?: array<string, mixed>, check_id?: int, name?: string, label?: string, error?: string, status?: string}
      */
@@ -2268,7 +2272,7 @@ class StaffTacticalAdminToolExecutor
         }
 
         if ($checks === []) {
-            return ['error' => "Tactical gave no checks for {$target['label']}, so check id {$checkId} could not be verified. No change was sent."];
+            return ['error' => "Tactical's answer for the checks of {$target['label']} was empty or could not be read, so check id {$checkId} could not be verified. No change was sent."];
         }
 
         $check = $checks[$checkId] ?? null;
@@ -2432,10 +2436,10 @@ class StaffTacticalAdminToolExecutor
         $type = $check['check_type'] ?? null;
         $scriptOnly = array_intersect(['script_args', ...self::CHECK_RETURN_CODE_FIELDS], array_keys($body));
         if ($scriptOnly !== [] && $type !== 'script') {
-            return implode(', ', $scriptOnly).' can be changed only on a script check, and this check is not one. Nothing was sent.';
+            return implode(', ', $scriptOnly).' can be changed only on a script check, and Tactical does not show this check as one. Nothing was sent.';
         }
         if (array_key_exists('alert_severity', $body) && ! in_array($type, self::CHECK_TYPES_WITH_SEVERITY, true)) {
-            return 'alert_severity has an effect only on a ping, service or event log check, and this check is none of these. For a script check Tactical takes the severity from the return code, and for a disk, CPU or memory check from the threshold that was passed. Nothing was sent.';
+            return 'alert_severity has an effect only on a ping, service or event log check, and Tactical does not show this check as one of these. For a script check Tactical takes the severity from the return code, and for a disk, CPU or memory check from the threshold that was passed. Nothing was sent.';
         }
 
         return null;
@@ -2469,7 +2473,7 @@ class StaffTacticalAdminToolExecutor
             'check_id' => $this->checkId($check),
             'name' => $this->redactor->redactString($this->checkName($check)),
             'check_type' => is_string($check['check_type'] ?? null) ? $check['check_type'] : 'unknown',
-            'run_interval' => is_int($check['run_interval'] ?? null) ? $check['run_interval'] : 'unknown',
+            'run_interval' => is_int($check['run_interval'] ?? null) && $check['run_interval'] >= 0 ? $check['run_interval'] : 'unknown',
             'alert_severity' => $severity === null || in_array($severity, self::TASK_ALERT_SEVERITIES, true) ? $severity : 'unknown',
         ];
         foreach (['email_alert', 'text_alert', 'dashboard_alert'] as $flag) {
@@ -7448,7 +7452,7 @@ class StaffTacticalAdminToolExecutor
                 'email_alert' => ['type' => 'boolean', 'description' => 'Whether check failures email according to Tactical alert settings.'],
                 'text_alert' => ['type' => 'boolean', 'description' => 'Whether check failures text according to Tactical alert settings.'],
                 'dashboard_alert' => ['type' => 'boolean', 'description' => 'Whether check failures create dashboard alerts.'],
-                'success_return_codes' => ['type' => 'array', 'items' => ['type' => 'integer'], 'description' => 'Script checks only. Replaces the list of exit codes that show as passing. Exit code 0 passes even when it is not listed here. A code that is in no list and is not 0 shows as an error.'],
+                'success_return_codes' => ['type' => 'array', 'items' => ['type' => 'integer'], 'description' => 'Script checks only. Replaces the list of exit codes that show as passing. Exit code 0 passes even when it is not listed here, unless it is in the info or warning list. A code that is in no list and is not 0 shows as an error.'],
                 'info_return_codes' => ['type' => 'array', 'items' => ['type' => 'integer'], 'description' => 'Script checks only. Replaces the list of exit codes that show as information. This list goes before the other two.'],
                 'warning_return_codes' => ['type' => 'array', 'items' => ['type' => 'integer'], 'description' => 'Script checks only. Replaces the list of exit codes that show as warning. This list goes before the success list.'],
             ]),
@@ -7461,10 +7465,10 @@ class StaffTacticalAdminToolExecutor
     {
         return self::tool(
             'tactical_delete_check',
-            'Delete one Tactical check from a verified automation policy or PSA-derived agent using DELETE checks/{id}/. This cannot be undone. A policy check disappears from every device that gets it from the policy, so it is refused when an agent is named: name the policy and type its name. For an agent check, type the hostname. The check name must be typed too. Tasks assigned to the check stay in Tactical without a check: when there are any, the call is refused with their number, and deletes only when repeated with that number in confirm_task_count. It is also refused when their number cannot be read. A task assigned between reading the number and the delete is not noticed. The answer says the check is gone only when the list read afterwards no longer has it.',
+            'Delete one Tactical check from a verified automation policy or PSA-derived agent using DELETE checks/{id}/. This cannot be undone. A policy check disappears from every device that gets it from the policy, so it is refused when an agent is named: name the policy and type its name. For an agent check, type the hostname. The check name must be typed too. Tasks assigned to the check stay in Tactical without a check: when there are any, their number must be typed in confirm_task_count. Without it, or with another number, the call is refused and the refusal gives the number. It is also refused when their number cannot be read. A task assigned between reading the number and the delete is not noticed. The answer says the check is gone only when the list read afterwards no longer has it.',
             array_merge(self::reasonProperties(), self::checkSelectorProperties(), [
                 'confirm_check_name' => ['type' => 'string', 'description' => "Typed check name: the check's name in Tactical or, when that is empty, its readable_desc."],
-                'confirm_task_count' => ['type' => 'integer', 'description' => 'Typed number of tasks assigned to the check. Needed only when there are any; the refusal gives the number.'],
+                'confirm_task_count' => ['type' => 'integer', 'description' => 'Typed number of tasks assigned to the check. Needed when there are any; the refusal gives the number. When it is given for a check without tasks, it must be 0.'],
             ]),
             ['reason', 'check_id', 'confirm_check_name'],
         );
