@@ -269,7 +269,7 @@ class MappingSaveAllOrNothingTest extends TestCase
 
         $response = $this->save('qbo', 'settings.qbo-clients', ['102' => $clients[0]->id]);
 
-        $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', self::SENTENCE);
+        $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', 'Nothing was saved.');
         $this->assertSame($links, $this->links('qbo_customer_id'));
         $this->assertCount(1, $this->logged);
         $this->assertSame(['error', '[ClientLinks] Mapping page save ended with a database error'], [$this->logged[0]->level, $this->logged[0]->message]);

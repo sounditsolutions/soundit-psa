@@ -14,6 +14,9 @@ class ClientMappingSave
 {
     public const NOT_SAVED = 'Nothing was saved. One of the links could not be written.';
 
+    /** No link was tried. */
+    public const NOT_TRIED = 'Nothing was saved.';
+
     public const NOT_KNOWN = 'It is not known whether the links were saved. Reload this page and check them.';
 
     /** Vendors with a unique number that a removed client keeps, and the column that holds it. */
@@ -59,7 +62,7 @@ class ClientMappingSave
     /**
      * Runs $save in a transaction, unless a removed client holds one of the numbers.
      * A database error is logged without its text and comes back as a sentence for
-     * staff: NOT_SAVED when $save did not start, or when its own error comes back
+     * staff: NOT_TRIED when $save did not start; NOT_SAVED when its own error comes back
      * after the undo; NOT_KNOWN when $save started and the error is from the commit,
      * from the undo, or after either. Any other error is thrown on, unless a database
      * error from the undo, or after it, takes its place.
@@ -102,6 +105,10 @@ class ClientMappingSave
             // DB::transaction() throws the save's own error only after its undo returned.
             if ($started && $e !== $saveError) {
                 return self::NOT_KNOWN;
+            }
+
+            if (! $started) {
+                return self::NOT_TRIED;
             }
 
             $name = $this->failedClientName();

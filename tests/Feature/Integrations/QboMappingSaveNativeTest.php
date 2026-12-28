@@ -151,4 +151,21 @@ class QboMappingSaveNativeTest extends TestCase
         $this->assertLinksAreCommittedAsBefore();
         $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', self::NOT_KNOWN);
     }
+
+    public function test_a_connection_lost_at_the_commit_of_a_refusal_says_only_that_nothing_was_saved_native_mariadb(): void
+    {
+        [$one] = $this->linkedClients();
+        Client::factory()->create(['name' => 'Example Removed', 'qbo_customer_id' => '7'])->delete();
+        $lost = false;
+        Event::listen(TransactionCommitting::class, function () use (&$lost): void {
+            $lost = true;
+            $this->loseTheConnection();
+        });
+
+        $response = $this->save(['7' => $one->id]);
+
+        $this->assertTrue($lost);
+        $this->assertLinksAreCommittedAsBefore();
+        $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', 'Nothing was saved.');
+    }
 }

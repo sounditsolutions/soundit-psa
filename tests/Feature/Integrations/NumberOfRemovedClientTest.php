@@ -12,10 +12,10 @@ use App\Services\Servosity\ServosityClient;
 use App\Services\Zorus\ZorusClient;
 use Illuminate\Database\Events\TransactionCommitted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -100,7 +100,10 @@ class NumberOfRemovedClientTest extends TestCase
         $linked = $this->linkedClient($column, $other);
         $new = Client::factory()->create();
         $before = $this->rows();
-        Log::spy();
+        $logged = [];
+        Event::listen(MessageLogged::class, function (MessageLogged $entry) use (&$logged): void {
+            $logged[] = $entry->level;
+        });
 
         // The first row would unmap a client, so a check made after the emptying shows.
         $this->save($route, [$other => '', $held => $new->id])
@@ -109,7 +112,7 @@ class NumberOfRemovedClientTest extends TestCase
 
         $this->save($route, [$other => $linked->id, $held => $new->id])->assertSessionHas('error', self::SENTENCE);
         $this->assertSame($before, $this->rows());
-        Log::shouldNotHaveReceived('error');
+        $this->assertSame([], $logged);
     }
 
     #[DataProvider('pages')]
@@ -152,7 +155,22 @@ class NumberOfRemovedClientTest extends TestCase
         Event::listen(TransactionCommitted::class, fn () => throw new \PDOException('synthetic lost answer'));
 
         $this->save('settings.qbo-clients', ['7' => $new->id])
-            ->assertSessionHas('error', 'Nothing was saved. One of the links could not be written.');
+            ->assertSessionHas('error', 'Nothing was saved.');
+
+        $this->assertSame($before, $this->rows());
+    }
+
+    public function test_an_error_of_the_check_itself_says_only_that_nothing_was_saved(): void
+    {
+        $new = Client::factory()->create();
+        $before = $this->rows();
+        DB::listen(function ($query): void {
+            if (preg_match('/^select .name. from .clients. .*qbo_customer_id. in \(/', $query->sql)) {
+                throw new \PDOException('synthetic failed check');
+            }
+        });
+
+        $this->save('settings.qbo-clients', ['7' => $new->id])->assertSessionHas('error', 'Nothing was saved.');
 
         $this->assertSame($before, $this->rows());
     }
