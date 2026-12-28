@@ -42,12 +42,15 @@ function preg_replace_callback($pattern, $callback, $subject, ...$args)
 $r = new WikiRedactor;
 $reflection = new \ReflectionClass($r);
 $method = $argv[1];
-// Both methods also run the rules from before quoted values and longer key names were read, and the script rules.
-$patterns = array_merge(array_values($reflection->getConstant('SECRET_PATTERNS')), array_values($reflection->getConstant('EARLIER_PATTERNS')), array_values($reflection->getConstant('SCRIPT_PATTERNS')));
+// Both methods also run the rules from before quoted values and longer key names were read, the script rules, the joined ones and the one for "is now".
+$patterns = array_merge(array_values($reflection->getConstant('SECRET_PATTERNS')), array_values($reflection->getConstant('EARLIER_PATTERNS')), array_values($reflection->getConstant('SCRIPT_PATTERNS')), array_values($reflection->getConstant('JOINED_PATTERNS')), array_values($reflection->getConstant('IS_NOW_PATTERNS')));
 if ($method === 'scan') {
     $patterns = array_merge($patterns, $reflection->getConstant('INJECTION_PATTERNS'), [$reflection->getConstant('MARKER_PATTERN')]);
 }
 $patterns[] = $reflection->getConstant('CANDIDATE_PATTERN');
+if ($method === 'failsWithoutScriptRules') {
+    $patterns = array_values($reflection->getConstant('IS_NOW_PATTERNS'));
+}
 $rows = [];
 foreach ($patterns as $pattern) {
     $GLOBALS['faultPattern'] = $pattern;

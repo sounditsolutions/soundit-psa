@@ -11,6 +11,7 @@ use App\Enums\TicketType;
 use App\Models\Alert;
 use App\Models\TacticalAsset;
 use App\Models\Ticket;
+use App\Services\AlertClientConflictException;
 use App\Services\AlertService;
 use App\Services\TicketService;
 use App\Support\TacticalConfig;
@@ -119,7 +120,7 @@ class TacticalAlertService
         $clientId = $asset?->client_id;
 
         if (! $clientId) {
-            Log::info('[Tactical Alert] No client match for agent, creating unlinked alert', [
+            Log::info('[Tactical Alert] No client match for agent', [
                 'agent_id' => $agentId,
                 'hostname' => $hostname,
                 'client_name' => $clientName,
@@ -314,6 +315,8 @@ class TacticalAlertService
     /**
      * Handle an alert resolved webhook from Tactical RMM.
      * Resolves the matching open Alert record.
+     *
+     * @throws AlertClientConflictException when the alert was found by name and the sending device is not at its client
      */
     public function handleAlertResolved(array $data): ?Alert
     {
@@ -345,6 +348,10 @@ class TacticalAlertService
                 ->where('source_alert_id', $fallbackId)
                 ->whereIn('status', [\App\Enums\AlertStatus::Active, \App\Enums\AlertStatus::Acknowledged, \App\Enums\AlertStatus::Ticketed])
                 ->first();
+
+            if ($alert) {
+                $this->refuseResolveByOtherClient($alert, $agentId);
+            }
         }
 
         if (! $alert) {
@@ -389,6 +396,30 @@ class TacticalAlertService
         ]);
 
         return $alert;
+    }
+
+    /**
+     * A host name and a check name do not prove the client: two clients can each
+     * have a "SERVER01" with the same check. So an alert found by name is resolved
+     * only when it has no client, or when the sending device has the same one.
+     * The log line holds numbers only.
+     *
+     * @throws AlertClientConflictException
+     */
+    private function refuseResolveByOtherClient(Alert $alert, ?string $agentId): void
+    {
+        $senderClientId = $agentId
+            ? TacticalAsset::where('agent_id', $agentId)->first()?->asset?->client_id
+            : null;
+
+        AlertService::refuseOtherClient($alert, AlertSource::Tactical, $senderClientId, 'resolve');
+
+        if ($alert->client_id === null && $senderClientId !== null) {
+            Log::info('[Tactical Alert] Alert with no client is resolved by a device that has one', [
+                'alert_id' => $alert->id,
+                'incoming_client_id' => $senderClientId,
+            ]);
+        }
     }
 
     /**
