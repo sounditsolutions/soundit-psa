@@ -77,7 +77,7 @@
                     {{ $ticket->contact?->full_name ?? 'You' }}
                     <span class="text-muted fw-normal">&middot; {{ ($ticket->opened_at ?? $ticket->created_at)->toAppTz()->format('M j, Y g:i A') }}</span>
                 </div>
-                <div class="note-body">{!! $ticket->client_rendered_description !!}</div>
+                <div class="note-body">{!! App\Helpers\StaffPagePictures::forPortal($ticket->client_rendered_description) !!}</div>
                 @if($ticketFiles->isNotEmpty())
                     <div class="mt-2">
                         @foreach($ticketFiles as $att)
@@ -111,7 +111,7 @@
                         <span class="text-muted fw-normal">&middot; {{ $call->started_at?->toAppTz()->format('M j, Y g:i A') ?? '' }}</span>
                         <span class="badge bg-light text-dark ms-1" style="font-size: 0.7rem;">Phone Call</span>
                     </div>
-                    <div>{!! App\Helpers\MarkdownRenderer::render($call->call_summary) !!}</div>
+                    <div>{!! App\Helpers\StaffPagePictures::forPortal(App\Helpers\MarkdownRenderer::render($call->call_summary)) !!}</div>
                 </div>
             @else
                 @php
@@ -144,7 +144,7 @@
                             @endif
                         </div>
                     @endif
-                    <div>{!! $note->rendered_body !!}</div>
+                    <div>{!! App\Helpers\StaffPagePictures::forPortal($note->rendered_body) !!}</div>
                     @if($note->attachments->where('is_inline', false)->isNotEmpty())
                         <div class="mt-2">
                             @foreach($note->attachments->where('is_inline', false) as $att)
