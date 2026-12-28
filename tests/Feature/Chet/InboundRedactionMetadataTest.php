@@ -142,6 +142,28 @@ class InboundRedactionMetadataTest extends TestCase
         $this->assertStringContainsString(OperatorBridgeTextSanitizer::WITHHELD_PLACEHOLDER, $message['text']);
     }
 
+    /**
+     * The redacted text passes the scan: the word that flagged its last line is hidden, the value there is not.
+     * Only the check of the text as it came in withholds the message.
+     */
+    public function test_a_message_whose_flagged_word_is_hidden_beside_a_readable_value_is_withheld(): void
+    {
+        $text = "pw:is\nnow set to pin= is now\n://@zq0x";
+        $redactor = app(WikiRedactor::class);
+        $this->assertSame("[REDACTED:credential]\n://@zq0x", $redactor->redact($text));
+        $this->assertSame([], $redactor->scan($redactor->redact($text)));
+
+        foreach (['sanitizeForPromptWithMeta', 'sanitizeForStorage'] as $method) {
+            $meta = app(OperatorBridgeTextSanitizer::class)->$method($text);
+            $this->assertSame([OperatorBridgeTextSanitizer::WITHHELD_PLACEHOLDER, true], [$meta['text'], $meta['withheld']], $method);
+        }
+
+        $this->row(['text' => $text]);
+        $message = $this->poll();
+        $this->assertTrue($message['text_withheld']);
+        $this->assertStringNotContainsString('zq0x', $message['text']);
+    }
+
     public function test_storage_byte_cut_preserves_redaction_metadata(): void
     {
         // Exercise the byte-overflow return independently of the char cap.
