@@ -31,7 +31,9 @@ use Illuminate\Queue\SerializesModels;
  * A held script run is the exception: this text goes to Teams and to email, so it names
  * the script and does not print the arguments; they are on the cockpit card. It says whether
  * there are any, or nothing about them when the stored run has no readable arguments field.
- * The agent's reason is still sent, with secrets hidden, and it can repeat an argument.
+ * The agent's reason goes through the hiding rules for script arguments. What those rules do
+ * not recognise is sent as written, also when it repeats an argument. When they throw, the
+ * notice says that the reason could not be shown.
  *
  * WHAT IT MUST NEVER CARRY: a credential. proposed_meta holds the encrypted execution
  * payload, so this deliberately projects named fields rather than dumping meta — and a
@@ -107,7 +109,7 @@ class NotifyStagedActionAwaitingApproval implements ShouldQueue
             return trim((string) $run->proposed_content) !== '' ? trim((string) $run->proposed_content) : '(no proposed content recorded)';
         }
 
-        // Built from the stored fields: proposed_content holds the arguments and the reason as written.
+        // Not proposed_content: that holds the arguments and the reason as written. The script's name is read now, so it can be newer than the one on the card.
         $meta = is_array($run->proposed_meta) ? $run->proposed_meta : [];
         $params = is_array($meta['redacted_params'] ?? null) ? $meta['redacted_params'] : [];
         $name = TacticalScript::query()->where('tactical_script_id', $params['tactical_script_id'] ?? null)->value('name');

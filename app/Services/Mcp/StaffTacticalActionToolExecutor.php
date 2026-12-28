@@ -2053,7 +2053,7 @@ class StaffTacticalActionToolExecutor
 
     private function stagedDisplay(string $stageTool, string $directTool, Asset $asset, TacticalAction $action, array $params): string
     {
-        // summary() hides secrets in the arguments itself, by redactParams(). So redactString() runs over the device name only: not over the arguments, the script's name or the fixed words.
+        // summary() hides secrets in the arguments itself, by redactParams(). So redactString() runs only over the part with the device name, not over what summary() returns.
         if ($directTool === 'tactical_run_script') {
             return $this->redactor->redactString('Run script on '.$this->targetHostname($asset)).': '.$action->summary($params);
         }

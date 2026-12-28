@@ -329,6 +329,7 @@ class RunScriptActionTest extends TestCase
             'backslash' => ['Deploy\App', 'some characters are shown as codes: Deploy\\\\App'],
             'only a hard space' => ["\u{A0}", 'some characters are shown as codes: \u{A0}'],
             'ordinary spaces around it' => [' Deploy App ', 'Deploy App'],
+            'tab and line break around it' => ["\tDeploy App\n", 'some characters are shown as codes: \tDeploy App\n'],
             'only ordinary spaces' => ['  ', 'name not available'],
             'not valid UTF-8' => ["Deploy \xFF", 'name not available'],
         ];
@@ -375,10 +376,17 @@ class RunScriptActionTest extends TestCase
         );
     }
 
-    public function test_summary_says_the_arguments_could_not_be_shown_when_hiding_throws(): void
+    /** @return array<string, array{\Throwable}> */
+    public static function failures(): array
+    {
+        return ['exception' => [new \RuntimeException('Synthetic1x')], 'error' => [new \TypeError('Synthetic1x')]];
+    }
+
+    #[DataProvider('failures')]
+    public function test_summary_says_the_arguments_could_not_be_shown_when_hiding_throws(\Throwable $failure): void
     {
         $redactor = Mockery::mock(ActionRedactor::class, [new WikiRedactor])->makePartial();
-        $redactor->shouldReceive('redactParams')->once()->andThrow(new \RuntimeException('Synthetic1x'));
+        $redactor->shouldReceive('redactParams')->once()->andThrow($failure);
 
         $this->assertSame(
             "Run library script #201 (Deploy App)\nthe arguments could not be shown",
