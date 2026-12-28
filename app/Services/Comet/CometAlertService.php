@@ -61,9 +61,8 @@ use Illuminate\Support\Facades\Log;
  *   exist once a series has alerted once);
  * - each series' read-decide-write runs in a transaction that first takes
  *   lockForUpdate() on the plain row, also when another row of the series is
- *   the one used (no-op on SQLite, real row lock on MariaDB), and the create
- *   race under the unique (source, source_alert_id) key is retried once as an
- *   update.
+ *   the one used (no-op on SQLite, real row lock on MariaDB). withSeriesRow()
+ *   says what happens when two events race for a row that is not there yet.
  *
  * Every drop path is deliberate and visible: unrouteable payloads log at
  * WARNING (silent non-matching is the exact defect this repairs) and stamp
@@ -77,7 +76,7 @@ class CometAlertService
 {
     use DetectsConcurrencyErrors;
 
-    /** How often one transaction is started when the database ends it as a deadlock. */
+    /** How often one transaction is started when the database ends it with a deadlock or a lock wait timeout. */
     private const DEADLOCK_TRIES = 3;
 
     public function __construct(
@@ -196,17 +195,19 @@ class CometAlertService
     /**
      * Run one series' read-decide-write atomically. The closure re-reads the
      * plain row under lockForUpdate(), so two parallel deliveries cannot both
-     * act on the same stale watermark. When NO row exists there is nothing to
-     * lock — two parallel first-failures can race the insert, the unique
-     * (source, source_alert_id) key fails the loser, and one retry takes the
-     * now-existing row through the locked update path instead of 500ing.
-     * $seriesKey is the plain key: a row under a second key is only made while
-     * the plain row exists and is locked, so only the plain key can be raced.
+     * act on the same stale watermark.
      *
-     * A locking read that finds no row locks the gap where it would be, so an
-     * event of a neighbouring series that inserts there can deadlock with this
-     * one. The database rolls one of the two back, and it is run again. When the
-     * last try also ends that way the exception goes to the caller.
+     * A locking read that finds no row locks the gap where it would be. So two
+     * first failures of one series can deadlock, and so can an event of a
+     * neighbouring series that inserts into that gap. The database rolls one of
+     * the two back, and it is run again from fresh reads. A lock wait that times
+     * out is run again in the same way. When the last try also ends so, the
+     * exception goes to the caller.
+     *
+     * Any other failed query, such as an insert that meets the unique
+     * (source, source_alert_id) key, is tried once more, but only when the plain
+     * row exists by then. $seriesKey is the plain key: a row under a second key
+     * is only made while the plain row exists and is locked.
      */
     private function withSeriesRow(string $seriesKey, \Closure $apply): CometJobEventOutcome
     {
@@ -302,7 +303,7 @@ class CometAlertService
             return;
         }
 
-        Log::warning('[Comet Alert] Event written to a second alert: the device\'s client is not the client of the first alert, which is left unchanged', [
+        Log::warning('[Comet Alert] Event written to a second alert of the series; the first alert is left unchanged', [
             'alert_id' => $pick['left_alone']->id,
             'alert_client_id' => $pick['left_alone']->client_id,
             'incoming_client_id' => $pick['device']?->client_id,

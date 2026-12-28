@@ -296,9 +296,15 @@ class CometAlertClientMoveTest extends TestCase
         $this->fails(100);
         DB::table('alerts')->where('id', $first->id)->update(['client_id' => null]);
         $before = $this->row($first);
+        $this->logged = [];
 
         $this->assertGoesTo(CometJobDisposition::AlertResolved, $this->second($new), $this->succeeds(200));
         $this->assertSame($before, $this->row($first));
+        // The two clients are not compared here, so the text says nothing about them.
+        $this->assertSame(
+            ['[Comet Alert] Event written to a second alert of the series; the first alert is left unchanged'],
+            array_column($this->secondAlertWarnings(), 'message'),
+        );
     }
 
     public function test_the_second_alert_has_its_own_mark(): void
@@ -498,7 +504,7 @@ class CometAlertClientMoveTest extends TestCase
     }
 
     #[DataProvider('failureAndSuccessFoundAndLinked')]
-    public function test_a_client_that_changes_just_before_the_lock_is_the_one_used(int $status, bool $found): void
+    public function test_a_client_that_changes_after_the_lock_and_before_the_device_is_read_is_the_one_used(int $status, bool $found): void
     {
         [$old, $new] = [$this->client(), $this->client()];
         $device = $this->device($old, $found ? 'dev-1' : null);
