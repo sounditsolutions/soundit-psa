@@ -14,8 +14,11 @@ use App\Models\TechnicianRun;
 use App\Models\Ticket;
 use App\Models\TicketNote;
 use App\Models\User;
+use App\Services\Mcp\StaffTacticalActionToolExecutor;
+use App\Services\Tactical\Actions\RunCommandAction;
 use App\Services\Tactical\Actions\RunScriptAction;
 use App\Services\Tactical\Actions\TacticalActionResult;
+use App\Services\Tactical\TacticalActionConfirmToken;
 use App\Services\Tactical\TacticalActionService;
 use App\Services\Tactical\TacticalClient;
 use App\Services\Technician\TechnicianApprovalService;
@@ -461,5 +464,152 @@ class TacticalScriptOutcomeUnknownTest extends TestCase
         $this->assertSame('The approved script was sent, but Tactical gave no answer that shows whether it ran; it may have run. The run was not closed: this request no longer holds it, and this request did not reopen it. Check the device to find out whether it ran, and check the run before acting on it again.', $approval->message);
         $this->assertSame(TechnicianRunState::Executing, $run->fresh()->state);
         $this->assertSame(1, $this->postCount());
+    }
+
+    // ── #9581: a proxy's error answer to the send ───────────────────────
+
+    /** @return array<string, array{int}> */
+    public static function proxyErrors(): array
+    {
+        return ['HTTP 502' => [502], 'HTTP 503' => [503], 'HTTP 504' => [504], 'HTTP 524' => [524]];
+    }
+
+    /** @param list<array<string, mixed>> $rows */
+    private function historyPage(array $rows): Response
+    {
+        return $this->answer(['count' => count($rows), 'results' => $rows]);
+    }
+
+    #[DataProvider('proxyErrors')]
+    public function test_a_proxy_error_on_the_send_is_outcome_unknown_and_holds_the_script(int $status): void
+    {
+        $f = $this->fixture();
+        $this->bindClient([$this->noHistory(), new Response($status, [], '<html>proxy page</html>'), $this->noHistory(), $this->answer('timeout')]);
+
+        $result = $this->dispatch($f['asset']);
+
+        $this->assertSame('outcome_unknown', $result->status);
+        $this->assertSame(self::SENTENCE, $result->message);
+        $row = TacticalActionLog::sole();
+        $this->assertSame('outcome_unknown', $row->result_status);
+        $this->assertStringNotContainsString('proxy page', $row->output.$row->message);
+
+        Carbon::setTestNow('2026-03-03 10:00:29');
+        $this->assertSame('blocked', $this->dispatch($f['asset'])->status);
+        $this->assertSame(1, $this->postCount());
+
+        Carbon::setTestNow('2026-03-03 10:00:31');
+        $this->dispatch($f['asset']);
+        $this->assertSame(2, $this->postCount());
+    }
+
+    /** The new row can be another run of the same script, so it is not read. */
+    #[DataProvider('proxyErrors')]
+    public function test_a_proxy_error_is_outcome_unknown_when_the_history_has_a_new_row_with_a_return_code(int $status): void
+    {
+        $f = $this->fixture();
+        $this->bindClient([
+            $this->historyPage([['id' => 10, 'script' => 201]]),
+            new Response($status, [], ''),
+            $this->historyPage([
+                ['id' => 11, 'script' => 201, 'script_results' => ['stdout' => 'disk is fine', 'stderr' => '', 'retcode' => 0]],
+                ['id' => 10, 'script' => 201],
+            ]),
+        ]);
+
+        $result = $this->dispatch($f['asset']);
+
+        $this->assertSame('outcome_unknown', $result->status);
+        $this->assertNull($result->retcode);
+        $this->assertSame(self::SENTENCE, $result->message);
+        $this->assertStringNotContainsString('disk is fine', (string) TacticalActionLog::sole()->output);
+        $this->assertSame(['GET', 'POST'], array_map(fn (array $sent): string => $sent['request']->getMethod(), $this->history));
+        $this->assertSame('blocked', $this->dispatch($f['asset'])->status);
+    }
+
+    #[DataProvider('proxyErrors')]
+    public function test_the_mcp_tool_says_the_script_may_have_run_after_a_proxy_error(int $status): void
+    {
+        $f = $this->fixture();
+        $this->bindClient([$this->noHistory(), new Response($status, [], '')]);
+
+        $first = $this->decoded($this->callTool('tactical_run_script', $f));
+        $this->assertSame(self::SENTENCE, $first['error']);
+        $this->assertSame('outcome_unknown', $first['tactical_status']);
+        $this->assertSame('blocked', $this->decoded($this->callTool('tactical_run_script', $f))['tactical_status']);
+        $this->assertSame(1, $this->postCount());
+    }
+
+    #[DataProvider('proxyErrors')]
+    public function test_an_approved_script_that_got_a_proxy_error_is_closed_and_not_queued(int $status): void
+    {
+        $f = $this->fixture();
+        $this->assertTrue(\App\Support\TacticalConfig::offlineQueueEnabled(), 'precondition: the offline queue is on');
+        $run = TechnicianRun::findOrFail($this->decoded($this->callTool('tactical_stage_script', $f))['run_id']);
+        $this->bindClient([$this->noHistory(), new Response($status, [], '')]);
+
+        $approval = app(TechnicianApprovalService::class)->approveStagedTacticalAction($run, User::factory()->create()->id);
+
+        $this->assertSame('gate_declined', $approval->status);
+        $this->assertSame('The approved script was sent, but Tactical gave no answer that shows whether it ran; it may have run. The run is closed, not reopened for re-approval. Check the device to find out whether it ran.', $approval->message);
+        $this->assertSame(TechnicianRunState::Done, $run->fresh()->state);
+        $this->assertNull($run->fresh()->queued_at);
+        $this->assertSame(1, $this->postCount());
+    }
+
+    /** A run from the offline queue goes the same way: it is closed, not put back on the queue. */
+    #[DataProvider('proxyErrors')]
+    public function test_a_queued_script_that_got_a_proxy_error_is_closed_and_not_queued_again(int $status): void
+    {
+        $f = $this->fixture();
+        $run = TechnicianRun::findOrFail($this->decoded($this->callTool('tactical_stage_script', $f))['run_id']);
+        $this->bindClient([$this->noHistory(), new Response(400, [], '"Unable to contact the agent"')]);
+        app(TechnicianApprovalService::class)->approveStagedTacticalAction($run, User::factory()->create()->id);
+        $this->assertSame(TechnicianRunState::QueuedOffline, $run->fresh()->state, 'precondition: the run is on the offline queue');
+
+        $this->history = [];
+        $this->bindClient([$this->noHistory(), new Response($status, [], '')]);
+        $result = app(StaffTacticalActionToolExecutor::class)->runQueuedOnReconnect($run->fresh());
+
+        $this->assertSame(1, $this->postCount());
+        $this->assertSame('gate_declined', $result->status);
+        $this->assertStringContainsString('it may have run. The run is closed', (string) $result->message);
+        $this->assertSame(TechnicianRunState::Done, $run->fresh()->state);
+    }
+
+    /** @return array<string, array{int}> */
+    public static function otherServerErrors(): array
+    {
+        return ['HTTP 500' => [500], 'HTTP 501' => [501], 'HTTP 505' => [505], 'HTTP 520' => [520], 'HTTP 521' => [521], 'HTTP 522' => [522], 'HTTP 523' => [523]];
+    }
+
+    #[DataProvider('otherServerErrors')]
+    public function test_another_server_error_on_the_send_stays_an_error(int $status): void
+    {
+        $f = $this->fixture();
+        $this->bindClient([$this->historyPage([['id' => 10, 'script' => 201]]), new Response($status, [], '')]);
+
+        $result = $this->dispatch($f['asset']);
+
+        $this->assertSame('error', $result->status);
+        $this->assertSame("Tactical API error (HTTP {$status})", $result->message);
+        $this->assertCount(2, $this->history);
+    }
+
+    #[DataProvider('proxyErrors')]
+    public function test_a_command_that_got_a_proxy_error_stays_an_error(int $status): void
+    {
+        $f = $this->fixture();
+        $this->bindClient([new Response($status, [], '')]);
+
+        $action = new RunCommandAction;
+        $user = User::factory()->create();
+        $params = ['cmd' => 'hostname', 'shell' => 'cmd', 'timeout' => 30];
+        $token = TacticalActionConfirmToken::issue($action->key(), 'AGENT-1', $user->id, $action->payloadHash($action->validateParams($params)));
+
+        $result = app(TacticalActionService::class)->dispatch($action, $f['asset']->refresh(), $user, $params, $token);
+
+        $this->assertSame(1, $this->postCount());
+        $this->assertSame('error', $result->status);
     }
 }
