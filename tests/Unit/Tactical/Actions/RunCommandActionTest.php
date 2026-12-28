@@ -292,6 +292,7 @@ class RunCommandActionTest extends TestCase
             'a paragraph separator' => ["a\u{2029}b", "1 line ({$codes})\n│ a\\u{2029}b"],
             'a tab and a typed code' => ["a\tb\\n", "1 line ({$codes})\n│ a\\tb\\\\n"],
             'a hard space and a zero-width space' => ["a\u{A0}\u{200B}b", "1 line ({$codes})\n│ a\\u{A0}\\u{200B}b"],
+            'a code of five digits' => ["a\u{E0041}b", "1 line ({$codes})\n│ a\\u{E0041}b"],
             'not valid UTF-8 on the second line' => ["whoami\n\xFF", 'the command could not be shown'],
             'a secret over several lines' => ["echo 1\n{$key}\necho 2", "5 lines (some values are hidden)\n│ echo 1\n│ {$hidden}\n│ echo 2"],
             'a value on the line behind its name' => ["password:\nSynthetic1x", "2 lines (some values are hidden)\n│ {$hidden}"],
@@ -355,11 +356,18 @@ class RunCommandActionTest extends TestCase
         $this->assertSame("Run command on PC-01: [cmd] 1 line (some values are hidden)\n│ [REDACTED:credential]", $this->textWith($redactor));
     }
 
+    /** @return array<string, array{string}> */
+    public static function textsInContext(): array
+    {
+        return ['the command is hidden' => ['PC-01: [cmd] [REDACTED:credential]'], 'its text stands only in front' => ['whoami: [cmd] [REDACTED:credential]']];
+    }
+
     /** A rule that reads the device name and the command as one text hides a part of the command. */
-    public function test_approval_text_shows_no_command_when_the_text_in_front_changes_what_is_hidden(): void
+    #[DataProvider('textsInContext')]
+    public function test_approval_text_shows_no_command_when_the_text_in_front_changes_what_is_hidden(string $inContext): void
     {
         $redactor = Mockery::mock(ActionRedactor::class, [new WikiRedactor])->makePartial();
-        $redactor->shouldReceive('redactString')->andReturnUsing(fn (string $text): string => str_replace('PC-01: [cmd] whoami', 'PC-01: [cmd] [REDACTED:credential]', $text));
+        $redactor->shouldReceive('redactString')->andReturnUsing(fn (string $text): string => str_replace('PC-01: [cmd] whoami', $inContext, $text));
 
         $this->assertSame('Run command on PC-01: [cmd] the command could not be shown', $this->textWith($redactor));
     }
@@ -370,6 +378,7 @@ class RunCommandActionTest extends TestCase
         return [
             'ordinary' => ['PC-01', 'PC-01'],
             'a line break and the mark' => ["PC\n│ a", '(some characters are shown as codes: PC\n\u{2502} a)'],
+            'only the mark' => ['PC│01', '(some characters are shown as codes: PC\u{2502}01)'],
             'not valid UTF-8' => ["PC\xFF", '(name not available)'],
         ];
     }

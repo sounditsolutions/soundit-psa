@@ -41,13 +41,13 @@ class RunCommandAction implements TacticalAction
     /** Tactical's exact accepted shell set (parity, no PSA-side OS narrowing). */
     private const ALLOWED_SHELLS = ['cmd', 'powershell', 'shell'];
 
-    /** Stands in front of each line of the command in approvalText(), and nowhere else on the card. */
+    /** Stands in front of each line that approvalText() shows of the command. The command can hold it too. */
     public const LINE_MARK = '│';
 
-    /** How many lines of the command approvalText() shows. */
+    /** The most lines approvalText() shows, counted after secrets are hidden. */
     private const SHOWN_LINES = 40;
 
-    /** How many characters of the command approvalText() shows, counted as they stand on the card: each character of a code counts, each line break counts as one, the marks do not count. */
+    /** The most characters approvalText() shows of the command, counted as they stand on the card: each character of a code counts, each line break counts as one, the marks do not count. */
     private const SHOWN_MAX = 2000;
 
     public function __construct(
@@ -150,10 +150,10 @@ class RunCommandAction implements TacticalAction
     }
 
     /**
-     * The device and the command, for staff who decide on a held run. Each line of the
-     * command stands on its own line behind LINE_MARK. The number of lines, and what is
-     * said about the command, stand in front of them. Secrets are hidden first, then
-     * characters are coded by VisibleCodes, then the text is cut.
+     * The device and the command, for staff who decide on a held run. Secrets are hidden
+     * first, then characters are coded by VisibleCodes, then the text is cut. Each line
+     * that is left stands behind LINE_MARK. The number of lines of the command, and what
+     * is said about it, stand in front of them.
      *
      * @param  array<string, mixed>  $params  post-validateParams
      */
@@ -188,7 +188,7 @@ class RunCommandAction implements TacticalAction
         return $shown === $name ? $shown : '('.VisibleCodes::SHOWN.': '.$shown.')';
     }
 
-    /** Null when the command could not be hidden or coded. */
+    /** Null when hiding, coding or cutting fails, when hiding leaves nothing, or when the text in front changes what is hidden. */
     private function markedLines(string $command, string $before): ?string
     {
         try {

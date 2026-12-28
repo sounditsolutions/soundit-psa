@@ -37,9 +37,9 @@ use Illuminate\Queue\SerializesModels;
  * not recognise is sent as written, also when it repeats an argument. When they throw, the
  * notice says that the reason could not be shown.
  *
- * A held command is sent as it stands on the card. The email keeps its lines and their marks.
- * Teams gets it on one line, with the line breaks as codes: it reads the text as Markdown,
- * where a single line break need not start a new line.
+ * A held command is sent from its stored text, in code spans. The email keeps the lines and
+ * their marks. Teams gets them on one line, with the line breaks as codes: it reads the text
+ * as Markdown, where a single line break need not start a new line.
  *
  * WHAT IT MUST NEVER CARRY: a credential. proposed_meta holds the encrypted execution
  * payload, so this deliberately projects named fields rather than dumping meta — and a
@@ -125,7 +125,7 @@ class NotifyStagedActionAwaitingApproval implements ShouldQueue
 
     /**
      * The stored text of a held command without its reason. Both channels read Markdown, so
-     * the command stands in code spans. A stored text without marked lines is not sent.
+     * the command stands in code spans. A stored text in another form is not sent.
      */
     private function commandText(TechnicianRun $run, bool $oneLine): string
     {
@@ -150,7 +150,7 @@ class NotifyStagedActionAwaitingApproval implements ShouldQueue
         return $head.($words !== [] ? ' ('.implode('; ', $words).')' : '').$command;
     }
 
-    /** The & that starts an HTML entity as its code: an entity is shown as the character it names. In raw HTML the ; behind a number can be missing. */
+    /** The & that starts an HTML entity as its code: an entity is shown as the character it names. In raw HTML the ; behind a number can be missing. Names that need no ; are left as they are: none of them is the mark. */
     private function withoutEntities(string $text): string
     {
         return (string) preg_replace('~&(?=#|[A-Za-z0-9]+;)~', '\u{26}', $text);

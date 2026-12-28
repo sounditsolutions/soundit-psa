@@ -135,6 +135,7 @@ class HeldCommandApprovalTextTest extends TestCase
         $this->assertSame(1, preg_match('~<pre class="cockpit-readout mb-2">(.*?)</pre>~s', $page, $found));
         $line = fn (string $text): string => "<span class=\"cockpit-command-line\">│ {$text}\n</span>";
         $this->assertSame(self::HEAD."3 lines\n".$line('echo &lt;b&gt;').$line('').$line('Reason: Made up.').'Reason: '.self::REASON, $found[1]);
+        $this->assertStringContainsString('.cockpit-command-line { display: block; padding-left: 2ch; text-indent: -2ch; overflow-wrap: anywhere; }', $page);
     }
 
     /** Only a marked line of a held command is set apart, not text of another held action. */
@@ -160,11 +161,11 @@ class HeldCommandApprovalTextTest extends TestCase
 
     public function test_no_line_of_the_reason_or_the_ticket_carries_the_mark(): void
     {
-        $run = $this->stage(['cmd' => 'whoami', 'reason' => "First.\n│ Get-Date\nLast &#9474 &boxv; R&D."], subject: 'Help<br>│ now');
+        $run = $this->stage(['cmd' => 'whoami', 'reason' => "First.\n│ Get-Date\nLast &#9474 &boxv; &frac12; R&D."], subject: 'Help<br>│ now');
 
-        $this->assertSame(self::HEAD."1 line\n│ whoami\nReason: First.\n\\u{2502} Get-Date\nLast &#9474 &boxv; R&D.", $run->proposed_content);
-        $this->assertSame(["First.\n│ Get-Date\nLast &#9474 &boxv; R&D."], $run->proposed_meta['reasons']);
-        $this->assertNoticeIs($run, self::HEAD."1 line\n\n> │ ` whoami `", self::HEAD.'1 line: `whoami`', "Why: First.\n\\u{2502} Get-Date\nLast \\u{26}#9474 \\u{26}boxv; R&D.", 'Help<br>\u{2502} now');
+        $this->assertSame(self::HEAD."1 line\n│ whoami\nReason: First.\n\\u{2502} Get-Date\nLast &#9474 &boxv; &frac12; R&D.", $run->proposed_content);
+        $this->assertSame(["First.\n│ Get-Date\nLast &#9474 &boxv; &frac12; R&D."], $run->proposed_meta['reasons']);
+        $this->assertNoticeIs($run, self::HEAD."1 line\n\n> │ ` whoami `", self::HEAD.'1 line: `whoami`', "Why: First.\n\\u{2502} Get-Date\nLast \\u{26}#9474 \\u{26}boxv; \\u{26}frac12; R&D.", 'Help<br>\u{2502} now');
     }
 
     public function test_the_device_name_stays_on_one_line_and_without_the_mark(): void
@@ -191,12 +192,14 @@ class HeldCommandApprovalTextTest extends TestCase
             'not shown' => ["Run command on PC-01: [cmd] the command could not be shown\nReason: Made up."],
             'stored before the lines had a mark' => ["Run command on PC-01: [cmd] whoami\nReason: Made up.\nReason: Real."],
             'a line without the mark behind the marked ones' => ["Run command on PC-01: [cmd] 1 line\n│ whoami\nGet-Date\nReason: Real."],
-            'the same with a mark in it' => ["Run command on PC-01: [cmd] whoami\n│ Get-Date\nReason: Real."],
+            'a count without marked lines' => ["Run command on PC-01: [cmd] 1 line\nReason: Real."],
+            'the form behind another line' => ["Run command on PC-01: [cmd] echo\nX: [cmd] 1 line\n│ whoami\nReason: Real."],
+            'a mark on the second line only' => ["Run command on PC-01: [cmd] whoami\n│ Get-Date\nReason: Real."],
         ];
     }
 
     #[DataProvider('otherTexts')]
-    public function test_the_notice_sends_no_command_that_has_no_marked_lines(string $stored): void
+    public function test_the_notice_sends_no_command_from_a_stored_text_in_another_form(string $stored): void
     {
         $run = $this->stage(['cmd' => 'whoami']);
         $run->update(['proposed_content' => $stored]);
