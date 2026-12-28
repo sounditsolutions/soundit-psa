@@ -313,8 +313,8 @@ class CometAlertClientMoveTest extends TestCase
         $this->assertSame($before, $this->row($first));
         // The two clients are not compared here, so the text says nothing about them.
         $this->assertSame(
-            ['[Comet Alert] Event written to a second alert of the series; the first alert is left unchanged'],
-            array_column($this->secondAlertWarnings(), 'message'),
+            [['warning', '[Comet Alert] Event written to a second alert of the series; the first alert is left unchanged']],
+            array_map(fn (array $l): array => [$l['level'], $l['message']], $this->secondAlertWarnings()),
         );
     }
 
@@ -414,7 +414,7 @@ class CometAlertClientMoveTest extends TestCase
         DB::table('alerts')->where('id', $first->id)->update(['refired_count' => 3]);
 
         $this->assertSeriesRunsOnFirstAlert($first);
-        $this->assertCount(2, $this->notKnownLines(), 'One line for the failure and one for the success');
+        $this->assertSame(['info', 'info'], array_column($this->notKnownLines(), 'level'), 'One line for the failure and one for the success');
     }
 
     public function test_not_known_and_a_linked_device_with_the_same_client_use_the_first_alert(): void
@@ -422,7 +422,7 @@ class CometAlertClientMoveTest extends TestCase
         $client = $this->client();
 
         $this->assertSeriesRunsOnFirstAlert($this->firstAlert($client, $this->device($client, null)));
-        $this->assertCount(2, $this->notKnownLines());
+        $this->assertSame(['info', 'info'], array_column($this->notKnownLines(), 'level'));
     }
 
     public function test_not_known_and_a_linked_device_with_another_client_use_a_second_alert(): void
@@ -449,7 +449,7 @@ class CometAlertClientMoveTest extends TestCase
         $device->delete();
 
         $this->assertSeriesRunsOnFirstAlert($first);
-        $this->assertCount(2, $this->notKnownLines());
+        $this->assertSame(['info', 'info'], array_column($this->notKnownLines(), 'level'));
     }
 
     public function test_the_device_with_the_comet_number_decides_before_the_linked_one(): void
