@@ -183,11 +183,18 @@ class HeldScriptApprovalTextTest extends TestCase
         $this->assertNoticeIs($run, "Run script on PC-01: Run library script #201 (Deploy App)\nthere are arguments", 'Why: Install it with -Password '.self::MARK);
     }
 
-    public function test_the_notice_does_not_send_a_reason_that_could_not_be_checked(): void
+    /** @return array<string, array{\Throwable}> */
+    public static function failures(): array
+    {
+        return ['exception' => [new \RuntimeException('made up')], 'error' => [new \TypeError('made up')]];
+    }
+
+    #[DataProvider('failures')]
+    public function test_the_notice_does_not_send_a_reason_that_could_not_be_checked(\Throwable $failure): void
     {
         $run = $this->stage(['args' => '-Mode install', 'reason' => 'Install it with -Password Synthetic1x']);
         $redactor = Mockery::mock(ActionRedactor::class, [new WikiRedactor])->makePartial();
-        $redactor->shouldReceive('redactParams')->andThrow(new \RuntimeException('made up'));
+        $redactor->shouldReceive('redactParams')->andThrow($failure);
         $this->app->instance(ActionRedactor::class, $redactor);
 
         $this->assertNoticeIs($run, "Run script on PC-01: Run library script #201 (Deploy App)\nthere are arguments", 'Why: the reason could not be shown');
