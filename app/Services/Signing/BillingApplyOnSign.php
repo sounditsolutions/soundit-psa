@@ -825,7 +825,7 @@ class BillingApplyOnSign
         }
 
         return 'Billing for this document was undone on '.$latest->created_at->toAppTz()->format('M j, Y')
-            .'. Each recurring profile line that this document had changed was put back to its values from before. No line was removed from the profile.';
+            .'. Each recurring profile line that this document had changed was put back to its values from before. No line was removed from the profile. Invoices already made are not changed.';
     }
 
     /** This document's newest row with one of these actions. For display: read without a lock. */
