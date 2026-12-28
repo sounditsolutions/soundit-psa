@@ -64,14 +64,14 @@ function preg_replace_callback($pattern, $callback, $subject, ...$args)
 $r = new WikiRedactor;
 $reflection = new \ReflectionClass($r);
 $method = $argv[1];
-// Both methods also run the rules from before quoted values and longer key names were read, the script rules, the joined ones, the one for "is now" and the sentence forms.
-$patterns = array_merge(array_values($reflection->getConstant('SECRET_PATTERNS')), array_values($reflection->getConstant('EARLIER_PATTERNS')), array_values($reflection->getConstant('SCRIPT_PATTERNS')), array_values($reflection->getConstant('JOINED_PATTERNS')), array_values($reflection->getConstant('IS_NOW_PATTERNS')), array_values($reflection->getConstant('SENTENCE_FORMS')));
+// Both methods also run the rules from before quoted values and longer key names were read, the script rules, the joined ones, the one for "is now", the sentence forms and the one for "is now set to".
+$patterns = array_merge(array_values($reflection->getConstant('SECRET_PATTERNS')), array_values($reflection->getConstant('EARLIER_PATTERNS')), array_values($reflection->getConstant('SCRIPT_PATTERNS')), array_values($reflection->getConstant('JOINED_PATTERNS')), array_values($reflection->getConstant('IS_NOW_PATTERNS')), array_values($reflection->getConstant('SENTENCE_FORMS')), array_values($reflection->getConstant('SET_TO_PATTERNS')));
 if ($method === 'scan') {
     $patterns = array_merge($patterns, $reflection->getConstant('INJECTION_PATTERNS'), [$reflection->getConstant('MARKER_PATTERN')]);
 }
 $patterns[] = $reflection->getConstant('CANDIDATE_PATTERN');
 if ($method === 'failsWithoutScriptRules') {
-    $patterns = array_merge(array_values($reflection->getConstant('IS_NOW_PATTERNS')), array_values($reflection->getConstant('SENTENCE_FORMS')));
+    $patterns = array_merge(array_values($reflection->getConstant('IS_NOW_PATTERNS')), array_values($reflection->getConstant('SENTENCE_FORMS')), array_values($reflection->getConstant('SET_TO_PATTERNS')));
 }
 // These two read a value that a sentence form found. Without an error this text has nothing to hide.
 $valuePatterns = [$reflection->getConstant('FORM_VALUE'), $reflection->getConstant('NEXT_FIELD')];

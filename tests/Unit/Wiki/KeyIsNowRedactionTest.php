@@ -43,7 +43,8 @@ class KeyIsNowRedactionTest extends TestCase
     #[DataProvider('keysAndForms')]
     public function test_the_value_is_hidden_whole_and_flagged(string $key, string $form): void
     {
-        $this->assertHidden("the {$key}{$form} end", 'the # end');
+        // Behind "is now set to" the rest of the line goes too.
+        $this->assertHidden("the {$key}{$form} end", preg_match('/set\s+to/i', $form) === 1 ? 'the #' : 'the # end');
     }
 
     private function assertHidden(string $text, string $expected): void
@@ -80,12 +81,12 @@ class KeyIsNowRedactionTest extends TestCase
             'behind a quoted value in the same word, pin' => ['client_secret is now "x"pin is now: zq1 end', '# end'],
             'behind a value in the same word, credentials' => ['client_secret is now xcredentials are zq1 / zq2 end', '# end'],
             'behind a value in the same word, password to' => ['client_secret is now "x"password to zq1 end', '# end'],
-            'behind another key, set to' => ['secret: pin is now set to zq1 end', '# end'],
-            'behind a joined key, set to' => ['token=a;client_secret=password is now set to: "zq1 zq2" end', '# end'],
+            'behind another key, set to' => ['secret: pin is now set to zq1 end', '#'],
+            'behind a joined key, set to' => ['token=a;client_secret=password is now set to: "zq1 zq2" end', '#'],
             'behind a word joined to the quotes' => ['client_secret is now "a"-xpin is now: "zq1 zq2" end', '# end'],
             'behind a joined text, pin' => ["'pw':'a'-pin is now: zq1 end", '# end'],
             'behind a value in the same word, key with a colon' => ['client_secret is now xtoken: is now zq1 end', '# end'],
-            'blanks before set to' => ['client_secret is now  set to zq1 end', '# end'],
+            'blanks before set to' => ['client_secret is now  set to zq1 end', '#'],
             'two sentences' => ['pwd is now zq1, client_secret is now zq2 end', '# # end'],
         ];
     }
@@ -162,7 +163,7 @@ class KeyIsNowRedactionTest extends TestCase
             'password, required' => ['The password is now required', 'The #'],
             'token, valid' => ['The token is now valid until Friday', 'The # until Friday'],
             'pin, optional' => ['The pin is now optional', 'The #'],
-            'password, set to expire' => ['The password is now set to expire in 90 days', 'The # in 90 days'],
+            'password, set to expire' => ['The password is now set to expire in 90 days', 'The #'],
             'password, in the vault' => ['The password is now in the vault', 'The # the vault'],
             'longer key name' => ['client_secret is now stored in the vault', '# in the vault'],
             'next line' => ["The secret is now\nstored in the vault", 'The # in the vault'],

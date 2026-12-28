@@ -97,21 +97,21 @@ class ScannerUrlPolicyTest extends TestCase
 
     public function test_every_scan_pattern_engine_error_is_a_credential_violation(): void
     {
-        $this->assertEngineErrors('scan', 39);
+        $this->assertEngineErrors('scan', 41);
     }
 
     public function test_every_redact_pattern_engine_error_withholds_the_whole_text(): void
     {
-        $this->assertEngineErrors('redact', 31);
+        $this->assertEngineErrors('redact', 33);
     }
 
-    public function test_an_engine_error_in_the_is_now_rule_or_a_sentence_form_fails_the_check_without_them(): void
+    public function test_an_engine_error_in_an_is_now_rule_or_a_sentence_form_fails_the_check_without_them(): void
     {
         $process = new \Symfony\Component\Process\Process([PHP_BINARY, dirname(__DIR__, 2).'/Fixtures/scanner-engine-error.php', 'failsWithoutScriptRules']);
         $process->mustRun();
         $data = json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR);
         $this->assertFalse($data['normal']);
-        $this->assertSame(array_fill(0, 12, ['result' => true, 'calls' => 1]), $data['rows']);
+        $this->assertSame(array_fill(0, 14, ['result' => true, 'calls' => 1]), $data['rows']);
     }
 
     private function assertEngineErrors(string $method, int $count): void

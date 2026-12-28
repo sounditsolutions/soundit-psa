@@ -5,10 +5,10 @@ namespace App\Services\Wiki\Mining;
 class WikiRedactor
 {
     /**
-     * Without the joined rules, the "is now" rule or the sentence forms only inside this class, to read a text as
-     * it was read before them. What came after a rule that is left out is left out too.
+     * Without the joined rules, the "is now" rule, the sentence forms or the "is now set to" rule only inside this
+     * class, to read a text as it was read before them. What came after a rule that is left out is left out too.
      */
-    public function __construct(private readonly bool $readsJoined = true, private readonly bool $readsIsNow = true, private readonly bool $readsForms = true) {}
+    public function __construct(private readonly bool $readsJoined = true, private readonly bool $readsIsNow = true, private readonly bool $readsForms = true, private readonly bool $readsSetTo = true) {}
 
     /** The key words. A long word may have letters glued in front (PGPASSWORD, clientSecret). */
     private const LONG_WORDS = 'password|passwd|pwd|secret|api[_\s-]?key|access[_\s-]?key|auth[_\s-]?token|token|license[_\s-]?key';
@@ -304,10 +304,48 @@ class WikiRedactor
      *
      * The first word of an ordinary sentence goes too, as in "the password is now required". Still missed, among
      * others: the later words of a value that is not in plain quotes. SENTENCE_FORMS reads words between the key
-     * word and "is now", and other verbs.
+     * word and "is now", and other verbs. SET_TO_PATTERNS reads the later words behind "is now set to".
      */
     private const IS_NOW_PATTERNS = [
         'key is now' => '~(?:(?<![\w+/\x80-\xff-])[\w+/\x80-\xff-]*?|)(?:'.self::AFFIXED_KEY.'|passphrase|(?<![A-Za-z0-9])pin)(?:\\\\*+["\'])?+(?:'.self::IS_NOW.self::IS_NOW_VALUE.')++(?:'.self::SENTENCE.')?+~i',
+    ];
+
+    /** A key word and "is now set to", up to the value, read as the "is now" rule reads them. */
+    private const SET_TO_START = '(?:(?<![\w+/\x80-\xff-])[\w+/\x80-\xff-]*?|)(?:'.self::AFFIXED_KEY.'|passphrase|(?<![A-Za-z0-9])pin)(?:\\\\*+["\'])?+'
+        .'(?:\s*+'.self::SEPARATOR.'\s*+|\s++)is\s++now\s++set\s++to(?:\s*+'.self::SEPARATOR.'\s*+|\s++)(?=\S)';
+
+    /** Between the name of a field and its value, both in quotes: from the closing quote of the name on. */
+    private const FIELD_COLON = '["\'][ \t]*+(?::|=>)[ \t]*+';
+
+    /**
+     * What stands behind the quote that closes the value of a field, with no space in front of it: a comma, a
+     * semicolon, a } or a ]. After any more } and ], and the closing quote of a text that holds all of this, either
+     * the line ends, also behind one comma or semicolon, or a comma and the name of another field in quotes follow.
+     */
+    private const FIELD_END = '(?=[,;}\]])[}\] \t]*+(?:\\\\{0,31}+["\'][}\] \t]*+)?+(?:[,;]?+[ \t]*+(?:[\r\n]|\z)|,[{\[ \t]*+\\\\{0,31}+["\'][^"\'\\\\\r\n]{1,64}+\\\\{0,31}+'.self::FIELD_COLON.')';
+
+    /**
+     * A key word, "is now set to" and all that follows on the line, as in "password is now set to Winter 2026 blue".
+     * These run as a set of their own, each on the text as it came in: inside IS_NOW_PATTERNS they would take key
+     * names by which the older rules find a value.
+     *
+     * The first one stops before the end of the line only where the sentence stands in the value of a field, as in
+     * {"note":"password is now set to a b","id":5} or 'note' => 'password is now set to a b', and only at a quote
+     * that can close this value: the same sign as the one that opened it, with as many backslashes, and FIELD_END
+     * behind it. No other quote stops it. The first word of the value is read as the "is now" rule reads it, so a
+     * closing quote joined to that word is taken with it, and then the rest of the line goes too.
+     *
+     * The second one stops at every quote in front of , ; : } ] or ). It is there for a second such sentence on the
+     * line, whose value can stand on the next line: the first one can run over its key word.
+     *
+     * An ordinary sentence goes too, and so does the next one on the line. What withAdded() leaves stays readable
+     * here as well: a key name that only the folded text shows, with its value, and a stretch with the @ of an address.
+     */
+    private const SET_TO_PATTERNS = [
+        'to the end of the line or field' => '~'.self::FIELD_COLON.'(?<quote>\\\\{0,31}+["\'])(?:(?!'.self::SET_TO_START.'|'.self::FIELD_COLON.'\\\\{0,31}+["\']|(?<!\\\\)\k<quote>)[^\r\n])*+\K'
+            .self::SET_TO_START.self::IS_NOW_VALUE.'(?:(?!(?<!\\\\)\k<quote>'.self::FIELD_END.')[^\r\n])*+'
+            .'|'.self::SET_TO_START.self::IS_NOW_VALUE.'[^\r\n]*+~i',
+        'each sentence' => '~'.self::SET_TO_START.self::IS_NOW_VALUE.'(?:(?!(?<!\\\\)\\\\*+["\'][,;:}\])])[^\r\n])*+~i',
     ];
 
     /** A key word as the "is now" rule reads it, with the quote that may stand behind it. */
@@ -475,9 +513,10 @@ class WikiRedactor
     }
 
     /**
-     * Layer 1. A byte is hidden when the current, earlier, script, joined or "is now" rules or the sentence forms hide
-     * it, or when the second reading in withAdded() does; withAdded() also says what the last three of these leave. Each
-     * hidden stretch becomes one mark. Engine errors explicitly withhold the WHOLE text, never a partial result.
+     * Layer 1. A byte is hidden when the current, earlier, script, joined, "is now" or "is now set to" rules or the
+     * sentence forms hide it, or when the second reading in withAdded() does; withAdded() also says what the last four of
+     * these leave. Each hidden stretch becomes one mark. Engine errors explicitly withhold the WHOLE text, never a
+     * partial result.
      */
     public function redact(string $text): string
     {
@@ -487,12 +526,15 @@ class WikiRedactor
     /**
      * Whether the text would still fail scan() after redact() without the script rules and all later ones, or
      * without the joined rules and what came after them. If the "is now" rule finds something in the text, also whether
-     * it would without that rule and the sentence forms; if the sentence forms do, also without them alone. All but the
-     * first are asked for redact() and for RedactedText::redact(). They are also asked for both results as PromptFence
-     * folds them, and there it counts only if the folded result of all rules passes, or that without the sentence forms.
+     * it would without that rule and what came after it; if the sentence forms do, also without them and the "is now
+     * set to" rule; if that rule does, also without it alone. All but the first are asked for redact() and for
+     * RedactedText::redact(). They are also asked for both results as PromptFence folds them, and there it counts only
+     * if the folded result of all rules passes, or that without the sentence forms and the "is now set to" rule, or
+     * that without this rule alone.
      * These rules hide a leftover such as PASSWORD=""."x" that made a caller withhold a text in which something else
-     * can still be read. True on an engine error in the first search with the "is now" rule or with the sentence forms,
-     * and where a result cannot be folded here. An engine error in another search does not always make this true.
+     * can still be read. True on an engine error in the first search with the "is now" rule, the
+     * sentence forms or the "is now set to" rule, and where a result cannot be folded here. An engine error in another
+     * search does not always make this true.
      */
     public function failsWithoutScriptRules(string $text): bool
     {
@@ -518,8 +560,20 @@ class WikiRedactor
         if ($values !== []) {
             $readers[] = new self(readsForms: false);
         }
-        // Whether the result of all rules, folded, passes the scan, or that without the sentence forms does: what only
-        // they flag there must not switch off the check that was made before them.
+        // And for the "is now set to" rule.
+        foreach (self::SET_TO_PATTERNS as $pattern) {
+            $found = preg_match($pattern, $text);
+            if ($found === false) {
+                return true;
+            }
+            if ($found === 1) {
+                $readers[] = new self(readsSetTo: false);
+                break;
+            }
+        }
+        // Whether the result of all rules, folded, passes the scan, or that without the sentence forms and what came after
+        // them, or that without the "is now set to" rule: what only these flag there must not switch off the check that
+        // was made before them.
         $passes = null;
         foreach ($readers as $before) {
             // Some callers hide the rest of a cut instruction phrase too. A scan of that also stands for a scan after one
@@ -535,7 +589,7 @@ class WikiRedactor
                 if ($folded === null) {
                     return true;
                 }
-                if ($folded !== $result && $before->scan($folded) !== [] && ($passes ??= $this->passesWhenFolded($text) || (new self(readsForms: false))->passesWhenFolded($text))) {
+                if ($folded !== $result && $before->scan($folded) !== [] && ($passes ??= $this->passesWhenFolded($text) || (new self(readsForms: false))->passesWhenFolded($text) || (new self(readsSetTo: false))->passesWhenFolded($text))) {
                     return true;
                 }
             }
@@ -567,7 +621,8 @@ class WikiRedactor
             ! $this->readsJoined => [self::SCRIPT_PATTERNS],
             ! $this->readsIsNow => [self::SCRIPT_PATTERNS, self::JOINED_PATTERNS],
             ! $this->readsForms => [self::SCRIPT_PATTERNS, self::JOINED_PATTERNS, self::IS_NOW_PATTERNS],
-            default => [self::SCRIPT_PATTERNS, self::JOINED_PATTERNS, self::IS_NOW_PATTERNS, self::SENTENCE_FORMS],
+            ! $this->readsSetTo => [self::SCRIPT_PATTERNS, self::JOINED_PATTERNS, self::IS_NOW_PATTERNS, self::SENTENCE_FORMS],
+            default => [self::SCRIPT_PATTERNS, self::JOINED_PATTERNS, self::IS_NOW_PATTERNS, self::SENTENCE_FORMS, self::SET_TO_PATTERNS],
         };
     }
 
@@ -615,6 +670,9 @@ class WikiRedactor
         }
         if ($changed !== null && in_array(self::SENTENCE_FORMS, $laterSets, true)) {
             $changed = $this->withAdded($text, $changed, $this->changedByForms($text), new self(readsForms: false));
+        }
+        if ($changed !== null && in_array(self::SET_TO_PATTERNS, $laterSets, true)) {
+            $changed = $this->withAdded($text, $changed, $this->changed($text, array_chunk(self::SET_TO_PATTERNS, 1)), new self(readsSetTo: false));
         }
 
         return $changed;
@@ -723,8 +781,8 @@ class WikiRedactor
     }
 
     /**
-     * Adds what one more set hides: the joined rules, the "is now" rule or the sentence forms. The set can take a key
-     * name or an @ by which the rules before it find a value when a caller has them read their own result. So where the
+     * Adds what one more set hides: the joined rules, the "is now" rule, the sentence forms or the "is now set to"
+     * rule. The set can take a key name or an @ by which the rules before it find a value when a caller has them read their own result. So where the
      * set adds something, that second reading is made here, on the text as redact() leaves it, as RedactedText leaves
      * it, and as PromptFence leaves that, with its label in place of an override phrase:
      * - what it finds is hidden at once;
@@ -908,7 +966,7 @@ class WikiRedactor
      *
      * One order of steps is not covered: a text that was redacted, then stored, then folded to plain letters
      * (PromptFence) and only then scanned. Such a text can pass here where it was flagged before the joined rules,
-     * the "is now" rule and the sentence forms were added.
+     * the "is now" rule, the sentence forms and the "is now set to" rule were added.
      *
      * @return array<int, array{class: string, pattern: string}>
      */
@@ -956,9 +1014,9 @@ class WikiRedactor
      * Teams message from a sender on the operator allowlist, which is stored and
      * delivered as typed (card Hr8VvKkQ). It runs INJECTION_PATTERNS and
      * MARKER_PATTERN and nothing else: SECRET_PATTERNS, EARLIER_PATTERNS,
-     * SCRIPT_PATTERNS, JOINED_PATTERNS, IS_NOW_PATTERNS, SENTENCE_FORMS and the CANDIDATE check are the credential
-     * rule, and that rule is exactly what such a message is no longer subject to. Every engine error is still a
-     * violation (class engine_error), because inability to assess is never a clean result.
+     * SCRIPT_PATTERNS, JOINED_PATTERNS, IS_NOW_PATTERNS, SENTENCE_FORMS, SET_TO_PATTERNS and the CANDIDATE check are the
+     * credential rule, and that rule is exactly what such a message is no longer subject to. Every engine error is
+     * still a violation (class engine_error), because inability to assess is never a clean result.
      *
      * Every other caller uses scan() or redact().
      *
