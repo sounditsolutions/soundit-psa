@@ -62,13 +62,13 @@ class AiClient
      *
      * @return array<string, mixed>
      *
-     * @throws \RuntimeException if JSON parsing fails
+     * @throws AiJsonException if parseJson() reads no JSON object or array from the answer
      */
     public function completeJson(string $system, string $userMessage, int $maxTokens = 2048): array
     {
         $response = $this->complete($system, $userMessage, $maxTokens);
 
-        return $this->parseJson($response->text);
+        return $this->parseJson($response);
     }
 
     /**
@@ -510,12 +510,12 @@ class AiClient
             text: trim($text),
             inputTokens: $inputTokens,
             outputTokens: $outputTokens,
-            stopReason: $data['stop_reason'] ?? 'end_turn',
+            stopReason: $data['stop_reason'] ?? 'unknown',
             toolCalls: $toolCalls,
         );
     }
 
-    /** A type or code from the service's error, never a sentence: its message can quote what we sent. */
+    /** A type, code or stop reason from the service, never a sentence: that can quote what we sent. */
     private static function errorWord(mixed $value): string|int|null
     {
         return is_int($value) || (is_string($value) && preg_match('/\A[A-Za-z0-9_.-]{1,64}\z/', $value)) ? $value : null;
@@ -569,7 +569,7 @@ class AiClient
             text: trim($text),
             inputTokens: $inputTokens,
             outputTokens: $outputTokens,
-            stopReason: $data['choices'][0]['finish_reason'] ?? 'stop',
+            stopReason: $data['choices'][0]['finish_reason'] ?? 'unknown',
         );
     }
 
@@ -602,11 +602,17 @@ class AiClient
     /**
      * Parse JSON from AI response text. Handles code fences and preamble text.
      *
+     * Up to three texts are tried: the whole answer, the inside of a code fence, and
+     * the part from the first { to the last }. The exception carries the error of the
+     * last one tried. The last two are tried only if the answer has such a part.
+     *
      * @return array<string, mixed>
+     *
+     * @throws AiJsonException
      */
-    private function parseJson(string $text): array
+    private function parseJson(AiResponse $response): array
     {
-        $text = trim($text);
+        $text = trim($response->text);
 
         // 1. Try raw decode first
         $decoded = json_decode($text, true);
@@ -633,11 +639,14 @@ class AiClient
             }
         }
 
+        // Read before anything else can call json_encode() or json_decode().
+        $jsonError = json_last_error() === JSON_ERROR_NONE ? 'Not an object or array' : json_last_error_msg();
+
         Log::warning('[AiClient] Failed to parse JSON from AI response', [
             'response_length' => strlen($text),
         ]);
 
-        throw new \RuntimeException('Failed to parse JSON from AI response');
+        throw new AiJsonException((string) (self::errorWord($response->stopReason) ?? 'unknown'), $jsonError, strlen($text));
     }
 
     // ── Helper: Build assistant content for tool loop ──
