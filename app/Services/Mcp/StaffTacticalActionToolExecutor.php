@@ -398,12 +398,12 @@ class StaffTacticalActionToolExecutor
             // Executing, where no cockpit lane shows it and the stale-claim
             // reaper only logs it; the outcome_unknown audit row above records
             // what happened.
-            // #8354: a script can also end here after an answer that did not show whether it
-            // ran, so its text does not say that Tactical never answered.
+            // #8354, #9584: a script or a command can also end here after an answer that did not
+            // show whether it ran, so the text does not say that Tactical never answered.
             if ($result->isOutcomeUnknown()) {
                 $unknownText = $directTool === 'tactical_run_script'
                     ? 'The approved script was sent, but Tactical gave no answer that shows whether it ran; it may have run.'
-                    : 'Tactical did not answer before the timeout after the approved action was sent; it may have run.';
+                    : 'The approved command was sent, but Tactical gave no answer that shows whether it ran; it may have run.';
 
                 // #6197: advanceTo() refuses when another claim now holds the run. Then this
                 // request neither closed nor reopened it, and the text says only that.
@@ -792,7 +792,7 @@ class StaffTacticalActionToolExecutor
             ];
         }
 
-        // #3971: an identical action whose last send timed out after it went out
+        // #3971: an identical action whose last send ended outcome_unknown
         // may have run, so it is not re-sent on the assumption that it did not.
         if ($unknownAt = $this->outcomeUnknownRecently($tool, $clientId, $contentHash)) {
             $message = "An identical {$tool} was sent within the last ".self::DIRECT_DEDUP_HOURS." hours and its outcome is unknown; it may have run. No {$tool} was sent: identical re-sends are refused for ".self::DIRECT_DEDUP_HOURS.' hours after an unknown outcome. Check the device to find out whether it ran.'.$this->scriptHoldEnd($tool, $unknownAt);
@@ -935,8 +935,8 @@ class StaffTacticalActionToolExecutor
             ];
         }
 
-        // #3971: an approved identical proposal whose send timed out after it went
-        // out may have run; staging it again would invite a second run.
+        // #3971: an approved identical proposal whose send ended outcome_unknown
+        // may have run; staging it again would invite a second run.
         if ($unknownAt = $this->outcomeUnknownRecently($tool, $clientId, $contentHash)) {
             $message = 'An identical approved action was sent within the last '.self::DIRECT_DEDUP_HOURS.' hours and its outcome is unknown; it may have run. No new proposal was staged: identical proposals are refused for '.self::DIRECT_DEDUP_HOURS.' hours after an unknown outcome. Check the device to find out whether it ran.'.$this->scriptHoldEnd($directTool, $unknownAt);
             $this->auditAttempt($tool, 'blocked', $clientId, $ticket, $asset, $contentHash, $message, $actorLabel);
