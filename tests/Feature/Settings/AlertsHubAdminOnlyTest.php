@@ -277,8 +277,8 @@ class AlertsHubAdminOnlyTest extends TestCase
         // Each part of the host, each part of the path and each secret holds the mark "q-", which URL encoding
         // leaves as it is. The layout prints file times and a random token on each page; those never hold it.
         // Each address has its own last four characters, and neither ending is that of the secrets.
-        $wake = 'https://q-bell.q-test.q-example/q-wake/q-private-q-wk';
-        $hook = 'https://q-hook.q-test.q-example/q-in/q-private-q-hk';
+        $wake = 'https://q-bell.q-test.q-example/q-wake/q-private-q-wq-';
+        $hook = 'https://q-hook.q-test.q-example/q-in/q-private-q-hq-';
         $this->destination->forceFill(['wake_url' => $wake, 'wake_secret' => 'q-q-q-q-q-q-'])->save();
         $webhook = SignalDestination::create(['label' => 'Hook', 'type' => 'webhook', 'address' => $hook, 'secret' => 'q-q-q-q-q-q-', 'enabled' => true]);
         $this->signalRoute->steps()->create(['step_order' => 2, 'destination_id' => $webhook->id]);
@@ -297,8 +297,8 @@ class AlertsHubAdminOnlyTest extends TestCase
         // small screens. Apart from that, no page shows a mark.
         $overview = preg_replace('/\s+/', ' ', strip_tags($pages['overview']));
         foreach ([
-            'q-bell.q-test.q-example ...q-wk' => ['Desk inbox MCP desk Wake: ', 'Desk inbox Open MCP Target desk Wake: '],
-            'q-hook.q-test.q-example ...q-hk' => ['Hook WEBHOOK ', 'Hook Open WEBHOOK Target '],
+            'q-bell.q-test.q-example ...-wq-' => ['Desk inbox MCP desk Wake: ', 'Desk inbox Open MCP Target desk Wake: '],
+            'q-hook.q-test.q-example ...-hq-' => ['Hook WEBHOOK ', 'Hook Open WEBHOOK Target '],
         ] as $masked => $places) {
             foreach ($places as $place) {
                 $this->assertStringContainsString($place.$masked.' ', $overview);
