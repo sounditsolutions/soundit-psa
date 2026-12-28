@@ -163,8 +163,13 @@ class SigningMailAfterCommitTest extends TestCase
     public function test_any_other_mail_still_waits_on_a_429_and_tries_again(): void
     {
         $this->graph([new Response(429), new Response(429, ['Retry-After' => '7']), new Response(202)]);
-        app(EmailService::class)->sendNew('other@example.test', 'Synthetic subject', 'Synthetic body');
-        $this->assertCount(3, $this->history);
+        try {
+            app(EmailService::class)->sendNew('other@example.test', 'Synthetic subject', 'Synthetic body');
+            $result = 'sent';
+        } catch (GraphClientException $error) {
+            $result = 'refused with '.$error->getHttpStatus();
+        }
+        $this->assertSame(['sent', 3], [$result, count($this->history)]);
         Sleep::assertSequence([Sleep::for(10)->seconds(), Sleep::for(7)->seconds()]);
     }
 
