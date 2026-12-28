@@ -62,7 +62,7 @@ class AiClient
      *
      * @return array<string, mixed>
      *
-     * @throws AiJsonException if JSON parsing fails
+     * @throws AiJsonException if the answer gives no JSON object or array
      */
     public function completeJson(string $system, string $userMessage, int $maxTokens = 2048): array
     {

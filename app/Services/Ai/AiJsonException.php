@@ -3,7 +3,7 @@
 namespace App\Services\Ai;
 
 /**
- * An AI answer that could not be read as JSON: what may be said about it, never its text.
+ * An AI answer that gave no JSON object or array: what may be said about it, never its text.
  */
 class AiJsonException extends \RuntimeException
 {

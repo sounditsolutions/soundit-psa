@@ -58,7 +58,7 @@ class WikiConfig
         return (int) (Setting::getValue('wiki_stale_open_ticket_days') ?: 30);
     }
 
-    /** The nightly overview rebuild stops after this many failed clients in a row. */
+    /** The nightly overview rebuild stops after this many failed clients with no success between them. */
     public static function maintainMaxFailedInRow(): int
     {
         return (int) (Setting::getValue('wiki_maintain_max_failed_in_row') ?: 3);

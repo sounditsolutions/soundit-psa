@@ -220,10 +220,10 @@ class WikiMaintainService
      * compose() returns a WikiComposeOutcome; only clients whose facts changed actually spend tokens
      * (hash-skip before any AI call), so O(clients) attempts is cheap.
      *
-     * A failed client is counted and the walk goes on, until too many failed in a row or in
-     * total. compose() has logged the failure and closed that client's run. Only a composed
-     * client resets the count in a row: a skipped one made no AI call, and a quarantined one
-     * is no failure but gave no overview either, so it is only counted.
+     * A failed client is counted and the walk goes on, until too many failed with no success
+     * between them, or in total. compose() logs the failure and closes that client's run if it
+     * had one. Only a composed client is a success here: a skipped one made no AI call, and a
+     * quarantined one is no failure but gave no overview either, so it is only counted.
      *
      * @return array{composed: int, failed: int, quarantined: int, skipped?: string, stopped?: string}
      */
@@ -252,7 +252,7 @@ class WikiMaintainService
                 $failedInRow++;
 
                 if ($failedInRow >= $maxInRow) {
-                    $result['stopped'] = "{$failedInRow} failed clients in a row";
+                    $result['stopped'] = "{$failedInRow} failed clients with no success between them";
                 } elseif ($result['failed'] >= $maxTotal) {
                     $result['stopped'] = "{$result['failed']} failed clients in total";
                 }

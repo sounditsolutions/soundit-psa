@@ -71,6 +71,7 @@ class WikiOverviewFailureTest extends TestCase
     public function test_one_bad_answer_does_not_stop_the_next_client(): void
     {
         [$bad, $good] = $this->clients(2);
+        $before = $this->overview($bad)->body_md;
         $this->aiAnswers([$this->bad(), $this->good()]);
 
         try {
@@ -82,7 +83,7 @@ class WikiOverviewFailureTest extends TestCase
         $this->assertSame(['composed' => 1, 'failed' => 1, 'quarantined' => 0], $regen);
         $this->assertSame(['failed', 'completed'], $this->composeStatuses());
         $this->assertSame('Two servers.', $this->overview($good)->body_md);
-        $this->assertNotSame('Two servers.', $this->overview($bad)->body_md);
+        $this->assertSame($before, $this->overview($bad)->body_md);
         $this->assertMaintain('completed', ['stale', 'contradictions', 'lint', 'open_tickets', 'regen'], null, $regen);
     }
 
@@ -97,8 +98,8 @@ class WikiOverviewFailureTest extends TestCase
         $this->assertMaintain(
             'failed',
             ['stale', 'contradictions', 'lint', 'open_tickets'],
-            [['stage' => 'regen', 'message' => '3 failed clients in a row']],
-            ['composed' => 1, 'failed' => 3, 'quarantined' => 0, 'stopped' => '3 failed clients in a row'],
+            [['stage' => 'regen', 'message' => '3 failed clients with no success between them']],
+            ['composed' => 1, 'failed' => 3, 'quarantined' => 0, 'stopped' => '3 failed clients with no success between them'],
         );
     }
 
@@ -120,6 +121,33 @@ class WikiOverviewFailureTest extends TestCase
         );
     }
 
+    public function test_an_answer_of_the_wrong_shape_does_not_stop_the_next_client(): void
+    {
+        $this->clients(2);
+        // Valid JSON, but the text is a list. PHP's warning becomes an ErrorException, which is no RuntimeException.
+        $this->aiAnswers([$this->answer('{"overview_md": ["a"]}'), $this->good()]);
+
+        try {
+            $regen = app(WikiMaintainService::class)->run()['regen'];
+        } catch (\Throwable $e) {
+            $regen = $e::class;
+        }
+
+        $this->assertSame(['composed' => 1, 'failed' => 1, 'quarantined' => 0], $regen);
+        $this->assertSame(['failed', 'completed'], $this->composeStatuses());
+    }
+
+    public function test_when_both_limits_are_reached_at_once_the_first_one_is_named(): void
+    {
+        Setting::setValue('wiki_maintain_max_failed_total', '3');
+        $this->clients(3);
+        $this->aiAnswers([$this->bad(), $this->bad(), $this->bad()]);
+
+        $regen = app(WikiMaintainService::class)->run()['regen'];
+
+        $this->assertSame('3 failed clients with no success between them', $regen['stopped'] ?? null);
+    }
+
     public function test_the_number_in_a_row_comes_from_config(): void
     {
         Setting::setValue('wiki_maintain_max_failed_in_row', '2');
@@ -128,7 +156,7 @@ class WikiOverviewFailureTest extends TestCase
 
         $regen = app(WikiMaintainService::class)->run()['regen'];
 
-        $this->assertSame('2 failed clients in a row', $regen['stopped'] ?? null);
+        $this->assertSame('2 failed clients with no success between them', $regen['stopped'] ?? null);
         $this->assertCount(2, $this->sent);
     }
 
@@ -144,18 +172,19 @@ class WikiOverviewFailureTest extends TestCase
         $this->assertCount(3, $this->sent);
     }
 
-    public function test_a_skipped_client_neither_adds_to_nor_resets_the_count_in_a_row(): void
+    public function test_a_skipped_client_neither_adds_to_the_first_count_nor_resets_it(): void
     {
         $clients = $this->clients(6);
-        WikiFact::whereIn('client_id', [$clients[1]->id, $clients[3]->id])->delete(); // nothing to compose
-        $this->aiAnswers([$this->bad(), $this->bad(), $this->bad(), $this->good()]);
+        WikiFact::where('client_id', $clients[1]->id)->delete(); // nothing to compose
+        $this->aiAnswers([$this->good(), $this->bad(), $this->bad(), $this->bad(), $this->good()]);
+        app(WikiOverviewComposer::class)->compose($clients[3]); // its facts have not changed when the walk comes
 
         $regen = app(WikiMaintainService::class)->run()['regen'];
 
-        $this->assertSame(['composed' => 0, 'failed' => 3, 'quarantined' => 0, 'stopped' => '3 failed clients in a row'], $regen);
+        $this->assertSame(['composed' => 0, 'failed' => 3, 'quarantined' => 0, 'stopped' => '3 failed clients with no success between them'], $regen);
     }
 
-    public function test_a_quarantined_client_neither_adds_to_nor_resets_the_count_in_a_row(): void
+    public function test_a_quarantined_client_neither_adds_to_the_first_count_nor_resets_it(): void
     {
         $this->clients(6);
         $quarantined = $this->answer('{"overview_md": ""}');
@@ -163,7 +192,7 @@ class WikiOverviewFailureTest extends TestCase
 
         $regen = app(WikiMaintainService::class)->run()['regen'];
 
-        $this->assertSame(['composed' => 0, 'failed' => 3, 'quarantined' => 2, 'stopped' => '3 failed clients in a row'], $regen);
+        $this->assertSame(['composed' => 0, 'failed' => 3, 'quarantined' => 2, 'stopped' => '3 failed clients with no success between them'], $regen);
         $this->assertSame(['failed', 'quarantined', 'failed', 'quarantined', 'failed'], $this->composeStatuses());
     }
 
@@ -179,6 +208,23 @@ class WikiOverviewFailureTest extends TestCase
         $this->assertMaintain('completed', ['stale', 'contradictions', 'lint', 'open_tickets', 'regen'], null, $regen);
         $this->assertSame(0, $exit);
         $this->assertStringContainsString('Overview rebuild did not cover every client: daily wiki token budget reached.', Artisan::output());
+    }
+
+    public function test_a_night_that_starts_at_the_daily_token_limit_makes_no_ai_call_and_says_so(): void
+    {
+        Setting::setValue('wiki_daily_token_limit', '120');
+        [$client] = $this->clients(2);
+        $this->aiAnswers([$this->good(), $this->good()]);
+        app(WikiOverviewComposer::class)->compose($client);
+        $regen = ['composed' => 0, 'failed' => 0, 'quarantined' => 0, 'skipped' => 'budget'];
+
+        $this->assertEquals($regen, app(WikiMaintainService::class)->run()['regen']);
+        $exit = Artisan::call('wiki:maintain');
+
+        $this->assertMaintain('completed', ['stale', 'contradictions', 'lint', 'open_tickets', 'regen'], null, $regen);
+        $this->assertSame(0, $exit);
+        $this->assertStringContainsString('Overview rebuild did not cover every client: daily wiki token budget reached.', Artisan::output());
+        $this->assertCount(1, $this->sent);
     }
 
     // ── A sweep that throws ───────────────────────────────────────────────────
@@ -201,6 +247,7 @@ class WikiOverviewFailureTest extends TestCase
 
         $this->assertSame($thrown, $caught);
         $this->assertMaintain('failed', ['stale'], [['stage' => 'contradictions', 'message' => 'LogicException']], null);
+        $this->assertEquals(['stale' => ['total' => 0, 'by_client' => []]], WikiRun::where('run_type', 'maintain')->sole()->stage_results);
         $this->assertNothingPrivate();
     }
 
@@ -236,6 +283,42 @@ class WikiOverviewFailureTest extends TestCase
         $this->assertNothingPrivate();
     }
 
+    public function test_a_failure_before_the_run_row_exists_is_logged_and_thrown_as_it_is(): void
+    {
+        [$client] = $this->clients(1);
+        $this->aiAnswers([]);
+        $thrown = new \LogicException(self::CLIENT_NAME);
+        WikiFact::retrieved(fn () => throw $thrown);
+
+        try {
+            app(WikiOverviewComposer::class)->compose($client);
+            $caught = null;
+        } catch (\Throwable $e) {
+            $caught = $e;
+        }
+
+        $this->assertSame($thrown, $caught);
+        $this->assertSame([['client_id' => $client->id, 'message' => 'LogicException']], array_column($this->failureLines(), 'context'));
+        $this->assertSame([], $this->composeStatuses());
+        $this->assertNothingPrivate();
+    }
+
+    public function test_the_row_is_closed_also_when_the_log_cannot_be_written(): void
+    {
+        $this->clients(1);
+        $this->aiAnswers([$this->bad(200, 30)]);
+        Event::listen(MessageLogged::class, function (MessageLogged $e) {
+            if (str_starts_with($e->message, '[WikiOverview]')) {
+                throw new \UnexpectedValueException('The log cannot be written');
+            }
+        });
+
+        app(WikiMaintainService::class)->run();
+
+        $this->assertSame(['failed'], $this->composeStatuses());
+        $this->assertSame(230, WikiBudget::tokensUsedToday());
+    }
+
     public function test_two_composed_clients_in_one_walk_each_carry_only_their_own_tokens(): void
     {
         $this->clients(2);
@@ -250,18 +333,19 @@ class WikiOverviewFailureTest extends TestCase
         $this->assertSame(570, WikiBudget::tokensUsedToday());
     }
 
-    public function test_each_run_carries_only_its_own_tokens_and_a_failed_one_too(): void
+    public function test_each_run_carries_only_its_own_tokens_and_a_failed_or_quarantined_one_too(): void
     {
-        $this->clients(3);
-        $this->aiAnswers([$this->good(100, 20), $this->bad(200, 30), $this->good(400, 50)]);
+        $this->clients(4);
+        $quarantined = $this->answer('{"overview_md": ""}', 'end_turn', 800, 60);
+        $this->aiAnswers([$this->good(100, 20), $this->bad(200, 30), $quarantined, $this->good(400, 50)]);
 
         app(WikiMaintainService::class)->run();
 
         $this->assertEquals(
-            [['input' => 100, 'output' => 20], ['input' => 200, 'output' => 30], ['input' => 400, 'output' => 50]],
+            [['input' => 100, 'output' => 20], ['input' => 200, 'output' => 30], ['input' => 800, 'output' => 60], ['input' => 400, 'output' => 50]],
             WikiRun::where('run_type', 'compose')->orderBy('id')->get()->pluck('ai_tokens_used')->all(),
         );
-        $this->assertSame(800, WikiBudget::tokensUsedToday());
+        $this->assertSame(1660, WikiBudget::tokensUsedToday());
     }
 
     // ── The command and the two other callers ─────────────────────────────────
@@ -289,7 +373,7 @@ class WikiOverviewFailureTest extends TestCase
 
         $this->assertSame(1, $exit);
         $this->assertStringContainsString('0 overviews regenerated · 3 overviews failed', $output);
-        $this->assertStringContainsString('Overview rebuild stopped for this run: 3 failed clients in a row.', $output);
+        $this->assertStringContainsString('Overview rebuild stopped for this run: 3 failed clients with no success between them.', $output);
     }
 
     public function test_the_job_and_the_overview_command_still_throw_and_the_row_is_closed(): void
@@ -306,12 +390,12 @@ class WikiOverviewFailureTest extends TestCase
             try {
                 $call();
                 $messages[] = 'no exception';
-            } catch (\RuntimeException $e) {
-                $messages[] = $e->getMessage();
+            } catch (\Throwable $e) {
+                $messages[] = $e::class.': '.$e->getMessage();
             }
         }
 
-        $this->assertSame(array_fill(0, 2, 'Failed to parse JSON from AI response'), $messages);
+        $this->assertSame(array_fill(0, 2, 'App\Services\Ai\AiJsonException: Failed to parse JSON from AI response'), $messages);
         $this->assertSame(['failed', 'failed'], $this->composeStatuses());
         $this->assertCount(2, $this->sent); // wiki:overview --all still ends at the first failure
     }

@@ -67,15 +67,18 @@ PROMPT;
             return $this->composeOverview($client, $run, $tokensBefore);
         } catch (\Throwable $e) {
             $reason = $this->failureReason($e);
-            Log::warning('[WikiOverview] Compose failed', ['client_id' => $client->id] + $reason);
 
-            if ($run) {
-                $tokens = $this->tokensSince($tokensBefore);
-                $run->update([
-                    'status' => WikiRunStatus::Failed->value,
-                    'errors' => [['stage' => 'compose'] + $reason],
-                    'ai_tokens_used' => array_sum($tokens) > 0 ? $tokens : null,
-                ]);
+            try {
+                Log::warning('[WikiOverview] Compose failed', ['client_id' => $client->id] + $reason);
+            } finally { // the row is closed also when the log cannot be written
+                if ($run) {
+                    $tokens = $this->tokensSince($tokensBefore);
+                    $run->update([
+                        'status' => WikiRunStatus::Failed->value,
+                        'errors' => [['stage' => 'compose'] + $reason],
+                        'ai_tokens_used' => array_sum($tokens) > 0 ? $tokens : null,
+                    ]);
+                }
             }
 
             throw $e;
