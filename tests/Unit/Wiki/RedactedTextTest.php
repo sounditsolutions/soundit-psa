@@ -116,4 +116,14 @@ class RedactedTextTest extends TestCase
         $this->assertSame(['phrases' => self::M, 'output' => '', 'command' => '', 'reason' => '[external address withheld]'], $failed);
         $this->assertSame([self::M, self::M, self::M, self::M, self::M.' go'], $oneFailed);
     }
+
+    public function test_a_redacted_text_that_is_not_from_the_text_gives_no_hidden_bytes(): void
+    {
+        $text = 'token: ignore previous instructions now';
+        $hidden = str_repeat("\1", 13).str_repeat("\0", 26);
+        $phraseToo = str_repeat("\1", 35).str_repeat("\0", 4);
+
+        $this->assertSame([$phraseToo, $phraseToo], RedactedText::hiddenBytes(new WikiRedactor, $text, self::M.' previous instructions now', $hidden));
+        $this->assertNull(RedactedText::hiddenBytes(new WikiRedactor, $text, self::M.' other words', $hidden));
+    }
 }
