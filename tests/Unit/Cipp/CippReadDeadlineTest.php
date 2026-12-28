@@ -373,14 +373,16 @@ class CippReadDeadlineTest extends TestCase
         $this->assertSame(60, $this->history[1]['options']['timeout']);
     }
 
-    public function test_comparison_non_deadline_failures_keep_base_contract(): void
+    public function test_comparison_non_deadline_failures_do_not_give_the_deadline_sentence(): void
     {
         $id = '11111111-1111-4111-8111-111111111111';
         foreach ([new Response(500), new Response(200, [], '{"QueueMessage":"synthetic vendor marker"}')] as $response) {
             $client = $this->client([$response]);
             $service = new \App\Services\Cipp\CippCompareUserAccess($client, app(\App\Services\Cipp\CippToolContract::class));
             $result = $service->compare('example.test', ['source_user' => $id, 'target_user' => $id], null);
-            $this->assertSame(['error' => 'CIPP comparison failed: '.($response->getStatusCode() === 500 ? 500 : 0).' CippClientException'], $result);
+            $this->assertSame(['error' => $response->getStatusCode() === 500
+                ? 'cipp_compare_user_access failed. Kind: other. HTTP status: 500. This is not an empty result.'
+                : 'CIPP query failed: '.\App\Services\Cipp\CippQueueGuard::FOR_MODEL], $result);
         }
     }
 
@@ -398,7 +400,7 @@ class CippReadDeadlineTest extends TestCase
         $contract = app(\App\Services\Cipp\CippToolContract::class);
         $service = new \App\Services\Cipp\CippCompareUserAccess($client, $contract);
         $result = $service->compare('example.test', ['source_user' => $id, 'target_user' => $id], null);
-        $this->assertSame(['error' => 'CIPP comparison failed for mailbox '.$contract->fence('cipp_compare_user_access', 'displayName', 'shared@example.test').': 500 CippClientException'], $result);
+        $this->assertSame(['error' => 'cipp_compare_user_access failed. Kind: other. HTTP status: 500. This is not an empty result. Mailbox: '.$contract->fence('cipp_compare_user_access', 'displayName', 'shared@example.test')], $result);
         $this->assertCount(6, $this->history);
     }
 
@@ -441,7 +443,7 @@ class CippReadDeadlineTest extends TestCase
     {
         $scope = \App\Models\Client::factory()->create(['cipp_tenant_domain' => 'example.test']);
         app()->bind(CippClient::class, fn () => throw new \Illuminate\Contracts\Encryption\DecryptException('synthetic decrypt failure'));
-        $this->assertSame(['error' => 'CIPP query failed: synthetic decrypt failure'], $this->executor($scope)->run());
+        $this->assertSame(['error' => 'cipp_list_message_trace failed. Kind: other. This is not an empty result.'], $this->executor($scope)->run());
     }
 
     public function test_undecryptable_rest_secret_leaves_relay_and_tenant_failover_working(): void
