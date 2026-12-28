@@ -17,6 +17,7 @@ use App\Models\Ticket;
 use App\Models\TicketNote;
 use App\Services\Technician\PromptFence;
 use App\Services\Wiki\Mining\WikiRedactor;
+use App\Support\ErrorSummary;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -106,7 +107,7 @@ class ClientSituationContextBuilder
             // Outer backstop: situational context is supplementary — never break the prompt.
             Log::warning('[Triage] ClientSituationContextBuilder failed', [
                 'ticket_id' => $ticket->id,
-                'error' => $e->getMessage(),
+                'error' => ErrorSummary::of($e),
             ]);
 
             return '';

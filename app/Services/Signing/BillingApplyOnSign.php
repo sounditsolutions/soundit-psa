@@ -77,7 +77,7 @@ class BillingApplyOnSign
     public function afterFinal(SignableDocument $document, ?int $actorUserId): string
     {
         try {
-            if (! $this->switchedOn($document)) {
+            if (! self::switchedOn($document)) {
                 return 'skipped';
             }
 
@@ -127,16 +127,16 @@ class BillingApplyOnSign
         return $shown;
     }
 
-    private function switchedOn(SignableDocument $document): bool
+    private static function switchedOn(SignableDocument $document): bool
     {
         if (! config('signing.enabled') || ! in_array($document->kind, ['agreement', 'change_order'], true) || ! $document->isFinal()) {
             return false;
         }
 
-        return $this->templateApplies($document);
+        return self::templateApplies($document);
     }
 
-    private function templateApplies(SignableDocument $document): bool
+    private static function templateApplies(SignableDocument $document): bool
     {
         return (bool) AgreementTemplate::query()->whereKey($document->agreement_template_id)->value('apply_billing_on_sign');
     }
@@ -245,7 +245,7 @@ class BillingApplyOnSign
         if (! config('signing.enabled')) {
             return ['status' => 'refused:signing_disabled'];
         }
-        if (! $this->templateApplies($document)) {
+        if (! self::templateApplies($document)) {
             return ['status' => 'refused:template_does_not_apply_billing'];
         }
         try {
@@ -483,21 +483,17 @@ class BillingApplyOnSign
         if (! $profile->is_active) {
             throw new BillingApplyRefused('profile_inactive');
         }
-        // A billing run that is due (next_run_date on or before today, by today() in
-        // the app timezone, as BillingService's due() scope reads it) may already be
-        // pricing from these lines outside any lock: generateInvoice() loads them
-        // before its transaction and locks nothing. So a due profile is refused.
-        // Wider than due(): it does not look at the contract's status or billing
-        // source. What this does NOT close: a run that starts after this check and
-        // reads the lines before this transaction commits (the midnight edge, when
-        // next_run_date becomes today), and any path that generates an invoice for a
-        // profile that is not due. A manual run-now does exist: the staff "Generate"
-        // button (RecurringProfileController::generate) calls generateInvoice() for
-        // one profile, but only when next_run_date is not in the future, as the
-        // scheduled billing:generate does; staff who edit next_run_date and then
-        // press it race this check like the midnight edge. The real close is a
-        // profile lock in generateInvoice(), tracked separately. Nothing re-tries an
-        // apply refused here by itself; an admin can re-run it once no run is due.
+        // A profile with a billing run due (next_run_date on or before today, by
+        // today() in the app timezone, as BillingService's due() scope reads it) is
+        // refused. Wider than due(): it does not look at the contract's status or
+        // billing source. A run cannot be pricing from these lines meanwhile:
+        // BillingService::generateInvoice() locks the contract, the profile and its
+        // lines in this same order, so it waits for this transaction and then reads
+        // what was written here, or this one waits for it and then reads the profile
+        // as it left it. When it billed, next_run_date may no longer be due, and
+        // last_run_date is what refuses the apply (invoicedSinceSent()). Nothing
+        // re-tries an apply refused here by itself; an admin can re-run it once no
+        // run is due.
         // next_run_date is NOT NULL in the schema.
         if ($profile->next_run_date->toDateString() <= today()->toDateString()) {
             throw new BillingApplyRefused('billing_run_due');
@@ -776,6 +772,19 @@ class BillingApplyOnSign
         $latest = self::latest($document, [self::REFUSED, self::APPLIED]);
 
         return $latest?->action === self::REFUSED ? (string) ($latest->changes['reason'] ?? 'unknown') : null;
+    }
+
+    /**
+     * Should this final document's billing have a result, and is none recorded? The
+     * process can stop between the signature and the apply, or the refusal record can
+     * fail to write, so the missing record is itself the sign. It is also true for a
+     * document that became final while a switch was off, once both are on. Worked out
+     * from what is stored: nothing is written or logged. A restored document has its
+     * APPLIED record, so it has a result.
+     */
+    public static function resultMissing(SignableDocument $document): bool
+    {
+        return self::switchedOn($document) && self::latest($document, [self::APPLIED, self::REFUSED]) === null;
     }
 
     /** What staff can do about that refusal, where the signing card says more than its reason. */
