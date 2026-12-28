@@ -24,6 +24,9 @@ trait RunsTwoConnections
     /** @var resource */
     private $socket;
 
+    /** The fixture each test starts from. */
+    abstract private function buildContract(): void;
+
     protected function truncateDatabaseTables(): void
     {
         if (DB::getDriverName() !== 'mariadb') {
@@ -78,7 +81,13 @@ trait RunsTwoConnections
         }
         fclose($childEnd);
         stream_set_timeout($this->socket, 20);
-        $this->assertSame("holding\n", fgets($this->socket), 'The child must hold its locks before the parent starts');
+        $said = fgets($this->socket);
+        if ($said !== "holding\n") {
+            // Do not leave a child behind that could write during the next test.
+            posix_kill($pid, SIGKILL);
+            pcntl_waitpid($pid, $status);
+        }
+        $this->assertSame("holding\n", $said, 'The child must hold its locks before the parent starts');
         DB::statement('SET SESSION innodb_lock_wait_timeout = 15');
 
         return $pid;

@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Signing;
 
+use App\Models\Email;
 use App\Models\Invoice;
 use App\Models\RecurringInvoiceProfile;
 use App\Services\BillingService;
@@ -49,16 +50,22 @@ class SendInvoiceRunLockNativeTest extends TestCase
         $draft = app(SigningService::class)->generate($this->contract, $this->template, $this->recipient());
         $profile = RecurringInvoiceProfile::where('contract_id', $this->contract->id)->sole();
         $pid = $this->startChild(function (callable $pause) use ($draft): string {
-            $this->mock(EmailService::class)->shouldReceive('sendNew')->once();
+            // The child is killed before Mockery could check a count, so it reports its own.
+            $mails = 0;
+            $this->mock(EmailService::class)->shouldReceive('sendNew')->andReturnUsing(function () use (&$mails): Email {
+                $mails++;
+
+                return new Email;
+            });
             $this->pauseAfterContractRead($pause);
             app(SigningService::class)->send($draft);
 
-            return 'sent';
+            return 'sent, mails: '.$mails;
         });
         [$run, $waited] = $this->timed(fn (): string => $this->runInvoice($profile));
         $send = $this->childResult($pid);
 
-        $this->assertSame(['run' => 'created', 'send' => 'sent', 'status' => 'sent'], ['run' => $run, 'send' => $send, 'status' => $draft->fresh()->status]);
+        $this->assertSame(['run' => 'created', 'send' => 'sent, mails: 1', 'status' => 'sent'], ['run' => $run, 'send' => $send, 'status' => $draft->fresh()->status]);
         $this->assertGreaterThan(1.0, $waited, 'The run must have waited for the send');
         $this->assertSame(1, Invoice::count());
     }
