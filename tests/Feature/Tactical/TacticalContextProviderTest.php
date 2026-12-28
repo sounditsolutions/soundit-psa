@@ -59,6 +59,39 @@ class TacticalContextProviderTest extends TestCase
         $this->assertStringNotContainsStringIgnoringCase('ignore previous instructions', $block->text);
     }
 
+    #[\PHPUnit\Framework\Attributes\TestWith(["pw:is\nnow set to pin= is now\n://@zq0x"])]
+    #[\PHPUnit\Framework\Attributes\TestWith(["://passphrase is\nnow @zq7x"])]
+    public function test_check_output_that_fails_the_withholding_check_is_left_out(string $stdout): void
+    {
+        [$asset] = $this->seedTacticalAssetWithFailingCheck(stdout: $stdout);
+        $text = $this->provider([
+            new Response(200, [], json_encode($this->agentStatusPayload())),
+            new Response(200, [], json_encode($this->failingChecksPayload($stdout))),
+        ])->forAsset($asset)->text;
+        $this->assertSame(['Failing check: DB Connection Check (rc=1) (output withheld)'], $this->linesFrom($text, 'Failing check'));
+        $this->assertStringContainsString('Flags — needs reboot: no', $text);
+        $this->assertStringNotContainsString('@zq', $text);
+    }
+
+    public function test_a_check_name_that_fails_the_withholding_check_leaves_no_telemetry(): void
+    {
+        [$asset] = $this->seedTacticalAssetWithFailingCheck();
+        $checks = $this->failingChecksPayload();
+        $checks[0]['name'] = "pw:is\nnow set to pin= is now\n://@zq0x";
+        $text = $this->provider([
+            new Response(200, [], json_encode($this->agentStatusPayload())),
+            new Response(200, [], json_encode($checks)),
+        ])->forAsset($asset)->text;
+        $this->assertSame('Telemetry withheld: its text failed a safety check. The state of this endpoint is unknown.', explode("\n", $text)[2]);
+        $this->assertCount(4, explode("\n", $text));
+    }
+
+    /** @return list<string> */
+    private function linesFrom(string $text, string $start): array
+    {
+        return array_values(array_filter(explode("\n", $text), fn (string $line): bool => str_starts_with($line, $start)));
+    }
+
     public function test_redacts_a_secret_planted_in_failing_check_stdout(): void
     {
         [$asset] = $this->seedTacticalAssetWithFailingCheck(

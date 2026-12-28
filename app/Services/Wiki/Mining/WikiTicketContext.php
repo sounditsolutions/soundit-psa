@@ -24,6 +24,24 @@ class WikiTicketContext
      */
     public function build(Ticket $ticket, bool $withholdCheckOutput = false): string
     {
+        // Redact the whole assembled context — the AI never sees raw secrets (spec §5.2 layer 1).
+        return $this->redactor->redact($this->assemble($ticket, $withholdCheckOutput));
+    }
+
+    /**
+     * The same context for mining, or null when the text as it came in fails the withholding check. Redaction
+     * can hide the word that flagged a value and leave the value, and then the scan of a mined fact passes it.
+     */
+    public function buildForMining(Ticket $ticket): ?string
+    {
+        $text = $this->assemble($ticket, false);
+
+        return $this->redactor->failsWithoutScriptRules($text) ? null : $this->redactor->redact($text);
+    }
+
+    /** The bounded context, not redacted. */
+    private function assemble(Ticket $ticket, bool $withholdCheckOutput): string
+    {
         // Degrade, never throw (r1 diff:14): contribute nothing for an unverified form ticket.
         if ($ticket->isUnverifiedContactIntake()) {
             return '';
@@ -65,8 +83,7 @@ class WikiTicketContext
             }
         }
 
-        // Redact the whole assembled context — the AI never sees raw secrets (spec §5.2 layer 1).
-        return $this->redactor->redact(implode("\n\n", $parts));
+        return implode("\n\n", $parts);
     }
 
     /** Recursively flatten a nested array's scalar values into newline-joined plain text. */

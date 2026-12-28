@@ -176,7 +176,22 @@ class MineTicketKnowledge implements ShouldQueue
 
         try {
             // ── Stage 1: Gather — build bounded, pre-redacted context ────────
-            $miningContext = $context->build($ticket);
+            $miningContext = $context->buildForMining($ticket);
+
+            // The ticket text itself fails the withholding check: no AI call, no facts. The entry says so
+            // without any of the text (H1).
+            if ($miningContext === null) {
+                $run->update([
+                    'status' => WikiRunStatus::Quarantined,
+                    'errors' => [['stage' => 'gather', 'message' => 'Ticket text failed the withholding check; it was not sent to the AI']],
+                    'stages_completed' => ['gather'],
+                ]);
+                Log::warning('[MineTicketKnowledge] Ticket quarantined — its text failed the withholding check', [
+                    'ticket_id' => $ticket->id,
+                ]);
+
+                return;
+            }
 
             // ── Stage 2: Extract — one AI call returns candidate facts ────────
             $extractor = app(WikiFactExtractor::class);
