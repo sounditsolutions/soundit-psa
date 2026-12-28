@@ -276,8 +276,9 @@ class AlertsHubAdminOnlyTest extends TestCase
     {
         // Each part of the host, each part of the path and each secret holds the mark "q-", which URL encoding
         // leaves as it is. The layout prints file times and a random token on each page; those never hold it.
-        $wake = 'https://q-bell.q-test.q-example/q-wake/q-private-q-q-';
-        $hook = 'https://q-hook.q-test.q-example/q-in/q-private-q-q-';
+        // Each address has its own last four characters, and neither ending is that of the secrets.
+        $wake = 'https://q-bell.q-test.q-example/q-wake/q-private-q-wk';
+        $hook = 'https://q-hook.q-test.q-example/q-in/q-private-q-hk';
         $this->destination->forceFill(['wake_url' => $wake, 'wake_secret' => 'q-q-q-q-q-q-'])->save();
         $webhook = SignalDestination::create(['label' => 'Hook', 'type' => 'webhook', 'address' => $hook, 'secret' => 'q-q-q-q-q-q-', 'enabled' => true]);
         $this->signalRoute->steps()->create(['step_order' => 2, 'destination_id' => $webhook->id]);
@@ -292,9 +293,16 @@ class AlertsHubAdminOnlyTest extends TestCase
             'inbox page' => $this->get($this->address('destinations.show'))->assertOk()->getContent(),
             'webhook page' => $this->get(route('settings.alerts.destinations.show', $webhook))->assertOk()->getContent(),
         ];
-        // The overview shows the masked form of each address. Apart from that, no page shows a mark.
-        foreach (['q-bell.q-test.q-example ...q-q-', 'q-hook.q-test.q-example ...q-q-'] as $masked) {
-            $this->assertStringContainsString($masked, $pages['overview']);
+        // The overview shows the masked form of each address with its own destination, in the table and in the list for
+        // small screens. Apart from that, no page shows a mark.
+        $overview = preg_replace('/\s+/', ' ', strip_tags($pages['overview']));
+        foreach ([
+            'q-bell.q-test.q-example ...q-wk' => ['Desk inbox MCP desk Wake: ', 'Desk inbox Open MCP Target desk Wake: '],
+            'q-hook.q-test.q-example ...q-hk' => ['Hook WEBHOOK ', 'Hook Open WEBHOOK Target '],
+        ] as $masked => $places) {
+            foreach ($places as $place) {
+                $this->assertStringContainsString($place.$masked.' ', $overview);
+            }
             $pages['overview'] = str_replace($masked, '', $pages['overview']);
         }
         foreach ($pages as $name => $page) {
