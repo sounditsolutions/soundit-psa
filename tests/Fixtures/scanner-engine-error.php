@@ -75,7 +75,7 @@ if ($method === 'failsWithoutScriptRules') {
 }
 // A warning would stand in front of the output, and a search that got no value would say nothing about the real one.
 set_error_handler(fn (int $level, string $message) => throw new \ErrorException($message));
-// These three read a value that a sentence form found. Without an error the first text has nothing to hide.
+// These three read a value that a sentence form found. Without an error 'the client_secret is stored' has nothing to hide.
 $valuePatterns = [$reflection->getConstant('FORM_VALUE'), $reflection->getConstant('NEXT_FIELD'), $reflection->getConstant('WORD_CHARACTER')];
 array_push($patterns, ...$valuePatterns);
 $rows = [];

@@ -2219,9 +2219,9 @@ class McpStaffController extends Controller
             unset($args[$key]);
             if ($nameLength > OperatorBridgeTextSanitizer::MAX_STORAGE_CHARS) {
                 $length += $nameLength;
-                // Each one has an entry of its own, and never the name of another argument of the call.
+                // Each one has two entries of its own, and neither has the name of another argument of the call.
                 $name = 'argument_with_a_long_name';
-                for ($key = $name, $i = 2; isset($texts[$key]) || array_key_exists($key, $all); $i++) {
+                for ($key = $name, $i = 2; isset($texts[$key]) || array_key_exists($key, $all) || array_key_exists($key.'_length', $all); $i++) {
                     $key = $name.'_'.$i;
                 }
             }

@@ -9,8 +9,8 @@ require dirname(__DIR__, 2).'/vendor/autoload.php';
 /** The fault is the number of the call that fails, counted over all four functions, or 0 for none. */
 function preg_match_all($pattern, $subject, &$matches = null, ...$args)
 {
-    // An instruction phrase that preg_match() could not look for is looked for once more here. A real error comes back.
-    return ++$GLOBALS['calls'] === $GLOBALS['fault'] || $pattern === $GLOBALS['broken'] ? false : \preg_match_all($pattern, $subject, $matches, ...$args);
+    // An instruction phrase that preg_match() could not look for is looked for once more here. In the same text the error comes back.
+    return ++$GLOBALS['calls'] === $GLOBALS['fault'] || [$pattern, $subject] === $GLOBALS['broken'] ? false : \preg_match_all($pattern, $subject, $matches, ...$args);
 }
 
 function preg_replace_callback($pattern, $callback, $subject, $limit = -1, &$count = null, $flags = 0)
@@ -21,7 +21,7 @@ function preg_replace_callback($pattern, $callback, $subject, $limit = -1, &$cou
 function preg_match($pattern, $subject, &$matches = null, ...$args)
 {
     if (++$GLOBALS['calls'] === $GLOBALS['fault']) {
-        $GLOBALS['broken'] = $pattern;
+        $GLOBALS['broken'] = [$pattern, $subject];
 
         return false;
     }

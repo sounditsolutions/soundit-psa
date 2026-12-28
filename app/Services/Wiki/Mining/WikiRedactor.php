@@ -525,8 +525,12 @@ class WikiRedactor
      * partial result.
      *
      * The sentence forms and the "is now set to" rule can hide the word by which scan() flagged a value and leave the
-     * value. A caller that scans a copy of the result would then store it. So where the result without these rules fails
-     * the scan and the result with them passes, the whole text is withheld, and also if one of those scans has an engine error.
+     * value. A caller that scans a copy of the result would then store it. So the whole text is withheld where these
+     * rules change the result and the result without them has a credential flag. Another flag in the new result does not
+     * matter: the copy can be cut, or PromptFence can replace the flagged words. If the result without these rules has
+     * only an instruction or marker flag, the text is withheld where the new result passes the scan. An engine error in
+     * a scan made here withholds it too. A reader without the "is now set to" rule or an earlier one withholds only on an
+     * engine error in its own rules.
      */
     public function redact(string $text): string
     {
@@ -546,8 +550,11 @@ class WikiRedactor
             return $result;
         }
         $failed = false;
-        $flagged = $this->scanWith($before, (new self(readsForms: false))->laterSets(), $failed) !== [];
-        $passes = $flagged && $this->scanWith($result, $sets, $failed) === [];
+        $flags = array_column($this->scanWith($before, (new self(readsForms: false))->laterSets(), $failed), 'class');
+        if ($failed || in_array('credential', $flags, true)) {
+            return self::MARK;
+        }
+        $passes = $flags !== [] && $this->scanWith($result, $sets, $failed) === [];
 
         return $failed || $passes ? self::MARK : $result;
     }

@@ -115,6 +115,7 @@ class OperatorMessageLimitTest extends TestCase
             'text as the name of an argument' => ['post_to_operator', ['category' => 'reply', $long => 'hi'], ['category' => 'reply', 'argument_with_a_long_name' => $withheld, 'argument_with_a_long_name_length' => 20002], 'Unsupported MCP argument(s): '],
             'text as the names of two arguments' => ['post_to_operator', ['category' => 'reply', $long => 'hi', 'x'.$long => 'hey'], ['category' => 'reply', 'argument_with_a_long_name' => $withheld, 'argument_with_a_long_name_length' => 20002, 'argument_with_a_long_name_2' => $withheld, 'argument_with_a_long_name_2_length' => 20004], 'Unsupported MCP argument(s): '],
             'text as a name beside an argument with the name used for it' => ['post_to_operator', ['category' => 'reply', $long => 'hi', 'argument_with_a_long_name' => 'short'], ['category' => 'reply', 'argument_with_a_long_name' => 'short', 'argument_with_a_long_name_2' => $withheld, 'argument_with_a_long_name_2_length' => 20002], 'Unsupported MCP argument(s): '],
+            'text as a name beside an argument with the name used for its length' => ['post_to_operator', ['category' => 'reply', $long => 'hi', 'argument_with_a_long_name_length' => 'note'], ['category' => 'reply', 'argument_with_a_long_name_length' => 'note', 'argument_with_a_long_name_2' => $withheld, 'argument_with_a_long_name_2_length' => 20002], 'Unsupported MCP argument(s): '],
             'operator tool with a wrong capital' => ['Post_To_Operator', ['category' => 'reply', 'message' => $long], ['category' => 'reply', 'message' => $withheld, 'message_length' => 20000], 'Tool not allowed'],
             'a length sent by the caller' => ['teams_post_message', ['chat_or_channel' => 'operator', 'body' => $long, 'body_length' => 5], ['chat_or_channel' => 'operator', 'body' => $withheld, 'body_length' => 20000], 'Unsupported MCP argument(s): body_length'],
         ];
@@ -141,7 +142,7 @@ class OperatorMessageLimitTest extends TestCase
         $this->assertSame(['error', 'mcp-staff:synthetic-limit'], [$audit->status, $audit->actor_label]);
         $this->assertStringContainsString($refusal, $audit->error_message);
         // The refusal of an unknown argument repeats its name, cut to 1,000 characters.
-        if (! isset($kept['argument_with_a_long_name'])) {
+        if (! isset($kept['argument_with_a_long_name']) && ! isset($kept['argument_with_a_long_name_2'])) {
             $this->assertStringNotContainsString('pin is now', $audit->error_message);
         }
         $this->assertSame([], array_values(array_filter($logged, fn (string $line): bool => str_contains($line, 'pin is now'))));
