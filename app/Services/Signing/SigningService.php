@@ -23,8 +23,8 @@ class SigningService
     public function send(SignableDocument $document): void
     {
         DB::transaction(function () use ($document): void {
-            // The contract first, as generate() and the billing apply do. The record written below
-            // waits for an apply on this contract, and that apply waits for its documents.
+            // The contract first, as generate() and the billing apply do. Without this lock the record
+            // written below could wait for an apply on this contract while that apply waits for this document.
             Contract::withTrashed()->whereKey($document->contract_id)->lockForUpdate()->first();
             $document = SignableDocument::query()->lockForUpdate()->findOrFail($document->id);
             if (! config('signing.enabled') || $document->status !== 'draft') {
