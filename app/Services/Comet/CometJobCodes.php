@@ -81,8 +81,9 @@ final class CometJobCodes
 
     /**
      * The second key of a series, for one client, or for a device that has none.
-     * CometAlertService uses it when the alert under the plain key belongs to
-     * another client. A plain key ends in ":backup", so the two are never equal.
+     * CometAlertService makes an alert under it when the alert under the plain key
+     * belongs to another client, and then uses that alert each time this key applies.
+     * A plain key ends in ":backup", so the two are never equal.
      */
     public static function clientSeriesKey(string $seriesKey, ?int $clientId): string
     {

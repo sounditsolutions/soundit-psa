@@ -145,14 +145,25 @@ class CometAlertClientMoveTest extends TestCase
         return array_values(array_filter($this->logged, fn ($l) => $l['level'] === $level && str_contains($l['message'], $needle)));
     }
 
+    private function linesAtAnyLevel(string $needle): array
+    {
+        return array_values(array_filter($this->logged, fn ($l) => str_contains($l['message'], $needle)));
+    }
+
+    /** Every key that a logged line names. */
+    private function loggedKeys(): array
+    {
+        return array_values(array_unique(array_filter(array_map(fn ($l) => $l['context']['source_alert_id'] ?? null, $this->logged))));
+    }
+
     private function secondAlertWarnings(): array
     {
-        return $this->lines('warning', 'second alert');
+        return $this->linesAtAnyLevel('second alert');
     }
 
     private function notKnownLines(): array
     {
-        return $this->lines('info', 'No live device has this Comet number');
+        return $this->linesAtAnyLevel('No live device has this Comet number');
     }
 
     private function assertGoesTo(CometJobDisposition $disposition, ?Alert $alert, CometJobEventOutcome $outcome): void
@@ -328,6 +339,30 @@ class CometAlertClientMoveTest extends TestCase
         $this->assertSame($before, $this->row($first));
     }
 
+    public function test_every_log_line_that_names_a_key_names_the_second_one(): void
+    {
+        $new = $this->client();
+        $this->firstAlert($this->client(), $this->device($new));
+
+        // Created, refused, updated, refused, resolved, refused, mark advanced, reopened.
+        $steps = [
+            'Alert created' => fn () => $this->fails(100),
+            'Stale/replayed failure event ignored' => fn () => $this->fails(50),
+            'Alert re-fired' => fn () => $this->fails(200),
+            'Stale success rejected, alert stays open' => fn () => $this->succeeds(150),
+            'Alert resolved on job success' => fn () => $this->succeeds(300),
+            'Stale/replayed success ignored' => fn () => $this->succeeds(250),
+            'Success for an already-resolved series' => fn () => $this->succeeds(400),
+            'Resolved alert reopened by new failure' => fn () => $this->fails(500),
+        ];
+        foreach ($steps as $message => $event) {
+            $this->logged = [];
+            $event();
+            $this->assertCount(1, $this->linesAtAnyLevel($message), $message);
+            $this->assertSame([$this->keyFor($new)], $this->loggedKeys(), $message);
+        }
+    }
+
     // -- the device is found, and the first alert may be used --------------------
 
     public function test_the_same_client_and_none_on_both_sides_use_the_first_alert(): void
@@ -372,8 +407,9 @@ class CometAlertClientMoveTest extends TestCase
         $this->fails(50);
         $lines = $this->notKnownLines();
         $this->assertCount(1, $lines);
+        $this->assertSame('info', $lines[0]['level']);
         $this->assertSame(['alert_id' => $first->id, 'alert_client_id' => $first->client_id], $lines[0]['context']);
-        $this->assertSame([], $this->lines('info', 'No client match for device'));
+        $this->assertSame([], $this->linesAtAnyLevel('No client match for device'));
         $this->logged = [];
         DB::table('alerts')->where('id', $first->id)->update(['refired_count' => 3]);
 
@@ -464,7 +500,7 @@ class CometAlertClientMoveTest extends TestCase
     }
 
     #[DataProvider('failureAndSuccess')]
-    public function test_the_first_alert_is_locked_before_the_devices_and_the_second_key_are_read(int $status): void
+    public function test_the_first_alert_is_read_before_the_devices_and_the_second_key(int $status): void
     {
         [$old, $new] = [$this->client(), $this->client()];
         $this->firstAlert($old, $this->device($new, null));

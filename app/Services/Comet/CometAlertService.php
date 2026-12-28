@@ -61,8 +61,9 @@ use Illuminate\Support\Facades\Log;
  *   exist once a series has alerted once);
  * - each series' read-decide-write runs in a transaction that first takes
  *   lockForUpdate() on the plain row, also when another row of the series is
- *   the one used (no-op on SQLite, real row lock on MariaDB). withSeriesRow()
- *   says what happens when two events race for a row that is not there yet.
+ *   the one used (no-op on SQLite; a row lock on MariaDB, if the row exists).
+ *   withSeriesRow() says what happens when two events race for a row that is
+ *   not there yet.
  *
  * Every drop path is deliberate and visible: unrouteable payloads log at
  * WARNING (silent non-matching is the exact defect this repairs) and stamp
@@ -233,12 +234,14 @@ class CometAlertService
     /**
      * The alert row this event may write to, for a failure and a success alike.
      *
-     * Order matters. The plain row is locked before anything else is read: the
-     * lock makes two events of one series wait for each other, whichever row
-     * they use, and on MariaDB the first plain SELECT of a transaction fixes
-     * what later ones see, so a device read before the lock could be out of
-     * date. The device is read without a lock: code that writes a device and
-     * then its alerts takes the two locks in the other order and could deadlock.
+     * Order matters. The plain row is locked before anything else is read. When
+     * that row exists, the lock makes two events of one series wait for each
+     * other, whichever row they use; withSeriesRow() says what happens when it
+     * does not. On MariaDB the first plain SELECT of a transaction fixes what
+     * later ones see, so a device read before the lock could be out of date.
+     * The device is read without a lock, because code that writes a device and
+     * then its alerts takes the two locks in the other order. The insert of a
+     * new alert still waits for such a write: the alert refers to the device.
      *
      * In the result, alert is the row to use, or null when there is none yet;
      * series_key is the key of that row, or of the row to create; device is the
@@ -296,7 +299,10 @@ class CometAlertService
         return $device && AlertService::belongsToOtherClient($alert, $device->client_id) ? $device : null;
     }
 
-    /** One warning per event written under a second key. Numbers only: the names belong to one of two clients. */
+    /**
+     * One warning per event written under a second key, when the plain row exists.
+     * Numbers only: the names belong to one of two clients.
+     */
     private function warnIfSecondAlert(array $pick): void
     {
         if ($pick['left_alone'] === null) {
