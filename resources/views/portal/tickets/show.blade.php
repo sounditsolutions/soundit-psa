@@ -78,9 +78,9 @@
                     <span class="text-muted fw-normal">&middot; {{ ($ticket->opened_at ?? $ticket->created_at)->toAppTz()->format('M j, Y g:i A') }}</span>
                 </div>
                 <div class="note-body">{!! $ticket->client_rendered_description !!}</div>
-                @if($ticket->attachments->where('is_inline', false)->isNotEmpty())
+                @if($ticketFiles->isNotEmpty())
                     <div class="mt-2">
-                        @foreach($ticket->attachments->where('is_inline', false) as $att)
+                        @foreach($ticketFiles as $att)
                             <a href="{{ route('portal.attachments.show', [$att->id, $att->filename]) }}" class="badge bg-light text-dark border me-1" target="_blank">
                                 <i class="bi bi-paperclip me-1"></i>{{ $att->original_filename }}
                                 <span class="text-muted">({{ number_format($att->size_bytes / 1024, 0) }} KB)</span>
