@@ -274,11 +274,13 @@ class AlertsHubAdminOnlyTest extends TestCase
     #[DataProvider('nonAdminRoles')]
     public function test_a_non_admin_sees_addresses_only_masked_and_no_secret(UserRole $role): void
     {
-        // Each part of the host, each part of the path and each secret holds the mark "q-", which URL encoding
-        // leaves as it is. The layout prints file times and a random token on each page; those never hold it.
-        // Each address has its own last four characters, and neither ending is that of the secrets.
-        $wake = 'https://q-bell.q-test.q-example/q-wake/q-private-q-wq-';
-        $hook = 'https://q-hook.q-test.q-example/q-in/q-private-q-hq-';
+        // Each user name, each password, each part of the host, each part of the path and each secret holds the mark
+        // "q-", which URL encoding leaves as it is. The layout prints file times and a random token on each page; those
+        // never hold it.
+        // Each address has its own last four characters. Neither ending is that of the secrets, and neither is part of
+        // a user name or a password.
+        $wake = 'https://q-wake-user:q-wake-pass@q-bell.q-test.q-example:8443/q-wake/q-private-q-wq-';
+        $hook = 'https://q-hook-user:q-hook-pass@q-hook.q-test.q-example:9443/q-in/q-private-q-hq-';
         $this->destination->forceFill(['wake_url' => $wake, 'wake_secret' => 'q-q-q-q-q-q-'])->save();
         $webhook = SignalDestination::create(['label' => 'Hook', 'type' => 'webhook', 'address' => $hook, 'secret' => 'q-q-q-q-q-q-', 'enabled' => true]);
         $this->signalRoute->steps()->create(['step_order' => 2, 'destination_id' => $webhook->id]);
@@ -293,6 +295,11 @@ class AlertsHubAdminOnlyTest extends TestCase
             'inbox page' => $this->get($this->address('destinations.show'))->assertOk()->getContent(),
             'webhook page' => $this->get(route('settings.alerts.destinations.show', $webhook))->assertOk()->getContent(),
         ];
+        foreach ($pages as $name => $page) {
+            foreach (['q-wake-user', 'q-wake-pass', 'q-hook-user', 'q-hook-pass'] as $part) {
+                $this->assertStringNotContainsStringIgnoringCase($part, $page, $name);
+            }
+        }
         // The overview shows the masked form of each address with its own destination, in the table and in the list for
         // small screens. Apart from that, no page shows a mark.
         $overview = preg_replace('/\s+/', ' ', strip_tags($pages['overview']));
