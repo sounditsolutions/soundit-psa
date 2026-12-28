@@ -378,7 +378,7 @@ class PostToOperatorToolTest extends TestCase
         $this->assertSame(hash('sha256', $message), hash('sha256', implode('', $posts)));
     }
 
-    public function test_a_refused_call_cannot_set_the_length_in_the_mcp_audit(): void
+    public function test_a_refused_call_cannot_set_the_length_of_a_message_over_the_limit_in_the_mcp_audit(): void
     {
         $this->mock(TeamsNotifier::class, fn (MockInterface $m) => $m->shouldNotReceive('post'));
         $this->mock(EmailService::class, fn (MockInterface $m) => $m->shouldNotReceive('sendNew'));

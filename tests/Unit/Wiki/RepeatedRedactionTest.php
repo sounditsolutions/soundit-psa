@@ -85,7 +85,7 @@ class RepeatedRedactionTest extends TestCase
         $this->assertStringNotContainsString('zq1', $sanitizer->sanitizedText((new ActionRedactor)->redactString($text), 1000));
     }
 
-    /** One search after another fails, in a process of its own. A part of the text is never given back as the result. */
+    /** Each preg_match_all() and preg_replace_callback() call fails in turn, then the search for the label, in a process of its own. A part of the text is never given back as the result. */
     public function test_a_failed_search_in_the_second_reading_withholds_the_whole_text(): void
     {
         $process = new Process([PHP_BINARY, dirname(__DIR__, 2).'/Fixtures/joined-rules-engine-error.php']);

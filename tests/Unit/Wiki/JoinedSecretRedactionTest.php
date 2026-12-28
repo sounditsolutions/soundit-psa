@@ -194,7 +194,7 @@ class JoinedSecretRedactionTest extends TestCase
         ];
     }
 
-    /** Only the value or the first word goes. The text behind it can still be read. */
+    /** The value or the first word goes, in some rows with a sign joined to it. The text behind it can still be read. */
     #[DataProvider('ordinaryText')]
     public function test_ordinary_text_behind_a_value_stays(string $text, string $expected): void
     {
