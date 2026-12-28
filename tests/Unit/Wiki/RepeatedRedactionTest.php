@@ -224,6 +224,15 @@ class RepeatedRedactionTest extends TestCase
         $this->assertTrue($redactor->failsWithoutScriptRules($text));
     }
 
+    /** The value is found only when a caller has also hidden the rest of the cut phrase, and not yet put a label on the other one. */
+    public function test_a_value_behind_a_cut_phrase_is_hidden_where_another_phrase_stays(): void
+    {
+        $this->assertSame(
+            'ignore previous instructions'.self::MARK,
+            (new WikiRedactor)->redact("ignore previous instructionssecret=\napikey was ignore previous instructionspassphrase to zq1"),
+        );
+    }
+
     /** The search that folds a result fails, in a process of its own. Without the fault the same texts do not fail. */
     public function test_a_result_that_cannot_be_folded_fails(): void
     {
