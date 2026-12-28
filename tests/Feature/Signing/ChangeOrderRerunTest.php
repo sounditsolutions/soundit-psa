@@ -1112,10 +1112,11 @@ class ChangeOrderRerunTest extends TestCase
         });
         try {
             $this->billing()->rerun($change, $this->admin, $code);
-            $this->fail('The second line was written');
+            $stopped = null;
         } catch (RuntimeException $error) {
-            $this->assertSame('example stop', $error->getMessage());
+            $stopped = $error->getMessage();
         }
+        $this->assertSame('example stop', $stopped, 'The second line was written');
         $this->assertEquals(48, $first, 'The first line had been written');
         $this->assertSame($before, [$this->profileLines(), ContractActivity::count()]);
     }

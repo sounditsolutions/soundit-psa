@@ -87,15 +87,16 @@ class BillingTextsAndRefusalsTest extends TestCase
         $this->assertGenerateSays('chain_orphan_final', 'A final change order does not lead back to the signed agreement.');
     }
 
-    /** The number in both sentences is the version of the change order with the bad link, 3 here, and not of its parent or of the newest one. */
+    /** The number in both sentences is the version of the change order with the bad link, 30 here, and not of its parent or of the newest one. */
     public function test_a_parent_that_is_not_final_and_a_broken_link_name_the_change_order(): void
     {
         $agreement = $this->agreement();
-        $parent = $this->changeOrderRow($agreement, 7, $agreement->id, 'sent');
-        $this->changeOrderRow($agreement, 3, $parent->id);
-        $this->assertGenerateSays('chain_parent_not_final', 'Change order 3 is final, but the document it changes is not.');
+        $parent = $this->changeOrderRow($agreement, 70, $agreement->id, 'sent');
+        $this->changeOrderRow($agreement, 30, $parent->id);
+        $this->changeOrderRow($agreement, 90, $agreement->id);
+        $this->assertGenerateSays('chain_parent_not_final', 'Change order 30 is final, but the document it changes is not.');
         $parent->update(['status' => 'void']);
-        $this->assertGenerateSays('chain_broken_link', 'Change order 3 does not point to a usable agreement or change order on this contract.');
+        $this->assertGenerateSays('chain_broken_link', 'Change order 30 does not point to a usable agreement or change order on this contract.');
     }
 
     // ---- INSTALL and the help ----
@@ -205,7 +206,7 @@ class BillingTextsAndRefusalsTest extends TestCase
     {
         return [
             'no digits' => ['\u{}'], 'one digit' => ['\u{A}'], 'two digits' => ['\u{41}'], 'three digits' => ['\u{00A}'], 'four digits' => ['\u{000A}'], 'five digits' => ['\u{E0001}'], 'small letters' => ['\u{e0001}'],
-            'six digits' => ['\u{10FFFF}'], 'seven digits' => ['\u{000000A}'], 'eight digits' => ['\u{0000000A}'], 'no end' => ['\u{'], 'no end, then text' => ['\u{41 and more'],
+            'six digits' => ['\u{10FFFF}'], 'seven digits' => ['\u{000000A}'], 'nine digits' => ['\u{00000000A}'], 'eight digits' => ['\u{0000000A}'], 'no end' => ['\u{'], 'no end, then text' => ['\u{41 and more'],
         ];
     }
 

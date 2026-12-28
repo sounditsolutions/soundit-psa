@@ -52,7 +52,7 @@ class BillingLockOrderTest extends TestCase
             {
                 protected function compileLock(Builder $query, $value)
                 {
-                    return $value ? '/* for update */' : '/* lock in share mode */';
+                    return is_string($value) ? "/* {$value} */" : ($value ? '/* for update */' : '/* lock in share mode */');
                 }
             });
         }
@@ -64,7 +64,7 @@ class BillingLockOrderTest extends TestCase
             $begun += $event->connection->transactionLevel() === $base + 1 ? 1 : 0;
         });
         DB::listen(function ($query) use (&$tables, &$outside, &$sharedContract, &$transactions, &$begun, &$listening, $base): void {
-            if ($listening && preg_match('/^\s*select\b.*(for update|lock in share mode)/is', $query->sql)) {
+            if ($listening && preg_match('/^\s*select\b.*(for update|for share|lock in share mode)/is', $query->sql)) {
                 preg_match_all('/\b(?:from|join)\s+[`"]?(\w+)/i', $query->sql, $found);
                 array_push($tables, ...$found[1]);
                 $transactions[] = $begun;
