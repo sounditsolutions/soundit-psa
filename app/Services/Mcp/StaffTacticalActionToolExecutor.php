@@ -1387,7 +1387,7 @@ class StaffTacticalActionToolExecutor
     {
         try {
             return match ($tool) {
-                'tactical_run_script' => [new RunScriptAction($this->redactor), $this->scriptParams($arguments), null],
+                'tactical_run_script' => $this->scriptAction($arguments),
                 'tactical_run_command' => $this->commandAction($arguments),
                 'tactical_reboot_device' => [new RebootAction, [], null],
                 'tactical_shutdown_device' => [new ShutdownAction, [], null],
@@ -1470,18 +1470,22 @@ class StaffTacticalActionToolExecutor
         return [$action, $params, null];
     }
 
-    /** @return array{tactical_script_id: int, args: string, timeout: int} */
-    private function scriptParams(array $arguments): array
+    /**
+     * The script's name goes to the action for its summary only. It is not in the params, which are hashed, stored and run.
+     *
+     * @return array{0: RunScriptAction, 1: array{tactical_script_id: int, args: string, timeout: int}, 2: null}
+     */
+    private function scriptAction(array $arguments): array
     {
         $script = $this->scriptFromArguments($arguments);
         $timeout = $this->positiveInteger($arguments['timeout'] ?? null)
             ?? (int) ($script->default_timeout ?? 120);
 
-        return [
+        return [new RunScriptAction($this->redactor, $script->name), [
             'tactical_script_id' => (int) $script->tactical_script_id,
             'args' => (string) ($arguments['args'] ?? ''),
             'timeout' => $timeout,
-        ];
+        ], null];
     }
 
     private function scriptFromArguments(array $arguments): TacticalScript
@@ -2096,9 +2100,13 @@ class StaffTacticalActionToolExecutor
 
     private function stagedDisplay(string $stageTool, string $directTool, Asset $asset, TacticalAction $action, array $params): string
     {
+        // summary() hides secrets in the arguments itself, by redactParams(). So redactString() runs only over the part with the device name, not over what summary() returns.
+        if ($directTool === 'tactical_run_script') {
+            return $this->redactor->redactString('Run script on '.$this->targetHostname($asset)).': '.$action->summary($params);
+        }
+
         $summary = match ($directTool) {
             'tactical_run_command' => 'Run command on '.$this->targetHostname($asset).': '.$action->summary($params),
-            'tactical_run_script' => 'Run script on '.$this->targetHostname($asset).': '.$action->summary($params),
             'tactical_reboot_device' => 'Reboot '.$this->targetHostname($asset).'.',
             'tactical_shutdown_device' => (new ShutdownAction)->summary([]).' Target: '.$this->targetHostname($asset).'.',
             'tactical_recover_mesh' => 'Recover Mesh agent services on '.$this->targetHostname($asset).'.',
