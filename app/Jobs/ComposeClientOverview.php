@@ -27,6 +27,20 @@ class ComposeClientOverview implements ShouldQueue
 {
     use Queueable;
 
+    /**
+     * Seconds, in place of the worker's own limit: a long answer can take about a minute.
+     * It must stay below the queue connection's retry_after (90 by default), or the queue
+     * gives the job out again while it still runs.
+     */
+    public int $timeout = 80;
+
+    /**
+     * A job stopped at the limit is not tried again. The tokens of the AI call it was waiting
+     * for are not counted, and a second try that starts after the lock below has expired
+     * would make that call once more.
+     */
+    public bool $failOnTimeout = true;
+
     public function __construct(public readonly int $clientId) {}
 
     public function middleware(): array
