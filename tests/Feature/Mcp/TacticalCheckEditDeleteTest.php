@@ -228,6 +228,7 @@ class TacticalCheckEditDeleteTest extends TestCase
             'check_id' => 31, 'name' => 'Update check', 'check_type' => 'script', 'run_interval' => 3600, 'alert_severity' => 'warning',
             'email_alert' => true, 'text_alert' => false, 'dashboard_alert' => false, 'script_args_count' => 2,
         ], $answer['check']);
+        $this->assertSame(1, TechnicianActionLog::count());
         $this->assertSame('executed', $this->lastAudit()->result_status);
         $this->assertSame($this->client->id, $this->lastAudit()->client_id);
         $this->assertStringContainsString("Tactical check 'Update check' (id 31) of agent PC-01, asked for run_interval=3600, email_alert=true.", $this->lastAudit()->summary);
@@ -254,10 +255,11 @@ class TacticalCheckEditDeleteTest extends TestCase
     #[DataProvider('editableFields')]
     public function test_each_field_can_be_changed_alone(int $id, string $field, mixed $value): void
     {
-        $this->ok($this->callTool(self::UPDATE, $this->agentCheck($id, [$field => $value])));
+        $answer = $this->ok($this->callTool(self::UPDATE, $this->agentCheck($id, [$field => $value])));
 
         $this->assertSame([['PUT', "checks/{$id}", [$field => $value]]], $this->writes);
         $this->assertSame($value, $this->checks[$id][$field]);
+        $this->assertSame([true, true], [$answer['success'], $answer['verified']]);
     }
 
     /** @return array<string, array{0: string, 1: list<int>}> field and the codes it has before */
@@ -434,6 +436,7 @@ class TacticalCheckEditDeleteTest extends TestCase
         $this->assertTrue($answer['verified_gone']);
         $this->assertSame([31, 0], [$answer['check_id'] ?? null, $answer['assigned_tasks']]);
         $this->assertSame('Tactical check deleted; reading Tactical afterwards showed that it is gone.', $answer['message']);
+        $this->assertSame(1, TechnicianActionLog::count());
         $this->assertSame('executed', $this->lastAudit()->result_status);
         $this->assertStringContainsString("'Update check' (id 31)", $this->lastAudit()->summary);
     }
@@ -517,6 +520,18 @@ class TacticalCheckEditDeleteTest extends TestCase
         $this->assertRefused($this->deleteWithTasks(2, ['confirm_check_name' => 'Other check']), 'The typed check name does not match');
     }
 
+    /** @return array<string, array{0: string}> */
+    public static function partsOfAName(): array
+    {
+        return ['start' => ['Second'], 'end' => ['policy check'], 'middle' => ['policy'], 'name and more' => ['Second policy check 2']];
+    }
+
+    #[DataProvider('partsOfAName')]
+    public function test_only_the_whole_check_name_is_accepted(string $typed): void
+    {
+        $this->assertRefused($this->callTool(self::DELETE, $this->policyCheck(42, ['confirm_check_name' => $typed])), 'The typed check name does not match');
+    }
+
     /** @param array<string, mixed> $more */
     private function deleteWithTasks(int $tasks, array $more = []): TestResponse
     {
@@ -559,9 +574,9 @@ class TacticalCheckEditDeleteTest extends TestCase
     {
         $this->assertRefused($this->deleteWithTasks(2), '2 task(s) are assigned to this check');
         $this->assertRefused($this->deleteWithTasks(3, ['confirm_task_count' => 2]), '3 task(s) are assigned to this check');
-        $this->assertRefused($this->deleteWithTasks(0, ['confirm_task_count' => 2]), 'No tasks are assigned to this check, which is not the number typed.');
+        $this->assertRefused($this->deleteWithTasks(0, ['confirm_task_count' => 2]), 'No tasks are assigned to this check. To delete the check, repeat the call');
         $this->assertStringNotContainsString('leaves them', $this->lastAudit()->summary);
-        $this->assertRefused($this->deleteWithTasks(0, ['confirm_task_count' => null]), 'No tasks are assigned to this check, which is not the number typed.');
+        $this->assertRefused($this->deleteWithTasks(0, ['confirm_task_count' => null]), 'No tasks are assigned to this check. To delete the check, repeat the call');
     }
 
     public function test_a_check_of_a_policy_needs_the_number_of_tasks_too(): void
@@ -1001,6 +1016,23 @@ class TacticalCheckEditDeleteTest extends TestCase
             : $this->assertRefused($response, 'alert_severity has an effect only on a ping, service or event log check');
     }
 
+    /** @return array<string, array{0: string, 1: mixed}> */
+    public static function scriptOnlyFields(): array
+    {
+        return [
+            'arguments' => ['script_args', ['x']], 'success codes' => ['success_return_codes', [1]],
+            'info codes' => ['info_return_codes', [1]], 'warning codes' => ['warning_return_codes', [1]],
+        ];
+    }
+
+    #[DataProvider('scriptOnlyFields')]
+    public function test_a_script_field_is_refused_when_the_type_of_the_check_is_no_text(string $field, mixed $value): void
+    {
+        $this->checks[31]['check_type'] = true;
+
+        $this->assertRefused($this->callTool(self::UPDATE, $this->agentCheck(31, [$field => $value])), "{$field} can be changed only on a script check");
+    }
+
     /** @return array<string, array{0: array<string, mixed>, 1: list<string>}> */
     public static function rowsWithoutAProvedOwner(): array
     {
@@ -1009,6 +1041,8 @@ class TacticalCheckEditDeleteTest extends TestCase
             'policy of another type' => [['policy' => 'x'], []],
             'no agent field' => [[], ['agent']],
             'neither agent nor policy' => [['agent' => null], []],
+            'agent zero' => [['agent' => 0], []],
+            'agent of another type' => [['agent' => 'x'], []],
         ];
     }
 

@@ -2135,7 +2135,7 @@ class StaffTacticalAdminToolExecutor
                 $resolved['error'] = 'Tactical did not say readably how many tasks are assigned to this check. Nothing was sent.';
             } elseif (($countGiven || $taskCount > 0) && $typedCount !== $taskCount && $typedCount !== (string) $taskCount) {
                 $resolved['error'] = $taskCount === 0
-                    ? 'No tasks are assigned to this check, which is not the number typed. To delete the check, repeat the call with confirm_task_count 0 or without it. Nothing was sent.'
+                    ? 'No tasks are assigned to this check. To delete the check, repeat the call with confirm_task_count 0 or without it. Nothing was sent.'
                     : "{$taskCount} task(s) are assigned to this check. Deleting it leaves them in Tactical without a check, so a task that runs when this check fails is no longer started by it. To delete the check, repeat the call with confirm_task_count {$taskCount}. Nothing was sent.";
             }
         }
@@ -7446,7 +7446,7 @@ class StaffTacticalAdminToolExecutor
     {
         return self::tool(
             'tactical_update_check',
-            'Change one existing Tactical check on a verified automation policy or PSA-derived agent using PUT checks/{id}/. Only script_args, run_interval, alert_severity, email_alert, text_alert, dashboard_alert, success_return_codes, info_return_codes and warning_return_codes can be changed; fields left out keep their value. The three lists of return codes decide which exit codes make a script check pass and which make it fail with severity information or warning. A policy check changes on every device that gets it from the policy, so it is refused when an agent is named: name the policy and type its name. For an agent check, type the hostname. The check is read back, and the answer shows the values read and says so when they are not the ones sent. When the check already has the values, nothing is sent.',
+            'Change one existing Tactical check on a verified automation policy or PSA-derived agent using PUT checks/{id}/. Only script_args, run_interval, alert_severity, email_alert, text_alert, dashboard_alert, success_return_codes, info_return_codes and warning_return_codes can be changed; fields left out keep their value. The three lists of return codes decide which exit codes make a script check pass and which make it fail with severity information or warning. A policy check changes on every device that gets it from the policy, so it is refused when an agent is named: name the policy and type its name. For an agent check, type the hostname. Unless Tactical refuses the edit, the check is read back, and the answer shows the values read and says so when they are not the ones sent. When the check already has the values, nothing is sent.',
             array_merge(self::reasonProperties(), self::checkSelectorProperties(), [
                 'script_args' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Script checks only. Replaces the whole argument list. Sent to Tactical but withheld from audits and from the answer, which gives only the count.'],
                 'run_interval' => ['type' => 'integer', 'description' => 'Seconds between runs. 0 means the check interval of the agent.'],
