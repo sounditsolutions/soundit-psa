@@ -6,13 +6,13 @@ use Illuminate\Cache\ArrayLock;
 use Illuminate\Cache\ArrayStore;
 use Illuminate\Support\Facades\Cache;
 
-/** An array cache store whose locks can fail at one point, or run a callback just before a lock is taken. */
+/** An array cache store whose locks can fail at chosen points, or run a callback just before a lock is taken. */
 final class HookedLockStore extends ArrayStore
 {
     public const ERROR = 'synthetic cache failure text';
 
-    /** @var string|null 'lock', 'get', 'after get' or 'release' */
-    public ?string $failAt = null;
+    /** @var string|list<string>|null 'lock', 'get', 'after get' or 'release' */
+    public string|array|null $failAt = null;
 
     public ?\Closure $beforeTake = null;
 
@@ -20,7 +20,7 @@ final class HookedLockStore extends ArrayStore
     public array $names = [];
 
     /** Makes this the default cache store of the running test. */
-    public static function install(?string $failAt = null): self
+    public static function install(string|array|null $failAt = null): self
     {
         $store = new self;
         $store->failAt = $failAt;
@@ -32,7 +32,7 @@ final class HookedLockStore extends ArrayStore
 
     public function failIf(string $point): void
     {
-        if ($this->failAt === $point) {
+        if (in_array($point, (array) $this->failAt, true)) {
             throw new \RuntimeException(self::ERROR);
         }
     }

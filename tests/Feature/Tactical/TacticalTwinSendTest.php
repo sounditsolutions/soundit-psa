@@ -357,7 +357,7 @@ class TacticalTwinSendTest extends TestCase
         }
     }
 
-    public function test_a_caller_gets_no_lock_for_a_send_that_the_bus_would_refuse_first(): void
+    public function test_a_caller_gets_no_lock_without_an_agent_or_with_params_that_are_not_valid(): void
     {
         $store = HookedLockStore::install();
         $bus = app(TacticalActionService::class);
@@ -396,7 +396,7 @@ class TacticalTwinSendTest extends TestCase
         $this->assertSame(self::UNAVAILABLE[$kind], $error);
         $this->assertSame([self::UNAVAILABLE[$kind]], $this->refusedRows());
         $this->assertSame(1, TacticalActionLog::count());
-        $this->assertSame([['[Tactical] matching-send lock could not be taken', ['exception' => \RuntimeException::class]]], $logged->getArrayCopy(), 'the class of the error only');
+        $this->assertSame([['warning', '[Tactical] matching-send lock could not be taken', ['exception' => \RuntimeException::class]]], $logged->getArrayCopy(), 'the class of the error only');
     }
 
     #[DataProvider('kinds')]
@@ -410,13 +410,13 @@ class TacticalTwinSendTest extends TestCase
         $this->assertSame(1, $this->posts);
     }
 
-    /** @return \ArrayObject<int, array{string, array<string, mixed>}> the log lines of the lock, as they come */
+    /** @return \ArrayObject<int, array{string, string, array<string, mixed>}> the log lines about the lock or with the text of the cache error, as they come */
     private function logLines(): \ArrayObject
     {
         $lines = new \ArrayObject;
         Event::listen(function (MessageLogged $line) use ($lines): void {
-            if (str_contains($line->message, 'matching-send lock')) {
-                $lines[] = [$line->message, $line->context];
+            if (str_contains($line->message, 'matching-send lock') || str_contains($line->message.print_r($line->context, true), HookedLockStore::ERROR)) {
+                $lines[] = [$line->level, $line->message, $line->context];
             }
         });
 
@@ -541,7 +541,7 @@ class TacticalTwinSendTest extends TestCase
         $this->assertNull($this->send($kind, $lane));
 
         $this->assertSame(['ok'], TacticalActionLog::pluck('result_status')->all());
-        $this->assertSame([['[Tactical] matching-send lock could not be given back', ['exception' => \RuntimeException::class]]], $logged->getArrayCopy());
+        $this->assertSame([['warning', '[Tactical] matching-send lock could not be given back', ['exception' => \RuntimeException::class]]], $logged->getArrayCopy());
     }
 
     #[DataProvider('kinds')]
@@ -583,6 +583,83 @@ class TacticalTwinSendTest extends TestCase
 
         $this->assertSame(1, $this->posts);
         $this->assertSame([self::BUSY[$kind]], $this->refusedRows());
+    }
+
+    #[DataProvider('kinds')]
+    public function test_a_passed_lock_that_was_given_back_does_not_stand_in(string $kind): void
+    {
+        $lock = $this->lockOfAnotherRequest($kind);
+        $lock->release();
+        $second = null;
+        $this->whileOpen = function () use ($kind, &$second): void {
+            $second = $this->dispatch($kind)->message;
+        };
+
+        $this->assertSame('ok', $this->dispatch($kind, lock: $lock)->status);
+
+        $this->assertSame([1, self::BUSY[$kind]], [$this->posts, $second], 'dispatch() took a lock of its own');
+    }
+
+    #[DataProvider('kinds')]
+    public function test_a_passed_lock_that_was_left_to_end_by_itself_refuses_as_busy(string $kind): void
+    {
+        $lock = $this->lockOfAnotherRequest($kind);
+        $lock->keepUntilItEnds();
+
+        $result = $this->dispatch($kind, lock: $lock);
+
+        $this->assertSame([MatchingSendLock::BUSY, self::BUSY[$kind], 0], [$result->matchingSend, $result->message, $this->posts]);
+    }
+
+    /** The tool's own 24-hour check would refuse this call too; with the lock busy, the lock's sentence is the answer. */
+    #[DataProvider('kinds')]
+    public function test_the_mcp_tool_says_busy_when_an_earlier_call_would_refuse_it_too(string $kind): void
+    {
+        $this->assertNull($this->send($kind, 'mcp tool'));
+        $this->assertTrue($this->lockOfAnotherRequest($kind)->isHeld());
+
+        $this->assertSame(self::BUSY[$kind], $this->send($kind, 'mcp tool'));
+        $this->assertSame([1, [self::BUSY[$kind]]], [$this->posts, $this->refusedRows()]);
+    }
+
+    /** @return array<string, array{string, string|list<string>, string, int}> */
+    public static function doubleFailures(): array
+    {
+        $out = [];
+        foreach (['command', 'script'] as $kind) {
+            $out["{$kind}, not taken and not given back"] = [$kind, ['after get', 'release'], 'blocked', 0];
+            $out["{$kind}, not taken and not logged"] = [$kind, 'lock', 'blocked', 0];
+            $out["{$kind}, not given back and not logged"] = [$kind, 'release', 'ok', 1];
+        }
+
+        return $out;
+    }
+
+    /** @param string|list<string> $failAt */
+    #[DataProvider('doubleFailures')]
+    public function test_a_second_failure_does_not_change_the_result(string $kind, string|array $failAt, string $status, int $sends): void
+    {
+        $logFailed = 0;
+        if (is_string($failAt)) {
+            Event::listen(function (MessageLogged $line) use (&$logFailed): void {
+                if (str_contains($line->message, 'matching-send lock')) {
+                    $logFailed++;
+                    throw new \RuntimeException('synthetic log failure');
+                }
+            });
+        }
+        HookedLockStore::install($failAt);
+
+        try {
+            $result = $this->dispatch($kind);
+            $got = [$result->status, $result->message];
+        } catch (\RuntimeException $e) {
+            $got = ['threw', $e->getMessage()];
+        }
+
+        $this->assertSame([$status, $status === 'ok' ? null : self::UNAVAILABLE[$kind], $sends], [...$got, $this->posts]);
+        $this->assertSame([$status], TacticalActionLog::pluck('result_status')->all());
+        $this->assertSame(is_string($failAt) ? 1 : 0, $logFailed);
     }
 
     private function stagedRun(string $kind): TechnicianRun

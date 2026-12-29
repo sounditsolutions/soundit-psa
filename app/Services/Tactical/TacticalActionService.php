@@ -27,10 +27,12 @@ use Illuminate\Support\Str;
  *   5. execute   — run_command and run_script take the matching-send lock
  *                  first (MatchingSendLock). When another request has it, or
  *                  when the cache cannot say, the action is `blocked`, not
- *                  sent. The lock is given back after the row of step 6 is
- *                  written; if that row cannot be written after a send, the
- *                  lock stays until it ends by itself. It covers sends through
- *                  this bus only. Under the lock,
+ *                  sent. dispatch() gives its own lock back when it ends, after
+ *                  the row of step 6, and also when the send throws. The one
+ *                  exception: when that row cannot be written after a send, the
+ *                  lock stays until it ends by itself. A lock that the caller
+ *                  passed in is left to the caller. The lock covers sends
+ *                  through this bus only. Under the lock,
  *                  a run_command matching one that ended `outcome_unknown`
  *                  on this agent within the hold window is `blocked`, not
  *                  sent (#3971); a run_script with the same script id and
@@ -82,9 +84,11 @@ class TacticalActionService
      * @param  int|null  $ticketId  ticket-originated paths pass the ticket id so
      *                              the audit row carries per-incident ITIL history (m1)
      * @param  MatchingSendLock|null  $matchingSend  a lock the caller took with
-     *                                               takeMatchingSendLock() and gives back itself. It is
-     *                                               used when it is the lock for this command or script;
-     *                                               otherwise dispatch() takes and gives back its own
+     *                                               takeMatchingSendLock() and gives back itself. For
+     *                                               run_command and run_script it is used when it is the
+     *                                               lock for this one and the caller has neither given it
+     *                                               back nor left it to end; otherwise dispatch() takes
+     *                                               its own. Other actions ignore it
      */
     public function dispatch(
         TacticalAction $action,
@@ -258,7 +262,8 @@ class TacticalActionService
     /**
      * The matching-send lock for a caller that has checks of its own to make under it. The
      * caller passes it to dispatch() and gives it back. Null when the action has no such
-     * lock, or when dispatch() would refuse before it takes one (no agent, params not valid).
+     * lock, the asset has no agent, or the params are not valid. The other refusals that
+     * dispatch() makes before its own lock step are not checked here.
      *
      * @param  array<string, mixed>  $params  as they would be passed to dispatch()
      */

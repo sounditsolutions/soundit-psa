@@ -783,10 +783,11 @@ class StaffTacticalActionToolExecutor
             return ['error' => $error];
         }
 
-        // Taken before the checks on earlier calls, and given back only when this call has its
-        // own technician_action_logs row, which is what those checks read. So a matching call
-        // through this tool is refused by the lock or sees that row. When the lock is not held,
-        // dispatch() refuses, writes its row and says why. Null for a tool that has no lock.
+        // Taken before the checks on earlier calls and held while this call writes its own
+        // technician_action_logs row, which is what those checks read. It is given back without
+        // that row when the send throws, or when the row of a refused call cannot be written.
+        // When a send was made and its row cannot be written, the lock stays until it ends by
+        // itself. When the lock is busy or unavailable, dispatch() refuses and says why.
         $matchingSend = $this->bus->takeMatchingSendLock($action, $asset, $params);
         try {
             if ($matchingSend === null || $matchingSend->isHeld()) {
