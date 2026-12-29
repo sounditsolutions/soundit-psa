@@ -32,6 +32,7 @@ use App\Services\Tactical\MatchingSendLock;
 use App\Services\Tactical\TacticalActionConfirmToken;
 use App\Services\Tactical\TacticalActionService;
 use App\Services\Tactical\TacticalClient;
+use App\Services\Technician\Scheduled\ScheduledCoordinator;
 use App\Support\McpConfig;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Exception\ServerException;
@@ -825,5 +826,48 @@ class TacticalTwinSendTest extends TestCase
 
         $this->assertSame(self::UNAVAILABLE[$kind], $this->send($kind, 'mcp tool'));
         $this->assertSame([1, [self::UNAVAILABLE[$kind]]], [$this->posts, $this->refusedRows()]);
+    }
+
+    /** The refusal names the lock when a 24-hour hold applies as well. */
+    #[DataProvider('kinds')]
+    public function test_a_busy_lock_is_named_before_a_24_hour_hold(string $kind): void
+    {
+        $this->whileOpen = fn () => throw new ServerException('synthetic', new Request('POST', 'https://t.example.com/'), new Response(504));
+        $first = $this->dispatch($kind)->status;
+        $held = $this->lockOfAnotherRequest($kind);
+
+        $second = $this->dispatch($kind);
+
+        $this->assertTrue($held->isHeld());
+        $this->assertSame(
+            ['outcome_unknown', 'blocked', MatchingSendLock::BUSY, self::BUSY[$kind], 1],
+            [$first, $second->status, $second->matchingSend, $second->message, $this->posts],
+        );
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function reasonsWithAnotherOutcome(): array
+    {
+        $out = [];
+        foreach (['no_vendor_request', 'matching_send_in_progress', 'matching_send_check_failed'] as $reason) {
+            foreach (['completed', 'submitted', 'uncertain'] as $outcome) {
+                $out["{$reason}, {$outcome}"] = [$reason, $outcome];
+            }
+        }
+
+        return $out;
+    }
+
+    #[DataProvider('reasonsWithAnotherOutcome')]
+    public function test_a_not_sent_reason_goes_only_with_failed(string $reason, string $outcome): void
+    {
+        $got = 'accepted';
+        try {
+            app(ScheduledCoordinator::class)->settle(0, 'synthetic', $outcome, $reason);
+        } catch (\InvalidArgumentException $e) {
+            $got = $e->getMessage();
+        }
+
+        $this->assertSame('invalid_reason', $got);
     }
 }
