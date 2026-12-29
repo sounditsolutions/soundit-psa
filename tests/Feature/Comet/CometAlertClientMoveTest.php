@@ -42,6 +42,8 @@ class CometAlertClientMoveTest extends TestCase
 
     private const USER = 'example-backup-user';
 
+    private const WEBHOOK_KEY = 'example-comet-key';
+
     private const T0 = 1_760_000_000;
 
     /** @var list<array{level: string, message: string, context: array}> */
@@ -55,6 +57,7 @@ class CometAlertClientMoveTest extends TestCase
         Setting::setValue('comet_server_url', 'https://comet.example.test');
         Setting::setEncrypted('comet_admin_user', 'admin');
         Setting::setEncrypted('comet_admin_password', 'pw');
+        Setting::setEncrypted('comet_webhook_key', self::WEBHOOK_KEY);
         Log::listen(function ($event): void {
             $this->logged[] = ['level' => $event->level, 'message' => (string) $event->message, 'context' => $event->context];
         });
@@ -106,6 +109,26 @@ class CometAlertClientMoveTest extends TestCase
 
     private function send(int $status, int $end, ?string $guid = null, array $ids = []): CometJobEventOutcome
     {
+        return app(CometAlertService::class)->handleJobCompleted($this->job($status, $end, $guid, $ids));
+    }
+
+    /**
+     * The same event through the webhook, which turns an exception into a 500.
+     *
+     * @return array{int, ?string} the HTTP status and the status in the answer
+     */
+    private function byWebhook(int $status, int $after): array
+    {
+        $response = $this->withToken(self::WEBHOOK_KEY)->postJson('/api/webhooks/comet', [
+            'Type' => \Comet\Def::SEVT_JOB_COMPLETED,
+            'Data' => $this->job($status, self::T0 + $after),
+        ]);
+
+        return [$response->status(), $response->json('status')];
+    }
+
+    private function job(int $status, int $end, ?string $guid = null, array $ids = []): array
+    {
         $job = new \Comet\BackupJobDetail;
         $job->GUID = $guid ?? (string) Str::uuid();
         $job->Username = self::USER;
@@ -117,7 +140,7 @@ class CometAlertClientMoveTest extends TestCase
         $job->StartTime = $end - 60;
         $job->EndTime = $end;
 
-        return app(CometAlertService::class)->handleJobCompleted($job->toArray(false));
+        return $job->toArray(false);
     }
 
     private function fails(int $after, ?string $guid = null): CometJobEventOutcome
@@ -180,6 +203,7 @@ class CometAlertClientMoveTest extends TestCase
         $this->assertSame(1, Alert::count());
 
         $created = $this->fails(100);
+        $this->assertSame($this->keyFor($client), $created->alert?->source_alert_id);
         $second = $this->second($client);
         $this->assertGoesTo(CometJobDisposition::AlertCreated, $second, $created);
         $this->assertSame([$client?->id, $device->id, AlertStatus::Active, 0], [$second->client_id, $second->asset_id, $second->status, (int) $second->fresh()->refired_count]);
@@ -491,6 +515,23 @@ class CometAlertClientMoveTest extends TestCase
         }
     }
 
+    public function test_a_write_to_the_first_alert_succeeds_and_gives_no_warning(): void
+    {
+        $this->device($this->client());
+        $answers = [];
+
+        // Created, updated, resolved, mark advanced on the resolved one, reopened.
+        foreach ([[100, false], [200, false], [300, true], [400, true], [500, false]] as [$after, $success]) {
+            $answers[] = $this->byWebhook($success ? \Comet\Def::JOB_STATUS_STOP_SUCCESS : \Comet\Def::JOB_STATUS_FAILED_ERROR, $after);
+        }
+
+        $this->assertSame([
+            [200, 'alert_created'], [200, 'alert_refired'], [200, 'alert_resolved'], [200, 'no_open_alert'], [200, 'alert_reopened'],
+        ], $answers);
+        $this->assertSame([], $this->secondAlertWarnings());
+        $this->assertSame([self::KEY], Alert::pluck('source_alert_id')->all());
+    }
+
     // -- locks, order and retry -----------------------------------------------------
 
     /** @return array<string, array{int}> */
@@ -573,10 +614,11 @@ class CometAlertClientMoveTest extends TestCase
             }
         });
 
-        $created = $this->fails(100);
+        // Through the webhook: without the new try the answer is a 500.
+        $answer = $this->byWebhook(\Comet\Def::JOB_STATUS_FAILED_ERROR, 100);
 
-        $this->assertGoesTo(CometJobDisposition::AlertCreated, $this->second($new), $created);
-        $this->assertSame(2, $tries);
+        $this->assertSame([[200, 'alert_created'], 2], [$answer, $tries]);
+        $this->assertSame([$new->id, self::T0 + 100], [$this->second($new)->client_id, $this->second($new)->metadata['last_event_time']]);
         $this->assertSame($before, $this->row($first));
         $this->assertSame(2, Alert::count());
     }
