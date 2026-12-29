@@ -167,8 +167,9 @@ class Asset extends Model
     }
 
     /**
-     * The open alerts that count for this device. An alert of a client the device
-     * has left is not one of them; otherClientAlerts() returns those.
+     * The open alerts that count for this device. An alert of another client than
+     * the device's is left out; otherClientAlerts() returns those. For a retired
+     * device nothing is left out, and otherClientAlerts() returns none.
      */
     public function activeAlerts(): HasMany
     {
@@ -180,7 +181,7 @@ class Asset extends Model
     }
 
     /**
-     * Alerts of a client this device has left: all open ones, then the ten
+     * Alerts of another client than this device's: all open ones, then the ten
      * resolved last.
      *
      * @return \Illuminate\Database\Eloquent\Collection<int, Alert>
