@@ -30,7 +30,7 @@ use Illuminate\Support\Facades\Log;
  */
 class WikiOverviewComposer
 {
-    private const MAX_OUTPUT_TOKENS = 1_200;
+    private const MAX_OUTPUT_TOKENS = 4_096;
 
     private const SYSTEM_PROMPT = <<<'PROMPT'
 You compose a concise environment OVERVIEW ("hot summary") for one MSP client, read by staff and AI at the start of every ticket.

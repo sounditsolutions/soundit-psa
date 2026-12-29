@@ -21,7 +21,7 @@ use Illuminate\Queue\Middleware\WithoutOverlapping;
  * wiki-overview:<clientId> lock forever on the persistent cache store, silently
  * dropping every future overview recompose for that client. The content-hash skip
  * can't rescue that — the lock stops handle() from running at all. 5 min is ample:
- * a compose is one AI call capped at 1,200 output tokens.
+ * a compose is one AI call capped at 4,096 output tokens.
  */
 class ComposeClientOverview implements ShouldQueue
 {
