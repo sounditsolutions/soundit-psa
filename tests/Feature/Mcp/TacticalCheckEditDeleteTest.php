@@ -547,6 +547,7 @@ class TacticalCheckEditDeleteTest extends TestCase
         $this->assertRefused($this->deleteWithTasks(3, ['confirm_task_count' => 2]), '3 task(s) are assigned to this check');
         $this->assertRefused($this->deleteWithTasks(0, ['confirm_task_count' => 2]), 'No tasks are assigned to this check, which is not the number typed.');
         $this->assertStringNotContainsString('leaves them', $this->lastAudit()->summary);
+        $this->assertRefused($this->deleteWithTasks(0, ['confirm_task_count' => null]), 'No tasks are assigned to this check, which is not the number typed.');
     }
 
     public function test_a_check_of_a_policy_needs_the_number_of_tasks_too(): void
@@ -939,17 +940,17 @@ class TacticalCheckEditDeleteTest extends TestCase
         $this->assertRefused($this->callTool(self::UPDATE, $this->agentCheck(31, $more)), $text);
     }
 
-    /** @return array<string, array{0: string, 1: bool}> */
+    /** @return array<string, array{0: mixed, 1: bool}> */
     public static function severityByType(): array
     {
         return [
             'ping' => ['ping', true], 'service' => ['winsvc', true], 'event log' => ['eventlog', true],
-            'script' => ['script', false], 'disk' => ['diskspace', false], 'CPU' => ['cpuload', false], 'memory' => ['memory', false], 'unknown' => ['other', false],
+            'script' => ['script', false], 'disk' => ['diskspace', false], 'CPU' => ['cpuload', false], 'memory' => ['memory', false], 'unknown' => ['other', false], 'yes' => [true, false],
         ];
     }
 
     #[DataProvider('severityByType')]
-    public function test_a_severity_is_changed_only_where_tactical_reads_it(string $type, bool $accepted): void
+    public function test_a_severity_is_changed_only_where_tactical_reads_it(mixed $type, bool $accepted): void
     {
         $this->checks[31]['check_type'] = $type;
         $response = $this->callTool(self::UPDATE, $this->agentCheck(31, ['alert_severity' => 'info']));
@@ -1068,6 +1069,24 @@ class TacticalCheckEditDeleteTest extends TestCase
             $this->assertSame('unknown', $check[$field], $field);
         }
         $this->assertTrue($check['email_alert']);
+    }
+
+    /** @return array<string, array{0: string, 1: mixed, 2: string}> */
+    public static function valuesOfAnotherType(): array
+    {
+        return [
+            'interval as text' => ['run_interval', '900', 'run_interval'], 'interval as a fraction' => ['run_interval', 900.5, 'run_interval'],
+            'severity yes' => ['alert_severity', true, 'alert_severity'],
+            'arguments as an object' => ['script_args', ['a' => '-x'], 'script_args_count'], 'arguments as text' => ['script_args', '-x', 'script_args_count'],
+        ];
+    }
+
+    #[DataProvider('valuesOfAnotherType')]
+    public function test_a_value_of_another_type_is_shown_as_unknown(string $field, mixed $stored, string $shown): void
+    {
+        $this->checks[31][$field] = $stored;
+
+        $this->assertSame('unknown', $this->ok($this->callTool(self::UPDATE, $this->agentCheck(31, ['email_alert' => true])))['check'][$shown]);
     }
 
     public function test_the_tool_descriptions_state_the_rules_that_hold(): void

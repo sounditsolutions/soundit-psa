@@ -2085,7 +2085,8 @@ class StaffTacticalAdminToolExecutor
     }
 
     /**
-     * The lists of return codes named in the call, as read before and after the edit.
+     * The lists of return codes named in the call, as read before and after the edit. When no
+     * edit was needed, both are the one read.
      *
      * @param  array<string, mixed>  $body
      * @param  array<string, mixed>  $before
@@ -2459,8 +2460,9 @@ class StaffTacticalAdminToolExecutor
     }
 
     /**
-     * A check type, interval, severity, alert switch or argument list of an unexpected type is
-     * shown as 'unknown', never as off or as none. A check without a readable name has an empty name.
+     * A check type, interval, severity or alert switch of an unexpected type is shown as
+     * 'unknown', never as off or as none, and so is the number of script arguments when they
+     * are not a list. A check without a readable name has an empty name.
      *
      * @param  array<string, mixed>  $check
      * @return array<string, mixed>
@@ -2480,7 +2482,7 @@ class StaffTacticalAdminToolExecutor
             $mapped[$flag] = is_bool($check[$flag] ?? null) ? $check[$flag] : 'unknown';
         }
 
-        return $mapped + ['script_args_count' => is_array($args) ? count($args) : 'unknown'];
+        return $mapped + ['script_args_count' => is_array($args) && array_is_list($args) ? count($args) : 'unknown'];
     }
 
     /** @return array<string, mixed> */

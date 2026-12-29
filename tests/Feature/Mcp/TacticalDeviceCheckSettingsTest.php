@@ -109,6 +109,11 @@ class TacticalDeviceCheckSettingsTest extends TestCase
         $this->assertSame([array_fill_keys(self::FIELDS, 'unknown')], $this->read([$row]));
     }
 
+    public function test_yes_is_no_severity(): void
+    {
+        $this->assertSame('unknown', $this->read([['alert_severity' => true] + self::ROW])[0]['alert_severity']);
+    }
+
     public function test_null_is_a_value_only_for_the_policy_and_the_severity(): void
     {
         $row = array_fill_keys(['id', 'policy', 'run_interval', 'alert_severity', 'email_alert', 'text_alert', 'dashboard_alert'], null) + self::ROW;
