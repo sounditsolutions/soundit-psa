@@ -33,7 +33,7 @@ use Illuminate\Support\Facades\Log;
  * key would let an unrelated success resolve a different backup's failure,
  * which is the original defect wearing a new key.
  *
- * A MOVED DEVICE GETS ITS OWN ROW (PSA-570): a device can move to another
+ * A MOVED DEVICE GETS ITS OWN ROW: a device can move to another
  * client and keep its Comet number. pickAlert() chooses the row for a
  * failure and for a success alike:
  * - a device record with this Comet number is found: its client decides. The
@@ -60,9 +60,9 @@ use Illuminate\Support\Facades\Log;
  *   exist once a series has alerted once);
  * - each series' read-decide-write runs in a transaction that first takes
  *   lockForUpdate() on the plain row, also when another row of the series is
- *   the one used (no-op on SQLite, real row lock on MariaDB), and the create
- *   race under the unique (source, source_alert_id) key is run again as an
- *   update.
+ *   the one used (no-op on SQLite; a row lock on MariaDB, if the row exists).
+ *   withSeriesRow() says what happens when two events race for a row that is
+ *   not there yet.
  *
  * Every drop path is deliberate and visible: unrouteable payloads log at
  * WARNING (silent non-matching is the exact defect this repairs) and stamp
@@ -197,19 +197,22 @@ class CometAlertService
     /**
      * Run one series' read-decide-write atomically. The closure re-reads the
      * plain row under lockForUpdate(), so two parallel deliveries cannot both
-     * act on the same stale watermark. When NO row exists there is nothing to
-     * lock — two parallel first-failures can race the insert, the unique
-     * (source, source_alert_id) key fails the loser, and the next run takes the
-     * now-existing row through the locked update path instead of 500ing.
-     * $seriesKey is the plain key: a row under a second key is only made while
-     * the plain row exists and is locked, so only the plain key can be raced.
+     * act on the same stale watermark.
      *
-     * A locking read that finds no row locks the gap where it would be, so an
-     * event of a neighbouring series that inserts there can deadlock with this
-     * one. The database rolls one of the two back, and it is run again. A failure
-     * whose client is removed is undone and run again too. When the last try also
-     * ends that way the exception goes to the caller. AlertService::transaction()
-     * counts the tries.
+     * A locking read that finds no row locks the gap where it would be. So two
+     * first failures of one series can deadlock, and so can an event of a
+     * neighbouring series that inserts into that gap. The database rolls one of
+     * the two back, and it is run again from fresh reads. A lock wait that times
+     * out is run again in the same way, and so is a failure whose client is
+     * removed.
+     *
+     * Any other failed query, such as an insert that meets the unique
+     * (source, source_alert_id) key, is run again only when the plain row exists
+     * by then. $seriesKey is the plain key: a row under a second key is only made
+     * while the plain row exists and is locked.
+     *
+     * AlertService::transaction() counts every run towards one bound. The
+     * exception of the last one goes to the caller.
      */
     private function withSeriesRow(string $seriesKey, \Closure $apply): CometJobEventOutcome
     {
@@ -220,12 +223,14 @@ class CometAlertService
     /**
      * The alert row this event may write to, for a failure and a success alike.
      *
-     * Order matters. The plain row is locked before anything else is read: the
-     * lock makes two events of one series wait for each other, whichever row
-     * they use, and on MariaDB the first plain SELECT of a transaction fixes
-     * what later ones see, so a device read before the lock could be out of
-     * date. The device is read without a lock: code that writes a device and
-     * then its alerts takes the two locks in the other order and could deadlock.
+     * Order matters. The plain row is locked before anything else is read. When
+     * that row exists, the lock makes two events of one series wait for each
+     * other, whichever row they use; withSeriesRow() says what happens when it
+     * does not. On MariaDB the first plain SELECT of a transaction fixes what
+     * later ones see, so a device read before the lock could be out of date.
+     * The device is read without a lock, because code that writes a device and
+     * then its alerts takes the two locks in the other order. The insert of an
+     * alert that is linked to a device still waits for a write to that device.
      *
      * In the result, alert is the row to use, or null when there is none yet;
      * series_key is the key of that row, or of the row to create; device is the
@@ -283,14 +288,17 @@ class CometAlertService
         return $device && AlertService::belongsToOtherClient($alert, $device->client_id) ? $device : null;
     }
 
-    /** One warning per event written under a second key. Numbers only: the names belong to one of two clients. */
+    /**
+     * The warning for an event written under a second key; none without a plain row.
+     * Numbers only: the names belong to one of two clients.
+     */
     private function warnIfSecondAlert(array $pick): void
     {
         if ($pick['left_alone'] === null) {
             return;
         }
 
-        DB::afterCommit(fn () => Log::warning('[Comet Alert] Event written to a second alert: the device\'s client is not the client of the first alert, which is left unchanged', [
+        DB::afterCommit(fn () => Log::warning('[Comet Alert] Event written to a second alert of the series; the first alert is left unchanged', [
             'alert_id' => $pick['left_alone']->id,
             'alert_client_id' => $pick['left_alone']->client_id,
             'incoming_client_id' => $pick['device']?->client_id,

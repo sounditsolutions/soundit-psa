@@ -23,10 +23,13 @@ use Tests\TestCase;
  * order" CI job). SQLite compiles lockForUpdate() to nothing, so only these
  * tests see them.
  *
- * The lock on the contract's documents, in SigningService::changeOrderChain():
- * sign(), countersign(), void() and send() lock the document and not the
- * contract, so the contract lock does not make a generate wait for them. This
- * lock does: the chain is read after they commit.
+ * The lock on the contract's documents, in ChangeOrderChain::locked():
+ * sign(), countersign() and void() lock the document and not the contract, so
+ * the contract lock does not make a generate wait for them. This lock does: the
+ * chain is read after they commit. send() locks the document too, and then the
+ * contract's row through the foreign key of the record it writes. A generate that
+ * already holds the contract and waits here for that document can then deadlock
+ * with it. No test here covers send().
  *
  * The lock on the contract, in SigningService::generateChangeOrder(): applying
  * billing locks the contract and then the document. A generate must start at the

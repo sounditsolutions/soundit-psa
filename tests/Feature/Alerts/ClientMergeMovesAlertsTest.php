@@ -22,7 +22,7 @@ use Illuminate\Support\Facades\Http;
 use Mockery\MockInterface;
 use Tests\TestCase;
 
-/** PSA-571: merging two clients moves the alerts of the removed one. */
+/** Merging two clients moves the alerts of the removed one. */
 class ClientMergeMovesAlertsTest extends TestCase
 {
     use RefreshDatabase;

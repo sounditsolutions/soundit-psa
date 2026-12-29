@@ -29,9 +29,14 @@
             </td><td>{{ $document->status }}
                 @if($document->isFinal() && ($billingRefusal = \App\Services\Signing\BillingApplyOnSign::refusalFor($document)) !== null)
                     <small class="d-block text-danger">signed, billing not applied: {{ $billingRefusal }}</small>
-                    @if($billingRefusal === 'billing_run_due')
-                        <small class="d-block text-danger">Billing was not changed because a billing run was due for this profile. Nothing applies it later: update the profile lines by hand to match this agreement.</small>
+                    @if(($billingHelp = \App\Services\Signing\BillingApplyOnSign::refusalHelpFor($document)) !== null)
+                        <small class="d-block text-danger">{{ $billingHelp }}</small>
                     @endif
+                @elseif(\App\Services\Signing\BillingApplyOnSign::resultMissing($document))
+                    <small class="d-block text-danger">Signed. No billing result was recorded. Check the recurring profile against this document. An administrator can run signing:apply-billing for this document. The first run writes nothing: it lists the changes it would make, or gives the reason billing cannot be applied.</small>
+                @endif
+                @if($document->kind === 'change_order' && ($leftAlone = \App\Services\Signing\BillingApplyOnSign::leftAloneFor($document)) !== null)
+                    <small class="d-block">{{ $leftAlone }}</small>
                 @endif
             </td><td>
                 @if($document->isFinal())

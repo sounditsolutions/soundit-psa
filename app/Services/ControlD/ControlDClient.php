@@ -2,6 +2,7 @@
 
 namespace App\Services\ControlD;
 
+use App\Support\ErrorSummary;
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
 use Illuminate\Support\Facades\Log;
@@ -33,7 +34,7 @@ class ControlDClient
         try {
             $response = $this->http->request('GET', $endpoint);
         } catch (GuzzleException $e) {
-            Log::error("[ControlDClient] GET {$endpoint} failed: {$e->getMessage()}");
+            Log::error("[ControlDClient] GET {$endpoint} failed: ".ErrorSummary::of($e));
             throw new ControlDClientException(
                 "Control D API error: {$e->getMessage()}", $e->getCode(), $e
             );
@@ -71,7 +72,7 @@ class ControlDClient
                 ],
             ]);
         } catch (GuzzleException $e) {
-            Log::error("[ControlDClient] GET {$endpoint} (org: {$orgPk}) failed: {$e->getMessage()}");
+            Log::error("[ControlDClient] GET {$endpoint} (org: {$orgPk}) failed: ".ErrorSummary::of($e));
             throw new ControlDClientException(
                 "Control D API error: {$e->getMessage()}", $e->getCode(), $e
             );
