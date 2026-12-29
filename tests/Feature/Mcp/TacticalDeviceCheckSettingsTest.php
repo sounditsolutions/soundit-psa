@@ -20,8 +20,8 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
- * The rows have the fields of Tactical's CheckSerializer (checks/serializers.py,
- * all fields of checks/models.py); all values are made up.
+ * The rows have some of the fields of Tactical's CheckSerializer
+ * (checks/serializers.py); all values are made up.
  */
 class TacticalDeviceCheckSettingsTest extends TestCase
 {

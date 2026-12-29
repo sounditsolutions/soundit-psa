@@ -343,8 +343,8 @@ class TacticalReadOnlyToolset
                     ', and output, plus',
                     ', and stdout_withheld (whether the check wrote anything to standard output; the text is withheld), plus',
                     $tool['description'],
-                ).' Error output and other check details are neither shown nor flagged.'
-                    .' Each check also has check_id, policy_id (the automation policy it comes from, null for a check of the device itself), run_interval in seconds (0 = the check interval of the agent), alert_severity, email_alert, text_alert and dashboard_alert. "unknown" in one of these means that Tactical\'s value was missing or unreadable, not that it is off. Tactical uses alert_severity only for ping, service and event log checks.';
+                ).' Each check also has check_id, policy_id (the automation policy it comes from, null for a check of the device itself), run_interval in seconds (0 = the check interval of the agent), alert_severity, email_alert, text_alert and dashboard_alert. "unknown" in one of these means that Tactical\'s value was missing or unreadable, not that it is off. Tactical uses alert_severity only for ping, service and event log checks.'
+                    .' Error output and other check details are neither shown nor flagged.';
             }
 
             return $tool;

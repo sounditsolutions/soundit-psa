@@ -2164,9 +2164,9 @@ class StaffTacticalAdminToolExecutor
         $gone = $this->checkIsGone($checkId, $this->liveChecksOrNull($resolved['target']));
         $sent = $answered ? 'Tactical reported no error for the delete' : 'Tactical did not confirm the delete';
         $message = match ($gone) {
-            true => $answered ? 'Tactical check deleted; it is gone from the list read afterwards.' : "{$sent}. The check is gone from the list read afterwards.",
-            false => "{$sent}. The check was still in the list read afterwards. Read the list again before trying again.",
-            null => "{$sent}. It is not known whether the check is gone: reading afterwards did not show it. Read the list before trying again.",
+            true => $answered ? 'Tactical check deleted; reading Tactical afterwards showed that it is gone.' : "{$sent}. Reading Tactical afterwards showed that the check is gone.",
+            false => "{$sent}. Reading Tactical afterwards showed that the check was still there. Read the list again before trying again.",
+            null => "{$sent}. It is not known whether the check is gone, because reading Tactical afterwards gave no clear answer. Read the list before trying again.",
         };
 
         $taskNote = $taskCount === 0
@@ -2353,8 +2353,9 @@ class StaffTacticalAdminToolExecutor
     }
 
     /**
-     * TacticalClient::get() also answers [] for a body it cannot decode, so an empty
-     * list counts only when the check itself answers 404. Null means not known.
+     * TacticalClient::get() also answers [] for a body it cannot decode, so after an
+     * empty list the check itself is read: a 404 means gone, its own row means still
+     * there. Null means not known.
      *
      * @param  array<int, array<string, mixed>>|null  $checks
      */
@@ -2365,14 +2366,12 @@ class StaffTacticalAdminToolExecutor
         }
 
         try {
-            $this->client->get("checks/{$checkId}/");
+            return $this->checkId($this->client->get("checks/{$checkId}/")) === $checkId ? false : null;
         } catch (TacticalClientException $e) {
             return $e->statusCode() === 404 ? true : null;
         } catch (\TypeError) {
             return null;
         }
-
-        return null;
     }
 
     /** An HTTP 4xx other than 408 (timeout): Tactical answered and did not do it. */
@@ -7444,7 +7443,7 @@ class StaffTacticalAdminToolExecutor
     {
         return self::tool(
             'tactical_update_check',
-            'Change one existing Tactical check on a verified automation policy or PSA-derived agent using PUT checks/{id}/. Only script_args, run_interval, alert_severity, email_alert, text_alert, dashboard_alert, success_return_codes, info_return_codes and warning_return_codes can be changed; fields left out keep their value. The three lists of return codes decide whether a failing script check shows as passing, information or warning. A policy check changes on every device that gets it from the policy, so it is refused when an agent is named: name the policy and type its name. For an agent check, type the hostname. The check is read back, and the answer shows the values read and says so when they are not the ones sent. When the check already has the values, nothing is sent.',
+            'Change one existing Tactical check on a verified automation policy or PSA-derived agent using PUT checks/{id}/. Only script_args, run_interval, alert_severity, email_alert, text_alert, dashboard_alert, success_return_codes, info_return_codes and warning_return_codes can be changed; fields left out keep their value. The three lists of return codes decide which exit codes make a script check pass and which make it fail with severity information or warning. A policy check changes on every device that gets it from the policy, so it is refused when an agent is named: name the policy and type its name. For an agent check, type the hostname. The check is read back, and the answer shows the values read and says so when they are not the ones sent. When the check already has the values, nothing is sent.',
             array_merge(self::reasonProperties(), self::checkSelectorProperties(), [
                 'script_args' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Script checks only. Replaces the whole argument list. Sent to Tactical but withheld from audits and from the answer, which gives only the count.'],
                 'run_interval' => ['type' => 'integer', 'description' => 'Seconds between runs. 0 means the check interval of the agent.'],
@@ -7452,9 +7451,9 @@ class StaffTacticalAdminToolExecutor
                 'email_alert' => ['type' => 'boolean', 'description' => 'Whether check failures email according to Tactical alert settings.'],
                 'text_alert' => ['type' => 'boolean', 'description' => 'Whether check failures text according to Tactical alert settings.'],
                 'dashboard_alert' => ['type' => 'boolean', 'description' => 'Whether check failures create dashboard alerts.'],
-                'success_return_codes' => ['type' => 'array', 'items' => ['type' => 'integer'], 'description' => 'Script checks only. Replaces the list of exit codes that show as passing. Exit code 0 passes even when it is not listed here, unless it is in the info or warning list. A code that is in no list and is not 0 shows as an error.'],
-                'info_return_codes' => ['type' => 'array', 'items' => ['type' => 'integer'], 'description' => 'Script checks only. Replaces the list of exit codes that show as information. This list goes before the other two.'],
-                'warning_return_codes' => ['type' => 'array', 'items' => ['type' => 'integer'], 'description' => 'Script checks only. Replaces the list of exit codes that show as warning. This list goes before the success list.'],
+                'success_return_codes' => ['type' => 'array', 'items' => ['type' => 'integer'], 'description' => 'Script checks only. Replaces the list of exit codes with which the check passes. Exit code 0 passes even when it is not listed here, unless it is in the info or warning list. With a code that is in no list and is not 0, the check fails with severity error.'],
+                'info_return_codes' => ['type' => 'array', 'items' => ['type' => 'integer'], 'description' => 'Script checks only. Replaces the list of exit codes with which the check fails with severity information. This list goes before the other two.'],
+                'warning_return_codes' => ['type' => 'array', 'items' => ['type' => 'integer'], 'description' => 'Script checks only. Replaces the list of exit codes with which the check fails with severity warning. This list goes before the success list.'],
             ]),
             ['reason', 'check_id'],
         );
@@ -7465,7 +7464,7 @@ class StaffTacticalAdminToolExecutor
     {
         return self::tool(
             'tactical_delete_check',
-            'Delete one Tactical check from a verified automation policy or PSA-derived agent using DELETE checks/{id}/. This cannot be undone. A policy check disappears from every device that gets it from the policy, so it is refused when an agent is named: name the policy and type its name. For an agent check, type the hostname. The check name must be typed too. Tasks assigned to the check stay in Tactical without a check: when there are any, their number must be typed in confirm_task_count. Without it, or with another number, the call is refused and the refusal gives the number. It is also refused when their number cannot be read. A task assigned between reading the number and the delete is not noticed. The answer says the check is gone only when the list read afterwards no longer has it.',
+            'Delete one Tactical check from a verified automation policy or PSA-derived agent using DELETE checks/{id}/. This cannot be undone. A policy check disappears from every device that gets it from the policy, so it is refused when an agent is named: name the policy and type its name. For an agent check, type the hostname. The check name must be typed too. Tasks assigned to the check stay in Tactical without a check: when there are any, their number must be typed in confirm_task_count. Without it, or with another number, the call is refused and the refusal gives the number. It is also refused when their number cannot be read. A task assigned between reading the number and the delete is not noticed. The answer says the check is gone only when a complete list read afterwards no longer has it or, when that list came back empty, when Tactical answers 404 for the check itself.',
             array_merge(self::reasonProperties(), self::checkSelectorProperties(), [
                 'confirm_check_name' => ['type' => 'string', 'description' => "Typed check name: the check's name in Tactical or, when that is empty, its readable_desc."],
                 'confirm_task_count' => ['type' => 'integer', 'description' => 'Typed number of tasks assigned to the check. Needed when there are any; the refusal gives the number. When it is given for a check without tasks, it must be 0.'],

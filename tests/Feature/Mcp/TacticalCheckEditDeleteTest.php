@@ -28,8 +28,8 @@ use Tests\TestCase;
 
 /**
  * The real Tactical client runs here on a fake connection that holds a few checks,
- * changes them as Tactical does, and records every write. The rows have the fields
- * of Tactical's CheckSerializer (checks/serializers.py); all values are made up.
+ * merges the sent fields into them, and records every write. The rows have some of the
+ * fields of Tactical's CheckSerializer (checks/serializers.py); all values are made up.
  */
 class TacticalCheckEditDeleteTest extends TestCase
 {
@@ -432,7 +432,7 @@ class TacticalCheckEditDeleteTest extends TestCase
         $this->assertTrue($answer['success']);
         $this->assertTrue($answer['verified_gone']);
         $this->assertSame(0, $answer['assigned_tasks']);
-        $this->assertSame('Tactical check deleted; it is gone from the list read afterwards.', $answer['message']);
+        $this->assertSame('Tactical check deleted; reading Tactical afterwards showed that it is gone.', $answer['message']);
         $this->assertSame('executed', $this->lastAudit()->result_status);
         $this->assertStringContainsString("'Update check' (id 31)", $this->lastAudit()->summary);
     }
@@ -470,6 +470,30 @@ class TacticalCheckEditDeleteTest extends TestCase
         $this->checks[32]['name'] = ' ';
 
         $this->assertSame('Ping Check: gateway', $this->ok($this->callTool(self::DELETE, $this->agentCheck(32, ['confirm_check_name' => 'Ping Check: gateway'])))['check_name']);
+    }
+
+    public function test_spaces_around_a_name_are_not_part_of_it(): void
+    {
+        $this->checks[31]['name'] = ' Update check ';
+
+        $this->assertSame('Update check', $this->payload($this->callTool(self::DELETE, $this->agentCheck(31, ['confirm_check_name' => 'Update check'])))['check_name'] ?? 'refused');
+    }
+
+    public function test_the_device_can_be_named_by_its_asset_id(): void
+    {
+        $device = ['client_id' => $this->client->id, 'asset_id' => $this->asset->id, 'confirm_hostname' => 'PC-01', 'check_id' => 31];
+        $this->callTool(self::UPDATE, $device + ['run_interval' => 900]);
+        $this->callTool(self::DELETE, $device + ['confirm_check_name' => 'Update check']);
+
+        $this->assertSame([['PUT', 'checks/31', ['run_interval' => 900]], ['DELETE', 'checks/31', null]], $this->writes);
+    }
+
+    public function test_a_refused_call_for_a_device_is_logged_under_its_client(): void
+    {
+        foreach ([[self::UPDATE, ['run_interval' => 900]], [self::DELETE, ['confirm_check_name' => 'Update check']]] as [$tool, $more]) {
+            $this->assertRefused($this->callTool($tool, $this->agentCheck(99, $more)), 'Check id 99 is not in the checks');
+            $this->assertSame([$tool, $this->client->id], [$tool, $this->lastAudit()->client_id]);
+        }
     }
 
     public function test_a_delete_without_a_typed_check_name_is_refused(): void
@@ -581,6 +605,8 @@ class TacticalCheckEditDeleteTest extends TestCase
         return [
             'an error' => [fn (): PromiseInterface => self::respond('busy', 500)],
             'JSON text' => [fn (): PromiseInterface => self::respond('ok')],
+            'not JSON' => [fn (): PromiseInterface => Create::promiseFor(new Response(200, [], '<html></html>'))],
+            'another check' => [fn (): PromiseInterface => self::respond(['id' => 32])],
             'no answer' => [fn (RequestInterface $request): PromiseInterface => self::timeout($request)],
         ];
     }
@@ -592,8 +618,35 @@ class TacticalCheckEditDeleteTest extends TestCase
         $answer = $this->ok($this->callTool(self::DELETE, $this->agentCheck(31, ['confirm_check_name' => 'Update check'])));
 
         $this->assertFalse($answer['verified_gone']);
-        $this->assertStringContainsString('It is not known whether the check is gone: reading afterwards did not show it.', $answer['message']);
-        $this->assertStringNotContainsString('could not be read', $answer['message']);
+        $this->assertStringContainsString('It is not known whether the check is gone, because reading Tactical afterwards gave no clear answer.', $answer['message']);
+    }
+
+    /** @return array<string, array{0: \Closure}> */
+    public static function listsReadAsEmpty(): array
+    {
+        return [
+            'an empty list' => [fn (): PromiseInterface => self::respond([])],
+            'not JSON' => [fn (): PromiseInterface => Create::promiseFor(new Response(200, [], '<html></html>'))],
+        ];
+    }
+
+    #[DataProvider('listsReadAsEmpty')]
+    public function test_after_a_list_read_as_empty_the_check_itself_settles_the_delete(\Closure $list): void
+    {
+        $arguments = $this->agentCheck(31, ['confirm_check_name' => 'Update check']);
+        $this->readsAfter = [self::AGENT_LIST => $list, 'checks/31' => fn (): PromiseInterface => self::respond(['id' => 31])];
+        $there = $this->ok($this->callTool(self::DELETE, $arguments));
+
+        $this->assertSame([false, false, 'Tactical reported no error for the delete. Reading Tactical afterwards showed that the check was still there. Read the list again before trying again.'], [$there['success'], $there['verified_gone'], $there['message']]);
+        $this->assertSame('executed_unverified', $this->lastAudit()->result_status);
+
+        $this->writes = [];
+        $this->checks[31] = $this->row(31, ['name' => 'Update check']);
+        $this->readsAfter['checks/31'] = fn (): PromiseInterface => self::respond('Not found.', 404);
+        $gone = $this->ok($this->callTool(self::DELETE, $arguments));
+
+        $this->assertSame([true, true, 'Tactical check deleted; reading Tactical afterwards showed that it is gone.'], [$gone['success'], $gone['verified_gone'], $gone['message']]);
+        $this->assertSame('executed', $this->lastAudit()->result_status);
     }
 
     public function test_an_empty_list_before_a_change_is_told_apart_from_a_list_without_the_check(): void
@@ -623,12 +676,12 @@ class TacticalCheckEditDeleteTest extends TestCase
     #[DataProvider('unreadableLists')]
     public function test_after_a_delete_an_unreadable_list_does_not_count_as_gone(\Closure $list): void
     {
-        $this->readsAfter = [self::AGENT_LIST => $list, 'checks/31' => fn (): PromiseInterface => self::respond(['id' => 31])];
+        $this->readsAfter = [self::AGENT_LIST => $list, 'checks/31' => fn (): PromiseInterface => self::respond('busy', 500)];
         $answer = $this->ok($this->callTool(self::DELETE, $this->agentCheck(31, ['confirm_check_name' => 'Update check'])));
 
         $this->assertFalse($answer['success']);
         $this->assertFalse($answer['verified_gone']);
-        $this->assertStringContainsString('It is not known whether the check is gone:', $answer['message']);
+        $this->assertStringContainsString('It is not known whether the check is gone, because reading Tactical afterwards gave no clear answer.', $answer['message']);
         $this->assertSame('executed_unverified', $this->lastAudit()->result_status);
     }
 
@@ -661,8 +714,13 @@ class TacticalCheckEditDeleteTest extends TestCase
     {
         foreach ([['error', fn (): PromiseInterface => self::respond('busy', 500)], ['rejected', fn (): PromiseInterface => self::respond('ok')]] as [$status, $list]) {
             $this->readAnswers = [self::AGENT_LIST => $list];
-            $this->callTool(self::UPDATE, $this->agentCheck(31, ['run_interval' => 900]));
-            $this->assertSame($status, $this->lastAudit()->result_status);
+            foreach ([[self::UPDATE, ['run_interval' => 900]], [self::DELETE, ['confirm_check_name' => 'Update check']]] as [$tool, $more]) {
+                $response = $this->callTool($tool, $this->agentCheck(31, $more));
+                $this->assertSame([$tool, $status], [$tool, $this->lastAudit()->result_status]);
+                if ($status === 'rejected') {
+                    $this->assertStringContainsString('The checks of agent PC-01 did not come back from Tactical as a readable list', $this->text($response));
+                }
+            }
         }
         $this->assertSame([], $this->writes);
     }
@@ -691,7 +749,7 @@ class TacticalCheckEditDeleteTest extends TestCase
 
         $delete = $this->ok($this->callTool(self::DELETE, $this->agentCheck(31, ['confirm_check_name' => 'Update check'])));
         $this->assertTrue($delete['verified_gone']);
-        $this->assertStringContainsString('Tactical did not confirm the delete. The check is gone', $delete['message']);
+        $this->assertStringContainsString('Tactical did not confirm the delete. Reading Tactical afterwards showed that the check is gone.', $delete['message']);
     }
 
     #[DataProvider('unclearAnswers')]
@@ -708,8 +766,21 @@ class TacticalCheckEditDeleteTest extends TestCase
         $this->writes = [];
         $delete = $this->callTool(self::DELETE, $this->agentCheck(31, ['confirm_check_name' => 'Update check']));
         $this->assertTrue($delete->json('result.isError'));
-        $this->assertStringContainsString('It is not known whether the check is gone:', $this->text($delete));
+        $this->assertStringContainsString('It is not known whether the check is gone, because reading Tactical afterwards gave no clear answer.', $this->text($delete));
         $this->assertSame('executed_unverified', $this->lastAudit()->result_status);
+    }
+
+    public function test_an_unknown_outcome_of_a_delete_names_the_assigned_tasks(): void
+    {
+        $this->writeAnswer = fn (RequestInterface $request): PromiseInterface => self::timeout($request);
+        $this->readsAfter = [self::AGENT_LIST => fn (RequestInterface $request): PromiseInterface => self::timeout($request)];
+
+        $delete = $this->deleteWithTasks(2, ['confirm_task_count' => 2]);
+
+        $this->assertTrue($delete->json('result.isError'));
+        $answer = $this->payload($delete);
+        $this->assertSame($answer['message'], $answer['error']);
+        $this->assertStringContainsString('Before the delete, 2 task(s) were assigned to this check.', $answer['error']);
     }
 
     public function test_a_connection_that_never_opened_is_settled_by_the_read(): void
@@ -724,7 +795,7 @@ class TacticalCheckEditDeleteTest extends TestCase
         $this->writes = [];
         $delete = $this->callTool(self::DELETE, $this->agentCheck(31, ['confirm_check_name' => 'Update check']));
         $this->assertTrue($delete->json('result.isError'));
-        $this->assertStringContainsString('The check was still in the list read afterwards.', $this->text($delete));
+        $this->assertStringContainsString('Reading Tactical afterwards showed that the check was still there.', $this->text($delete));
     }
 
     public function test_a_write_that_changed_nothing_is_not_a_success(): void
@@ -739,7 +810,7 @@ class TacticalCheckEditDeleteTest extends TestCase
 
         $delete = $this->ok($this->callTool(self::DELETE, $this->agentCheck(31, ['confirm_check_name' => 'Update check'])));
         $this->assertFalse($delete['success']);
-        $this->assertStringContainsString('still in the list', $delete['message']);
+        $this->assertSame('Tactical reported no error for the delete. Reading Tactical afterwards showed that the check was still there. Read the list again before trying again.', $delete['message']);
         $this->assertSame('executed_unverified', $this->lastAudit()->result_status);
     }
 
@@ -1070,7 +1141,7 @@ class TacticalCheckEditDeleteTest extends TestCase
 
             foreach ($tools as $tool) {
                 $response = $this->callTool($tool, $this->agentCheck(31, ['run_interval' => 900]), $token);
-                $this->assertStringNotContainsString('"success"', (string) $response->getContent(), "{$case}: {$tool}");
+                $this->assertTrue($response->json('result.isError') === true || $response->json('error') !== null, "{$case}: {$tool}");
             }
         }
         $this->assertSame([], $this->writes);
