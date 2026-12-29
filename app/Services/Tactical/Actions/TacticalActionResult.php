@@ -17,7 +17,8 @@ namespace App\Services\Tactical\Actions;
  *   denied   — the actor failed the capability gate
  *   rejected — params failed validation (action NOT executed)
  *   blocked  — refused before execution, e.g. a destructive action lacked a
- *              valid confirm token, or a #3971 hold (NOT executed)
+ *              valid confirm token, a #3971 hold, or the matching-send lock, in
+ *              which case $matchingSend says which of its two states (NOT executed)
  *   outcome_unknown — (#3971) the request was sent and no answer came back
  *              before the timeout; the action may have run. For run_script
  *              and run_command also an HTTP 502, 503, 504 or 524 on the send
@@ -43,6 +44,8 @@ final class TacticalActionResult
         public readonly ?string $message = null,
         public readonly ?string $stderr = null,
         public readonly ?string $sessionUrl = null,
+        /** MatchingSendLock::BUSY or ::UNAVAILABLE when that lock refused the send, else null. Not stored. */
+        public readonly ?string $matchingSend = null,
     ) {}
 
     public static function ok(?string $stdout = null, ?int $retcode = null, ?string $stderr = null): self
@@ -100,9 +103,9 @@ final class TacticalActionResult
     }
 
     /** Refused before execution (e.g. a missing/expired confirm token, a #3971 hold) — not executed. */
-    public static function blocked(string $message): self
+    public static function blocked(string $message, ?string $matchingSend = null): self
     {
-        return new self('blocked', null, null, $message);
+        return new self('blocked', null, null, $message, matchingSend: $matchingSend);
     }
 
     public function isOk(): bool

@@ -13,7 +13,7 @@
                 <td><strong>{{ ucfirst(str_replace('_', ' ', $scheduled->state)) }}</strong>
                     @if($scheduled->approver_user_id === null)<p class="text-muted mb-0">Queued by an MCP token under its own standing permission. No human approved it; any active technician can cancel it.</p>@endif
                     @if($scheduled->state === 'uncertain')<p class="text-danger mb-0">Effect unknown. Never retry automatically.</p>@endif
-                    @if($scheduled->state === 'failed')<p class="text-danger mb-0">Vendor reported failure. No automatic retry.</p>@endif
+                    @if($scheduled->state === 'failed')<p class="text-danger mb-0">{{ \App\Services\Technician\Scheduled\ScheduledOutbox::NOT_SENT[$scheduled->reason] ?? 'Vendor reported failure. No automatic retry.' }}</p>@endif
                 </td>
                 @php($cancellable = in_array($scheduled->state, ['waiting', 'claimed'], true)
                     && ($scheduled->approver_user_id === null || (int) $scheduled->approver_user_id === (int) auth()->id()))
