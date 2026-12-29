@@ -156,7 +156,8 @@ class RunCommandAction implements TacticalAction
      * The device and the command, for staff who decide on a held run. Secrets are hidden
      * first, then characters are coded by VisibleCodes, then the command is cut. Each line
      * of it that is left stands behind LINE_MARK. The number of lines of the command, and
-     * what is said about it, stand in front of them.
+     * what is said about it, stand in front of them. When markedLines() gives null, the
+     * text says that the command could not be shown, and has no line of it.
      *
      * @param  array<string, mixed>  $params  post-validateParams
      */

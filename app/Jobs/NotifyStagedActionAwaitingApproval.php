@@ -151,7 +151,14 @@ class NotifyStagedActionAwaitingApproval implements ShouldQueue
         return $head.($words !== [] ? ' ('.implode('; ', $words).')' : '').$command;
     }
 
-    /** The & that starts an HTML entity as its code: an entity is shown as the character it names. In raw HTML the ; behind a number can be missing. A name with no ; behind it is left as it is: no such name is the mark. */
+    /**
+     * The & as its code when a # stands behind it, or a run of letters and digits that ends
+     * in a ;. Otherwise a reader could be shown the character that an HTML entity names. In
+     * raw HTML the ; behind a number can be missing, so the # alone is enough. The whole run
+     * is looked at, not whether it is a known name: the & of &notit; is coded too. When no ;
+     * stands right behind the run, the & is left as it is. HTML knows some names without a ;,
+     * but none of them names the mark.
+     */
     private function withoutEntities(string $text): string
     {
         return (string) preg_replace('~&(?=#|[A-Za-z0-9]+;)~', '\u{26}', $text);
