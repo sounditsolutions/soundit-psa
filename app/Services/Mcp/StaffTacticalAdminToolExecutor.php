@@ -303,7 +303,7 @@ class StaffTacticalAdminToolExecutor
     /** @var array<int, string> */
     private const TASK_ALERT_SEVERITIES = ['info', 'warning', 'error'];
 
-    /** The arguments that pick and confirm a check in tactical_update_check and tactical_delete_check. */
+    /** The arguments tactical_update_check and tactical_delete_check both take: the reason, and those that name the check and its device or policy. */
     private const CHECK_SELECTOR_FIELDS = ['reason', 'check_id', 'client_id', 'policy_id', 'asset_id', 'hostname', 'confirm_policy_name', 'confirm_hostname'];
 
     private const CHECK_EDITABLE_FIELDS = ['script_args', 'run_interval', 'alert_severity', 'email_alert', 'text_alert', 'dashboard_alert', ...self::CHECK_RETURN_CODE_FIELDS];
@@ -2122,7 +2122,7 @@ class StaffTacticalAdminToolExecutor
             if ($resolved['name'] === '') {
                 $resolved['error'] = 'Tactical gave no name and no readable_desc that can be read for this check, so the typed name cannot be compared. Nothing was sent.';
             } elseif ($typed === null || strcasecmp($typed, $resolved['name']) !== 0) {
-                $resolved['error'] = "The typed check name does not match this Tactical check. The name compared is the check's name in Tactical or, when that is empty, its readable_desc. Nothing was sent.";
+                $resolved['error'] = "The typed check name does not match this Tactical check. The name compared is the check's name in Tactical or, when that is empty or cannot be read, its readable_desc. Nothing was sent.";
             }
         }
         // on_delete=SET_NULL on AutomatedTask.assigned_check (autotasks/models.py).
@@ -2309,7 +2309,7 @@ class StaffTacticalAdminToolExecutor
 
     /**
      * The checks of an agent or a policy by id, or null when the answer is not a
-     * list in which every row is a check with an id.
+     * list in which every row has an id.
      *
      * @param  array<string, mixed>  $target
      * @return array<int, array<string, mixed>>|null
@@ -7469,7 +7469,7 @@ class StaffTacticalAdminToolExecutor
             'tactical_delete_check',
             'Delete one Tactical check from a verified automation policy or PSA-derived agent using DELETE checks/{id}/. This cannot be undone. A policy check disappears from every device that gets it from the policy, so it is refused when an agent is named: name the policy and type its name. For an agent check, type the hostname. The check name must be typed too. Tasks assigned to the check stay in Tactical without a check: when there are any, their number must be typed in confirm_task_count. Without it, or with another number, the call is refused and the refusal gives the number. It is also refused when their number cannot be read. A task assigned between reading the number and the delete is not noticed. The answer says the check is gone only when a complete list read afterwards no longer has it or, when that list came back empty, when Tactical answers 404 for the check itself.',
             array_merge(self::reasonProperties(), self::checkSelectorProperties(), [
-                'confirm_check_name' => ['type' => 'string', 'description' => "Typed check name: the check's name in Tactical or, when that is empty, its readable_desc."],
+                'confirm_check_name' => ['type' => 'string', 'description' => "Typed check name: the check's name in Tactical or, when that is empty or cannot be read, its readable_desc."],
                 'confirm_task_count' => ['type' => 'integer', 'description' => 'Typed number of tasks assigned to the check. Needed when there are any; the refusal gives the number. When it is given for a check without tasks, it must be 0.'],
             ]),
             ['reason', 'check_id', 'confirm_check_name'],

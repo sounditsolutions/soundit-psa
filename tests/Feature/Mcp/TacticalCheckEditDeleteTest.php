@@ -385,6 +385,7 @@ class TacticalCheckEditDeleteTest extends TestCase
         $first = $hash(self::UPDATE, $this->policyCheck(41, ['run_interval' => 900]));
 
         $this->assertSame($first, $hash(self::UPDATE, $this->policyCheck(41, ['run_interval' => 900])));
+        $this->assertSame($first, $hash(self::UPDATE, $this->policyCheck(41, ['run_interval' => 900, 'reason' => 'Another synthetic reason.'])));
         $this->assertNotSame($first, $hash(self::UPDATE, $this->policyCheck(41, ['run_interval' => 1800])));
         $this->assertNotSame($first, $hash(self::UPDATE, $this->policyCheck(42, ['run_interval' => 900])));
         $this->assertNotSame($hash(self::DELETE, $this->policyCheck(41, ['confirm_check_name' => 'Policy check'])), $hash(self::DELETE, $this->policyCheck(42, ['confirm_check_name' => 'Second policy check'])));
@@ -458,6 +459,14 @@ class TacticalCheckEditDeleteTest extends TestCase
         $this->assertRefused($this->callTool(self::DELETE, $this->agentCheck(31, ['confirm_check_name' => 'Script Check: Example'])), 'The typed check name does not match');
     }
 
+    public function test_the_readable_description_is_the_name_of_a_check_whose_name_cannot_be_read(): void
+    {
+        $this->checks[31] = array_merge($this->checks[31], ['name' => 5]);
+
+        $this->assertRefused($this->callTool(self::DELETE, $this->agentCheck(31, ['confirm_check_name' => '5'])), "The name compared is the check's name in Tactical or, when that is empty or cannot be read, its readable_desc.");
+        $this->assertTrue($this->ok($this->callTool(self::DELETE, $this->agentCheck(31, ['confirm_check_name' => 'Script Check: Example'])))['verified_gone']);
+    }
+
     public function test_a_check_without_any_name_is_not_deleted(): void
     {
         $this->checks[32]['readable_desc'] = ' ';
@@ -501,6 +510,11 @@ class TacticalCheckEditDeleteTest extends TestCase
         $this->assertRefused($this->callTool(self::DELETE, $this->agentCheck(31)), 'The typed check name does not match');
         $this->assertRefused($this->callTool(self::DELETE, $this->agentCheck(31, ['confirm_check_name' => null])), 'The typed check name does not match');
         $this->assertRefused($this->callTool(self::DELETE, $this->policyCheck(41)), 'The typed check name does not match');
+    }
+
+    public function test_a_wrong_check_name_is_refused_before_the_number_of_tasks_is_told(): void
+    {
+        $this->assertRefused($this->deleteWithTasks(2, ['confirm_check_name' => 'Other check']), 'The typed check name does not match');
     }
 
     /** @param array<string, mixed> $more */
@@ -713,6 +727,29 @@ class TacticalCheckEditDeleteTest extends TestCase
         }
     }
 
+    #[DataProvider('unreadableLists')]
+    public function test_an_unreadable_list_of_a_policy_is_said_before_and_after_a_change(\Closure $list): void
+    {
+        $edit = $this->policyCheck(41, ['run_interval' => 900]);
+        $delete = $this->policyCheck(41, ['confirm_check_name' => 'Policy check']);
+
+        $this->readAnswers = [self::POLICY_LIST => $list];
+        foreach ([[self::UPDATE, $edit], [self::DELETE, $delete]] as [$tool, $arguments]) {
+            $response = $this->callTool($tool, $arguments);
+            $this->assertSame([], $this->writes);
+            $this->assertTrue($response->json('result.isError'));
+            $this->assertStringContainsString('No change was sent.', $this->text($response));
+        }
+
+        $this->readAnswers = [];
+        $this->readsAfter = [self::POLICY_LIST => $list, 'checks/41' => fn (): PromiseInterface => self::respond('busy', 500)];
+        $this->assertStringContainsString('It is not known whether the edit was made.', $this->ok($this->callTool(self::UPDATE, $edit))['message']);
+
+        $this->writes = [];
+        $this->assertStringContainsString('It is not known whether the check is gone', $this->ok($this->callTool(self::DELETE, $delete))['message']);
+        $this->assertCount(1, $this->writes);
+    }
+
     public function test_a_failed_first_read_is_logged_as_an_error_and_an_unreadable_one_as_refused(): void
     {
         foreach ([['error', fn (): PromiseInterface => self::respond('busy', 500)], ['rejected', fn (): PromiseInterface => self::respond('ok')]] as [$status, $list]) {
@@ -895,7 +932,9 @@ class TacticalCheckEditDeleteTest extends TestCase
             ];
         }
 
-        return $cases;
+        return $cases + [
+            'a field to edit in a delete' => [self::DELETE, $agent + ['run_interval' => 900], 'Not accepted by tactical_delete_check: run_interval.'],
+        ];
     }
 
     #[DataProvider('refusedForBoth')]
@@ -914,6 +953,8 @@ class TacticalCheckEditDeleteTest extends TestCase
             'nothing to change' => [[], 'At least one of these is required'],
             'script' => [['script_name' => 'Other'], 'Not accepted by tactical_update_check: script_name.'],
             'name' => [['name' => 'Other'], 'Not accepted by tactical_update_check: name.'],
+            'check name of a delete' => [['run_interval' => 900, 'confirm_check_name' => 'Update check'], 'Not accepted by tactical_update_check: confirm_check_name.'],
+            'number of tasks of a delete' => [['run_interval' => 900, 'confirm_task_count' => 0], 'Not accepted by tactical_update_check: confirm_task_count.'],
             'environment' => [['env_vars' => ['A=b']], 'Not accepted by tactical_update_check: env_vars.'],
             'arguments that are no list' => [['script_args' => 'x'], 'script_args must be a list of strings.'],
             'negative interval' => [['run_interval' => -1], 'run_interval must be a whole number of seconds, 0 or more.'],
