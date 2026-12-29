@@ -186,6 +186,7 @@ class MovedDeviceAlertTest extends TestCase
         [$mark, $otherMark] = $toClient ? [self::MARK, self::MARK_NO_CLIENT] : [self::MARK_NO_CLIENT, self::MARK];
         $this->assertPerLayout(2, $this->alertsPage(), $mark);
         $this->assertPerLayout(1, $this->alertsPage('resolved'), $mark);
+        $this->assertPerLayout(2, $this->actingAs($this->user)->get(route('dashboard'))->assertOk()->getContent(), $mark);
         $page = $this->devicePage($device);
         $this->assertPerLayout(3, $page, $mark);
         $this->assertPerLayout(3, $page, $mark, "//div[@id='otherClientAlerts']");
@@ -264,7 +265,8 @@ class MovedDeviceAlertTest extends TestCase
     public static function pairs(): array
     {
         return [
-            'another client' => ['old', 'new', true],
+            'another client, made later' => ['old', 'new', true],
+            'another client, made earlier' => ['new', 'old', true],
             'device with no client' => ['old', 'none', true],
             'same client' => ['old', 'old', false],
             'alert with no client' => ['none', 'new', false],
@@ -503,7 +505,7 @@ class MovedDeviceAlertTest extends TestCase
                 DB::enableQueryLog();
                 $page();
 
-                return count(preg_grep('/from "(assets|clients|tickets|users)"/', array_column(DB::getQueryLog(), 'query')));
+                return count(preg_grep('/from ["`](assets|clients|tickets|users)["`]/', array_column(DB::getQueryLog(), 'query')));
             }, [fn () => $this->alertsPage(), fn () => $this->devicePage($device)]);
         };
         $add();

@@ -227,7 +227,8 @@ class ClientMergeCometLockNativeTest extends TestCase
 
     /**
      * The device is at the survivor already, so the event and the merge both want
-     * the survivor's free key. The merge is held before it looks at the alerts.
+     * the survivor's free key. Event first: the event is held after it has looked
+     * for that key. Merge first: the merge is held before it looks at the alerts.
      */
     #[DataProvider('orders')]
     public function test_an_event_and_a_merge_that_want_the_same_key_make_one_alert_native_mariadb(bool $eventFirst): void

@@ -207,8 +207,6 @@ class ClientService
             }
             $counts['licenses'] = $movedLicenses;
 
-            // After the devices: a Comet event locks its alert first and reads the
-            // device without a lock.
             $counts['alerts'] = $this->moveAlerts($survivor->id, $duplicate->id);
 
             // Re-parent the duplicate's reseller children onto the survivor.
@@ -302,7 +300,10 @@ class ClientService
      * when it and the second one end up at the survivor: events use the second.
      *
      * The merge holds both client rows. Writing a new alert for one of them needs
-     * that row (foreign key), so no event can take a free key while this runs.
+     * that row (foreign key), so no event can take a free key while this runs. An
+     * event that has just looked for that free key can deadlock with the rename.
+     * The database then undoes one of the two. The event is run again, up to its
+     * limit of tries; a merge is not run again.
      */
     private function moveAlerts(int $survivorId, int $duplicateId): int
     {
