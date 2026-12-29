@@ -78,8 +78,9 @@ final class MatchingSendLock
     }
 
     /**
-     * Give the lock back. Laravel compares the owner first, so a lock that has ended and was
-     * taken by another request stays with that request. Never throws.
+     * Give the lock back. Laravel compares the owner first, so a lock that had ended and was
+     * taken by another request before that stays with that request. The file store compares
+     * and deletes in two steps. Never throws.
      */
     public function release(): void
     {

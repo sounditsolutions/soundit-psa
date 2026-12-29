@@ -14,9 +14,19 @@ use App\Models\TechnicianRun;
 use App\Models\Ticket;
 use App\Models\User;
 use App\Services\Mcp\StaffTacticalActionToolExecutor;
+use App\Services\Tactical\Actions\PatchAction;
+use App\Services\Tactical\Actions\PatchInstallAction;
+use App\Services\Tactical\Actions\PatchScanAction;
 use App\Services\Tactical\Actions\RebootAction;
+use App\Services\Tactical\Actions\RecoverAction;
+use App\Services\Tactical\Actions\RemoteControlAction;
 use App\Services\Tactical\Actions\RunCommandAction;
 use App\Services\Tactical\Actions\RunScriptAction;
+use App\Services\Tactical\Actions\ServiceControlAction;
+use App\Services\Tactical\Actions\ServiceStartTypeAction;
+use App\Services\Tactical\Actions\SetMaintenanceAction;
+use App\Services\Tactical\Actions\ShutdownAction;
+use App\Services\Tactical\Actions\TacticalAction;
 use App\Services\Tactical\Actions\TacticalActionResult;
 use App\Services\Tactical\MatchingSendLock;
 use App\Services\Tactical\TacticalActionConfirmToken;
@@ -342,7 +352,7 @@ class TacticalTwinSendTest extends TestCase
         $this->assertSame([1, self::BUSY[$kind]], [$this->posts, $second]);
     }
 
-    public function test_the_lock_name_is_a_hash_and_no_other_action_takes_one(): void
+    public function test_the_lock_name_is_a_hash_and_a_reboot_takes_none(): void
     {
         $store = HookedLockStore::install('lock');
         $action = new RebootAction;
@@ -355,6 +365,49 @@ class TacticalTwinSendTest extends TestCase
         foreach ($store->names as $name) {
             $this->assertMatchesRegularExpression('/\Atactical-matching-send:[0-9a-f]{64}\z/', $name);
         }
+    }
+
+    /** Every action class of the bus but the two that run a command or a script. */
+    public function test_no_other_action_has_a_lock(): void
+    {
+        $others = [
+            [new PatchAction, ['patch_id' => 1, 'action' => 'approve']], [new PatchInstallAction, []], [new PatchScanAction, []],
+            [new RebootAction, []], [new RecoverAction, []], [new RemoteControlAction, ['type' => 'control']],
+            [new ServiceControlAction('restart'), ['service_name' => 'Spooler']],
+            [new ServiceStartTypeAction, ['service_name' => 'Spooler', 'start_type' => 'auto']],
+            [new SetMaintenanceAction, ['enabled' => true]], [new ShutdownAction, []],
+        ];
+        $classes = [];
+        foreach (glob(app_path('Services/Tactical/Actions/*.php')) as $file) {
+            $class = 'App\\Services\\Tactical\\Actions\\'.basename($file, '.php');
+            if (class_exists($class) && is_subclass_of($class, TacticalAction::class) && ! in_array($class, [RunCommandAction::class, RunScriptAction::class], true)) {
+                $classes[] = $class;
+            }
+        }
+        $this->assertEqualsCanonicalizing($classes, array_map(fn (array $other): string => $other[0]::class, $others));
+
+        $store = HookedLockStore::install();
+        $asked = [];
+        foreach ($others as [$action, $params]) {
+            $action->validateParams($params);
+            if (app(TacticalActionService::class)->takeMatchingSendLock($action, $this->assets['PC-01'], $params) !== null) {
+                $asked[] = $action->key();
+            }
+        }
+        $this->assertSame([[], []], [$asked, $store->names]);
+    }
+
+    #[DataProvider('kinds')]
+    public function test_another_action_ignores_a_passed_lock(string $kind): void
+    {
+        $this->assertTrue($this->lockOfAnotherRequest($kind)->isHeld());
+        $busy = $this->lockOfAnotherRequest($kind);
+        $this->assertSame(MatchingSendLock::BUSY, $busy->state);
+
+        $action = new RebootAction;
+        $result = app(TacticalActionService::class)->dispatch($action, $this->assets['PC-01'], $this->user, [], TacticalActionConfirmToken::issue($action->key(), 'AGENT-1', $this->user->id), matchingSend: $busy);
+
+        $this->assertSame(['ok', null, 1], [$result->status, $result->message, $this->posts]);
     }
 
     public function test_a_caller_gets_no_lock_without_an_agent_or_with_params_that_are_not_valid(): void
@@ -475,36 +528,47 @@ class TacticalTwinSendTest extends TestCase
         $this->assertSame(['started', self::BUSY[$kind]], $second);
     }
 
-    /** @return array<string, array{string, string, class-string}> */
+    /** @return array<string, array{string, string, class-string, string}> */
     public static function rowsThatFail(): array
     {
         $out = [];
         foreach (['command', 'script'] as $kind) {
-            $out["{$kind}, bus"] = [$kind, 'bus', TacticalActionLog::class];
-            $out["{$kind}, mcp tool, row of the bus"] = [$kind, 'mcp tool', TacticalActionLog::class];
-            $out["{$kind}, mcp tool, own row"] = [$kind, 'mcp tool', TechnicianActionLog::class];
+            foreach (['ok', 'error'] as $answer) {
+                $out["{$kind}, {$answer}, bus"] = [$kind, 'bus', TacticalActionLog::class, $answer];
+                $out["{$kind}, {$answer}, mcp tool, row of the bus"] = [$kind, 'mcp tool', TacticalActionLog::class, $answer];
+                $out["{$kind}, {$answer}, mcp tool, own row"] = [$kind, 'mcp tool', TechnicianActionLog::class, $answer];
+            }
         }
 
         return $out;
     }
 
     #[DataProvider('rowsThatFail')]
-    public function test_a_send_whose_log_row_cannot_be_written_keeps_the_lock(string $kind, string $lane, string $model): void
+    public function test_a_send_whose_log_row_cannot_be_written_keeps_the_lock(string $kind, string $lane, string $model, string $answer): void
     {
         $this->withoutExceptionHandling();
         $this->freezeSecond();
+        if ($answer === 'error') {
+            $this->whileOpen = fn () => throw new ServerException('synthetic', new Request('POST', 'https://t.example.com/'), new Response(500));
+        }
         $fail = true;
-        $model::creating(function () use (&$fail): void {
+        $status = null;
+        $model::creating(function ($row) use (&$fail, &$status): void {
             if ($fail) {
                 $fail = false;
+                $status = $row->result_status;
                 throw new \LogicException('synthetic row failure');
             }
         });
+        $first = null;
         try {
-            $this->send($kind, $lane);
-        } catch (\LogicException) {
+            $first = ['answered', $this->send($kind, $lane)];
+        } catch (\LogicException $e) {
+            $first = ['threw', $e->getMessage()];
         }
         $this->assertSame([false, 1], [$fail, $this->posts], 'the first was sent and its row failed');
+        $this->assertSame($answer === 'error' ? 'error' : ($model === TechnicianActionLog::class ? 'executed' : 'ok'), $status);
+        $this->assertSame($lane === 'bus' ? ['threw', 'synthetic row failure'] : ['answered', 'Tool execution failed: synthetic row failure'], $first, 'the failure is not hidden');
 
         $this->assertSame(self::BUSY[$kind], $this->send($kind, $lane));
         $this->assertSame(1, $this->posts);

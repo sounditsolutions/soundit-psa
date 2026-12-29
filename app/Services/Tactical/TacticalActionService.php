@@ -28,10 +28,11 @@ use Illuminate\Support\Str;
  *                  first (MatchingSendLock). When another request has it, or
  *                  when the cache cannot say, the action is `blocked`, not
  *                  sent. dispatch() gives its own lock back when it ends, after
- *                  the row of step 6, and also when the send throws. The one
- *                  exception: when that row cannot be written after a send, the
- *                  lock stays until it ends by itself. A lock that the caller
- *                  passed in is left to the caller. The lock covers sends
+ *                  the row of step 6, and also when the send throws. A lock that
+ *                  the caller passed in is left to the caller. One exception for
+ *                  both: when that row cannot be written after a send was tried,
+ *                  the lock stays until it ends by itself, and a caller's
+ *                  release() then does nothing. The lock covers sends
  *                  through this bus only. Under the lock,
  *                  a run_command matching one that ended `outcome_unknown`
  *                  on this agent within the hold window is `blocked`, not
@@ -84,7 +85,8 @@ class TacticalActionService
      * @param  int|null  $ticketId  ticket-originated paths pass the ticket id so
      *                              the audit row carries per-incident ITIL history (m1)
      * @param  MatchingSendLock|null  $matchingSend  a lock the caller took with
-     *                                               takeMatchingSendLock() and gives back itself. For
+     *                                               takeMatchingSendLock() and releases itself, which
+     *                                               does nothing after the exception in step 5. For
      *                                               run_command and run_script it is used when it is the
      *                                               lock for this one and the caller has neither given it
      *                                               back nor left it to end; otherwise dispatch() takes
@@ -261,7 +263,7 @@ class TacticalActionService
 
     /**
      * The matching-send lock for a caller that has checks of its own to make under it. The
-     * caller passes it to dispatch() and gives it back. Null when the action has no such
+     * caller passes it to dispatch() and calls release() afterwards. Null when the action has no such
      * lock, the asset has no agent, or the params are not valid. The other refusals that
      * dispatch() makes before its own lock step are not checked here.
      *
