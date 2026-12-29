@@ -329,7 +329,11 @@ class RecurringProfileController extends Controller
         }
 
         if ($result['status'] === 'skipped') {
-            $reason = $result['reason'] === 'exists' ? 'Invoice already exists for this date.' : 'Nothing to bill.';
+            $reason = match ($result['reason']) {
+                'exists' => 'Invoice already exists for this date.',
+                'profile_changed' => "The profile's run date, contract or active setting changed after this run was started. No invoice was made. Check the profile, then generate again if it is still due.",
+                default => 'Nothing to bill.',
+            };
 
             return redirect()->route('profiles.show', $profile)
                 ->with('warning', "Skipped: {$reason}");
@@ -351,6 +355,8 @@ class RecurringProfileController extends Controller
             'billing_day' => ['required', 'integer', 'min:1', 'max:28'],
             'payment_terms_days' => ['required', 'integer', 'min:0', 'max:365'],
             'next_run_date' => ['required', 'date'],
+            // The stored run date when the page was opened.
+            'opened_next_run_date' => ['required', 'date'],
             'lines' => ['nullable', 'array'],
             'lines.*.id' => ['nullable', 'integer'],
             'lines.*.sku_id' => ['nullable', 'integer', 'exists:skus,id'],
@@ -372,13 +378,25 @@ class RecurringProfileController extends Controller
             ...$this->licenseTypeSetRules(),
             'skip_zero_invoices' => ['nullable'],
             'auto_push_mode' => ['nullable', 'in:push,push_and_send'],
+        ], [
+            'opened_next_run_date.*' => 'This page did not send the run date it was opened with. Nothing was saved. Reload the page and make the change again.',
         ]);
 
         // Convert empty string to null for three-state boolean
         $skipZero = $validated['skip_zero_invoices'] ?? null;
         $skipZero = $skipZero === '' || $skipZero === null ? null : (bool) $skipZero;
 
-        DB::transaction(function () use ($validated, $profile, $skipZero) {
+        $saved = DB::transaction(function () use ($validated, $profile, $skipZero): bool {
+            // Profile before lines, as an invoice run locks them. The update below
+            // writes nothing when only lines changed, so it cannot stand in for this.
+            $profile = RecurringInvoiceProfile::query()->lockForUpdate()->findOrFail($profile->id);
+
+            // An old page would write back the date an invoice run has already
+            // billed, and every later run would then skip on that invoice.
+            if (! $profile->next_run_date->isSameDay($validated['opened_next_run_date'])) {
+                return false;
+            }
+
             $profile->update([
                 'name' => $validated['name'],
                 'notes' => $validated['notes'] ?? null,
@@ -400,7 +418,15 @@ class RecurringProfileController extends Controller
             foreach ($lines as $index => $lineData) {
                 $this->createLine($profile->id, $lineData, $index);
             }
+
+            return true;
         });
+
+        // No withInput(): the page must come back with the stored values.
+        if (! $saved) {
+            return redirect()->route('profiles.show', $profile)
+                ->with('warning', 'This profile was billed or changed after you opened this page. Nothing was saved. Reload the page and make the change again.');
+        }
 
         return redirect()->route('profiles.show', $profile)
             ->with('success', 'Profile updated.');

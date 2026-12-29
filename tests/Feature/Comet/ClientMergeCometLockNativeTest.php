@@ -22,7 +22,7 @@ use Tests\TestCase;
 
 /**
  * A client merge and a Comet event at the same time, on two connections of a
- * real MariaDB (PSA-571). SQLite drops FOR UPDATE, so there these tests are
+ * real MariaDB. SQLite drops FOR UPDATE, so there these tests are
  * skipped. A forked child holds its transaction for two seconds after a chosen
  * query, and the parent acts in between. Fixtures must be committed for the
  * other connection to see them, so this class truncates.

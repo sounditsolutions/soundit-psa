@@ -37,7 +37,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
- * PSA-571: a device that goes to another client leaves its alerts unchanged.
+ * A device that goes to another client leaves its alerts unchanged.
  * They are marked for staff, shown apart on the device page, and count for
  * nothing under the new client.
  */
@@ -406,7 +406,7 @@ class MovedDeviceAlertTest extends TestCase
         }
 
         $this->assertSame('failed', $webhook->fresh()->status);
-        $this->assertStringContainsString('it belongs to a client and this '.$source->value.' alert names none', $webhook->fresh()->error);
+        $this->assertStringContainsString('it belongs to a client and this '.$source->value.' message was matched to none.', $webhook->fresh()->error);
         $this->assertSame($before, $this->rows());
         $this->assertPerLayout(1, $this->alertsPage($status->value), self::REFUSED_NO_CLIENT);
     }
@@ -641,7 +641,7 @@ class MovedDeviceAlertTest extends TestCase
         $this->assertSame([$device->id, $stayed->id], Asset::whereHas('activeAlerts')->orderBy('id')->pluck('id')->all());
     }
 
-    // -- the stored health score (PSA-606) ----------------------------------------
+    // -- the stored health score --------------------------------------------------
 
     private const STORED = ['health_score' => 35, 'health_grade' => 'poor', 'health_summary_is_ai' => true];
 

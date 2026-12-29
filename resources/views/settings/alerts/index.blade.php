@@ -40,10 +40,15 @@
 <div class="card card-static shadow-sm mb-4">
     <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
         <span><i class="bi bi-send me-2"></i>Destinations</span>
+        @if(auth()->user()?->isAdmin())
         <a class="btn btn-primary btn-sm" href="{{ route('settings.alerts.destinations.create') }}">
             <i class="bi bi-plus-lg me-1"></i>New destination
         </a>
+        @endif
     </div>
+    @unless(auth()->user()?->isAdmin())
+        <div class="card-body pb-0">@include('settings._admin-only')</div>
+    @endunless
     {{-- Desktop: full table (md+). Below md it swaps to stacked label/value rows
          so Status and Actions cannot clip off the right edge of a phone viewport
          (psa-0h6e; mirrors the Contracts table treatment in clients/show, psa-6zs7). --}}
@@ -88,9 +93,9 @@
                                 </div>
                             @endif
                             @if($destination->last_delivery_status === 'failed')
-                                {{-- At-a-glance broken-destination indicator. last_error can carry
-                                     remote-server response text, so it is HTML-escaped ({{ }}) in both
-                                     the badge label and the tooltip. Full detail on the detail page. --}}
+                                {{-- At-a-glance broken-destination indicator. last_error is HTML-escaped
+                                     ({{ }}) in both the badge label and the tooltip: older rows can
+                                     hold text from the remote server. --}}
                                 <div class="mt-1">
                                     <span class="badge bg-danger-subtle text-danger-emphasis alerts-destination-failure"
                                           title="{{ $destination->last_error }}">
@@ -145,7 +150,7 @@
                     <span class="text-end">
                         @include('settings.alerts._status_badge', ['enabled' => $destination->enabled])
                         @if($destination->last_delivery_status === 'failed')
-                            {{-- last_error is HTML-escaped ({{ }}) — it can carry remote-server text. --}}
+                            {{-- last_error is HTML-escaped ({{ }}): older rows can hold text from the remote server. --}}
                             <div class="mt-1">
                                 <span class="badge bg-danger-subtle text-danger-emphasis alerts-destination-failure"
                                       title="{{ $destination->last_error }}">
@@ -168,10 +173,15 @@
 <div class="card card-static shadow-sm mb-4">
     <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
         <span><i class="bi bi-diagram-3 me-2"></i>Routes</span>
+        @if(auth()->user()?->isAdmin())
         <a class="btn btn-primary btn-sm" href="{{ route('settings.alerts.routes.create') }}">
             <i class="bi bi-plus-lg me-1"></i>New route
         </a>
+        @endif
     </div>
+    @unless(auth()->user()?->isAdmin())
+        <div class="card-body pb-0">@include('settings._admin-only')</div>
+    @endunless
     <div class="table-responsive">
         <table class="table table-hover mb-0 align-middle">
             <thead class="thead-brand">
@@ -231,9 +241,14 @@
     </div>
     <div class="card-body pb-0">
         <p class="text-muted small mb-0">
+            @if(auth()->user()?->isAdmin())
             One route per MCP token, created and maintained by the <strong>relay matrix</strong> — edit them there,
             not here. They are listed so nothing delivers invisibly; toggling or rewiring them from this page would
             silently stop a relay the matrix would still show as on.
+            @else
+            One route per MCP token, created and maintained by the <strong>relay matrix</strong>. They are listed so
+            nothing delivers invisibly.
+            @endif
         </p>
     </div>
     <div class="table-responsive">

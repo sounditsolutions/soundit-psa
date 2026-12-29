@@ -84,7 +84,7 @@ class TechnicalTriager
             system: $system,
             userMessage: $userContent,
             tools: $tools,
-            executor: fn (string $name, array $input) => $executor->execute($name, $input),
+            executor: fn (string $name, array $input) => $executor->executeForTriage($name, $input),
             maxRounds: 10,
             maxTokenBudget: $maxTokens,
             wallClockSeconds: 240,
