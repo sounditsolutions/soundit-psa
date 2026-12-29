@@ -132,7 +132,7 @@ class AlertService
             ->first();
 
         if ($existing) {
-            $this->refuseOtherClient($existing, $source, $data, 'update');
+            self::refuseOtherClient($existing, $source, $data['client_id'] ?? null, 'update');
 
             // Re-fired — update existing
             $existing->update([
@@ -165,7 +165,7 @@ class AlertService
             ->first();
 
         if ($resolved) {
-            $this->refuseOtherClient($resolved, $source, $data, 'revive');
+            self::refuseOtherClient($resolved, $source, $data['client_id'] ?? null, 'revive');
 
             $metadata = array_merge($resolved->metadata ?? [], $data['metadata'] ?? []);
             if ($resolved->ticket_id !== null) {
@@ -230,7 +230,7 @@ class AlertService
 
     /**
      * Whether an occurrence for $clientId may not touch $alert: the alert has a
-     * client, and the occurrence names another one or none. An alert with no
+     * client, and $clientId is another one or null. An alert with no
      * client conflicts with nothing, because a device can alert first and be
      * matched to a client later.
      *
@@ -248,8 +248,8 @@ class AlertService
     }
 
     /**
-     * The one client check for an open and for a resolved alert, made before
-     * any write.
+     * The one client check, made before any write: upsert() makes it for an open
+     * and for a resolved alert, and Tactical before it resolves an alert by name.
      *
      * A key does not prove the client. Tactical's fallback key
      * (md5("{hostname}:{checkLabel}") in TacticalAlertService::handleAlertFailure)
@@ -258,24 +258,22 @@ class AlertService
      * would take the other client's message and details, and a resolved one would
      * move to the other client with its history.
      *
-     * An occurrence that names NO client is refused too when the alert has one
-     * (Jeeves's RULED (B) term 3, run 01a0fb29, for a resolved alert; PSA-569 for
-     * an open one). Tactical and Ninja pass a null client_id for a device with no
-     * PSA asset. A second row is not an option: the unique (source,
+     * An occurrence with NO client is refused too when the alert has one,
+     * open or resolved. Tactical and Ninja pass a null client_id for a device
+     * with no PSA asset. A second row is not an option: the unique (source,
      * source_alert_id) index forbids it.
      *
      * @throws AlertClientConflictException
      */
-    private function refuseOtherClient(Alert $alert, AlertSource $source, array $data, string $verb): void
+    public static function refuseOtherClient(Alert $alert, AlertSource $source, int|string|null $clientId, string $verb): void
     {
-        $clientId = $data['client_id'] ?? null;
         if (! self::belongsToOtherClient($alert, $clientId)) {
             return;
         }
 
         $why = $clientId === null
-            ? "it belongs to a client and this {$source->value} alert names none."
-            : "it belongs to a different client than this {$source->value} alert claims.";
+            ? "it belongs to a client and this {$source->value} message was matched to none."
+            : "it belongs to a different client than the one this {$source->value} message was matched to.";
 
         throw new AlertClientConflictException(
             $alert->id,
@@ -323,12 +321,21 @@ class AlertService
         $priority = $alert->severity->toTicketPriority();
         $subject = "[{$alert->source->label()}] {$alert->severity->label()} — {$alert->title} on {$alert->hostname}";
 
-        // Resolve contact from asset's primary user
+        // The device's primary user is the contact only when that person belongs
+        // to the alert's client. The device, or the person, may be at another
+        // client by now, and a ticket's contact can receive its notices.
         $contactId = null;
-        if ($alert->asset) {
-            $primaryUser = $alert->asset->primaryUser();
-            if ($primaryUser) {
+        $primaryUser = $alert->asset?->primaryUser();
+        if ($primaryUser) {
+            if ($alert->client_id !== null && (int) $primaryUser->client_id === (int) $alert->client_id) {
                 $contactId = $primaryUser->id;
+            } else {
+                Log::info('[Alert] Device primary user not used as ticket contact', [
+                    'alert_id' => $alert->id,
+                    'alert_client_id' => $alert->client_id,
+                    'person_id' => $primaryUser->id,
+                    'person_client_id' => $primaryUser->client_id,
+                ]);
             }
         }
 

@@ -38,6 +38,7 @@ use App\Services\Technician\Scheduled\ExecuteAt;
 use App\Services\Technician\TechnicianApprovalResult;
 use App\Support\TacticalConfig;
 use App\Support\TechnicianConfig;
+use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -397,14 +398,20 @@ class StaffTacticalActionToolExecutor
             // Executing, where no cockpit lane shows it and the stale-claim
             // reaper only logs it; the outcome_unknown audit row above records
             // what happened.
+            // #8354, #9584: a script or a command can also end here after an answer that did not
+            // show whether it ran, so the text does not say that Tactical never answered.
             if ($result->isOutcomeUnknown()) {
+                $unknownText = $directTool === 'tactical_run_script'
+                    ? 'The approved script was sent, but Tactical gave no answer that shows whether it ran; it may have run.'
+                    : 'The approved command was sent, but Tactical gave no answer that shows whether it ran; it may have run.';
+
                 // #6197: advanceTo() refuses when another claim now holds the run. Then this
                 // request neither closed nor reopened it, and the text says only that.
                 if (! $run->advanceTo(TechnicianRunState::Done)) {
-                    return new TechnicianApprovalResult('gate_declined', message: 'Tactical did not answer before the timeout after the approved action was sent; it may have run. The run was not closed: this request no longer holds it, and this request did not reopen it. Check the device to find out whether it ran, and check the run before acting on it again.');
+                    return new TechnicianApprovalResult('gate_declined', message: $unknownText.' The run was not closed: this request no longer holds it, and this request did not reopen it. Check the device to find out whether it ran, and check the run before acting on it again.');
                 }
 
-                return new TechnicianApprovalResult('gate_declined', message: 'Tactical did not answer before the timeout after the approved action was sent; it may have run. The run is closed, not reopened for re-approval. Check the device to find out whether it ran.');
+                return new TechnicianApprovalResult('gate_declined', message: $unknownText.' The run is closed, not reopened for re-approval. Check the device to find out whether it ran.');
             }
 
             // Card 6b0dadb1: no_output means the command was sent and the agent answered with
@@ -785,10 +792,10 @@ class StaffTacticalActionToolExecutor
             ];
         }
 
-        // #3971: an identical action whose last send timed out after it went out
+        // #3971: an identical action whose last send ended outcome_unknown
         // may have run, so it is not re-sent on the assumption that it did not.
-        if ($this->outcomeUnknownRecently($tool, $clientId, $contentHash)) {
-            $message = "An identical {$tool} was sent within the last ".self::DIRECT_DEDUP_HOURS." hours and its outcome is unknown; it may have run. No {$tool} was sent: identical re-sends are refused for ".self::DIRECT_DEDUP_HOURS.' hours after an unknown outcome. Check the device to find out whether it ran.';
+        if ($unknownAt = $this->outcomeUnknownRecently($tool, $clientId, $contentHash)) {
+            $message = "An identical {$tool} was sent within the last ".self::DIRECT_DEDUP_HOURS." hours and its outcome is unknown; it may have run. No {$tool} was sent: identical re-sends are refused for ".self::DIRECT_DEDUP_HOURS.' hours after an unknown outcome. Check the device to find out whether it ran.'.$this->scriptHoldEnd($tool, $unknownAt);
             $this->auditAttempt($tool, 'blocked', $clientId, $ticket, $asset, $contentHash, $message, $actorLabel);
 
             return ['error' => $message, 'tactical_status' => 'blocked'];
@@ -809,6 +816,8 @@ class StaffTacticalActionToolExecutor
             return [
                 'error' => $result->message ?? "Tactical action failed ({$result->status}).",
                 'tactical_status' => $result->status,
+                // #8354: the text of an answer that did not show whether the script ran.
+                ...($result->isOutcomeUnknown() && $result->stdout !== null ? ['stdout' => $result->stdout] : []),
             ];
         }
 
@@ -926,10 +935,10 @@ class StaffTacticalActionToolExecutor
             ];
         }
 
-        // #3971: an approved identical proposal whose send timed out after it went
-        // out may have run; staging it again would invite a second run.
-        if ($this->outcomeUnknownRecently($tool, $clientId, $contentHash)) {
-            $message = 'An identical approved action was sent within the last '.self::DIRECT_DEDUP_HOURS.' hours and its outcome is unknown; it may have run. No new proposal was staged: identical proposals are refused for '.self::DIRECT_DEDUP_HOURS.' hours after an unknown outcome. Check the device to find out whether it ran.';
+        // #3971: an approved identical proposal whose send ended outcome_unknown
+        // may have run; staging it again would invite a second run.
+        if ($unknownAt = $this->outcomeUnknownRecently($tool, $clientId, $contentHash)) {
+            $message = 'An identical approved action was sent within the last '.self::DIRECT_DEDUP_HOURS.' hours and its outcome is unknown; it may have run. No new proposal was staged: identical proposals are refused for '.self::DIRECT_DEDUP_HOURS.' hours after an unknown outcome. Check the device to find out whether it ran.'.$this->scriptHoldEnd($directTool, $unknownAt);
             $this->auditAttempt($tool, 'blocked', $clientId, $ticket, $asset, $contentHash, $message, $actorLabel);
 
             return ['error' => $message, 'tactical_status' => 'blocked'];
@@ -1331,7 +1340,7 @@ class StaffTacticalActionToolExecutor
     {
         try {
             return match ($tool) {
-                'tactical_run_script' => [new RunScriptAction($this->redactor), $this->scriptParams($arguments), null],
+                'tactical_run_script' => $this->scriptAction($arguments),
                 'tactical_run_command' => $this->commandAction($arguments),
                 'tactical_reboot_device' => [new RebootAction, [], null],
                 'tactical_shutdown_device' => [new ShutdownAction, [], null],
@@ -1414,18 +1423,22 @@ class StaffTacticalActionToolExecutor
         return [$action, $params, null];
     }
 
-    /** @return array{tactical_script_id: int, args: string, timeout: int} */
-    private function scriptParams(array $arguments): array
+    /**
+     * The script's name goes to the action for its summary only. It is not in the params, which are hashed, stored and run.
+     *
+     * @return array{0: RunScriptAction, 1: array{tactical_script_id: int, args: string, timeout: int}, 2: null}
+     */
+    private function scriptAction(array $arguments): array
     {
         $script = $this->scriptFromArguments($arguments);
         $timeout = $this->positiveInteger($arguments['timeout'] ?? null)
             ?? (int) ($script->default_timeout ?? 120);
 
-        return [
+        return [new RunScriptAction($this->redactor, $script->name), [
             'tactical_script_id' => (int) $script->tactical_script_id,
             'args' => (string) ($arguments['args'] ?? ''),
             'timeout' => $timeout,
-        ];
+        ], null];
     }
 
     private function scriptFromArguments(array $arguments): TacticalScript
@@ -1777,8 +1790,16 @@ class StaffTacticalActionToolExecutor
             ->exists();
     }
 
-    /** #3971: a matching direct dispatch audited outcome_unknown inside the dedup window. */
-    private function outcomeUnknownRecently(string $tool, int $clientId, string $contentHash): bool
+    /** #8354: for a script, the sentence that says when the refusal ends; empty for other tools. */
+    private function scriptHoldEnd(string $directTool, CarbonInterface $unknownAt): string
+    {
+        return $directTool === 'tactical_run_script'
+            ? ' This refusal ends '.TacticalActionService::holdEndText($unknownAt->copy()->addHours(self::DIRECT_DEDUP_HOURS)).'.'
+            : '';
+    }
+
+    /** #3971: when a matching direct dispatch was last audited outcome_unknown inside the dedup window, else null. */
+    private function outcomeUnknownRecently(string $tool, int $clientId, string $contentHash): ?CarbonInterface
     {
         return TechnicianActionLog::query()
             ->where('action_type', $tool)
@@ -1786,7 +1807,9 @@ class StaffTacticalActionToolExecutor
             ->where('content_hash', $contentHash)
             ->where('result_status', 'outcome_unknown')
             ->where('created_at', '>=', now()->subHours(self::DIRECT_DEDUP_HOURS))
-            ->exists();
+            ->latest('created_at')
+            ->first(['id', 'created_at'])
+            ?->created_at;
     }
 
     /** The run_id of the most recent matching EXECUTED audit row, if any (bd psa-k4s0: never surface idempotent:true with a null run_id). */
@@ -2030,9 +2053,13 @@ class StaffTacticalActionToolExecutor
 
     private function stagedDisplay(string $stageTool, string $directTool, Asset $asset, TacticalAction $action, array $params): string
     {
+        // summary() hides secrets in the arguments itself, by redactParams(). So redactString() runs only over the part with the device name, not over what summary() returns.
+        if ($directTool === 'tactical_run_script') {
+            return $this->redactor->redactString('Run script on '.$this->targetHostname($asset)).': '.$action->summary($params);
+        }
+
         $summary = match ($directTool) {
             'tactical_run_command' => 'Run command on '.$this->targetHostname($asset).': '.$action->summary($params),
-            'tactical_run_script' => 'Run script on '.$this->targetHostname($asset).': '.$action->summary($params),
             'tactical_reboot_device' => 'Reboot '.$this->targetHostname($asset).'.',
             'tactical_shutdown_device' => (new ShutdownAction)->summary([]).' Target: '.$this->targetHostname($asset).'.',
             'tactical_recover_mesh' => 'Recover Mesh agent services on '.$this->targetHostname($asset).'.',

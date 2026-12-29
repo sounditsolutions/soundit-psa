@@ -122,6 +122,7 @@ class HuntressCreateAlertClientTest extends TestCase
         $this->assertSame([[
             'alert_id' => $alert->id,
             'alert_client_id' => $this->client($alertOf)?->id,
+            'ticket_id' => $ticket->id,
             'ticket_client_id' => $this->client($ticketOf)?->id,
         ]], array_column($this->logged('warning'), 'context'));
     }
@@ -163,6 +164,23 @@ class HuntressCreateAlertClientTest extends TestCase
         $this->assertSame([[
             'ticket_id' => $id, 'client_id' => $this->two->id, 'priority' => 'p1', 'source' => 'huntress',
         ]], array_column($created, 'context'));
+    }
+
+    /** Without a report link the key is made from the title and the client number, joined without a separator. */
+    public function test_an_alert_found_by_a_key_without_a_report_link_is_checked_too(): void
+    {
+        $key = md5(self::TITLE.$this->two->id);
+        $alert = $this->alert($this->one, ['source_alert_id' => $key]);
+        $alerts = $this->alertRows();
+
+        $id = $this->create($this->two, text: self::TEXT)->assertStatus(201)->json('id');
+
+        $this->assertSame($id, Ticket::sole()->id);
+        $this->assertSame($alerts, $this->alertRows());
+        $this->assertDatabaseCount('huntress_link_candidates', 0);
+        $this->assertSame([[
+            'alert_id' => $alert->id, 'alert_client_id' => $this->one->id, 'ticket_id' => $id, 'ticket_client_id' => $this->two->id,
+        ]], array_column($this->logged('warning'), 'context'));
     }
 
     public function test_the_same_create_again_makes_no_second_ticket(): void
@@ -213,6 +231,7 @@ class HuntressCreateAlertClientTest extends TestCase
 
         $this->assertOwnAlertLinked($alert, $id);
         $this->assertSame($others, $this->alertRows($alert->id));
+        $this->assertNotContains('[Huntress CW] Alert client is not the ticket client; alert left unchanged', array_column($this->logs, 'message'));
         $this->assertSame([], $this->logged('warning'));
     }
 
@@ -244,6 +263,7 @@ class HuntressCreateAlertClientTest extends TestCase
         $id = $this->create($this->one)->assertStatus(201)->json('id');
 
         $this->assertOwnAlertLinked($alert, $id);
+        $this->assertNotContains('[Huntress CW] Alert client is not the ticket client; alert left unchanged', array_column($this->logs, 'message'));
         $this->assertSame([], $this->logged('warning'));
     }
 
@@ -272,7 +292,8 @@ class HuntressCreateAlertClientTest extends TestCase
         $id = $this->createFor('none')->assertStatus(201)->json('id');
 
         $this->assertNull(Ticket::sole()->client_id);
-        $this->assertSame($id, $alert->fresh()->ticket_id);
+        $this->assertSame([$id, null], [$alert->fresh()->ticket_id, $alert->fresh()->client_id]);
+        $this->assertNotContains('[Huntress CW] Alert client is not the ticket client; alert left unchanged', array_column($this->logs, 'message'));
         $this->assertSame([], $this->logged('warning'));
     }
 

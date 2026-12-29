@@ -48,7 +48,7 @@ class ProcessTacticalWebhook implements ShouldQueue
                 } catch (AlertClientConflictException $e) {
                     // A retry would be refused again, so the row is failed now. Its payload stays.
                     $webhook->markFailed($e->getMessage());
-                    Log::warning('[Tactical Webhook] Alert refused: its client is not the client of the alert under this key', $e->logContext());
+                    Log::warning('[Tactical Webhook] Alert refused: it was not matched to the client of the alert under this key', $e->logContext());
 
                     return;
                 } catch (AlertClientRemovedException $e) {
@@ -61,7 +61,15 @@ class ProcessTacticalWebhook implements ShouldQueue
                 break;
 
             case 'alert_resolved':
-                $alert = $alertService->handleAlertResolved($payload);
+                try {
+                    $alert = $alertService->handleAlertResolved($payload);
+                } catch (AlertClientConflictException $e) {
+                    // The alert stays open, so staff still see it.
+                    $webhook->markSkipped($e->getMessage());
+                    Log::warning('[Tactical Webhook] Resolved event refused: it was not matched to the client of the alert under this key', $e->logContext());
+
+                    return;
+                }
                 break;
 
             default:
