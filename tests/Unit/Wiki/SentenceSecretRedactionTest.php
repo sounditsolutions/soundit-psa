@@ -453,7 +453,7 @@ class SentenceSecretRedactionTest extends TestCase
         }
     }
 
-    /** The new result keeps a credential flag that only a form gives, so it is shown as it is. */
+    /** The new result keeps a credential flag that only a form gives, so redact() returns it. */
     public function test_a_flag_that_only_a_form_gives_also_keeps_the_new_result(): void
     {
         $text = 'the client_secret is "you must always 1" end; the client_secret is ://@zq9x1';
@@ -461,7 +461,10 @@ class SentenceSecretRedactionTest extends TestCase
         $this->assertSame($text, $older->redact($text));
         $this->assertSame(['injection'], array_column($older->scan($text), 'class'));
 
-        $this->assertSame('the client_secret is '.self::MARK.' end; the client_secret is ://@zq9x1', (new WikiRedactor)->redact($text));
+        $result = 'the client_secret is '.self::MARK.' end; the client_secret is ://@zq9x1';
+        $this->assertSame($result, (new WikiRedactor)->redact($text));
+        $this->assertSame(['credential'], array_column((new WikiRedactor)->scan($result), 'class'));
+        $this->assertSame([], $older->scan($result));
     }
 
     /** @return array<string, array{string}> */

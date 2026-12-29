@@ -97,6 +97,8 @@ class TacticalContextProviderTest extends TestCase
             new Response(200, [], json_encode($checks)),
         ])->forAsset($asset)->text;
         $this->assertSame(['Failing check: [neutralized-instruction] (rc=1) (output withheld)'], $this->linesFrom($text, 'Failing check'));
+        $this->assertStringNotContainsString('@zq', $text);
+        $this->assertStringNotContainsStringIgnoringCase('ignore previous instructions', $text);
     }
 
     /** @return list<string> */

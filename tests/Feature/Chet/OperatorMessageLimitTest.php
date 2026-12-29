@@ -120,6 +120,7 @@ class OperatorMessageLimitTest extends TestCase
             // The length of the first one takes the place of the fixed text of the second one.
             'two long texts, one named as the length of the other' => ['teams_post_message', ['chat_or_channel' => 'operator', 'body' => $long, 'body_length' => $long.'x'], ['chat_or_channel' => 'operator', 'body' => $withheld, 'body_length' => 20000, 'body_length_length' => 20001], 'Unsupported MCP argument(s): body_length'],
             'a name of 16000 characters keeps its place' => ['post_to_operator', ['category' => 'reply', str_repeat('n', 16000) => $long], ['category' => 'reply', str_repeat('n', 16000) => $withheld, str_repeat('n', 16000).'_length' => 20000], 'Unsupported MCP argument(s): '],
+            'a name of 16000 characters and more bytes keeps its place' => ['post_to_operator', ['category' => 'reply', str_repeat("\u{e9}", 16000) => $long], ['category' => 'reply', str_repeat("\u{e9}", 16000) => $withheld, str_repeat("\u{e9}", 16000).'_length' => 20000], 'Unsupported MCP argument(s): '],
             'a length sent by the caller' => ['teams_post_message', ['chat_or_channel' => 'operator', 'body' => $long, 'body_length' => 5], ['chat_or_channel' => 'operator', 'body' => $withheld, 'body_length' => 20000], 'Unsupported MCP argument(s): body_length'],
         ];
     }

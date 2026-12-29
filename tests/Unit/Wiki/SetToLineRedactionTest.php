@@ -278,6 +278,7 @@ class SetToLineRedactionTest extends TestCase
     {
         return [
             'all rules' => ["://@token is now set to pa\u{200b}ssis@", [true, false, false]],
+            'without the forms' => ["pass is now a \u{ff30}AS\u{ff33} to 1://@toke\u{200b}n==", [false, true, false]],
             'without this rule' => ["pass o @ pass is now set to _\u{ff34}\u{ff2f}\u{ff2b}\u{ff25}\u{ff2e} is now://@", [false, false, true]],
         ];
     }
