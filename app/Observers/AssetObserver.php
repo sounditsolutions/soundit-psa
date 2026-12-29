@@ -19,9 +19,9 @@ class AssetObserver
     }
 
     /**
-     * A device that changes client no longer counts the old client's alerts, so its
-     * stored health score is marked out of date. The score itself stays until the
-     * device page or the daily run computes it again.
+     * Which alerts count for a device can depend on its client, so a change of
+     * client marks the stored health score out of date. The score itself stays
+     * until the device page or the daily run computes it again.
      */
     public function updating(Asset $asset): void
     {

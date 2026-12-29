@@ -23,9 +23,10 @@ use Tests\TestCase;
 /**
  * A client merge and a Comet event at the same time, on two connections of a
  * real MariaDB. SQLite drops FOR UPDATE, so there these tests are
- * skipped. A forked child holds its transaction for two seconds after a chosen
- * query, and the parent acts in between. Fixtures must be committed for the
- * other connection to see them, so this class truncates.
+ * skipped. A forked child holds its transaction after a chosen query, for two
+ * seconds or until the parent signals, and the parent acts in between. Fixtures
+ * must be committed for the other connection to see them, so this class
+ * truncates.
  */
 class ClientMergeCometLockNativeTest extends TestCase
 {
@@ -108,7 +109,7 @@ class ClientMergeCometLockNativeTest extends TestCase
     }
 
     /** Run $act in the child and hold its transaction right after the first query that $match accepts. */
-    private function childHolds(callable $match, callable $act): int
+    private function childHolds(callable $match, callable $act, bool $untilSignal = false): int
     {
         return $this->startChild(function (callable $pause) use ($match, $act): string {
             $paused = false;
@@ -120,7 +121,7 @@ class ClientMergeCometLockNativeTest extends TestCase
             });
 
             return $act();
-        });
+        }, $untilSignal);
     }
 
     /** @return string the disposition and the client number of the alert used */
@@ -148,10 +149,11 @@ class ClientMergeCometLockNativeTest extends TestCase
 
     /**
      * Run $act in a forked child on its own connection, and return once the
-     * child has called $pause. The child ends by SIGKILL, so no shutdown code
-     * touches what it shares with the parent.
+     * child has called $pause, which lasts two seconds, or with $untilSignal
+     * until the parent writes a line to the socket. The child ends by SIGKILL, so
+     * no shutdown code touches what it shares with the parent.
      */
-    private function startChild(callable $act): int
+    private function startChild(callable $act, bool $untilSignal): int
     {
         // Neither process may use a connection the other also holds.
         DB::disconnect();
@@ -161,9 +163,17 @@ class ClientMergeCometLockNativeTest extends TestCase
         if ($pid === 0) {
             fclose($this->socket);
             try {
-                $result = $act(function () use ($childEnd): void {
+                $result = $act(function () use ($childEnd, $untilSignal): void {
                     fwrite($childEnd, "holding\n");
-                    usleep(2_000_000);
+                    if (! $untilSignal) {
+                        usleep(2_000_000);
+
+                        return;
+                    }
+                    stream_set_timeout($childEnd, 20);
+                    if (fgets($childEnd) !== "go on\n") {
+                        throw new \RuntimeException('no signal from the parent');
+                    }
                 });
             } catch (\Throwable $error) {
                 $result = 'threw: '.$error->getMessage();
@@ -227,7 +237,8 @@ class ClientMergeCometLockNativeTest extends TestCase
 
     /**
      * The device is at the survivor already, so the event and the merge both want
-     * the survivor's free key. The merge is held before it looks at the alerts.
+     * the survivor's free key. Event first: the event is held after it has looked
+     * for that key. Merge first: the merge is held before it looks at the alerts.
      */
     #[DataProvider('orders')]
     public function test_an_event_and_a_merge_that_want_the_same_key_make_one_alert_native_mariadb(bool $eventFirst): void
@@ -263,7 +274,15 @@ class ClientMergeCometLockNativeTest extends TestCase
     {
         $this->series('none');
 
-        $pid = $this->childHolds(fn ($query) => str_starts_with($query->sql, 'update `assets`'), fn () => $this->merge());
+        $pid = $this->childHolds(fn ($query) => str_starts_with($query->sql, 'update `assets`'), fn () => $this->merge(), untilSignal: true);
+        // The merge goes on once the event has read the device.
+        $signalled = false;
+        DB::listen(function ($query) use (&$signalled): void {
+            if (! $signalled && str_starts_with($query->sql, 'select * from `assets`')) {
+                $signalled = true;
+                fwrite($this->socket, "go on\n");
+            }
+        });
         [$event] = $this->timed(fn () => $this->fails(500));
 
         $this->assertSame(['merged 0', "alert_created {$this->survivor->id}"], [$this->childResult($pid), $event]);

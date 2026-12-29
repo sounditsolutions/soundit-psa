@@ -1610,7 +1610,7 @@
             <p class="text-muted small mb-3">No alerts for this device.</p>
         @endif
 
-        {{-- Alerts of a client this device has left: apart from the card above, and in none of its counts --}}
+        {{-- Alerts of another client than this device's: apart from the card above, and in none of its counts --}}
         @if($otherClientAlerts->isNotEmpty())
         <div class="card shadow-sm mb-3" id="otherClientAlerts">
             <div class="card-header">
