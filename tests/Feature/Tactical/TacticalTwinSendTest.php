@@ -784,4 +784,46 @@ class TacticalTwinSendTest extends TestCase
         $this->assertSame('executed', app(StaffTacticalActionToolExecutor::class)->runQueuedOnReconnect($run->fresh())->status);
         $this->assertSame(1, $this->posts);
     }
+
+    /** A lock passed in as refused stays refused, also when a new take would succeed. */
+    #[DataProvider('kinds')]
+    public function test_a_passed_lock_that_was_refused_is_not_taken_again(string $kind): void
+    {
+        $store = HookedLockStore::install('get');
+        $unavailable = $this->lockOfAnotherRequest($kind);
+        $store->failAt = null;
+        $first = $this->dispatch($kind, lock: $unavailable);
+        $this->assertSame([self::UNAVAILABLE[$kind], 0], [$first->message, $this->posts]);
+
+        $holder = $this->lockOfAnotherRequest($kind);
+        $busy = $this->lockOfAnotherRequest($kind);
+        $holder->release();
+        $second = $this->dispatch($kind, lock: $busy);
+        $this->assertSame([self::BUSY[$kind], 0], [$second->message, $this->posts]);
+    }
+
+    /** A cache error in one request leaves the lock of another. */
+    #[DataProvider('kinds')]
+    public function test_a_cache_error_does_not_drop_the_lock_of_another_request(string $kind): void
+    {
+        $store = HookedLockStore::install();
+        $this->assertTrue($this->lockOfAnotherRequest($kind)->isHeld());
+        $store->failAt = 'get';
+        $this->assertSame(self::UNAVAILABLE[$kind], $this->dispatch($kind)->message);
+        $store->failAt = null;
+
+        $this->assertSame([self::BUSY[$kind], 0], [$this->dispatch($kind)->message, $this->posts]);
+    }
+
+    /** With the cache failing, the lock's sentence is the answer, not the tool's own refusal. */
+    #[DataProvider('kinds')]
+    public function test_the_mcp_tool_says_unavailable_when_an_earlier_call_would_refuse_it_too(string $kind): void
+    {
+        $store = HookedLockStore::install();
+        $this->assertNull($this->send($kind, 'mcp tool'));
+        $store->failAt = 'get';
+
+        $this->assertSame(self::UNAVAILABLE[$kind], $this->send($kind, 'mcp tool'));
+        $this->assertSame([1, [self::UNAVAILABLE[$kind]]], [$this->posts, $this->refusedRows()]);
+    }
 }

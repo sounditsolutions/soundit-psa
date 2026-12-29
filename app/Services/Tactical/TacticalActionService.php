@@ -25,7 +25,7 @@ use Illuminate\Support\Str;
  *   3. validate  — action->validateParams (InvalidActionParams ⇒ `rejected`)
  *   4. confirm   — destructive actions require a valid confirm token (else `blocked`)
  *   5. execute   — run_command and run_script take the matching-send lock
- *                  first (MatchingSendLock). When another request has it, or
+ *                  first (MatchingSendLock). When it is already taken, or
  *                  when the cache cannot say, the action is `blocked`, not
  *                  sent. dispatch() gives its own lock back when it ends, after
  *                  the row of step 6, and also when the send throws. A lock that

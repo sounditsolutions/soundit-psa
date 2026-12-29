@@ -12,8 +12,8 @@ use Illuminate\Support\Facades\Log;
  * TacticalClient::runScriptAsync() does not go through the bus and takes no lock.
  *
  *   held        this request has the lock and may go on to its checks and its send
- *   busy        another request has it
- *   unavailable the cache threw, so nobody knows whether another request has it
+ *   busy        it is already taken
+ *   unavailable the cache threw, so nobody knows whether it is taken
  */
 final class MatchingSendLock
 {
