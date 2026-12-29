@@ -533,6 +533,7 @@ class ClientController extends Controller
             ['contracts', 'contract', 'contracts'],
             ['invoices', 'invoice', 'invoices'],
             ['licenses', 'license', 'licenses'],
+            ['alerts', 'alert', 'alerts'],
             ['reseller_children', 'reseller child', 'reseller children'],
         ] as [$key, $one, $many]) {
             if (! empty($summary[$key])) {
