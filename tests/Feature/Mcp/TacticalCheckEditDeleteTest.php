@@ -395,7 +395,7 @@ class TacticalCheckEditDeleteTest extends TestCase
         $answer = $this->ok($this->callTool(self::UPDATE, $this->agentCheck(31, ['email_alert' => false, 'script_args' => ['-Mode', 'Check']])));
 
         $this->assertSame([], $this->writes);
-        $this->assertTrue($answer['idempotent']);
+        $this->assertSame([true, true], [$answer['success'], $answer['idempotent']]);
         $this->assertSame('The check already has these values in Tactical; no edit was sent.', $answer['message']);
         $this->assertSame([31, 'Update check', 2], [$answer['check']['check_id'], $answer['check']['name'], $answer['check']['script_args_count']]);
         $this->assertSame('blocked', $this->lastAudit()->result_status);
@@ -431,7 +431,7 @@ class TacticalCheckEditDeleteTest extends TestCase
         $this->assertSame([self::AGENT_LIST, self::AGENT_LIST], $this->reads);
         $this->assertTrue($answer['success']);
         $this->assertTrue($answer['verified_gone']);
-        $this->assertSame(0, $answer['assigned_tasks']);
+        $this->assertSame([31, 0], [$answer['check_id'] ?? null, $answer['assigned_tasks']]);
         $this->assertSame('Tactical check deleted; reading Tactical afterwards showed that it is gone.', $answer['message']);
         $this->assertSame('executed', $this->lastAudit()->result_status);
         $this->assertStringContainsString("'Update check' (id 31)", $this->lastAudit()->summary);
@@ -554,8 +554,10 @@ class TacticalCheckEditDeleteTest extends TestCase
         $this->checks[41]['assignedtasks'] = [['id' => 1]];
 
         $this->assertRefused($this->callTool(self::DELETE, $this->policyCheck(41, ['confirm_check_name' => 'Policy check'])), '1 task(s) are assigned to this check');
-        $this->ok($this->callTool(self::DELETE, $this->policyCheck(41, ['confirm_check_name' => 'Policy check', 'confirm_task_count' => 1])));
+        $answer = $this->ok($this->callTool(self::DELETE, $this->policyCheck(41, ['confirm_check_name' => 'Policy check', 'confirm_task_count' => 1])));
         $this->assertArrayNotHasKey(41, $this->checks);
+        $this->assertSame([41, 1], [$answer['check_id'] ?? null, $answer['assigned_tasks']]);
+        $this->assertStringContainsString('Before the delete, 1 task(s) were assigned to this check.', $answer['message']);
     }
 
     public function test_the_number_of_tasks_can_be_typed_as_text(): void
@@ -693,7 +695,7 @@ class TacticalCheckEditDeleteTest extends TestCase
 
         $this->assertFalse($answer['success']);
         $this->assertArrayNotHasKey('check', $answer);
-        $this->assertStringContainsString('It is not known whether the edit was made.', $answer['message']);
+        $this->assertSame('Tactical reported no error for the edit, and the check could not be read back. It is not known whether the edit was made. Read the check before trying again.', $answer['message']);
         $this->assertSame('executed_unverified', $this->lastAudit()->result_status);
     }
 
@@ -746,10 +748,12 @@ class TacticalCheckEditDeleteTest extends TestCase
         $edit = $this->ok($this->callTool(self::UPDATE, $this->agentCheck(31, ['run_interval' => 900])));
         $this->assertTrue($edit['success']);
         $this->assertStringContainsString('Tactical did not confirm the edit. The check was read back and has the values asked for.', $edit['message']);
+        $this->assertSame('executed', $this->lastAudit()->result_status);
 
         $delete = $this->ok($this->callTool(self::DELETE, $this->agentCheck(31, ['confirm_check_name' => 'Update check'])));
         $this->assertTrue($delete['verified_gone']);
         $this->assertStringContainsString('Tactical did not confirm the delete. Reading Tactical afterwards showed that the check is gone.', $delete['message']);
+        $this->assertSame('executed', $this->lastAudit()->result_status);
     }
 
     #[DataProvider('unclearAnswers')]
@@ -804,6 +808,7 @@ class TacticalCheckEditDeleteTest extends TestCase
 
         $edit = $this->ok($this->callTool(self::UPDATE, $this->agentCheck(31, ['run_interval' => 900, 'email_alert' => false])));
         $this->assertFalse($edit['success']);
+        $this->assertSame('Tactical reported no error for the edit. When the check was read back, it did not have the value asked for in: run_interval. Read the check again before trying again.', $edit['message']);
         $this->assertSame(['run_interval'], $edit['differing_fields']);
         $this->assertSame(0, $edit['check']['run_interval']);
         $this->assertSame('executed_unverified', $this->lastAudit()->result_status);
@@ -859,6 +864,7 @@ class TacticalCheckEditDeleteTest extends TestCase
 
         $this->assertTrue($answer['verified_gone']);
         $this->assertStringContainsString('Tactical did not confirm the delete.', $answer['message']);
+        $this->assertSame('executed', $this->lastAudit()->result_status);
     }
 
     // Refusals: nothing is sent
@@ -1013,7 +1019,7 @@ class TacticalCheckEditDeleteTest extends TestCase
         $this->assertSame(0, McpAuditLog::query()->where('tool_name', self::UPDATE)->sole()->arguments['script_args_count']);
     }
 
-    public function test_a_missing_severity_is_unknown_and_an_empty_one_is_null(): void
+    public function test_a_missing_severity_is_unknown_and_a_null_one_is_null(): void
     {
         $this->checks[31]['alert_severity'] = null;
         $this->assertNull($this->ok($this->callTool(self::UPDATE, $this->agentCheck(31, ['run_interval' => 900])))['check']['alert_severity']);
@@ -1043,6 +1049,13 @@ class TacticalCheckEditDeleteTest extends TestCase
         $this->assertStringContainsString('[REDACTED', $this->ok($edit)['check']['name']);
         $this->assertStringContainsString('[REDACTED', $this->ok($delete)['check_name']);
         $this->assertStringNotContainsString('Example-Pass-7431', $this->text($edit).$this->text($delete).json_encode(TechnicianActionLog::all()).json_encode(McpAuditLog::all()));
+    }
+
+    public function test_a_check_without_a_readable_name_is_shown_with_an_empty_name(): void
+    {
+        $this->checks[31] = array_merge($this->checks[31], ['name' => 5, 'readable_desc' => null]);
+
+        $this->assertSame('', $this->ok($this->callTool(self::UPDATE, $this->agentCheck(31, ['run_interval' => 900])))['check']['name']);
     }
 
     public function test_malformed_values_are_not_shown_as_off(): void
@@ -1102,6 +1115,7 @@ class TacticalCheckEditDeleteTest extends TestCase
         $this->assertSame($auto, array_values($answer['auto_ticket']));
         $this->assertSame($ticket, array_values($answer['auto_ticket_minimum_severity']));
         $this->assertSame(['success', 'minimum_alert_severity', 'auto_ticket', 'auto_ticket_minimum_severity', 'note'], array_keys($answer));
+        $this->assertSame('An alert below minimum_alert_severity is dropped before the auto-ticket settings are looked at. auto_ticket_minimum_severity has no effect while auto_ticket is off.', $answer['note']);
         $this->assertSame([], $this->reads);
         $this->assertSame([], $this->writes);
         $this->assertSame(['executed', null, 'Read the PSA settings for Tactical alerts.'], [$this->lastAudit()->result_status, $this->lastAudit()->client_id, $this->lastAudit()->summary]);

@@ -2459,7 +2459,8 @@ class StaffTacticalAdminToolExecutor
     }
 
     /**
-     * A value of an unexpected type is shown as 'unknown', never as off or as none.
+     * A check type, interval, severity, alert switch or argument list of an unexpected type is
+     * shown as 'unknown', never as off or as none. A check without a readable name has an empty name.
      *
      * @param  array<string, mixed>  $check
      * @return array<string, mixed>
