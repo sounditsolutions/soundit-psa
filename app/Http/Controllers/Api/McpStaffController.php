@@ -2223,8 +2223,11 @@ class McpStaffController extends Controller
     }
 
     /**
-     * The arguments without each one that holds more than MAX_STORAGE_CHARS characters, and what the audit row keeps
-     * of those: a fixed text and the number of characters. A list or an object is counted as a whole, with the names in it.
+     * The arguments without each one whose value or name has more than MAX_STORAGE_CHARS characters, and what the audit
+     * row keeps of those: a fixed text and the number of characters. A list or an object is counted as a whole, with the
+     * names in it. An argument with such a name is kept as argument_with_a_long_name, or with a number behind that, and
+     * its name is counted too. If two of the arguments left out are named X and X_length, the length of X takes the place of the
+     * fixed text of X_length.
      *
      * @param  array<array-key, mixed>  $args
      * @return array{array<array-key, mixed>, array<array-key, mixed>}

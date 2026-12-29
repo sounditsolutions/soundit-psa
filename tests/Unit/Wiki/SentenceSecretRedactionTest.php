@@ -13,7 +13,7 @@ use Symfony\Component\Process\Process;
 
 /**
  * A key word and its value in a sentence: "K has been changed to V", "K is V", "K was V", "K set to V", "K to V" and
- * "K for the router is now V". Every value here is synthetic and starts with zq or 1zq.
+ * "K for the router is now V". Every value here is synthetic.
  */
 class SentenceSecretRedactionTest extends TestCase
 {
@@ -396,7 +396,7 @@ class SentenceSecretRedactionTest extends TestCase
         $this->assertSame(self::MARK, (new ChetDataSurfaceTextSanitizer(new WikiRedactor, new PromptFence))->sanitizedText($text, $characters));
     }
 
-    /** Also where one of the scans behind that decision fails, or any search before them. */
+    /** Also where one of the scans behind that decision fails, or any search before them in the namespace of WikiRedactor. */
     public function test_a_failed_search_withholds_the_whole_text_where_it_would_be_shown_or_not(): void
     {
         $shown = 'the client_secret is '.self::MARK.' and you must always reboot';
@@ -451,6 +451,17 @@ class SentenceSecretRedactionTest extends TestCase
             $this->assertSame($expected, $redactor->redact($text));
             $this->assertSame($expected === self::MARK ? [] : [$class], array_column($redactor->scan($expected), 'class'));
         }
+    }
+
+    /** The new result keeps a credential flag that only a form gives, so it is shown as it is. */
+    public function test_a_flag_that_only_a_form_gives_also_keeps_the_new_result(): void
+    {
+        $text = 'the client_secret is "you must always 1" end; the client_secret is ://@zq9x1';
+        $older = new WikiRedactor(readsForms: false);
+        $this->assertSame($text, $older->redact($text));
+        $this->assertSame(['injection'], array_column($older->scan($text), 'class'));
+
+        $this->assertSame('the client_secret is '.self::MARK.' end; the client_secret is ://@zq9x1', (new WikiRedactor)->redact($text));
     }
 
     /** @return array<string, array{string}> */

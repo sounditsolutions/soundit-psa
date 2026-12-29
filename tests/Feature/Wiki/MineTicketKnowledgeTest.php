@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Wiki;
 
+use App\Enums\TicketSource;
 use App\Enums\WikiFactStatus;
 use App\Enums\WikiRunStatus;
 use App\Jobs\ComposeClientOverview;
@@ -12,6 +13,7 @@ use App\Models\Ticket;
 use App\Models\WikiFact;
 use App\Models\WikiRun;
 use App\Services\Ai\AiClient;
+use App\Services\Wiki\Mining\WikiTicketContext;
 use App\Services\Wiki\WikiSkeletonService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Log\Events\MessageLogged;
@@ -249,6 +251,17 @@ class MineTicketKnowledgeTest extends TestCase
 
         preg_match('/RESOLUTION:\n(.*)/', (string) $sent, $m);
         $this->assertSame('Set [REDACTED:credential] on the router.', $m[1] ?? null);
+    }
+
+    /** Only drafts for a client leave the check output out. */
+    public function test_the_ai_gets_the_check_output_of_an_alert_ticket(): void
+    {
+        $this->enableWiki();
+        $ticket = $this->makeClosedTicketWithResolution(Client::factory()->create());
+        $ticket->update(['source' => TicketSource::Alert, 'description' => "Disk check failed\n\nCheck output:\nzq free space 2 percent"]);
+        $this->assertStringNotContainsString('zq free space', (string) $ticket->fresh()->client_description);
+
+        $this->assertStringContainsString('zq free space 2 percent', (string) app(WikiTicketContext::class)->buildForMining($ticket->fresh()));
     }
 
     /** @return array<string, array{string, string}> the resolution, and what the AI writes */

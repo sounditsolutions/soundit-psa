@@ -273,6 +273,28 @@ class SetToLineRedactionTest extends TestCase
         $this->assertFalse((new WikiRedactor)->failsWithoutScriptRules(self::SET.'Winter 2026 blue'));
     }
 
+    /** @return array<string, array{string, array{bool, bool, bool}}> text; folded result passes with all rules, without the forms, without this rule */
+    public static function passesWithOneReaderAfterTheFold(): array
+    {
+        return [
+            'all rules' => ["://@token is now set to pa\u{200b}ssis@", [true, false, false]],
+            'without this rule' => ["pass o @ pass is now set to _\u{ff34}\u{ff2f}\u{ff2b}\u{ff25}\u{ff2e} is now://@", [false, false, true]],
+        ];
+    }
+
+    /** Only one of the three folded results passes the scan here. Each one alone is enough for the older check to count. */
+    #[DataProvider('passesWithOneReaderAfterTheFold')]
+    public function test_one_folded_result_that_passes_is_enough_to_report_the_text(string $text, array $passes): void
+    {
+        $folded = new \ReflectionMethod(WikiRedactor::class, 'passesWhenFolded');
+        $this->assertSame($passes, array_map(
+            fn (WikiRedactor $reader): bool => $folded->invoke($reader, $text),
+            [new WikiRedactor, new WikiRedactor(readsForms: false), new WikiRedactor(readsSetTo: false)],
+        ));
+
+        $this->assertTrue((new WikiRedactor)->failsWithoutScriptRules($text));
+    }
+
     /** Where PHP does not compile patterns, a long word in front of "is now set to" must not be read again from each letter. */
     public function test_a_long_word_is_not_read_again_from_inside_without_compiled_patterns(): void
     {

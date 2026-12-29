@@ -18,7 +18,7 @@ class WikiTicketContext
     public function __construct(private readonly WikiRedactor $redactor) {}
 
     /**
-     * Bounded, pre-redacted mining context for one closed ticket.
+     * Bounded, redacted context of one closed ticket, for a drafted resolution. Mining uses buildForMining().
      *
      * @param  bool  $withholdCheckOutput  Leave check output out of the description (client-facing drafts)
      */

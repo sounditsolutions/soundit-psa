@@ -166,8 +166,6 @@ class LegacyWithheldFetchRefusalTest extends TestCase
         $this->assertStringNotContainsString('A message whose text poll_operator_messages withheld is refused', $description);
     }
 
-    // ── helpers ──
-
     /** The row holds more than the store writes, so the cut under test is the fetcher's own. */
     public function test_the_fetcher_gives_the_redactor_at_most_6000_characters_of_a_legacy_row(): void
     {
@@ -181,6 +179,8 @@ class LegacyWithheldFetchRefusalTest extends TestCase
         // The audit row of the call also gives the three short arguments.
         $this->assertSame(RecordingWikiRedactor::fullCheckOf($stored, 6000), $redactor->taken(over: 100));
     }
+
+    // ── helpers ──
 
     /** A row as written before the activity_id column existed (or with a non-numeric id). */
     private function legacyRow(array $attrs): void
