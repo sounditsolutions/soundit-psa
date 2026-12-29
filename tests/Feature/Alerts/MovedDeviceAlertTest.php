@@ -160,7 +160,7 @@ class MovedDeviceAlertTest extends TestCase
             'Ninja sync' => ['ninjaSync', true],
             'Level sync' => ['levelSync', true],
             'Ninja webhook, retired device' => ['ninjaWebhook', true],
-            'Ninja webhook, group not mapped' => ['ninjaWebhookUnmapped', false],
+            'Ninja webhook, organization not mapped' => ['ninjaWebhookUnmapped', false],
             'Level webhook' => ['levelWebhook', true],
             'form' => ['form', true],
             'form, no client' => ['formNoClient', false],
@@ -279,7 +279,7 @@ class MovedDeviceAlertTest extends TestCase
     #[DataProvider('pairs')]
     public function test_the_rule_is_the_same_for_a_row_and_for_a_query(string $alertOf, ?string $deviceOf, bool $marked): void
     {
-        // Another device that did move, so the query has to look at the right one.
+        // A second device that is not linked to the alert: the query must not use it.
         $other = $this->device($this->new);
         $clients = ['old' => $this->old, 'new' => $this->new, 'none' => null, 'retired' => $this->new];
         $device = $deviceOf === null ? null : $this->device($clients[$deviceOf]);
@@ -483,7 +483,8 @@ class MovedDeviceAlertTest extends TestCase
     public function test_all_open_and_the_ten_last_resolved_are_shown_apart_newest_first(): void
     {
         $device = $this->device($this->new);
-        foreach (range(1, 12) as $n) {
+        // Written in another order than their times, so the order of the rows cannot stand in for it.
+        foreach ([5, 12, 1, 9, 3, 11, 7, 2, 10, 4, 8, 6] as $n) {
             $this->alert($device, $this->old, ['title' => "open {$n}", 'fired_at' => now()->subHours(20 - $n)]);
             $this->resolved($device, $this->old, ['title' => "resolved {$n}", 'resolved_at' => now()->subHours(20 - $n)]);
         }
@@ -674,6 +675,15 @@ class MovedDeviceAlertTest extends TestCase
         $this->{$mover}($device);
 
         $this->assertSame($toClient ? $this->new->id : null, $device->fresh()->client_id);
+        $this->assertMarkedOnly($device);
+    }
+
+    public function test_a_device_that_had_no_client_is_marked_when_it_gets_one(): void
+    {
+        $device = $this->scored(['client_id' => null]);
+        $this->form($device);
+
+        $this->assertSame($this->new->id, $device->fresh()->client_id);
         $this->assertMarkedOnly($device);
     }
 
