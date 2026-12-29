@@ -29,6 +29,7 @@ use App\Services\Tactical\Actions\ShutdownAction;
 use App\Services\Tactical\Actions\TacticalAction;
 use App\Services\Tactical\Actions\TacticalActionResult;
 use App\Services\Tactical\DetailSyncResult;
+use App\Services\Tactical\MatchingSendLock;
 use App\Services\Tactical\TacticalActionConfirmToken;
 use App\Services\Tactical\TacticalActionService;
 use App\Services\Tactical\TacticalClient;
@@ -782,6 +783,33 @@ class StaffTacticalActionToolExecutor
             return ['error' => $error];
         }
 
+        // Taken before the checks on earlier calls and held while this call writes its own
+        // technician_action_logs row, which is what those checks read. It is given back without
+        // that row when the send throws, or when the row of a refused call cannot be written.
+        // When a send was tried and its row, here or in the bus, cannot be written, the lock stays
+        // until it ends by itself. When the lock is busy or unavailable, dispatch() refuses and says why.
+        $matchingSend = $this->bus->takeMatchingSendLock($action, $asset, $params);
+        try {
+            if ($matchingSend === null || $matchingSend->isHeld()) {
+                $refusal = $this->refusalFromEarlierCalls($tool, $clientId, $ticket, $asset, $contentHash, $actorLabel);
+                if ($refusal !== null) {
+                    return $refusal;
+                }
+            }
+
+            return $this->dispatchAndAudit($tool, $action, $params, $clientId, $ticket, $asset, $contentHash, $reason, $actorLabel, $matchingSend);
+        } finally {
+            $matchingSend?->release();
+        }
+    }
+
+    /**
+     * The direct lane's own checks: an identical call in the last 24 hours, or a cooldown.
+     *
+     * @return array<string, mixed>|null the answer to the caller, or null when nothing holds the call
+     */
+    private function refusalFromEarlierCalls(string $tool, int $clientId, ?Ticket $ticket, Asset $asset, string $contentHash, string $actorLabel): ?array
+    {
         if ($this->alreadyExecuted($tool, $clientId, $contentHash)) {
             $this->auditAttempt($tool, 'blocked', $clientId, $ticket, $asset, $contentHash, "Duplicate {$tool} suppressed; no {$tool} was sent.", $actorLabel);
 
@@ -807,10 +835,29 @@ class StaffTacticalActionToolExecutor
             return ['error' => "{$tool} cooldown active for this target; no {$tool} was sent."];
         }
 
+        return null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $params
+     * @return array<string, mixed>
+     */
+    private function dispatchAndAudit(string $tool, TacticalAction $action, array $params, int $clientId, ?Ticket $ticket, Asset $asset, string $contentHash, string $reason, string $actorLabel, ?MatchingSendLock $matchingSend): array
+    {
         $token = $this->confirmTokenFor($action, $asset, $params, null);
-        $result = $this->bus->dispatch($action, $asset, null, $params, $token, $actorLabel, $ticket?->id);
+        $result = $this->bus->dispatch($action, $asset, null, $params, $token, $actorLabel, $ticket?->id, $matchingSend);
         $status = $result->isOk() ? 'executed' : $result->status;
-        $this->auditAttempt($tool, $status, $clientId, $ticket, $asset, $contentHash, $this->directSummary($tool, $asset, $reason, $result), $actorLabel);
+        try {
+            $this->auditAttempt($tool, $status, $clientId, $ticket, $asset, $contentHash, $this->directSummary($tool, $asset, $reason, $result), $actorLabel);
+        } catch (\Throwable $e) {
+            // The 24-hour check of this tool has no row to read, so the lock is not given back
+            // unless the bus refused the call before a send.
+            if (! in_array($result->status, ['denied', 'rejected', 'blocked'], true)) {
+                $matchingSend?->keepUntilItEnds();
+            }
+
+            throw $e;
+        }
 
         if (! $result->isOk()) {
             return [
@@ -1023,7 +1070,8 @@ class StaffTacticalActionToolExecutor
                 }
             }
         }
-        $proposedContent = $display."\nReason: ".$reason;
+        // On the card of a held command only the lines of the command carry the mark.
+        $proposedContent = $display."\nReason: ".($directTool === 'tactical_run_command' ? RunCommandAction::withoutLineMark($reason) : $reason);
 
         // Keyed on the DB's own idempotency invariant (technician_runs_idempotency:
         // ticket_id + action_type + content_hash is UNIQUE) — a run with this EXACT
@@ -2058,8 +2106,12 @@ class StaffTacticalActionToolExecutor
             return $this->redactor->redactString('Run script on '.$this->targetHostname($asset)).': '.$action->summary($params);
         }
 
+        // approvalText() hides secrets itself, before it adds the marks and the fixed words.
+        if ($directTool === 'tactical_run_command') {
+            return $action->approvalText($params, $this->targetHostname($asset));
+        }
+
         $summary = match ($directTool) {
-            'tactical_run_command' => 'Run command on '.$this->targetHostname($asset).': '.$action->summary($params),
             'tactical_reboot_device' => 'Reboot '.$this->targetHostname($asset).'.',
             'tactical_shutdown_device' => (new ShutdownAction)->summary([]).' Target: '.$this->targetHostname($asset).'.',
             'tactical_recover_mesh' => 'Recover Mesh agent services on '.$this->targetHostname($asset).'.',

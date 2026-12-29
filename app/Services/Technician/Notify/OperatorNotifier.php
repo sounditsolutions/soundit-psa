@@ -29,9 +29,10 @@ class OperatorNotifier
         private readonly OperatorDelivery $delivery,
     ) {}
 
-    public function notify(string $subject, string $body): void
+    /** @param  string|null  $teamsBody  the text for Teams when it differs from the email's */
+    public function notify(string $subject, string $body, ?string $teamsBody = null): void
     {
-        $this->teams->post($subject, $body); // fail-soft internally
+        $this->teams->post($subject, $teamsBody ?? $body); // fail-soft internally
 
         $to = TechnicianConfig::notifyEmail();
         if ($to !== null) {
