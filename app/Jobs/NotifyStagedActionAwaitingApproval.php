@@ -39,8 +39,9 @@ use Illuminate\Queue\SerializesModels;
  *
  * A held command is sent from its stored text, in code spans. When that text does not have the
  * form with marked lines, the notice says that the command could not be shown. The email keeps
- * the lines and their marks. Teams gets them on one line, with the line breaks as codes: it
- * reads the text as Markdown, where a single line break need not start a new line.
+ * the lines and their marks. Teams gets the lines without those marks, on one line and with the
+ * line breaks as codes: it reads the text as Markdown, where a single line break need not start
+ * a new line.
  *
  * WHAT IT MUST NEVER CARRY: a credential. proposed_meta holds the encrypted execution
  * payload, so this deliberately projects named fields rather than dumping meta — and a
@@ -164,7 +165,7 @@ class NotifyStagedActionAwaitingApproval implements ShouldQueue
         return (string) preg_replace('~&(?=#|[A-Za-z0-9]+;)~', '\u{26}', $text);
     }
 
-    /** Its delimiter is one backtick longer than the longest row of backticks in the text. */
+    /** Its delimiter is one backtick longer than the longest row of backticks in the text. An empty text gets no code span. */
     private function codeSpan(string $text): string
     {
         if ($text === '') {

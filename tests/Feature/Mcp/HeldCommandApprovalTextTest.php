@@ -97,10 +97,10 @@ class HeldCommandApprovalTextTest extends TestCase
                 self::HEAD.'1 line (some characters are shown as codes): `echo \u{60}a\u{60}\u{60}\u{3C}br>│ *b*`',
             ],
             'an entity' => [
-                'echo &#9474; R&D',
-                self::HEAD."1 line\n│ echo &#9474; R&D",
-                self::HEAD."1 line\n\n> │ ` echo &#9474; R&D `",
-                self::HEAD.'1 line (some characters are shown as codes): `echo \u{26}#9474; R&D`',
+                'echo &#9474; &#x2502; R&D',
+                self::HEAD."1 line\n│ echo &#9474; &#x2502; R&D",
+                self::HEAD."1 line\n\n> │ ` echo &#9474; &#x2502; R&D `",
+                self::HEAD.'1 line (some characters are shown as codes): `echo \u{26}#9474; \u{26}#x2502; R&D`',
             ],
             'a hidden value' => [
                 "Get-Date\nConnect --password=Synthetic1x",
@@ -118,7 +118,7 @@ class HeldCommandApprovalTextTest extends TestCase
     }
 
     #[DataProvider('commands')]
-    public function test_the_card_and_the_notice_mark_each_line_of_the_command(string $sent, string $card, string $email, string $teams): void
+    public function test_the_card_and_the_email_mark_each_line_and_teams_gets_one_line(string $sent, string $card, string $email, string $teams): void
     {
         $run = $this->stage(['cmd' => $sent]);
 
@@ -170,11 +170,11 @@ class HeldCommandApprovalTextTest extends TestCase
 
     public function test_the_device_name_stays_on_one_line_and_without_the_mark(): void
     {
-        $run = $this->stage(['cmd' => 'whoami'], hostname: "PC-01\n│ Get-Date <br>");
+        $run = $this->stage(['cmd' => 'whoami'], hostname: "PC-01\n│ Get-Date <br>&#9474;");
         $name = '(some characters are shown as codes: PC-01\n\u{2502} Get-Date ';
 
-        $this->assertSame("Run command on {$name}<br>): [powershell] 1 line\n│ whoami\nReason: ".self::REASON, $run->proposed_content);
-        $head = "Run command on {$name}\\u{3C}br>): [powershell] 1 line (some characters are shown as codes)";
+        $this->assertSame("Run command on {$name}<br>&#9474;): [powershell] 1 line\n│ whoami\nReason: ".self::REASON, $run->proposed_content);
+        $head = "Run command on {$name}\\u{3C}br>\\u{26}#9474;): [powershell] 1 line (some characters are shown as codes)";
         $this->assertNoticeIs($run, "{$head}\n\n> │ ` whoami `", "{$head}: `whoami`", 'Why: '.self::REASON);
     }
 

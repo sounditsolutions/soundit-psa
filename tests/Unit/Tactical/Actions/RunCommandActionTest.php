@@ -314,13 +314,35 @@ class RunCommandActionTest extends TestCase
         $this->assertSame('Run command on PC-01: [cmd] '.$expected, $this->action->approvalText(['cmd' => $command, 'shell' => 'cmd', 'timeout' => 30], 'PC-01'));
     }
 
-    private function textWith(ActionRedactor $redactor): string
+    private function textWith(ActionRedactor $redactor, string $device = 'PC-01'): string
     {
         try {
-            return (new RunCommandAction($redactor))->approvalText(['cmd' => 'whoami', 'shell' => 'cmd'], 'PC-01');
-        } catch (\RuntimeException $e) {
+            return (new RunCommandAction($redactor))->approvalText(['cmd' => 'whoami', 'shell' => 'cmd'], $device);
+        } catch (\Throwable $e) {
             return 'thrown: '.$e->getMessage();
         }
+    }
+
+    /** @return array<string, array{string, string, \Throwable}> the step, the text it throws at, and what it throws */
+    public static function hidingFailures(): array
+    {
+        $inFront = 'Run command on PC-01: [cmd] whoami';
+
+        return [
+            'the rules for commands' => ['redactCommandString', 'whoami', new \RuntimeException('made up')],
+            'the rules for text' => ['redactString', 'whoami', new \RuntimeException('made up')],
+            'the rules for text, with the text in front' => ['redactString', $inFront, new \RuntimeException('made up')],
+            'an error' => ['redactString', $inFront, new \TypeError('made up')],
+        ];
+    }
+
+    #[DataProvider('hidingFailures')]
+    public function test_approval_text_shows_no_command_when_hiding_throws(string $step, string $at, \Throwable $failure): void
+    {
+        $redactor = Mockery::mock(ActionRedactor::class, [new WikiRedactor])->makePartial();
+        $redactor->shouldReceive($step)->andReturnUsing(fn (string $text): string => $text === $at ? throw $failure : $text);
+
+        $this->assertSame('Run command on PC-01: [cmd] the command could not be shown', $this->textWith($redactor));
     }
 
     /** @return array<string, array{string}> */
@@ -330,18 +352,11 @@ class RunCommandActionTest extends TestCase
     }
 
     #[DataProvider('hidingSteps')]
-    public function test_approval_text_shows_no_command_when_hiding_throws(string $step): void
+    public function test_approval_text_shows_no_command_when_hiding_returns_nothing(string $step): void
     {
         $redactor = Mockery::mock(ActionRedactor::class, [new WikiRedactor])->makePartial();
-        $redactor->shouldReceive($step)->andReturnUsing(fn (string $text): string => $text === 'PC-01' ? $text : throw new \RuntimeException('made up'));
-
-        $this->assertSame('Run command on PC-01: [cmd] the command could not be shown', $this->textWith($redactor));
-    }
-
-    public function test_approval_text_shows_no_command_when_hiding_returns_nothing(): void
-    {
-        $redactor = Mockery::mock(ActionRedactor::class, [new WikiRedactor])->makePartial();
-        $redactor->shouldReceive('redactCommandString')->andReturn('');
+        $redactor->shouldReceive('redactCommandString')->andReturnUsing(fn (string $text): string => $text)->byDefault();
+        $redactor->shouldReceive($step)->andReturnUsing(fn (string $text): string => $text === 'whoami' ? '' : $text);
 
         $this->assertSame('Run command on PC-01: [cmd] the command could not be shown', $this->textWith($redactor));
     }
@@ -372,6 +387,25 @@ class RunCommandActionTest extends TestCase
         $this->assertSame('Run command on PC-01: [cmd] the command could not be shown', $this->textWith($redactor));
     }
 
+    /** What the rules for text hide in the command alone must be hidden with the text in front too. */
+    public function test_approval_text_shows_no_command_when_the_text_in_front_stops_the_hiding(): void
+    {
+        $redactor = Mockery::mock(ActionRedactor::class, [new WikiRedactor])->makePartial();
+        $redactor->shouldReceive('redactCommandString')->andReturnUsing(fn (string $text): string => $text);
+        $redactor->shouldReceive('redactString')->andReturnUsing(fn (string $text): string => $text === 'whoami' ? '[REDACTED:credential]' : $text);
+
+        $this->assertSame('Run command on PC-01: [cmd] the command could not be shown', $this->textWith($redactor));
+    }
+
+    /** The text in front that the rules read holds the device name as it came, not the name with codes. */
+    public function test_approval_text_checks_the_command_behind_the_name_as_it_came(): void
+    {
+        $redactor = Mockery::mock(ActionRedactor::class, [new WikiRedactor])->makePartial();
+        $redactor->shouldReceive('redactString')->andReturnUsing(fn (string $text): string => str_replace('PC│01: [cmd] whoami', 'PC│01: [cmd] [REDACTED:credential]', $text));
+
+        $this->assertSame('Run command on (some characters are shown as codes: PC\u{2502}01): [cmd] the command could not be shown', $this->textWith($redactor, 'PC│01'));
+    }
+
     /** @return array<string, array{string, string}> */
     public static function deviceNames(): array
     {
@@ -389,10 +423,17 @@ class RunCommandActionTest extends TestCase
         $this->assertSame("Run command on {$expected}: [cmd] 1 line\n│ whoami", $this->action->approvalText(['cmd' => 'whoami', 'shell' => 'cmd'], $device));
     }
 
-    public function test_approval_text_shows_no_device_name_when_hiding_throws(): void
+    /** @return array<string, array{\Throwable}> */
+    public static function failures(): array
+    {
+        return ['an exception' => [new \RuntimeException('made up')], 'an error' => [new \TypeError('made up')]];
+    }
+
+    #[DataProvider('failures')]
+    public function test_approval_text_shows_no_device_name_when_hiding_throws(\Throwable $failure): void
     {
         $redactor = Mockery::mock(ActionRedactor::class, [new WikiRedactor])->makePartial();
-        $redactor->shouldReceive('redactString')->andThrow(new \RuntimeException('made up'));
+        $redactor->shouldReceive('redactString')->andThrow($failure);
 
         $this->assertSame('Run command on (name not available): [cmd] the command could not be shown', $this->textWith($redactor));
     }

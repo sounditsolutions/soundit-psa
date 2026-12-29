@@ -21,7 +21,8 @@ use App\Services\Tactical\TacticalClient;
  *     and leave the command's outcome unknown.
  *   - the command is a DISCRETE opaque field — NO PSA-side tokenization or shell
  *     concatenation (A2); only an outer trim() for the empty-check. The trimmed
- *     string is what is hashed, displayed, AND executed (displayed==hashed==run).
+ *     string is what is hashed AND executed (hashed==run). Staff see it as summary()
+ *     or approvalText() shows it, with secrets hidden.
  *   - the dangerous body fields (custom_shell / env_vars / run_as_user) are
  *     pinned in TacticalClient::cmd, never threaded from input (C1).
  *
