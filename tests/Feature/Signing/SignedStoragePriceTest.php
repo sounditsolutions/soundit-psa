@@ -14,6 +14,7 @@ use App\Services\Signing\SigningService;
 use App\Support\TieredPricing;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -316,6 +317,45 @@ class SignedStoragePriceTest extends TestCase
         $this->assertSame(['unit_price', 'pricing_tiers', 'pricing_mode'], array_column(array_filter($plan['changes'], fn (array $change) => $change['line_id'] === $this->rows[0]), 'field'));
         $this->assertSame('applied', $this->billing()->rerun($document, $this->admin, $plan['code'])['status']);
         $this->assertSame(self::CARD_AS_BANDS, $this->bands());
+    }
+
+    public static function driftCases(): array
+    {
+        $own = json_encode([['up_to' => 5, 'unit_price' => 50], ['up_to' => null, 'unit_price' => 40]]);
+
+        return [
+            'a card with another first rate' => [self::CARD, [], ': unit_price, pricing_tiers, pricing_mode'],
+            'a card whose first rate is the line\'s' => [[[100, '45.00'], [null, '40.00']], [], ': pricing_tiers, pricing_mode'],
+            'flat with a product' => [[], [], ': pricing_tiers, pricing_mode'],
+            'bands of its own' => [self::CARD, ['pricing_tiers' => $own], null],
+            'no product' => [[], ['sku_id' => null], null],
+        ];
+    }
+
+    /** What docs/INSTALL.md says contract-lines:drift prints for an applied storage line. */
+    #[DataProvider('driftCases')]
+    public function test_the_drift_report_lists_an_applied_storage_line_as_install_says(array $card, array $with, ?string $columns): void
+    {
+        $this->assertStringContainsString(
+            'A backup-storage line that names a product and has no rate bands on its contract line is listed as changed once its signed billing has been applied (`pricing_tiers` and `pricing_mode`, and `unit_price` where the signed card\'s first rate differs from the line\'s)',
+            file_get_contents(base_path('docs/INSTALL.md')),
+        );
+        $this->card($card);
+        $this->storageLine($with);
+        $this->assertStringContainsString('drift=0 ', $this->drift(), 'Nothing is listed before the apply');
+        $this->agreement();
+        $printed = $this->drift();
+        $this->assertSame(1, ContractActivity::where('action', BillingApplyOnSign::APPLIED)->count(), 'Signing applied it');
+        $this->assertStringContainsString($columns === null ? 'drift=0 ' : 'drift=1 ', $printed);
+        preg_match_all('/\| changed(.*?) *\|/', $printed, $listed);
+        $this->assertSame($columns === null ? [] : [$columns], $listed[1]);
+    }
+
+    private function drift(): string
+    {
+        Artisan::call('contract-lines:drift');
+
+        return Artisan::output();
     }
 
     private function applied(SignableDocument $document): ContractActivity
