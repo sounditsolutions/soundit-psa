@@ -194,7 +194,7 @@ class RemovedClientAlertTest extends TestCase
         $this->assertSame($before, $this->table('alerts'));
     }
 
-    public function test_a_comet_event_with_another_database_error_is_run_once(): void
+    public function test_a_comet_event_with_another_database_error_and_no_stored_alert_is_run_once(): void
     {
         $this->device($this->client);
         $runs = 0;
@@ -474,13 +474,18 @@ class RemovedClientAlertTest extends TestCase
     public function test_no_storm_ticket_is_made_for_the_deleted_client_of_the_device(): void
     {
         $this->autoTickets(10);
-        $this->storedAlert(AlertSource::Tactical, null, $this->device($this->client));
+        $device = $this->device($this->client);
+        $alert = $this->storedAlert(AlertSource::Tactical, null, $device);
         $this->client->delete();
 
         $this->assertSame('processed, attempts 0', $this->raise(AlertSource::Tactical));
 
         $this->assertSame(10, Ticket::withTrashed()->count());
-        $this->assertCount(1, $this->lines('warning'));
+        $this->assertSame([[
+            'level' => 'warning',
+            'message' => '[Tactical Alert] No automatic ticket was made: the client was removed',
+            'context' => ['alert_id' => $alert->id, 'source' => 'tactical', 'client_id' => $this->client->id, 'asset_id' => $device->id],
+        ]], $this->lines('warning'));
         $this->assertNull(Alert::sole()->client_id);
     }
 
