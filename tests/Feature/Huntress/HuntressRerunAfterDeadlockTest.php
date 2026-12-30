@@ -8,6 +8,7 @@ use App\Models\Setting;
 use App\Models\Ticket;
 use App\Models\User;
 use App\Services\AlertService;
+use App\Services\ClientService;
 use Illuminate\Database\Events\TransactionRolledBack;
 use Illuminate\Database\QueryException;
 use Illuminate\Log\Events\MessageLogged;
@@ -40,6 +41,7 @@ class HuntressRerunAfterDeadlockTest extends TestCase
         parent::setUp();
         $this->assertSame(':memory:', DB::connection()->getDatabaseName(), 'These tests build their database again');
         $this->artisan('migrate:fresh')->assertSuccessful();
+        config(['queue.default' => 'database']);
         Http::fake();
         Http::preventStrayRequests();
         [$user] = User::factory()->count(3)->create(['is_active' => true])->all();
@@ -66,8 +68,11 @@ class HuntressRerunAfterDeadlockTest extends TestCase
         return new QueryException('test', 'insert', [], new \PDOException('Deadlock found when trying to get lock'));
     }
 
-    /** The first run ends in a deadlock after its ticket was written; then the client gets $values. */
-    private function deadlockOnceThen(array $values): void
+    /**
+     * The first run ends in a deadlock after its ticket was written. Then the client gets $change,
+     * or $change is called.
+     */
+    private function deadlockOnceThen(array|callable $change): void
     {
         $tries = 0;
         Alert::creating(function () use (&$tries): void {
@@ -76,10 +81,12 @@ class HuntressRerunAfterDeadlockTest extends TestCase
             }
         });
         $undone = false;
-        Event::listen(TransactionRolledBack::class, function () use ($values, &$undone): void {
-            if (! $undone && $values !== []) {
+        Event::listen(TransactionRolledBack::class, function () use ($change, &$undone): void {
+            if (! $undone) {
                 $undone = true;
-                DB::table('clients')->where('id', $this->client->id)->update($values);
+                is_array($change)
+                    ? DB::table('clients')->where('id', $this->client->id)->update($change)
+                    : $change();
             }
         });
     }
@@ -88,6 +95,7 @@ class HuntressRerunAfterDeadlockTest extends TestCase
     {
         $response->assertStatus(500)->assertExactJson(['code' => 'ServerError', 'message' => 'The ticket was not created.']);
         $this->assertSame([0, 0], [Ticket::count(), Alert::count()]);
+        $this->assertSame(0, DB::table('jobs')->count());
         $this->assertSame([[
             'error',
             '[Huntress CW] Incident refused, no ticket was made: its client is not available any more',
@@ -116,8 +124,9 @@ class HuntressRerunAfterDeadlockTest extends TestCase
         $this->assertSame([[
             'warning',
             '[Huntress CW] Could not resolve client — incident will be dropped as unmapped',
-            ['company_id' => null, 'org_name' => 'Synthetic Title Org'],
+            ['record_id' => 9182, 'client_id' => $this->client->id],
         ]], $this->logs);
+        $this->assertSame(0, DB::table('jobs')->count());
     }
 
     /** @return array<string, array{array<string, mixed>}> */
@@ -137,14 +146,68 @@ class HuntressRerunAfterDeadlockTest extends TestCase
         $this->assertRefused($this->send(), $this->client->id);
     }
 
+    public function test_a_client_merged_after_a_deadlock_is_an_error(): void
+    {
+        $survivor = Client::factory()->create(['name' => 'Synthetic Survivor', 'is_active' => true]);
+        $this->deadlockOnceThen(fn () => app(ClientService::class)->mergeClients($survivor, $this->client, User::value('id')));
+
+        $response = $this->send();
+
+        $this->assertSame([true, false], [$this->client->refresh()->trashed(), $survivor->refresh()->trashed()]);
+        $this->assertRefused($response, $this->client->id);
+    }
+
+    /** The last run finds none; the client of the second run still exists, the one of the first does not. */
+    public function test_a_removed_client_of_the_first_run_is_an_error_when_the_one_of_the_second_still_exists(): void
+    {
+        $next = Client::factory()->create(['name' => 'Synthetic Title Org', 'is_active' => true]);
+        $this->deadlockOnceThen(['deleted_at' => '2026-01-01 00:00:00']);
+        $tries = 0;
+        Alert::creating(function () use (&$tries): void {
+            if (++$tries === 1) {
+                throw $this->deadlock();
+            }
+        });
+        $undone = 0;
+        Event::listen(TransactionRolledBack::class, function () use ($next, &$undone): void {
+            if (++$undone === 2) {
+                DB::table('clients')->where('id', $next->id)->update(['is_active' => false]);
+            }
+        });
+
+        $response = $this->send();
+
+        $this->assertSame(1, $tries, 'The second run must have found the other client');
+        $this->assertRefused($response, $this->client->id);
+    }
+
+    public function test_an_incident_is_not_dropped_when_the_client_cannot_be_read_again(): void
+    {
+        $this->deadlockOnceThen(function (): void {
+            DB::table('clients')->where('id', $this->client->id)->update(['is_active' => false]);
+            DB::connection()->beforeExecuting(function (string $query): void {
+                if (str_starts_with($query, 'select "id" from "clients"')) {
+                    throw new \RuntimeException('Synthetic read failure');
+                }
+            });
+        });
+
+        $response = $this->send();
+
+        $this->assertSame([500, 'Synthetic read failure'], [$response->status(), $response->exception?->getMessage()]);
+        $this->assertSame([0, 0], [Ticket::count(), Alert::count()]);
+        $this->assertSame(0, DB::table('jobs')->count());
+    }
+
     public function test_a_deadlock_alone_makes_one_ticket_on_the_next_run(): void
     {
-        $this->deadlockOnceThen([]);
+        $this->deadlockOnceThen(fn () => null);
 
         $this->send()->assertStatus(201);
 
         $this->assertSame([$this->client->id], Ticket::pluck('client_id')->all());
         $this->assertSame([$this->client->id], Alert::pluck('client_id')->all());
+        $this->assertGreaterThan(0, DB::table('jobs')->count(), 'A ticket that stays must start jobs');
     }
 
     public function test_the_error_names_the_client_that_was_found_last(): void

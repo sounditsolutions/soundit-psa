@@ -44,7 +44,7 @@ class HuntressService
      * or a lock wait timeout, and the client is then resolved again.
      *
      * @throws HuntressIncidentRefusedException when the client is removed at the last run, or
-     *                                          when a run finds none and the client that an
+     *                                          when a run finds none and a client that an
      *                                          earlier run found is removed
      */
     public function createTicketFromCw(array $data): array
@@ -57,26 +57,26 @@ class HuntressService
         // with promotion/polling. An upsert must never reassign an alert between the
         // poller's final authority check and resolution, or commit without its candidate.
         // This is local database work only; no vendor request is made under the mutex.
-        $foundClientId = null;
+        $foundClientIds = [];
         try {
-            return $this->alertService->transaction(function () use ($data, $cwReceivedAt, &$foundClientId) {
+            return $this->alertService->transaction(function () use ($data, $cwReceivedAt, &$foundClientIds) {
                 DB::table('huntress_link_mutex')->where('id', 1)->increment('version');
 
-                return $this->createTicketFromCwLocked($data, $cwReceivedAt, $foundClientId);
+                return $this->createTicketFromCwLocked($data, $cwReceivedAt, $foundClientIds);
             });
-        } catch (AlertClientRemovedException|HuntressIncidentRefusedException) {
+        } catch (AlertClientRemovedException|HuntressIncidentRefusedException $e) {
             // Numbers only: no title, text or link.
             Log::error('[Huntress CW] Incident refused, no ticket was made: its client is not available any more', [
                 'record_id' => $this->incidentRecordId($this->sanitizeString($data['initialDescription'] ?? '', 65535)),
-                'client_id' => $foundClientId,
+                'client_id' => $e->clientId,
             ]);
 
-            throw new HuntressIncidentRefusedException;
+            throw new HuntressIncidentRefusedException($e->clientId);
         }
     }
 
-    /** @param  int|null  $foundClientId  the client the last run found, kept for the next run */
-    private function createTicketFromCwLocked(array $data, string $cwReceivedAt, ?int &$foundClientId): array
+    /** @param  list<int>  $foundClientIds  the clients that the runs found, kept for the next run */
+    private function createTicketFromCwLocked(array $data, string $cwReceivedAt, array &$foundClientIds): array
     {
         $rawSubject = $data['summary'] ?? 'Huntress Incident Report';
         $subject = $this->sanitizeString($rawSubject, 255);
@@ -90,10 +90,21 @@ class HuntressService
         // operational client), else payload company.id, else org-name match.
         $client = $this->resolveClient($data, $parsed['organization'], $description);
 
-        // The client that an earlier run found was removed. When it still exists and is not found
-        // any more, its number or name was changed or it was made inactive: dropped as unmapped.
-        if (! $client && AlertService::clientIsRemoved($foundClientId)) {
-            throw new HuntressIncidentRefusedException;
+        if (! $client && $foundClientIds !== []) {
+            foreach (array_reverse($foundClientIds) as $foundClientId) {
+                if (AlertService::clientIsRemoved($foundClientId)) {
+                    throw new HuntressIncidentRefusedException($foundClientId);
+                }
+            }
+
+            // Every client that was found still exists: its number or name was changed, or it was
+            // made inactive. The incident is dropped as unmapped. Numbers only: no title, text or link.
+            Log::warning('[Huntress CW] Could not resolve client — incident will be dropped as unmapped', [
+                'record_id' => $this->incidentRecordId($description),
+                'client_id' => end($foundClientIds),
+            ]);
+
+            return $this->droppedAsUnmapped($subject);
         }
 
         // Silently drop incidents for unmapped organizations
@@ -107,17 +118,13 @@ class HuntressService
                 'subject' => $subject,
             ]);
 
-            return [
-                'id' => 0,
-                'summary' => $subject,
-                '_info' => ['notes' => 'Dropped — organization not mapped to a client'],
-            ];
+            return $this->droppedAsUnmapped($subject);
         }
 
         // This waits for a merge of the client that is running, and holds the client to the end
         // of the transaction. It comes before the ticket is written, because writing a ticket
         // starts jobs. Lock order: huntress_link_mutex, client, ticket, alert.
-        $foundClientId = $client->id;
+        $foundClientIds[] = $client->id;
         if (AlertService::clientIsRemoved($client->id)) {
             throw new AlertClientRemovedException(AlertSource::Huntress, $client->id, null);
         }
@@ -490,7 +497,7 @@ class HuntressService
      *     no longer comes first.
      *  3. A name match on the org name parsed from the title: clients.name equality under the
      *     database collation (case-insensitive on MariaDB's default collation).
-     *  4. null (the caller drops the incident as unmapped, or refuses it when the client that
+     *  4. null (the caller drops the incident as unmapped, or refuses it when a client that
      *     an earlier run found is removed).
      * When (1) resolves and the payload company.id is numeric (is_numeric, so "abc" or "5x"
      * never count) and its integer value is positive and differs from the resolved client's id,
@@ -545,6 +552,15 @@ class HuntressService
         }
 
         return null;
+    }
+
+    private function droppedAsUnmapped(string $subject): array
+    {
+        return [
+            'id' => 0,
+            'summary' => $subject,
+            '_info' => ['notes' => 'Dropped — organization not mapped to a client'],
+        ];
     }
 
     private function incidentReportUrl(string $description): ?string
