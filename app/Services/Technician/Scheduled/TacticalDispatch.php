@@ -4,6 +4,7 @@ namespace App\Services\Technician\Scheduled;
 
 use App\Models\Asset;
 use App\Models\User;
+use App\Services\Tactical\MatchingSendLock;
 use App\Services\Tactical\TacticalActionConfirmToken;
 use App\Services\Tactical\TacticalActionService;
 use Illuminate\Support\Facades\DB;
@@ -25,6 +26,7 @@ final class TacticalDispatch
         // Only the intent winner sends. Neither transport uncertainty nor process death retries.
         // Uncertainty starts at the send: a failure before it provably left nothing behind.
         $outcome = 'failed';
+        $failureReason = 'no_vendor_request';
         $action = null;
         try {
             $row = DB::table('scheduled_authorizations')->find($id);
@@ -58,6 +60,11 @@ final class TacticalDispatch
             } elseif (in_array($result->status, ['denied', 'rejected', 'blocked'], true)) {
                 // The bus classifies these before execute(): no request reached the provider.
                 $outcome = 'failed';
+                $failureReason = match ($result->matchingSend) {
+                    MatchingSendLock::BUSY => 'matching_send_in_progress',
+                    MatchingSendLock::UNAVAILABLE => 'matching_send_check_failed',
+                    default => $failureReason,
+                };
             }
         } catch (\Throwable) {
             // No raw vendor/command bytes to logs, flash or scheduled notes.
@@ -70,7 +77,7 @@ final class TacticalDispatch
         }
         // Every 'failed' above is decided before the send, so this dispatcher — and only
         // this dispatcher — may state that no request reached the provider.
-        if (! $this->coordinator->settle($id, $nonce, $outcome, $outcome === 'failed' ? 'no_vendor_request' : null)) {
+        if (! $this->coordinator->settle($id, $nonce, $outcome, $outcome === 'failed' ? $failureReason : null)) {
             // These synchronous endpoints have no stable vendor operation ID.
             $this->coordinator->lateReceipt($id, $nonce, 'tactical', null, $outcome);
 

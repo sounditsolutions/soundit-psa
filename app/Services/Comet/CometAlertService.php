@@ -10,6 +10,7 @@ use App\Models\Asset;
 use App\Models\Setting;
 use App\Services\AlertService;
 use App\Support\CometConfig;
+use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -24,12 +25,26 @@ use Illuminate\Support\Facades\Log;
  * matched nothing, NOT which of its guards (classification scale vs exact
  * status code) was responsible. Everything here is robust to either.
  *
- * SERIES IDENTITY IS REQUIRED, NEVER DEGRADED (psa-enpew.6): one alert row
- * per device + protected item (SourceGUID) + storage vault (DestinationGUID),
- * classification-scale-free ('backup' token). A payload missing ANY identity
- * field is dropped loudly — silently falling back to a device-wide key would
- * let an unrelated success resolve a different backup's failure, which is the
- * original defect wearing a new key.
+ * SERIES IDENTITY IS REQUIRED, NEVER DEGRADED (psa-enpew.6): a series is one
+ * device + protected item (SourceGUID) + storage vault (DestinationGUID),
+ * classification-scale-free ('backup' token). It has one alert row under its
+ * plain key, and one more per client under a second key when the device has
+ * moved away from the client of the first (next section). A payload missing
+ * ANY identity field is dropped loudly — silently falling back to a device-wide
+ * key would let an unrelated success resolve a different backup's failure,
+ * which is the original defect wearing a new key.
+ *
+ * A MOVED DEVICE GETS ITS OWN ROW: a device can move to another
+ * client and keep its Comet number. pickAlert() chooses the row for a
+ * failure and for a success alike:
+ * - a device record with this Comet number is found: its client decides. The
+ *   row under the second key for that client, if there is one; else the plain
+ *   row, if it has the same client or none; else there is no row yet;
+ * - no live device record has the number (a retired one counts as none): the
+ *   device the plain row is linked to decides, if that device now has another
+ *   client than the row, or none. In every other case the plain row is used.
+ * The row not used is not changed. A device that moves back uses the plain row
+ * again. Each row has its own watermark.
  *
  * EVENT ORDERING (psa-enpew.5/.6): Comet documents webhook delivery as
  * parallel and possibly re-ordered/retried, so state changes are ordered by
@@ -44,10 +59,11 @@ use Illuminate\Support\Facades\Log;
  *   watermark, so a delayed older failure cannot reopen a series that a newer
  *   success has vouched for (no row at all = nothing to advance: watermarks
  *   exist once a series has alerted once);
- * - each series' read-decide-write runs in a transaction holding a
- *   lockForUpdate() on the series row (no-op on SQLite, real row lock on
- *   MariaDB), and the create race under the unique (source, source_alert_id)
- *   key is retried once as an update.
+ * - each series' read-decide-write runs in a transaction that first takes
+ *   lockForUpdate() on the plain row, also when another row of the series is
+ *   the one used (no-op on SQLite; a row lock on MariaDB, if the row exists).
+ *   withSeriesRow() says what happens when two events race for a row that is
+ *   not there yet.
  *
  * Every drop path is deliberate and visible: unrouteable payloads log at
  * WARNING (silent non-matching is the exact defect this repairs) and stamp
@@ -59,6 +75,11 @@ use Illuminate\Support\Facades\Log;
  */
 class CometAlertService
 {
+    use DetectsConcurrencyErrors;
+
+    /** How often one transaction is started when the database ends it with a deadlock or a lock wait timeout. */
+    private const DEADLOCK_TRIES = 3;
+
     public function __construct(
         private readonly AlertService $alertService,
     ) {}
@@ -174,17 +195,30 @@ class CometAlertService
 
     /**
      * Run one series' read-decide-write atomically. The closure re-reads the
-     * series row under lockForUpdate(), so two parallel deliveries cannot both
-     * act on the same stale watermark. When NO row exists there is nothing to
-     * lock — two parallel first-failures can race the insert, the unique
-     * (source, source_alert_id) key fails the loser, and one retry takes the
-     * now-existing row through the locked update path instead of 500ing.
+     * plain row under lockForUpdate(), so two parallel deliveries cannot both
+     * act on the same stale watermark.
+     *
+     * A locking read that finds no row locks the gap where it would be. So two
+     * first failures of one series can deadlock, and so can an event of a
+     * neighbouring series that inserts into that gap. The database rolls one of
+     * the two back, and it is run again from fresh reads. A lock wait that times
+     * out is run again in the same way. When the last try also ends so, the
+     * exception goes to the caller.
+     *
+     * Any other failed query, such as an insert that meets the unique
+     * (source, source_alert_id) key, is tried once more, but only when the plain
+     * row exists by then. $seriesKey is the plain key: a row under a second key
+     * is only made while the plain row exists and is locked.
      */
     private function withSeriesRow(string $seriesKey, \Closure $apply): CometJobEventOutcome
     {
         try {
-            return DB::transaction($apply);
+            return DB::transaction($apply, self::DEADLOCK_TRIES);
         } catch (QueryException $e) {
+            if ($this->causedByConcurrencyError($e)) {
+                throw $e;
+            }
+
             $rowNowExists = Alert::where('source', AlertSource::Comet)
                 ->where('source_alert_id', $seriesKey)
                 ->exists();
@@ -193,8 +227,93 @@ class CometAlertService
                 throw $e;
             }
 
-            return DB::transaction($apply);
+            return DB::transaction($apply, self::DEADLOCK_TRIES);
         }
+    }
+
+    /**
+     * The alert row this event may write to, for a failure and a success alike.
+     *
+     * Order matters. The plain row is locked before anything else is read. When
+     * that row exists, the lock makes two events of one series wait for each
+     * other, whichever row they use; withSeriesRow() says what happens when it
+     * does not. On MariaDB the first plain SELECT of a transaction fixes what
+     * later ones see, so a device read before the lock could be out of date.
+     * The device is read without a lock, because code that writes a device and
+     * then its alerts takes the two locks in the other order. The insert of an
+     * alert that is linked to a device still waits for a write to that device.
+     *
+     * In the result, alert is the row to use, or null when there is none yet;
+     * series_key is the key of that row, or of the row to create; device is the
+     * one whose client decided, or null when it is not known; left_alone is the
+     * plain row when series_key is a second key.
+     *
+     * @return array{alert: ?Alert, series_key: string, device: ?Asset, left_alone: ?Alert}
+     */
+    private function pickAlert(array $identity): array
+    {
+        $plainKey = $identity['series_key'];
+        $plain = $this->lockAlert($plainKey);
+
+        $device = Asset::where('comet_device_id', $identity['device_id'])->first()
+            ?? $this->linkedDeviceOfOtherClient($plain);
+
+        if (! $device) {
+            if ($plain?->client_id !== null) {
+                Log::info('[Comet Alert] No live device has this Comet number; the event goes to the alert of the series', [
+                    'alert_id' => $plain->id,
+                    'alert_client_id' => $plain->client_id,
+                ]);
+            }
+
+            return ['alert' => $plain, 'series_key' => $plainKey, 'device' => null, 'left_alone' => null];
+        }
+
+        $clientKey = CometJobCodes::clientSeriesKey($plainKey, $device->client_id);
+        $second = $this->lockAlert($clientKey);
+
+        if (! $second && (! $plain || ! AlertService::belongsToOtherClient($plain, $device->client_id))) {
+            return ['alert' => $plain, 'series_key' => $plainKey, 'device' => $device, 'left_alone' => null];
+        }
+
+        return ['alert' => $second, 'series_key' => $clientKey, 'device' => $device, 'left_alone' => $plain];
+    }
+
+    private function lockAlert(string $key): ?Alert
+    {
+        return Alert::where('source', AlertSource::Comet)
+            ->where('source_alert_id', $key)
+            ->lockForUpdate()
+            ->first();
+    }
+
+    /**
+     * The device the alert is linked to, when the alert has a client and that
+     * device now has another one or none. Null in every other case, also for a
+     * retired device.
+     */
+    private function linkedDeviceOfOtherClient(?Alert $alert): ?Asset
+    {
+        $device = $alert?->asset_id === null ? null : Asset::find($alert->asset_id);
+
+        return $device && AlertService::belongsToOtherClient($alert, $device->client_id) ? $device : null;
+    }
+
+    /**
+     * The warning for an event written under a second key; none without a plain row.
+     * Numbers only: the names belong to one of two clients.
+     */
+    private function warnIfSecondAlert(array $pick): void
+    {
+        if ($pick['left_alone'] === null) {
+            return;
+        }
+
+        Log::warning('[Comet Alert] Event written to a second alert of the series; the first alert is left unchanged', [
+            'alert_id' => $pick['left_alone']->id,
+            'alert_client_id' => $pick['left_alone']->client_id,
+            'incoming_client_id' => $pick['device']?->client_id,
+        ]);
     }
 
     private function applyJobFailure(array $data, array $identity): CometJobEventOutcome
@@ -206,15 +325,10 @@ class CometAlertService
         $totalSize = $data['TotalSize'] ?? null;
         $eventTime = $identity['event_time'];
 
-        $asset = Asset::where('comet_device_id', $identity['device_id'])->first();
+        $pick = $this->pickAlert($identity);
+        $existing = $pick['alert'];
+        $asset = $pick['device'];
         $clientId = $asset?->client_id;
-
-        if (! $clientId) {
-            Log::info('[Comet Alert] No client match for device, creating unlinked alert', [
-                'username' => $username,
-                'device_id' => $identity['device_id'],
-            ]);
-        }
 
         $hostname = $asset?->hostname ?? $username ?? 'Unknown';
         $jobType = CometJobCodes::classificationLabel(is_int($classification) ? $classification : null);
@@ -251,18 +365,19 @@ class CometAlertService
             'last_event_guid' => $identity['guid'],
         ];
 
-        // One row per series regardless of status (unique source + source_alert_id).
-        $existing = Alert::where('source', AlertSource::Comet)
-            ->where('source_alert_id', $identity['series_key'])
-            ->lockForUpdate()
-            ->first();
-
         if (! $existing) {
+            if (! $clientId) {
+                Log::info('[Comet Alert] No client match for device, creating unlinked alert', [
+                    'username' => $username,
+                    'device_id' => $identity['device_id'],
+                ]);
+            }
+
             $alert = Alert::create([
                 'asset_id' => $asset?->id,
                 'client_id' => $clientId,
                 'source' => AlertSource::Comet,
-                'source_alert_id' => $identity['series_key'],
+                'source_alert_id' => $pick['series_key'],
                 'severity' => AlertSeverity::fromVendor(AlertSource::Comet, null),
                 'status' => AlertStatus::Active,
                 'title' => $title,
@@ -272,9 +387,11 @@ class CometAlertService
                 'fired_at' => Carbon::createFromTimestamp($eventTime),
             ]);
 
+            $this->warnIfSecondAlert($pick);
+
             Log::info('[Comet Alert] Alert created', [
                 'alert_id' => $alert->id,
-                'source_alert_id' => $identity['series_key'],
+                'source_alert_id' => $pick['series_key'],
                 'hostname' => $hostname,
                 'status' => $status,
                 'client_id' => $clientId,
@@ -291,7 +408,7 @@ class CometAlertService
             // reason travels in stale_because, which is accurate on both arms.
             Log::info('[Comet Alert] Stale/replayed failure event ignored', [
                 'alert_id' => $existing->id,
-                'source_alert_id' => $identity['series_key'],
+                'source_alert_id' => $pick['series_key'],
                 'event_time' => $eventTime,
                 'stale_because' => $stale,
             ]);
@@ -315,9 +432,11 @@ class CometAlertService
                 'metadata' => array_merge($existing->metadata ?? [], $metadata),
             ]);
 
+            $this->warnIfSecondAlert($pick);
+
             Log::info('[Comet Alert] Resolved alert reopened by new failure', [
                 'alert_id' => $existing->id,
-                'source_alert_id' => $identity['series_key'],
+                'source_alert_id' => $pick['series_key'],
                 'status' => $status,
             ]);
 
@@ -334,9 +453,11 @@ class CometAlertService
             'metadata' => array_merge($existing->metadata ?? [], $metadata),
         ]);
 
+        $this->warnIfSecondAlert($pick);
+
         Log::info('[Comet Alert] Alert re-fired', [
             'alert_id' => $existing->id,
-            'source_alert_id' => $identity['series_key'],
+            'source_alert_id' => $pick['series_key'],
             'status' => $status,
             'refired_count' => $existing->refired_count,
         ]);
@@ -349,14 +470,13 @@ class CometAlertService
         $status = $data['Status'];
         $eventTime = $identity['event_time'];
 
-        $existing = Alert::where('source', AlertSource::Comet)
-            ->where('source_alert_id', $identity['series_key'])
-            ->lockForUpdate()
-            ->first();
+        $pick = $this->pickAlert($identity);
+        $existing = $pick['alert'];
 
         if (! $existing) {
-            // Nothing has ever alerted for this series, so there is no
-            // watermark to advance and nothing to resolve.
+            // Nothing has ever alerted for this series, or only for another
+            // client than the device's: there is no watermark to advance and
+            // nothing to resolve.
             return CometJobEventOutcome::noOpenAlert();
         }
 
@@ -373,14 +493,14 @@ class CometAlertService
                 // the reason instead of the message.
                 Log::warning('[Comet Alert] Stale success rejected, alert stays open', [
                     'alert_id' => $existing->id,
-                    'source_alert_id' => $identity['series_key'],
+                    'source_alert_id' => $pick['series_key'],
                     'event_time' => $eventTime,
                     'stale_because' => $stale,
                 ]);
             } else {
                 Log::info('[Comet Alert] Stale/replayed success ignored', [
                     'alert_id' => $existing->id,
-                    'source_alert_id' => $identity['series_key'],
+                    'source_alert_id' => $pick['series_key'],
                     'event_time' => $eventTime,
                     'stale_because' => $stale,
                 ]);
@@ -401,6 +521,7 @@ class CometAlertService
         $existing->update([
             'metadata' => array_merge($existing->metadata ?? [], $watermark),
         ]);
+        $this->warnIfSecondAlert($pick);
 
         if (! $isOpen) {
             // Already resolved — but the watermark above still advanced, so a
@@ -408,7 +529,7 @@ class CometAlertService
             // stale instead of reopening a series this success vouched for.
             Log::debug('[Comet Alert] Success for an already-resolved series — watermark advanced', [
                 'alert_id' => $existing->id,
-                'source_alert_id' => $identity['series_key'],
+                'source_alert_id' => $pick['series_key'],
                 'event_time' => $eventTime,
             ]);
 
@@ -419,7 +540,7 @@ class CometAlertService
 
         Log::info('[Comet Alert] Alert resolved on job success', [
             'alert_id' => $existing->id,
-            'source_alert_id' => $identity['series_key'],
+            'source_alert_id' => $pick['series_key'],
         ]);
 
         return CometJobEventOutcome::alertResolved($existing);

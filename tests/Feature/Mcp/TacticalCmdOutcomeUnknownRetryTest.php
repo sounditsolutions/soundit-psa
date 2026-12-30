@@ -22,6 +22,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Testing\TestResponse;
 use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
@@ -201,6 +202,67 @@ class TacticalCmdOutcomeUnknownRetryTest extends TestCase
         $this->assertSame(1, TechnicianRun::where('action_type', 'tactical_stage_command')->count());
     }
 
+    /** @return array<string, array{int}> */
+    public static function proxyErrors(): array
+    {
+        return ['HTTP 502' => [502], 'HTTP 503' => [503], 'HTTP 504' => [504], 'HTTP 524' => [524]];
+    }
+
+    private function httpError(int $status): TacticalClientException
+    {
+        return new TacticalClientException("Tactical API error (HTTP {$status})", $status, statusCode: $status, responseBody: '');
+    }
+
+    /** #9584 */
+    #[DataProvider('proxyErrors')]
+    public function test_the_mcp_tool_does_not_resend_a_command_that_got_a_proxy_error(int $status): void
+    {
+        $f = $this->fixture();
+        $token = McpConfig::rotateStaffToken(allowedTools: ['tactical_run_command'], label: 'opsbot');
+        $tactical = Mockery::mock(TacticalClient::class);
+        $tactical->shouldReceive('cmd')->once()->andThrow($this->httpError($status));
+        $this->app->instance(TacticalClient::class, $tactical);
+
+        $first = json_decode($this->text($this->callTool($token, 'tactical_run_command', $this->runArgs($f['client']))), true);
+        $this->assertSame('outcome_unknown', $first['tactical_status']);
+        $this->assertSame('The command was sent, but Tactical gave no answer that shows whether it ran. It may have run. Do not run it again before checking the device.', $first['error']);
+
+        $retry = json_decode($this->text($this->callTool($token, 'tactical_run_command', $this->runArgs($f['client']))), true);
+        $this->assertSame('blocked', $retry['tactical_status']);
+        $this->assertSame('An identical tactical_run_command was sent within the last 24 hours and its outcome is unknown; it may have run. No tactical_run_command was sent: identical re-sends are refused for 24 hours after an unknown outcome. Check the device to find out whether it ran.', $retry['error'], 'the refusal of the MCP tool, not the one of the action bus');
+    }
+
+    /** #9584 */
+    #[DataProvider('proxyErrors')]
+    public function test_an_approved_command_that_got_a_proxy_error_is_closed_and_not_queued(int $status): void
+    {
+        $f = $this->fixture();
+        $this->assertTrue(\App\Support\TacticalConfig::offlineQueueEnabled(), 'precondition: the offline queue is on');
+        $token = McpConfig::rotateStaffToken(allowedTools: ['tactical_stage_command'], label: 'opsbot');
+
+        [$run, $approval] = $this->stageAndApprove($f, $token, $this->httpError($status));
+
+        $this->assertSame('gate_declined', $approval->status);
+        $this->assertSame('The approved command was sent, but Tactical gave no answer that shows whether it ran; it may have run. The run is closed, not reopened for re-approval. Check the device to find out whether it ran.', $approval->message);
+        $this->assertSame(TechnicianRunState::Done, $run->fresh()->state);
+        $this->assertNull($run->fresh()->queued_at);
+        $this->assertSame('outcome_unknown', TechnicianActionLog::where('run_id', $run->id)->latest('id')->value('result_status'));
+
+        $again = json_decode($this->text($this->callTool($token, 'tactical_stage_command', $this->stageArgs($f))), true);
+        $this->assertSame('blocked', $again['tactical_status']);
+    }
+
+    public function test_control_an_approved_command_that_got_a_500_is_reopened(): void
+    {
+        $f = $this->fixture();
+        $token = McpConfig::rotateStaffToken(allowedTools: ['tactical_stage_command'], label: 'opsbot');
+
+        [$run] = $this->stageAndApprove($f, $token, $this->httpError(500));
+
+        $this->assertSame(TechnicianRunState::AwaitingApproval, $run->fresh()->state);
+        $this->assertSame('error', TechnicianActionLog::where('run_id', $run->id)->latest('id')->value('result_status'));
+    }
+
     public function test_control_an_approved_command_that_never_connected_is_reopened(): void
     {
         $f = $this->fixture();
@@ -237,16 +299,23 @@ class TacticalCmdOutcomeUnknownRetryTest extends TestCase
     }
 
     /** #6197: an outcome-unknown whose close loses the fence does not say the run is closed. */
-    public function test_an_outcome_unknown_whose_close_loses_the_claim_does_not_say_closed(): void
+    /** @return array<string, array{int|null}> */
+    public static function unknownOutcomes(): array
+    {
+        return ['timeout after the send' => [null]] + self::proxyErrors();
+    }
+
+    #[DataProvider('unknownOutcomes')]
+    public function test_an_outcome_unknown_whose_close_loses_the_claim_does_not_say_closed(?int $status): void
     {
         $f = $this->fixture();
         $token = McpConfig::rotateStaffToken(allowedTools: ['tactical_stage_command'], label: 'opsbot');
-        $failure = $this->sentThenTimedOut();
+        $failure = $status === null ? $this->sentThenTimedOut() : $this->httpError($status);
 
         [$run, $approval] = $this->stageAndApproveLosingTheClaim($f, $token, fn () => throw $failure);
 
         $this->assertSame('gate_declined', $approval->status);
-        $this->assertSame('Tactical did not answer before the timeout after the approved action was sent; it may have run. The run was not closed: this request no longer holds it, and this request did not reopen it. Check the device to find out whether it ran, and check the run before acting on it again.', $approval->message);
+        $this->assertSame('The approved command was sent, but Tactical gave no answer that shows whether it ran; it may have run. The run was not closed: this request no longer holds it, and this request did not reopen it. Check the device to find out whether it ran, and check the run before acting on it again.', $approval->message);
         $this->assertSame(TechnicianRunState::Executing, $run->fresh()->state, 'the other claim is untouched');
         $this->assertSame('outcome_unknown', TechnicianActionLog::where('run_id', $run->id)->latest('id')->value('result_status'), 'positive control: the outcome-unknown arm ran');
     }
