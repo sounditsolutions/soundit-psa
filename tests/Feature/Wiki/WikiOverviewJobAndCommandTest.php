@@ -7,7 +7,15 @@ use App\Jobs\ComposeClientOverview;
 use App\Models\Client;
 use App\Models\Setting;
 use App\Services\Wiki\WikiOverviewComposer;
+use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Contracts\Queue\Job;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Queue\Events\JobFailed;
+use Illuminate\Queue\TimeoutExceededException;
+use Illuminate\Queue\Worker;
+use Illuminate\Queue\WorkerOptions;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Queue;
 use Mockery\MockInterface;
 use Tests\TestCase;
 
@@ -37,6 +45,36 @@ class WikiOverviewJobAndCommandTest extends TestCase
         (new ComposeClientOverview(999999))->handle(app(WikiOverviewComposer::class));
     }
 
+    public function test_the_job_has_its_own_time_limit_below_the_time_the_queue_gives_it_out_again(): void
+    {
+        config(['queue.connections.database.retry_after' => 90]);
+        Queue::connection('database')->push(new ComposeClientOverview(1));
+        $job = Queue::connection('database')->pop();
+
+        $this->assertSame(80, $this->worker()->limitFor($job, new WorkerOptions(timeout: 30, maxTries: 2)));
+
+        $this->travel(80)->seconds();
+        $this->assertNull(Queue::connection('database')->pop());
+    }
+
+    public function test_a_job_stopped_at_the_limit_is_failed_and_not_given_out_again(): void
+    {
+        config(['queue.connections.database.retry_after' => 90]);
+        Queue::connection('database')->push(new ComposeClientOverview(1));
+        $job = Queue::connection('database')->pop();
+
+        $failed = [];
+        Event::listen(JobFailed::class, function (JobFailed $e) use (&$failed) {
+            $failed[] = $e->exception::class;
+        });
+
+        $this->worker()->stopAtLimit($job, new WorkerOptions(timeout: 30, maxTries: 2));
+
+        $this->travel(91)->seconds();
+        $this->assertNull(Queue::connection('database')->pop()?->getRawBody());
+        $this->assertSame([TimeoutExceededException::class], $failed);
+    }
+
     public function test_command_all_composes_every_client(): void
     {
         Client::factory()->count(3)->create();
@@ -59,5 +97,29 @@ class WikiOverviewJobAndCommandTest extends TestCase
     {
         $this->mock(WikiOverviewComposer::class, fn (MockInterface $m) => $m->shouldReceive('compose')->never());
         $this->artisan('wiki:overview', ['client' => 999999])->assertExitCode(1);
+    }
+
+    /** The framework's worker, which runs its handler for the time limit but does not end the process. */
+    private function worker(): Worker
+    {
+        return new class(app('queue'), app('events'), app(ExceptionHandler::class), fn () => false) extends Worker
+        {
+            public function limitFor(Job $job, WorkerOptions $options): int
+            {
+                return $this->timeoutForJob($job, $options);
+            }
+
+            public function stopAtLimit(Job $job, WorkerOptions $options): void
+            {
+                $before = pcntl_signal_get_handler(SIGALRM);
+                $this->registerTimeoutHandler($job, $options);
+                $this->resetTimeoutHandler();
+                $handler = pcntl_signal_get_handler(SIGALRM);
+                pcntl_signal(SIGALRM, $before);
+                $handler();
+            }
+
+            public function kill($status = 0, $options = null, $reason = null): void {}
+        };
     }
 }
