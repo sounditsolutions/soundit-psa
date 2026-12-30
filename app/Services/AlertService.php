@@ -20,7 +20,7 @@ class AlertService
 {
     use DetectsConcurrencyErrors;
 
-    /** How often transaction() runs its closure, whatever ends a run. */
+    /** The most runs transaction() gives its closure, for every reason together. */
     private const WRITE_TRIES = 3;
 
     public function __construct(
@@ -28,10 +28,14 @@ class AlertService
     ) {}
 
     /**
-     * Run $write in a transaction, and again from the start when it ends in a
-     * deadlock or a lock wait timeout, or refuseRemovedClient() refuses it. All count
-     * towards the same WRITE_TRIES, and so does any other exception $runAgain accepts;
-     * the last exception goes to the caller.
+     * Run $write in a transaction. It is run again from the start when it ends in a
+     * deadlock or a lock wait timeout, in an AlertClientRemovedException, or in another
+     * exception that $runAgain accepts: at most WRITE_TRIES runs for all of these
+     * together. Any other exception, and that of the last run, goes to the caller.
+     *
+     * When this one runs inside another transaction, a deadlock or a lock wait timeout
+     * is not run again: it goes to the caller at once. One in a transaction inside
+     * $write is run again.
      *
      * With $clientIsFixed a removed client is not run again: the caller names the
      * client, so another run would find the same one.
@@ -307,7 +311,8 @@ class AlertService
 
     /**
      * Convert an alert to a ticket. An alert that has a ticket already gets no
-     * second one: that ticket is returned, and its wasRecentlyCreated is false.
+     * second one: that ticket is returned, and its wasRecentlyCreated is false. The
+     * alert is not locked, so two calls at the same moment can still make two tickets.
      *
      * @throws AlertClientRemovedException before anything is written
      */

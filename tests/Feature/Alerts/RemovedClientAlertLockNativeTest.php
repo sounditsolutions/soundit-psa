@@ -215,8 +215,9 @@ class RemovedClientAlertLockNativeTest extends TestCase
     }
 
     /**
-     * The merge has the client locked and wants the alert; the event has the alert.
-     * If the event also asked for a lock on the client, the two would deadlock.
+     * Event first: the event has the alert, and the merge has the client and waits for
+     * the alert. If the event then asked for a lock on the client, the two would deadlock.
+     * Merge first: the merge has both, and the event waits for the alert.
      */
     #[DataProvider('storedAlerts')]
     public function test_a_stored_alert_is_updated_and_moved_without_a_deadlock_native_mariadb(AlertSource $source, AlertStatus $status, string $first): void

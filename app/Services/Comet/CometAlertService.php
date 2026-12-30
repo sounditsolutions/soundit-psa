@@ -212,7 +212,8 @@ class CometAlertService
      * while the plain row exists and is locked.
      *
      * AlertService::transaction() counts every run towards one bound. The
-     * exception of the last one goes to the caller.
+     * exception of the last one goes to the caller. Inside an outer transaction
+     * it does not run a deadlock or a timed-out lock wait again.
      */
     private function withSeriesRow(string $seriesKey, \Closure $apply): CometJobEventOutcome
     {

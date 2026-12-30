@@ -91,9 +91,9 @@ jobs:
       # timeout or a deadlock.
       # The next ten are the Comet backup events of a device that moved to another client.
       # The next four run a client merge against a Comet backup event.
-      # The next thirty are about alerts of a removed client: twenty-two run a client merge
+      # The next thirty are the removed-client alert locks: twenty-two run a client merge
       # against a Comet, Ninja or Tactical alert event or a ticket made from an alert, and
-      # eight bound how often such an event is run and what it logs.
+      # eight bound how often an alert event is run and what it logs.
       # The next eleven run a client merge against the button that attaches an alert to a
       # ticket and the RMM alert endpoint.
       # The last twelve run a client merge against a Huntress incident, and bound how
