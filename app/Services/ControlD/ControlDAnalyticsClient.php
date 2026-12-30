@@ -2,6 +2,7 @@
 
 namespace App\Services\ControlD;
 
+use App\Support\ErrorSummary;
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
 use Illuminate\Support\Facades\Log;
@@ -63,7 +64,7 @@ class ControlDAnalyticsClient
                 ],
             ]);
         } catch (GuzzleException $e) {
-            Log::error("[ControlDAnalytics] Activity log query failed (org: {$orgPk}): {$e->getMessage()}");
+            Log::error("[ControlDAnalytics] Activity log query failed (org: {$orgPk}): ".ErrorSummary::of($e));
             throw new ControlDClientException(
                 "Control D Analytics error: {$e->getMessage()}", $e->getCode(), $e
             );

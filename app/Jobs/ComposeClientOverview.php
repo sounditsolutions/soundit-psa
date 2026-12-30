@@ -21,11 +21,25 @@ use Illuminate\Queue\Middleware\WithoutOverlapping;
  * wiki-overview:<clientId> lock forever on the persistent cache store, silently
  * dropping every future overview recompose for that client. The content-hash skip
  * can't rescue that — the lock stops handle() from running at all. 5 min is ample:
- * a compose is one AI call capped at 1,200 output tokens.
+ * a compose is one AI call capped at 4,096 output tokens.
  */
 class ComposeClientOverview implements ShouldQueue
 {
     use Queueable;
+
+    /**
+     * Seconds, in place of the worker's own limit: a long answer can take about a minute.
+     * It must stay below the queue connection's retry_after (90 by default), or the queue
+     * gives the job out again while it still runs.
+     */
+    public int $timeout = 80;
+
+    /**
+     * A job stopped at the limit is not tried again. The tokens of the AI call it was waiting
+     * for are not counted, and a second try that starts after the lock below has expired
+     * would make that call once more.
+     */
+    public bool $failOnTimeout = true;
 
     public function __construct(public readonly int $clientId) {}
 

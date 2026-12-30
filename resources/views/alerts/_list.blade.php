@@ -5,12 +5,14 @@
        $showFilters — bool (default false) — show filter row
        $showPagination — bool (default true) — show pagination links
        $compact — bool (default false) — hide some columns for embedding
+       $showDetailModal — bool (default true) — include the detail modal; false when the page includes it itself
 --}}
 @php
     $showBulkActions = $showBulkActions ?? true;
     $showFilters = $showFilters ?? false;
     $showPagination = $showPagination ?? true;
     $compact = $compact ?? false;
+    $showDetailModal = $showDetailModal ?? true;
 @endphp
 
 @if($alerts->isEmpty())
@@ -103,6 +105,7 @@
                                     +{{ $alert->refired_count }}
                                 </span>
                             @endif
+                            @include('alerts._moved_device_mark')
                         </td>
                         @if(!$compact)
                             <td class="small">
@@ -207,6 +210,7 @@
                     @if($alert->refired_count > 0)
                         <span class="badge bg-secondary" title="Re-fired {{ $alert->refired_count }} time(s)">+{{ $alert->refired_count }}</span>
                     @endif
+                    @include('alerts._moved_device_mark')
                 </div>
                 <div class="d-flex justify-content-between gap-3 small py-1">
                     <span class="data-label">Source</span>
@@ -294,5 +298,7 @@
         </div>
     @endif
 
-    @include('alerts._detail_modal')
+    @if($showDetailModal)
+        @include('alerts._detail_modal')
+    @endif
 @endif

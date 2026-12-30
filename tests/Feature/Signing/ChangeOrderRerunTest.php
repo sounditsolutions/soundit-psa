@@ -15,7 +15,6 @@ use App\Services\BillingService;
 use App\Services\Signing\BillingApplyOnSign;
 use App\Services\Signing\ChangeOrderChain;
 use App\Services\Signing\SigningService;
-use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
@@ -201,11 +200,13 @@ class ChangeOrderRerunTest extends TestCase
     /** A loop of parent links, which only hand-made rows can form, must end. The alarm turns an endless loop into a failure. */
     public function test_a_loop_of_parent_links_ends(): void
     {
+        if (! function_exists('pcntl_alarm')) {
+            $this->markTestSkipped('Needs the pcntl extension to stop an endless loop.');
+        }
         $agreement = $this->agreement();
         $change = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
         DB::table('signable_documents')->where('id', $agreement->id)->update(['parent_document_id' => $change->id]);
         $chain = ChangeOrderChain::locked($this->contract->id);
-        $this->assertTrue(function_exists('pcntl_alarm'), 'pcntl is needed to stop an endless loop');
         $async = pcntl_async_signals(true);
         pcntl_signal(SIGALRM, fn () => throw new RuntimeException('The loop of parent links did not end'));
         pcntl_alarm(5);
@@ -1077,7 +1078,7 @@ class ChangeOrderRerunTest extends TestCase
     {
         $install = file_get_contents(base_path('docs/INSTALL.md'));
         $this->assertStringContainsString(' It brings every line of the recurring profile to its signed values, except what it keeps, so it **overwrites hand edits** to the rate, rate bands, pricing mode and taxable setting of any line, to the quantity of a fixed line, and to the description of a line that is linked to its signed line. A line without that link must already have the signed description, or it refuses. It keeps, and does not list, the cost override, prepaid override, position, licence types and overage settings of a line, and the quantity of a counted line. If anything on the list has moved', $install);
-        $this->assertStringContainsString("puts the profile lines that were there at that document's newest apply back as they were just before it. A line added to the profile since stays, and licence types stored outside the line's own columns are neither checked nor put back. Otherwise it refuses if one of those lines has changed since, or while a later change order is applied; restore the newest document first. Numbers in a column of their own are compared to six decimals, so the same number written differently does not count as a change. Rate bands are compared as stored: 12 rewritten as 12.0 inside a band counts as a change, and the restore refuses. |", $install);
+        $this->assertStringContainsString("puts the profile lines that were there at that document's newest apply back as they were just before it. A line added to the profile since stays, and licence types stored outside the line's own columns are neither checked nor put back. Otherwise it refuses if one of those lines has changed since, or while a later change order is applied; restore the newest document first. A description is compared as text: any edit to it counts as a change, 365 rewritten as 365.0 or an added space included. Numbers in a column of their own are compared by value, so the same number written differently does not count as a change. Rate bands are compared as stored: 12 rewritten as 12.0 inside a band counts as a change, and the restore refuses. |", $install);
     }
 
     public function test_bands_cleared_by_hand_are_listed_and_written_back(): void
@@ -1102,18 +1103,20 @@ class ChangeOrderRerunTest extends TestCase
         $code = $this->billing()->rerun($change, $this->admin)['plan']['code'];
         $before = [$this->profileLines(), ContractActivity::count()];
         $first = null;
-        DB::listen(function ($query) use (&$first): void {
-            if ($first === null && str_starts_with($query->sql, 'update "recurring_invoice_profile_lines"')) {
+        // Stops the write of line 2 before it reaches the database, the same way on SQLite and on MariaDB.
+        DB::connection()->beforeExecuting(function (string $sql, array $bindings) use (&$first): void {
+            if (str_starts_with(str_replace(['"', '`'], '', $sql), 'update recurring_invoice_profile_lines') && last($bindings) === $this->rows[2]) {
                 $first = $this->profileLine(0)['unit_price'];
+                throw new RuntimeException('example stop');
             }
         });
-        DB::unprepared('create trigger example_stop before update on recurring_invoice_profile_lines when new.id = '.$this->rows[2]." begin select raise(abort, 'example stop'); end");
         try {
             $this->billing()->rerun($change, $this->admin, $code);
-            $this->fail('The second line was written');
-        } catch (QueryException $error) {
-            $this->assertStringContainsString('example stop', $error->getMessage());
+            $stopped = null;
+        } catch (RuntimeException $error) {
+            $stopped = $error->getMessage();
         }
+        $this->assertSame('example stop', $stopped, 'The second line was written');
         $this->assertEquals(48, $first, 'The first line had been written');
         $this->assertSame($before, [$this->profileLines(), ContractActivity::count()]);
     }
@@ -1229,7 +1232,10 @@ class ChangeOrderRerunTest extends TestCase
         $this->assertSame($new, $this->profileLine(0)['description'], 'The signed text is written as it is stored');
     }
 
-    /** Every other stored value the list prints, on both sides. No form would save these; an agreement is used, as a change order refuses them earlier. */
+    /**
+     * Every other stored value the list prints, on both sides. No form would save these; an agreement is used, as a change order refuses them earlier.
+     * MariaDB takes no text in the profile's own number columns, so there those three hold ordinary values.
+     */
     public function test_no_other_stored_value_can_start_a_printed_line(): void
     {
         $agreement = $this->agreementNotApplied();
@@ -1239,7 +1245,10 @@ class ChangeOrderRerunTest extends TestCase
         $lines[1] = ['pricing_tiers' => [['up_to' => "10\n", 'unit_price' => "12\n"], ['up_to' => null, 'unit_price' => "9\n"]]] + $lines[1];
         $lines[2] = ['pricing_tiers' => [['up_to' => null, 'unit_price' => "a\x7F".$b.'status=applied']]] + $lines[2];
         $this->freeze($agreement, $lines);
-        $this->editProfile(0, ['unit_price' => '46'.$b.'status=applied', 'fixed_quantity' => '5'.$b.'status=applied', 'is_taxable' => 'x'.$b]);
+        $anyText = DB::connection()->getDriverName() === 'sqlite';
+        $this->editProfile(0, $anyText
+            ? ['unit_price' => '46'.$b.'status=applied', 'fixed_quantity' => '5'.$b.'status=applied', 'is_taxable' => 'x'.$b]
+            : ['unit_price' => '46.00', 'fixed_quantity' => '5.00', 'is_taxable' => 1]);
         $this->editProfile(1, ['pricing_tiers' => json_encode([['up_to' => "20\n", 'unit_price' => "3\n"], ['up_to' => null, 'unit_price' => "2\n"]])]);
         $this->editProfile(2, ['pricing_tiers' => json_encode([['up_to' => null, 'unit_price' => "b\x7F\nstatus=applied"]])]);
         $plan = $this->billing()->rerun($agreement, $this->admin);
@@ -1251,10 +1260,11 @@ class ChangeOrderRerunTest extends TestCase
         $printed = array_slice($this->lines($output), 2, -1);
         [$first, $second, $third] = [$this->rows[0], $this->rows[1], $this->rows[2]];
         $marks = '\u{000D}\u{000A}\u{001B}\u{0085}\u{2028}';
+        [$rate, $quantity] = $anyText ? ['46'.$marks.'status=applied', '5'.$marks.'status=applied'] : ['46.00', '5.00'];
         $bad = fn (string $letter): string => '[{"up_to":null,"unit_price":"'.$letter;
         $this->assertEqualsCanonicalizing([
-            'Line '.$first.' "Example care", rate: 46'.$marks.'status=applied -> 48'.$marks.'status=applied',
-            'Line '.$first.' "Example care", quantity: 5'.$marks.'status=applied -> 3\u{000A}',
+            'Line '.$first.' "Example care", rate: '.$rate.' -> 48'.$marks.'status=applied',
+            'Line '.$first.' "Example care", quantity: '.$quantity.' -> 3\u{000A}',
             'Line '.$first.' "Example care", taxable: yes -> no',
             'Line '.$second.' "Example endpoints", rate bands: Up to 20\u{000A}: 3\u{000A}; Up to unlimited: 2\u{000A} -> Up to 10\u{000A}: 12\u{000A}; Up to unlimited: 9\u{000A}',
             'Line '.$third.' "Example support", rate bands: '.$bad('b').'\u{007F}\nstatus=applied"}] -> '.$bad('a').'\u{007F}\r\n\u001b\u0085\u2028status=applied"}]',
@@ -1264,8 +1274,9 @@ class ChangeOrderRerunTest extends TestCase
 
     // ---- what a restore compares and leaves ----
 
-    public function test_the_same_number_written_differently_stops_a_restore_only_inside_rate_bands(): void
+    public function test_the_same_number_written_differently_stops_a_restore_in_rate_bands_and_in_a_description(): void
     {
+        $this->contract->lines()->where('sort_order', 0)->update(['description' => '365']);
         $this->agreement();
         $change = $this->finalChangeOrder([0 => ['unit_price' => '48.00']]);
         $this->assertSame('applied', $this->billing()->afterFinal($change, null));
@@ -1278,7 +1289,11 @@ class ChangeOrderRerunTest extends TestCase
         $this->assertSame('refused:restore_line_changed', $this->billing()->restore($change, $this->admin));
         $this->assertSame($lines, $this->profileLines());
         $this->editProfile(1, ['pricing_tiers' => $bands]);
-        $this->editProfile(0, ['unit_price' => '48.000']);
+        $this->editProfile(0, ['description' => '365.0']);
+        $lines = $this->profileLines();
+        $this->assertSame('refused:restore_line_changed', $this->billing()->restore($change, $this->admin));
+        $this->assertSame($lines, $this->profileLines());
+        $this->editProfile(0, ['description' => '365']);
         $this->assertSame('restored', $this->billing()->restore($change, $this->admin));
     }
 
@@ -1332,17 +1347,29 @@ class ChangeOrderRerunTest extends TestCase
         $this->assertSame(1, DB::table('recurring_invoice_profile_line_license_types')->count());
     }
 
-    /** The comparison reads "365" and "365.0" as one number, in a description too, so this edit is overwritten. */
-    public function test_a_restore_reads_the_same_number_written_differently_as_unchanged(): void
+    /** A description is text, so "365.0" for "365" is an edit. A price is a number: another spelling of it is not. */
+    public function test_a_restore_reads_the_same_number_written_differently_as_unchanged_in_a_price_but_not_in_a_description(): void
     {
         $this->contract->lines()->where('sort_order', 0)->update(['description' => '365']);
         $agreement = $this->agreement();
-        foreach (['366', '365.000001'] as $other) {
+        foreach (['366', '365.000001', '365.0'] as $other) {
             $this->editProfile(0, ['description' => $other]);
             $this->assertSame('refused:restore_line_changed', $this->billing()->restore($agreement, $this->admin));
+            $this->assertSame($other, $this->profileLine(0)['description']);
         }
-        $this->editProfile(0, ['description' => '365.0']);
-        $this->assertSame('restored', $this->billing()->restore($agreement, $this->admin));
+        $this->editProfile(0, ['description' => '365']);
+        // The columns store a price in one spelling only, so the other spelling goes into the record.
+        $record = ContractActivity::where('action', BillingApplyOnSign::APPLIED)->sole();
+        $changes = $record->changes;
+        $position = array_search($this->rows[0], array_column($changes['after'], 'id'));
+        $price = (string) $this->profileLine(0)['unit_price'];
+        $amount = number_format((float) $price, 2, '.', '');
+        foreach ([$amount.'00001' => 'refused:restore_line_changed', $amount.'0' => 'restored'] as $recorded => $result) {
+            $this->assertNotSame($price, (string) $recorded);
+            $changes['after'][$position]['unit_price'] = (string) $recorded;
+            DB::table('contract_activities')->where('id', $record->id)->update(['changes' => json_encode($changes)]);
+            $this->assertSame($result, $this->billing()->restore($agreement, $this->admin));
+        }
         $this->assertSame('Example care', $this->profileLine(0)['description']);
     }
 
