@@ -1321,7 +1321,8 @@
         {{-- Unified Alerts --}}
         @php
             $activeAlerts = $asset->activeAlerts;
-            $resolvedAlerts = $asset->alerts()->where('status', 'resolved')->latest('resolved_at')->limit(10)->get();
+            $resolvedAlerts = $asset->alerts()->whereDeviceNotAtOtherClient()->where('status', 'resolved')->latest('resolved_at')->limit(10)->get();
+            $otherClientAlerts = $asset->otherClientAlerts();
         @endphp
         @if($activeAlerts->isNotEmpty() || $resolvedAlerts->isNotEmpty())
         <div class="card shadow-sm mb-3 {{ $activeAlerts->isNotEmpty() ? 'border-warning' : '' }}">
@@ -1605,9 +1606,23 @@
                 @endif
             </div>
         </div>
-        @include('alerts._detail_modal')
-        @else
+        @elseif($otherClientAlerts->isEmpty())
             <p class="text-muted small mb-3">No alerts for this device.</p>
+        @endif
+
+        {{-- Alerts of another client than this device's: apart from the card above, and in none of its counts --}}
+        @if($otherClientAlerts->isNotEmpty())
+        <div class="card shadow-sm mb-3" id="otherClientAlerts">
+            <div class="card-header">
+                <i class="bi bi-bell me-2"></i>Alerts of another client
+            </div>
+            <div class="card-body p-0">
+                @include('alerts._list', ['alerts' => $otherClientAlerts, 'showBulkActions' => false, 'showPagination' => false, 'showDetailModal' => false])
+            </div>
+        </div>
+        @endif
+        @if($activeAlerts->isNotEmpty() || $resolvedAlerts->isNotEmpty() || $otherClientAlerts->isNotEmpty())
+            @include('alerts._detail_modal')
         @endif
 
         {{-- Recent Tickets --}}

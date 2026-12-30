@@ -6,11 +6,13 @@ use App\Models\SignalDelivery;
 use App\Models\SignalDestination;
 use GuzzleHttp\Exception\ConnectException;
 use Illuminate\Support\Str;
+use Symfony\Component\HttpFoundation\Response;
 
 class SignalDeliveryState
 {
     public const TERMINAL_STATUSES = ['acked', 'suppressed', 'timed_out', 'failed'];
 
+    /** The fixed text for a failed call: a status number, with its standard words if it has any, 'connect failed' or the fallback. */
     public static function safeFailureMessage(\Throwable|string $error, string $fallback): string
     {
         if ($error instanceof ConnectException) {
@@ -22,8 +24,9 @@ class SignalDeliveryState
             return $message;
         }
 
-        if (preg_match('/^HTTP\s+\d{3}(?:\s+[-A-Za-z0-9 ._]+)?$/', $message) === 1) {
-            return Str::limit($message, 500, '');
+        // The number is kept. The words beside it are the standard ones, if the number has any.
+        if (preg_match('/^HTTP\s+(\d{3})(?:\s|$)/', $message, $match) === 1) {
+            return trim("HTTP {$match[1]} ".(Response::$statusTexts[(int) $match[1]] ?? ''));
         }
 
         return $fallback;
