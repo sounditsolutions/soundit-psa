@@ -1274,7 +1274,7 @@ class ChangeOrderRerunTest extends TestCase
 
     // ---- what a restore compares and leaves ----
 
-    public function test_the_same_number_written_differently_stops_a_restore_only_inside_rate_bands(): void
+    public function test_the_same_number_written_differently_stops_a_restore_in_rate_bands_and_in_a_description(): void
     {
         $this->contract->lines()->where('sort_order', 0)->update(['description' => '365']);
         $this->agreement();
@@ -1289,9 +1289,11 @@ class ChangeOrderRerunTest extends TestCase
         $this->assertSame('refused:restore_line_changed', $this->billing()->restore($change, $this->admin));
         $this->assertSame($lines, $this->profileLines());
         $this->editProfile(1, ['pricing_tiers' => $bands]);
-        // The description is text, so it keeps the number as it was written.
         $this->editProfile(0, ['description' => '365.0']);
-        $this->assertSame('365.0', $this->profileLine(0)['description']);
+        $lines = $this->profileLines();
+        $this->assertSame('refused:restore_line_changed', $this->billing()->restore($change, $this->admin));
+        $this->assertSame($lines, $this->profileLines());
+        $this->editProfile(0, ['description' => '365']);
         $this->assertSame('restored', $this->billing()->restore($change, $this->admin));
     }
 
