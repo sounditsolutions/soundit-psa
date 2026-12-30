@@ -88,7 +88,9 @@ class AlertController extends Controller
 
         if ($ticket) {
             return redirect()->route('tickets.show', $ticket)
-                ->with('success', "Ticket #{$ticket->id} created from alert.");
+                ->with('success', $ticket->wasRecentlyCreated
+                    ? "Ticket #{$ticket->id} created from alert."
+                    : 'Ticket already exists for this alert.');
         }
 
         return back()->with('error', 'Failed to create ticket from alert.');

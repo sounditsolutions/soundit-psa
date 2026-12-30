@@ -208,7 +208,7 @@ class RemovedClientAlertTest extends TestCase
         $this->assertSame([1, 0], [$runs, Alert::count()]);
     }
 
-    /** The database has ended the outer transaction too, so only its owner may start again. */
+    /** Only the owner of the outer transaction can start again. */
     public function test_a_deadlock_inside_an_outer_transaction_is_not_run_again(): void
     {
         $runs = 0;
@@ -225,6 +225,49 @@ class RemovedClientAlertTest extends TestCase
         }
     }
 
+    /** The row of the series exists, so a query error would be run again. This is not one. */
+    public function test_a_comet_event_with_an_error_that_is_no_query_is_run_once(): void
+    {
+        $this->storedAlert(AlertSource::Comet, $this->client, $this->device($this->client));
+        $runs = 0;
+        Alert::updating(function () use (&$runs): void {
+            $runs++;
+            throw new \RuntimeException('Example');
+        });
+
+        $this->assertSame('500 error', $this->raise(AlertSource::Comet));
+
+        $this->assertSame(1, $runs);
+    }
+
+    #[DataProvider('queuedSources')]
+    public function test_an_event_refused_for_another_clients_alert_is_run_once(AlertSource $source): void
+    {
+        $this->storedAlert($source, Client::factory()->create(), $this->device($this->client));
+        $reads = 0;
+        DB::listen(function ($query) use (&$reads): void {
+            $reads += (int) str_starts_with(strtr($query->sql, '`', '"'), 'select * from "assets"');
+        });
+
+        $this->assertSame('failed', explode(',', $this->raise($source))[0]);
+
+        $this->assertSame(1, $reads);
+    }
+
+    /** An event that changes nothing is not refused, so Comet does not send it again. */
+    public function test_an_old_comet_failure_for_a_deleted_client_is_answered_as_stale(): void
+    {
+        $alert = $this->storedAlert(AlertSource::Comet, $this->client, $this->device($this->client));
+        $alert->update(['metadata' => ['last_event_time' => self::T0 + 1000, 'last_event_guid' => 'later-guid']]);
+        $this->client->delete();
+        $before = $this->table('alerts');
+
+        $this->assertSame('200 stale_ignored', $this->raise(AlertSource::Comet));
+
+        $this->assertSame($before, $this->table('alerts'));
+        $this->assertSame([], $this->lines('error'));
+    }
+
     /** @return array<string, array{AlertSource, bool}> */
     public static function sourcesAndClients(): array
     {
@@ -238,7 +281,7 @@ class RemovedClientAlertTest extends TestCase
     }
 
     #[DataProvider('sourcesAndClients')]
-    public function test_a_live_client_or_none_gets_its_alert_and_one_log_line_as_before(AlertSource $source, bool $hasClient): void
+    public function test_a_live_client_or_none_gets_its_alert_and_no_log_line_twice(AlertSource $source, bool $hasClient): void
     {
         $this->device($hasClient ? $this->client : null);
 
@@ -303,6 +346,53 @@ class RemovedClientAlertTest extends TestCase
         $this->assertSame($first->id, $service->createTicket($alert, $this->user->id)->id);
 
         $this->assertSame(1, Ticket::count());
+    }
+
+    /** Someone else makes the ticket right after the $read-th time the client of an alert is looked up. */
+    private function ticketMadeElsewhereAfter(int $read, Alert|\Closure $alert, Ticket $ticket): void
+    {
+        $reads = 0;
+        DB::listen(function ($query) use (&$reads, $read, $alert, $ticket): void {
+            if (str_starts_with(strtr($query->sql, '`', '"'), 'select "id" from "clients"') && ++$reads === $read) {
+                DB::table('alerts')->where('id', ($alert instanceof Alert ? $alert : $alert())->id)->update(['ticket_id' => $ticket->id]);
+            }
+        });
+    }
+
+    public function test_the_button_does_not_say_it_made_a_ticket_that_someone_else_made(): void
+    {
+        $alert = $this->alertOf($this->client, 'a');
+        $ticket = Ticket::factory()->create(['client_id' => $this->client->id]);
+        $this->ticketMadeElsewhereAfter(1, $alert, $ticket);
+
+        $this->actingAs($this->user)->post(route('alerts.create-ticket', $alert))
+            ->assertRedirect(route('tickets.show', $ticket))->assertSessionHas('success', 'Ticket already exists for this alert.');
+
+        $this->assertSame(1, Ticket::count());
+    }
+
+    public function test_the_bulk_button_does_not_count_a_ticket_that_someone_else_made(): void
+    {
+        $ids = [$this->alertOf($this->client, 'a')->id, ($second = $this->alertOf($this->client, 'b'))->id];
+        $this->ticketMadeElsewhereAfter(1, $second, Ticket::factory()->create(['client_id' => $this->client->id]));
+
+        $this->actingAs($this->user)->post(route('alerts.bulk-create-tickets'), ['alert_ids' => $ids])
+            ->assertSessionHas('success', '1 ticket(s) created.')->assertSessionMissing('error');
+
+        $this->assertSame(2, Ticket::count());
+    }
+
+    /** The third look-up is the last one before the ticket: after the write, before the burst count, in createTicket(). */
+    public function test_the_automatic_ticket_is_not_logged_when_someone_else_made_it(): void
+    {
+        $this->autoTickets();
+        $this->device($this->client);
+        $this->ticketMadeElsewhereAfter(3, fn () => Alert::sole(), $ticket = Ticket::factory()->create(['client_id' => $this->client->id]));
+
+        $this->assertSame('processed, attempts 0', $this->raise(AlertSource::Tactical));
+
+        $this->assertSame([1, $ticket->id], [Ticket::count(), Alert::sole()->ticket_id]);
+        $this->assertNotContains('[Tactical Alert] Auto-ticket created', array_column($this->logged, 'message'));
     }
 
     /** @return array<string, array{int, ?string}> */
@@ -392,6 +482,19 @@ class RemovedClientAlertTest extends TestCase
         $this->assertSame(10, Ticket::withTrashed()->count());
         $this->assertCount(1, $this->lines('warning'));
         $this->assertNull(Alert::sole()->client_id);
+    }
+
+    /** Below the burst cap the ticket takes the alert's client, which is none. */
+    public function test_an_alert_with_no_client_gets_its_ticket_also_when_the_client_of_the_device_is_deleted(): void
+    {
+        $this->autoTickets();
+        $this->storedAlert(AlertSource::Tactical, null, $this->device($this->client));
+        $this->client->delete();
+
+        $this->assertSame('processed, attempts 0', $this->raise(AlertSource::Tactical));
+
+        $this->assertSame([null], Ticket::pluck('client_id')->all());
+        $this->assertSame([], $this->lines('warning'));
     }
 
     /** Staff make the ticket after the alert was written and before the automatic one. */

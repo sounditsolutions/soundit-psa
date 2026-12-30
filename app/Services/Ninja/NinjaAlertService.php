@@ -23,7 +23,7 @@ class NinjaAlertService
      * Upserts the unified Alert record. All severities create alerts.
      * (Previously only CRITICAL/MAJOR created tickets — now all severities are tracked.)
      *
-     * @throws AlertClientRemovedException when the device's client is removed; nothing is written
+     * @throws AlertClientRemovedException when the client of the alert is removed; no alert is written or changed
      */
     public function handleTriggered(array $payload): ?Alert
     {
