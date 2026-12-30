@@ -1077,7 +1077,7 @@ class ChangeOrderRerunTest extends TestCase
     {
         $install = file_get_contents(base_path('docs/INSTALL.md'));
         $this->assertStringContainsString(' It brings every line of the recurring profile to its signed values, except what it keeps, so it **overwrites hand edits** to the rate, rate bands, pricing mode and taxable setting of any line, to the quantity of a fixed line, and to the description of a line that is linked to its signed line. A line without that link must already have the signed description, or it refuses. It keeps, and does not list, the cost override, prepaid override, position, licence types and overage settings of a line, and the quantity of a counted line. If anything on the list has moved', $install);
-        $this->assertStringContainsString("puts the profile lines that were there at that document's newest apply back as they were just before it. A line added to the profile since stays, and licence types stored outside the line's own columns are neither checked nor put back. Otherwise it refuses if one of those lines has changed since, or while a later change order is applied; restore the newest document first. Numbers in a column of their own are compared to six decimals, so the same number written differently does not count as a change. Rate bands are compared as stored: 12 rewritten as 12.0 inside a band counts as a change, and the restore refuses. |", $install);
+        $this->assertStringContainsString("puts the profile lines that were there at that document's newest apply back as they were just before it. A line added to the profile since stays, and licence types stored outside the line's own columns are neither checked nor put back. Otherwise it refuses if one of those lines has changed since, or while a later change order is applied; restore the newest document first. A description is compared as text: any edit to it counts as a change, 365 rewritten as 365.0 or an added space included. Numbers in a column of their own are compared by value, so the same number written differently does not count as a change. Rate bands are compared as stored: 12 rewritten as 12.0 inside a band counts as a change, and the restore refuses. |", $install);
     }
 
     public function test_bands_cleared_by_hand_are_listed_and_written_back(): void
@@ -1332,17 +1332,29 @@ class ChangeOrderRerunTest extends TestCase
         $this->assertSame(1, DB::table('recurring_invoice_profile_line_license_types')->count());
     }
 
-    /** The comparison reads "365" and "365.0" as one number, in a description too, so this edit is overwritten. */
-    public function test_a_restore_reads_the_same_number_written_differently_as_unchanged(): void
+    /** A description is text, so "365.0" for "365" is an edit. A price is a number: another spelling of it is not. */
+    public function test_a_restore_reads_the_same_number_written_differently_as_unchanged_in_a_price_but_not_in_a_description(): void
     {
         $this->contract->lines()->where('sort_order', 0)->update(['description' => '365']);
         $agreement = $this->agreement();
-        foreach (['366', '365.000001'] as $other) {
+        foreach (['366', '365.000001', '365.0'] as $other) {
             $this->editProfile(0, ['description' => $other]);
             $this->assertSame('refused:restore_line_changed', $this->billing()->restore($agreement, $this->admin));
+            $this->assertSame($other, $this->profileLine(0)['description']);
         }
-        $this->editProfile(0, ['description' => '365.0']);
-        $this->assertSame('restored', $this->billing()->restore($agreement, $this->admin));
+        $this->editProfile(0, ['description' => '365']);
+        // The columns store a price in one spelling only, so the other spelling goes into the record.
+        $record = ContractActivity::where('action', BillingApplyOnSign::APPLIED)->sole();
+        $changes = $record->changes;
+        $position = array_search($this->rows[0], array_column($changes['after'], 'id'));
+        $price = (string) $this->profileLine(0)['unit_price'];
+        $amount = number_format((float) $price, 2, '.', '');
+        foreach ([$amount.'00001' => 'refused:restore_line_changed', $amount.'0' => 'restored'] as $recorded => $result) {
+            $this->assertNotSame($price, (string) $recorded);
+            $changes['after'][$position]['unit_price'] = (string) $recorded;
+            DB::table('contract_activities')->where('id', $record->id)->update(['changes' => json_encode($changes)]);
+            $this->assertSame($result, $this->billing()->restore($agreement, $this->admin));
+        }
         $this->assertSame('Example care', $this->profileLine(0)['description']);
     }
 
