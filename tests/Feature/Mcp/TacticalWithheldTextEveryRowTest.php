@@ -541,7 +541,7 @@ class TacticalWithheldTextEveryRowTest extends TestCase
         $expected = match ($tool) {
             self::CHECKS => [
                 'answer' => [['count', 'checks_total', 'checks_failing', 'checks_passing', 'checks_not_reporting', 'truncated', 'checks_coverage', 'checks_summary', 'coverage_note', 'checks']],
-                'answer.checks.*' => [['name', 'check_type', 'status', 'retcode', 'last_run', 'stdout_withheld', 'platform_mismatch', 'platform_mismatch_reason']],
+                'answer.checks.*' => [['check_id', 'policy_id', 'run_interval', 'alert_severity', 'email_alert', 'text_alert', 'dashboard_alert', 'name', 'check_type', 'status', 'retcode', 'last_run', 'stdout_withheld', 'platform_mismatch', 'platform_mismatch_reason']],
             ],
             self::INSIGHT => ['answer' => [['device', 'insight']], ...$insight],
             self::DIAGNOSIS => [
