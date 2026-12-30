@@ -46,7 +46,7 @@ class HuntressMergeLockNativeTest extends TestCase
 
     private User $user;
 
-    /** @var list<array{string, string}> level and text */
+    /** @var list<array{string, string, array}> level, text and context */
     private array $logged = [];
 
     protected function truncateDatabaseTables(): void
@@ -77,7 +77,7 @@ class HuntressMergeLockNativeTest extends TestCase
         Setting::setValue('huntress_system_user_id', (string) $this->user->id);
         Setting::setEncrypted('huntress_cw_api_key', self::KEY);
         Log::listen(function ($line): void {
-            $this->logged[] = [$line->level, (string) $line->message];
+            $this->logged[] = [$line->level, (string) $line->message, $line->context];
         });
     }
 
@@ -244,7 +244,11 @@ class HuntressMergeLockNativeTest extends TestCase
         foreach (['tickets', 'ticket_notes', 'alerts', 'huntress_link_candidates', 'jobs', 'signal_events'] as $table) {
             $this->assertDatabaseCount($table, 0);
         }
-        $this->assertCount(1, $this->errors());
+        $this->assertSame([[
+            'error',
+            '[Huntress CW] Incident refused, no ticket was made: its client is not available any more',
+            ['record_id' => 9182, 'client_id' => $this->removed->id],
+        ]], $this->errors());
     }
 
     /** @return array<string, array{class-string, int, string, int}> model at whose insert it deadlocks, how often, answer, runs */

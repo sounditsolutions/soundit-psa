@@ -417,6 +417,7 @@ class RemovedClientAlertLockNativeTest extends TestCase
     public function test_a_merge_waits_for_the_alert_endpoint_and_moves_its_alert_native_mariadb(): void
     {
         [, $token] = $this->mintApiToken();
+        $deadlocks = (int) DB::selectOne("show global status like 'Innodb_deadlocks'")->Value;
 
         $pid = $this->childHoldsAfter('insert into `alerts`', fn () => $this->raiseByApi('/api/v1/alerts/leif-rmm', $token));
         [$merge, $waited] = $this->timed(fn () => $this->merge());
@@ -424,6 +425,7 @@ class RemovedClientAlertLockNativeTest extends TestCase
         $this->assertSame(['200 true', 'merged 1'], [$this->childResult($pid), $merge]);
         $this->assertGreaterThan(1.0, $waited, 'The merge must have waited for the endpoint');
         $this->assertSame([[$this->survivor->id, 0]], $this->rows());
+        $this->assertSame($deadlocks, (int) DB::selectOne("show global status like 'Innodb_deadlocks'")->Value);
     }
 
     /** @return array<string, array{AlertStatus, string}> */

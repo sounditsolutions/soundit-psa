@@ -126,7 +126,7 @@ class HuntressRemovedClientTest extends TestCase
             $cases["incident, {$queue}"] = [$queue, self::INCIDENT, self::REPORT, 9182];
             $cases["incident with the older link, {$queue}"] = [$queue, self::INCIDENT, 'https://huntress.io/org/42/infection_reports/77 x', 77];
             $cases["incident with no link, {$queue}"] = [$queue, self::INCIDENT, 'Synthetic text.', null];
-            $cases["incident with a number too long to store, {$queue}"] = [$queue, self::INCIDENT, 'https://huntress.io/org/42/incident_reports/1234567890123456789', null];
+            $cases["incident with a number of 19 digits, {$queue}"] = [$queue, self::INCIDENT, 'https://huntress.io/org/42/incident_reports/1234567890123456789', null];
             $cases["bulletin, {$queue}"] = [$queue, self::BULLETIN, 'Synthetic text.', null];
         }
 

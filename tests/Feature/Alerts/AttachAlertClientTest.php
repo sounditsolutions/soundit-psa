@@ -9,6 +9,7 @@ use App\Models\Client;
 use App\Models\Ticket;
 use App\Models\User;
 use App\Services\AlertService;
+use App\Services\AlertTicketClientException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -138,13 +139,27 @@ class AttachAlertClientTest extends TestCase
         $ticket = Ticket::factory()->create(['client_id' => $this->client->id]);
         Alert::whereKey($alert->id)->update(['client_id' => $this->other->id]);
 
+        $refusal = null;
         try {
             app(AlertService::class)->attachToTicket($alert, $ticket->id, $this->user->id);
-            $this->fail('The alert must be refused');
         } catch (\RuntimeException $e) {
-            $this->assertStringNotContainsString($this->other->name, $e->getMessage());
+            $refusal = [$e::class, $e->getMessage()];
         }
 
+        $this->assertSame([AlertTicketClientException::class, "Alert {$alert->id} and ticket {$ticket->id} belong to different clients."], $refusal);
         $this->assertNull(Alert::sole()->ticket_id);
+    }
+
+    /** The alert's own client decides, not the one of its device. */
+    public function test_an_alert_with_no_client_is_attached_when_the_client_of_its_device_is_removed(): void
+    {
+        $alert = $this->storedAlert(AlertSource::Ninja, null, $this->device($this->other));
+        $ticket = Ticket::factory()->create(['client_id' => $this->client->id]);
+        $this->other->delete();
+
+        $this->actingAs($this->user)->from(route('alerts.index'))->post(route('alerts.attach-ticket', $alert), ['ticket_id' => $ticket->id])
+            ->assertSessionHas('success', "Alert attached to ticket #{$ticket->id}.")->assertSessionMissing('error');
+
+        $this->assertSame($ticket->id, $alert->refresh()->ticket_id);
     }
 }

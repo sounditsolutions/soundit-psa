@@ -40,11 +40,12 @@ class HuntressService
      * Dedup, scoped to the resolved client_id: the incident-report URL in the body when there
      * is one, otherwise the subject hash within a 15-minute window.
      *
-     * AlertService::transaction() runs it again when the client was removed or the database
-     * ended it as a deadlock, and the client is then resolved again.
+     * AlertService::transaction() runs it again when the client was removed, or after a deadlock
+     * or a lock wait timeout, and the client is then resolved again.
      *
      * @throws HuntressIncidentRefusedException when the client is removed at the last run, or
-     *                                          is not found by a run after one that found it
+     *                                          when a run finds none and the client that an
+     *                                          earlier run found is removed
      */
     public function createTicketFromCw(array $data): array
     {
@@ -89,8 +90,9 @@ class HuntressService
         // operational client), else payload company.id, else org-name match.
         $client = $this->resolveClient($data, $parsed['organization'], $description);
 
-        // An earlier run found a client, so this is not an unmapped organization.
-        if (! $client && $foundClientId !== null) {
+        // The client that an earlier run found was removed. When it still exists and is not found
+        // any more, its number or name was changed or it was made inactive: dropped as unmapped.
+        if (! $client && AlertService::clientIsRemoved($foundClientId)) {
             throw new HuntressIncidentRefusedException;
         }
 
@@ -488,8 +490,8 @@ class HuntressService
      *     no longer comes first.
      *  3. A name match on the org name parsed from the title: clients.name equality under the
      *     database collation (case-insensitive on MariaDB's default collation).
-     *  4. null (the caller drops the incident as unmapped, or refuses it when an earlier run
-     *     found a client).
+     *  4. null (the caller drops the incident as unmapped, or refuses it when the client that
+     *     an earlier run found is removed).
      * When (1) resolves and the payload company.id is numeric (is_numeric, so "abc" or "5x"
      * never count) and its integer value is positive and differs from the resolved client's id,
      * a warning is logged with ids only. Whether that company.id is an existing client is not
@@ -552,7 +554,7 @@ class HuntressService
             : null;
     }
 
-    /** The record number at the end of the incident report URL; null without one, or when it is too long for an integer. */
+    /** The record number at the end of the incident report URL; null without one, or when it has more than 18 digits. */
     private function incidentRecordId(string $description): ?int
     {
         return preg_match('#/(\d{1,18})$#', $this->incidentReportUrl($description) ?? '', $m) === 1 ? (int) $m[1] : null;

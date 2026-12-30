@@ -34,8 +34,8 @@ class AlertService
      * together. Any other exception, and that of the last run, goes to the caller.
      *
      * When this one runs inside another transaction, a deadlock or a lock wait timeout
-     * is not run again: it goes to the caller at once. One in a transaction inside
-     * $write is run again.
+     * is not run again: it goes to the caller at once. With no such outer
+     * transaction, one in a transaction inside $write is run again.
      *
      * With $clientIsFixed a removed client is not run again: the caller names the
      * client, so another run would find the same one.

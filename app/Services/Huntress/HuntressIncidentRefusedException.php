@@ -3,8 +3,8 @@
 namespace App\Services\Huntress;
 
 /**
- * No ticket was made for a Huntress incident: the client found for it is removed,
- * or was found by an earlier run and is not found any more. Nothing was written.
+ * No ticket was made for a Huntress incident: the client found for it, by this run
+ * or by an earlier one, is removed. Nothing was written.
  * The message holds no text from the incident.
  */
 class HuntressIncidentRefusedException extends \RuntimeException
