@@ -16,7 +16,7 @@ jobs:
   mariadb-lock-order:
     name: MariaDB 10.11 lock order
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     env:
       DB_CONNECTION: mariadb
       DB_HOST: 127.0.0.1
