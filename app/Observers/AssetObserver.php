@@ -18,6 +18,18 @@ class AssetObserver
         $this->assignmentService->evaluateRulesForAsset($asset);
     }
 
+    /**
+     * Which alerts count for a device can depend on its client, so a change of
+     * client marks the stored health score out of date. The score itself stays
+     * until the device page or the daily run computes it again.
+     */
+    public function updating(Asset $asset): void
+    {
+        if ($asset->isDirty('client_id')) {
+            $asset->health_computed_at = null;
+        }
+    }
+
     public function updated(Asset $asset): void
     {
         if ($asset->wasChanged(['client_id', 'is_active', 'asset_type'])) {

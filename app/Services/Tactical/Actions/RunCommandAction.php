@@ -21,7 +21,8 @@ use App\Services\Tactical\TacticalClient;
  *     and leave the command's outcome unknown.
  *   - the command is a DISCRETE opaque field — NO PSA-side tokenization or shell
  *     concatenation (A2); only an outer trim() for the empty-check. The trimmed
- *     string is what is hashed, displayed, AND executed (displayed==hashed==run).
+ *     string is what is hashed AND executed (hashed==run). Staff see it as summary()
+ *     or approvalText() shows it, with secrets hidden.
  *   - the dangerous body fields (custom_shell / env_vars / run_as_user) are
  *     pinned in TacticalClient::cmd, never threaded from input (C1).
  *
@@ -30,6 +31,9 @@ use App\Services\Tactical\TacticalClient;
  */
 class RunCommandAction implements TacticalAction
 {
+    /** The message TacticalActionService puts in the result of a run_command that ends `outcome_unknown` (#3971, #9584). */
+    public const OUTCOME_UNKNOWN_MESSAGE = 'The command was sent, but Tactical gave no answer that shows whether it ran. It may have run. Do not run it again before checking the device.';
+
     private const TIMEOUT_MIN = 10;
 
     /** #3971: timeout + TacticalClient's 15s margin must fit its 45s cmd() budget. */
@@ -40,6 +44,15 @@ class RunCommandAction implements TacticalAction
 
     /** Tactical's exact accepted shell set (parity, no PSA-side OS narrowing). */
     private const ALLOWED_SHELLS = ['cmd', 'powershell', 'shell'];
+
+    /** Stands in front of each line that approvalText() shows of the command. The command can hold it too. */
+    public const LINE_MARK = '│';
+
+    /** The most lines of the command that approvalText() shows, counted after secrets are hidden. */
+    private const SHOWN_LINES = 40;
+
+    /** The most characters approvalText() shows of the command, counted as they stand on the card: each character of a code counts, each line break counts as one, the mark and the space in front of each line do not count. */
+    private const SHOWN_MAX = 2000;
 
     public function __construct(
         private readonly ActionRedactor $redactor = new ActionRedactor,
@@ -138,6 +151,89 @@ class RunCommandAction implements TacticalAction
         $cmd = (string) ($params['cmd'] ?? '');
 
         return '['.$shell.'] '.$this->redactor->redactCommandString($cmd);
+    }
+
+    /**
+     * The device and the command, for staff who decide on a held run. Secrets are hidden
+     * first, then characters are coded by VisibleCodes, then the command is cut. Each line
+     * of it that is left stands behind LINE_MARK. The number of lines of the command, and
+     * what is said about it, stand in front of them. When markedLines() gives null, the
+     * text says that the command could not be shown, and has no line of it.
+     *
+     * @param  array<string, mixed>  $params  post-validateParams
+     */
+    public function approvalText(array $params, string $device): string
+    {
+        $shell = '['.($params['shell'] ?? '?').'] ';
+        $command = (string) ($params['cmd'] ?? '');
+
+        return 'Run command on '.$this->deviceName($device).': '.$shell
+            .($this->markedLines($command, "Run command on {$device}: {$shell}") ?? 'the command could not be shown');
+    }
+
+    /** $text without the mark, which is shown as its code: for text that stands beside the marked lines. */
+    public static function withoutLineMark(string $text): string
+    {
+        return str_replace(self::LINE_MARK, '\u{2502}', $text);
+    }
+
+    private function deviceName(string $device): string
+    {
+        try {
+            $name = $this->redactor->redactString($device);
+        } catch (\Throwable) {
+            return '(name not available)';
+        }
+        $coded = VisibleCodes::in($name);
+        if ($coded === null) {
+            return '(name not available)';
+        }
+        $shown = self::withoutLineMark($coded);
+
+        return $shown === $name ? $shown : '('.VisibleCodes::SHOWN.': '.$shown.')';
+    }
+
+    /** Null when hiding, coding or cutting fails, when hiding leaves nothing, or when the text in front changes what is hidden. */
+    private function markedLines(string $command, string $before): ?string
+    {
+        try {
+            $hidden = $this->redactor->redactCommandString($command);
+            $kept = $this->redactor->redactString($hidden);
+            // The text in front can make a hiding rule reach into the command. Then $kept is not the end of this text.
+            $inContext = $this->redactor->redactString($before.$hidden);
+        } catch (\Throwable) {
+            return null;
+        }
+        if ($kept === '' || ! str_ends_with($inContext, $kept)) {
+            return null;
+        }
+
+        $lines = [];
+        foreach (preg_split('~\r?\n~', $kept) as $line) {
+            $lines[] = VisibleCodes::in($line);
+        }
+        if (in_array(null, $lines, true)) {
+            return null;
+        }
+        $first = implode("\n", array_slice($lines, 0, self::SHOWN_LINES));
+        $shown = VisibleCodes::cut($first, self::SHOWN_MAX);
+        if ($shown === null) {
+            return null;
+        }
+
+        $count = preg_match_all('~\n~', $command) + 1;
+        $words = implode('; ', array_filter([
+            $kept !== $command ? 'some values are hidden' : null,
+            str_contains($shown, '\\') ? VisibleCodes::SHOWN : null,
+            match (true) {
+                $shown !== $first => 'cut after '.self::SHOWN_MAX.' characters',
+                count($lines) > self::SHOWN_LINES => 'cut after '.self::SHOWN_LINES.' lines',
+                default => null,
+            },
+        ]));
+
+        return $count.($count === 1 ? ' line' : ' lines').($words !== '' ? " ({$words})" : '')
+            ."\n".self::LINE_MARK.' '.str_replace("\n", "\n".self::LINE_MARK.' ', $shown);
     }
 
     public function execute(TacticalClient $client, string $agentId, array $params): TacticalActionResult

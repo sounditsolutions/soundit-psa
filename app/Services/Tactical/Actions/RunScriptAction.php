@@ -24,8 +24,16 @@ class RunScriptAction implements TacticalAction
 
     private const TIMEOUT_DEFAULT = 120;
 
+    /** #8354: the one sentence staff see when a script run has no known outcome. */
+    public const OUTCOME_UNKNOWN_MESSAGE = 'The script was sent, but Tactical gave no answer that shows whether it ran. It may have run. Do not run it again before checking the device.';
+
+    /** How many characters summary() shows for the arguments, counted as they stand on the card: each character of a code counts. */
+    private const SHOWN_MAX = 1000;
+
+    /** @param  string|null  $scriptName  only for the summaries; it is not part of the params */
     public function __construct(
         private readonly ActionRedactor $redactor = new ActionRedactor,
+        private readonly ?string $scriptName = null,
     ) {}
 
     public function key(): string
@@ -70,16 +78,102 @@ class RunScriptAction implements TacticalAction
         ];
     }
 
+    /**
+     * The script and its arguments, for staff who decide on the run. The arguments
+     * are what ActionRedactor::redactParams() keeps, then coded by VisibleCodes, then
+     * cut. What is said about them stands in front of them.
+     */
     public function summary(array $params): string
     {
-        $args = $params['args'] ?? [];
-        $argList = is_array($args) ? $args : [];
-        $redactedArgs = implode(' ', $this->redactor->redactArgv($argList));
-        $scriptId = $params['tactical_script_id'] ?? '?';
-
-        return trim("Run library script #{$scriptId} {$redactedArgs}");
+        return $this->scriptLine($params)."\n".$this->argumentsLine($params['args'] ?? '');
     }
 
+    /**
+     * The same script line, and only whether there are arguments. When they are missing
+     * from the params, or are not a text or an array, it says nothing about them. For
+     * text that is sent out.
+     */
+    public function summaryWithoutArguments(array $params): string
+    {
+        $arguments = $params['args'] ?? null;
+
+        return $this->scriptLine($params).match (true) {
+            $this->isEmpty($arguments) => "\nno arguments",
+            is_string($arguments), is_array($arguments) => "\nthere are arguments",
+            default => '',
+        };
+    }
+
+    /** @param  array<string, mixed>  $params */
+    private function scriptLine(array $params): string
+    {
+        $name = trim((string) $this->scriptName, ' ');
+        $shown = VisibleCodes::in($name);
+        $words = match (true) {
+            $shown === null, $shown === '' => 'name not available',
+            $shown !== $name => VisibleCodes::SHOWN.': '.$shown,
+            default => $shown,
+        };
+
+        return 'Run library script #'.($params['tactical_script_id'] ?? '?')." ({$words})";
+    }
+
+    private function argumentsLine(mixed $arguments): string
+    {
+        if ($this->isEmpty($arguments)) {
+            return 'no arguments';
+        }
+
+        try {
+            $kept = $this->redactor->redactParams(['args' => $arguments])['args'];
+        } catch (\Throwable) {
+            $kept = null;
+        }
+        $text = $this->asText($kept);
+        $coded = $text === null ? null : VisibleCodes::in($text);
+        $shown = $coded === null ? null : VisibleCodes::cut($coded, self::SHOWN_MAX);
+        if ($shown === null) {
+            return 'the arguments could not be shown';
+        }
+
+        $words = implode('; ', array_filter([
+            $kept !== $arguments ? 'some values are hidden' : null,
+            str_contains($shown, '\\') ? VisibleCodes::SHOWN : null,
+            $shown !== $coded ? 'arguments cut after '.self::SHOWN_MAX.' characters' : null,
+        ]));
+
+        return 'Arguments'.($words !== '' ? " ({$words})" : '').': '.$shown;
+    }
+
+    private function isEmpty(mixed $arguments): bool
+    {
+        return $arguments === [] || (is_string($arguments) && trim($arguments, ' ') === '');
+    }
+
+    /** A text, or a list of texts and numbers joined by spaces; null for any other form. */
+    private function asText(mixed $arguments): ?string
+    {
+        if (is_string($arguments)) {
+            return $arguments;
+        }
+        if (! is_array($arguments) || ! array_is_list($arguments)) {
+            return null;
+        }
+        foreach ($arguments as $argument) {
+            if (! is_string($argument) && ! is_int($argument) && ! is_float($argument)) {
+                return null;
+            }
+        }
+
+        return implode(' ', $arguments);
+    }
+
+    /**
+     * #8354: `ok` needs a numeric return code. Every other answer is
+     * outcome_unknown with its text kept. That covers every bare string: Tactical's
+     * "timeout" and "natsdown" arrive as one, and so does a script's own output
+     * when its history row could not be read, and nothing tells them apart.
+     */
     public function execute(TacticalClient $client, string $agentId, array $params): TacticalActionResult
     {
         $raw = $client->runScript(
@@ -101,7 +195,17 @@ class RunScriptAction implements TacticalAction
             $stderr = null;
         }
 
-        return TacticalActionResult::ok((string) $stdout, $this->retcode($result), $stderr !== null && (string) $stderr !== '' ? (string) $stderr : null);
+        $stdout = (string) $stdout;
+        $stderr = $stderr !== null && (string) $stderr !== '' ? (string) $stderr : null;
+        $retcode = $this->retcode($result);
+
+        if ($retcode === null) {
+            $answer = trim($stdout."\n".$stderr);
+
+            return TacticalActionResult::outcomeUnknown(self::OUTCOME_UNKNOWN_MESSAGE, $answer !== '' ? $answer : null);
+        }
+
+        return TacticalActionResult::ok($stdout, $retcode, $stderr);
     }
 
     /** @return array<string, mixed> */

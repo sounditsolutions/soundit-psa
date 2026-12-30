@@ -4,6 +4,7 @@ namespace App\Services\Cipp;
 
 use App\Models\Client;
 use App\Support\CippConfig;
+use App\Support\ErrorSummary;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
@@ -437,12 +438,11 @@ final class CippTenantScope
             || str_starts_with($e->getMessage(), 'CIPP OAuth ');
     }
 
-    /** The upstream text goes to the log only: it can describe our credentials. */
+    /** Logs no part of the upstream text: it can describe our credentials. */
     private static function logReadFailure(string $transport, \Throwable $e): void
     {
         Log::warning("[CippTenantScope] CIPP tenant list could not be read over {$transport} for the alias check", [
-            'exception' => $e::class,
-            'error' => mb_substr($e->getMessage(), 0, 300),
+            'error' => ErrorSummary::of($e),
         ]);
     }
 
