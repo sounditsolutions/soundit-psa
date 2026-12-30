@@ -28,10 +28,25 @@ class HuntressRerunAfterDeadlockTest extends TestCase
 {
     private const KEY = 'synthetic-huntress-key';
 
+    /** Info and debug lines that every incident of these tests writes, whatever its answer is. */
+    private const LINES_OF_EVERY_INCIDENT = [
+        '[Huntress CW] Incoming request',
+        '[Huntress CW] POST /service/tickets',
+        '[Huntress CW] Request body: POST /service/tickets',
+        '[Huntress CW] No asset match for hostname',
+        '[Huntress CW] Client resolved by org name match',
+    ];
+
     private Client $client;
 
-    /** @var list<array{string, string, array}> warnings and errors */
+    /** @var list<array{string, string, array}> lines of every level, without those of every incident */
     private array $logs = [];
+
+    /** How often the incident was run: each run starts with this one write. */
+    private int $runs = 0;
+
+    /** How often a run after the first reached the alert. */
+    private int $secondRuns = 0;
 
     /** @var list<int> */
     private array $removed = [];
@@ -49,9 +64,12 @@ class HuntressRerunAfterDeadlockTest extends TestCase
         Setting::setEncrypted('huntress_cw_api_key', self::KEY);
         $this->client = Client::factory()->create(['name' => 'Synthetic Client One', 'is_active' => true, 'huntress_organization_id' => 42]);
         Event::listen(MessageLogged::class, function (MessageLogged $log): void {
-            if (in_array($log->level, ['warning', 'error'], true)) {
+            if (! in_array($log->message, self::LINES_OF_EVERY_INCIDENT, true)) {
                 $this->logs[] = [$log->level, $log->message, $log->context];
             }
+        });
+        DB::listen(function ($query): void {
+            $this->runs += (int) str_starts_with($query->sql, 'update "huntress_link_mutex"');
         });
     }
 
@@ -91,7 +109,31 @@ class HuntressRerunAfterDeadlockTest extends TestCase
         });
     }
 
-    private function assertRefused(TestResponse $response, int $client): void
+    /**
+     * The first run finds the client, which then gets $change. The second finds another by its
+     * name, which is then made inactive. Both end in a deadlock, and the third finds none.
+     */
+    private function secondClientThenNone(array $change): Client
+    {
+        $next = Client::factory()->create(['name' => 'Synthetic Title Org', 'is_active' => true]);
+        $this->deadlockOnceThen($change);
+        $this->secondRuns = 0;
+        Alert::creating(function (): void {
+            if (++$this->secondRuns === 1) {
+                throw $this->deadlock();
+            }
+        });
+        $undone = 0;
+        Event::listen(TransactionRolledBack::class, function () use ($next, &$undone): void {
+            if (++$undone === 2) {
+                DB::table('clients')->where('id', $next->id)->update(['is_active' => false]);
+            }
+        });
+
+        return $next;
+    }
+
+    private function assertRefused(TestResponse $response, int $client, int $runs): void
     {
         $response->assertStatus(500)->assertExactJson(['code' => 'ServerError', 'message' => 'The ticket was not created.']);
         $this->assertSame([0, 0], [Ticket::count(), Alert::count()]);
@@ -101,6 +143,7 @@ class HuntressRerunAfterDeadlockTest extends TestCase
             '[Huntress CW] Incident refused, no ticket was made: its client is not available any more',
             ['record_id' => 9182, 'client_id' => $client],
         ]], $this->logs);
+        $this->assertSame($runs, $this->runs);
     }
 
     /** @return array<string, array{array<string, mixed>}> */
@@ -127,6 +170,22 @@ class HuntressRerunAfterDeadlockTest extends TestCase
             ['record_id' => 9182, 'client_id' => $this->client->id],
         ]], $this->logs);
         $this->assertSame(0, DB::table('jobs')->count());
+        $this->assertSame(2, $this->runs);
+    }
+
+    public function test_the_unmapped_warning_names_the_client_that_was_found_last(): void
+    {
+        $next = $this->secondClientThenNone(['huntress_organization_id' => null]);
+
+        $this->assertSame(201, $this->send()->status());
+
+        $this->assertSame([0, 0], [Ticket::count(), Alert::count()]);
+        $this->assertSame([[
+            'warning',
+            '[Huntress CW] Could not resolve client — incident will be dropped as unmapped',
+            ['record_id' => 9182, 'client_id' => $next->id],
+        ]], $this->logs);
+        $this->assertSame([1, 3], [$this->secondRuns, $this->runs]);
     }
 
     /** @return array<string, array{array<string, mixed>}> */
@@ -143,7 +202,7 @@ class HuntressRerunAfterDeadlockTest extends TestCase
     {
         $this->deadlockOnceThen($values);
 
-        $this->assertRefused($this->send(), $this->client->id);
+        $this->assertRefused($this->send(), $this->client->id, 2);
     }
 
     public function test_a_client_merged_after_a_deadlock_is_an_error(): void
@@ -154,31 +213,18 @@ class HuntressRerunAfterDeadlockTest extends TestCase
         $response = $this->send();
 
         $this->assertSame([true, false], [$this->client->refresh()->trashed(), $survivor->refresh()->trashed()]);
-        $this->assertRefused($response, $this->client->id);
+        $this->assertRefused($response, $this->client->id, 2);
     }
 
     /** The last run finds none; the client of the second run still exists, the one of the first does not. */
     public function test_a_removed_client_of_the_first_run_is_an_error_when_the_one_of_the_second_still_exists(): void
     {
-        $next = Client::factory()->create(['name' => 'Synthetic Title Org', 'is_active' => true]);
-        $this->deadlockOnceThen(['deleted_at' => '2026-01-01 00:00:00']);
-        $tries = 0;
-        Alert::creating(function () use (&$tries): void {
-            if (++$tries === 1) {
-                throw $this->deadlock();
-            }
-        });
-        $undone = 0;
-        Event::listen(TransactionRolledBack::class, function () use ($next, &$undone): void {
-            if (++$undone === 2) {
-                DB::table('clients')->where('id', $next->id)->update(['is_active' => false]);
-            }
-        });
+        $this->secondClientThenNone(['deleted_at' => '2026-01-01 00:00:00']);
 
         $response = $this->send();
 
-        $this->assertSame(1, $tries, 'The second run must have found the other client');
-        $this->assertRefused($response, $this->client->id);
+        $this->assertSame(1, $this->secondRuns, 'The second run must have found the other client');
+        $this->assertRefused($response, $this->client->id, 3);
     }
 
     public function test_an_incident_is_not_dropped_when_the_client_cannot_be_read_again(): void
@@ -225,7 +271,7 @@ class HuntressRerunAfterDeadlockTest extends TestCase
             DB::table('clients')->whereIn('id', $this->removed)->update(['deleted_at' => now()]);
         });
 
-        $this->assertRefused($this->send(), $next->id);
+        $this->assertRefused($this->send(), $next->id, 3);
         $this->assertSame([$this->client->id, $next->id], $this->removed);
     }
 

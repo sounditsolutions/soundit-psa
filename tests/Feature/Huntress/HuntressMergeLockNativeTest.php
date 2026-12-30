@@ -8,9 +8,11 @@ use App\Models\Setting;
 use App\Models\Ticket;
 use App\Models\User;
 use App\Services\ClientService;
+use Illuminate\Database\Events\TransactionRolledBack;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\DatabaseTruncation;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -244,6 +246,39 @@ class HuntressMergeLockNativeTest extends TestCase
         foreach (['tickets', 'ticket_notes', 'alerts', 'huntress_link_candidates', 'jobs', 'signal_events'] as $table) {
             $this->assertDatabaseCount($table, 0);
         }
+        $this->assertSame([[
+            'error',
+            '[Huntress CW] Incident refused, no ticket was made: its client is not available any more',
+            ['record_id' => 9182, 'client_id' => $this->removed->id],
+        ]], $this->errors());
+    }
+
+    /**
+     * The first run finds the client and ends in a deadlock thrown by the test. The client is then
+     * made inactive, and a merge of it starts. The second run reads while that merge is open.
+     */
+    public function test_an_incident_run_again_waits_for_a_merge_of_the_client_found_before_native_mariadb(): void
+    {
+        $this->survivor->update(['name' => 'Synthetic Other Name']);
+        $tries = 0;
+        Alert::creating(function () use (&$tries): void {
+            if (++$tries === 1) {
+                throw new QueryException('test', 'insert', [], new \PDOException('Deadlock found when trying to get lock'));
+            }
+        });
+        $pid = null;
+        Event::listen(TransactionRolledBack::class, function () use (&$pid): void {
+            if ($pid === null) {
+                $pid = 0;
+                Client::whereKey($this->removed->id)->update(['is_active' => false]);
+                $pid = $this->childHoldsAfter('update `assets`', fn () => $this->merge());
+            }
+        });
+
+        [$answer, $waited] = $this->timed(fn () => $this->incident());
+
+        $this->assertSame(['merged 0', '500 none', 1], [$this->childResult($pid), $answer, $tries]);
+        $this->assertGreaterThan(1.0, $waited, 'The second run must have waited for the merge');
         $this->assertSame([[
             'error',
             '[Huntress CW] Incident refused, no ticket was made: its client is not available any more',
