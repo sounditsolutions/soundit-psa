@@ -304,6 +304,12 @@ class ClientService
      * event that has just looked for that free key can deadlock with the rename.
      * The database then undoes one of the two. The event is run again, up to its
      * limit of tries; a merge is not run again.
+     *
+     * A Comet event can read its device before the merge ends and then wait here
+     * for the second alert. It goes on with the duplicate's key. If that alert
+     * kept its key, the event counts on it or closes it, not the survivor's own
+     * one. If the key was renamed, a success closes nothing and the alert stays
+     * open until the next success. Either way the alert is at the survivor.
      */
     private function moveAlerts(int $survivorId, int $duplicateId): int
     {

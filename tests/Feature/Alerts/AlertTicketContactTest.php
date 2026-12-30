@@ -162,7 +162,10 @@ class AlertTicketContactTest extends TestCase
         $foreign = $this->alert($first, $asset);
         $own = $this->alert($second, $asset);
 
-        $this->assertSame(2, app(AlertService::class)->bulkCreateTickets([$foreign->id, $own->id]));
+        $this->assertSame(
+            ['created' => 2, 'client_removed' => 0],
+            app(AlertService::class)->bulkCreateTickets([$foreign->id, $own->id]),
+        );
 
         $this->assertNull($foreign->fresh()->ticket->contact_id);
         $this->assertSame($primary->id, $own->fresh()->ticket->contact_id);

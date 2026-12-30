@@ -267,10 +267,10 @@ class ClientMergeCometLockNativeTest extends TestCase
     }
 
     /**
-     * The event reads the device before the merge commits, so its new alert names
-     * the removed client. It is kept, open, and marked for staff.
+     * The event reads the device before the merge commits. Its new alert is undone
+     * and written again for the survivor, so it needs no mark.
      */
-    public function test_a_new_alert_written_during_a_merge_is_kept_and_marked_native_mariadb(): void
+    public function test_a_new_alert_written_during_a_merge_is_stored_for_the_survivor_native_mariadb(): void
     {
         $this->series('none');
 
@@ -285,8 +285,8 @@ class ClientMergeCometLockNativeTest extends TestCase
         });
         [$event] = $this->timed(fn () => $this->fails(500));
 
-        $this->assertSame(['merged 0', "alert_created {$this->removed->id}"], [$this->childResult($pid), $event]);
+        $this->assertSame(['merged 0', "alert_created {$this->survivor->id}"], [$this->childResult($pid), $event]);
         $this->assertTrue(Alert::sole()->isOpen());
-        $this->assertTrue(Alert::sole()->deviceIsAtOtherClient());
+        $this->assertFalse(Alert::sole()->deviceIsAtOtherClient());
     }
 }
