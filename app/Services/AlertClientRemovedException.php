@@ -7,7 +7,9 @@ use App\Enums\AlertSource;
 /**
  * An alert was not written, or a ticket was not made from it, because its client
  * is removed (soft-deleted, by a deletion or by a merge into another client).
- * Message and context hold numbers only.
+ * For an alert storm ticket it can be the device's client, when the alert has none.
+ * The message names the client by number. The context holds the source, the client
+ * number and the device number.
  */
 class AlertClientRemovedException extends \RuntimeException
 {

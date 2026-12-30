@@ -42,7 +42,7 @@ class TacticalAlertService
      * Handle an alert failure webhook from Tactical RMM.
      * Creates or updates a unified Alert record.
      *
-     * @throws AlertClientRemovedException when the device's client is removed; nothing is written
+     * @throws AlertClientRemovedException when the client of the alert is removed; no alert is written or changed
      */
     public function handleAlertFailure(array $data): ?Alert
     {
@@ -298,11 +298,14 @@ class TacticalAlertService
 
         // All gates pass — create the ticket attributed to the system user
         $systemUserId = TriageConfig::systemUserId();
-        $this->alertService->createTicket($alert, $systemUserId);
+        $ticket = $this->alertService->createTicket($alert, $systemUserId);
+        if (! $ticket?->wasRecentlyCreated) {
+            return;
+        }
 
         Log::info('[Tactical Alert] Auto-ticket created', [
             'alert_id' => $alert->id,
-            'ticket_id' => $alert->fresh()->ticket_id,
+            'ticket_id' => $ticket->id,
             'created_by' => $systemUserId,
         ]);
     }

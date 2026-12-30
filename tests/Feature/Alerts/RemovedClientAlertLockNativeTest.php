@@ -4,6 +4,7 @@ namespace Tests\Feature\Alerts;
 
 use App\Enums\AlertSource;
 use App\Enums\AlertStatus;
+use App\Enums\TicketSource;
 use App\Models\Alert;
 use App\Models\Client;
 use App\Models\Setting;
@@ -20,9 +21,9 @@ use Tests\TestCase;
 
 /**
  * An alert event and a client merge at the same time, on two connections of a
- * real MariaDB (PSA-605). SQLite drops the locks, so there these tests are
- * skipped. A forked child holds its transaction for two seconds after a chosen
- * query, and the parent acts in between. Fixtures must be committed for the
+ * real MariaDB, and how often an event is run (PSA-605). SQLite drops the locks, so
+ * there these tests are skipped. In a test with a merge, a forked child holds its
+ * transaction for two seconds after a chosen query, and the parent acts in between. Fixtures must be committed for the
  * other connection to see them, so this class truncates.
  */
 class RemovedClientAlertLockNativeTest extends TestCase
@@ -302,6 +303,24 @@ class RemovedClientAlertLockNativeTest extends TestCase
         return function () use (&$tries): int {
             return $tries;
         };
+    }
+
+    /** The open alert has no client. The storm ticket would name the device's, which the merge is removing. */
+    public function test_a_storm_ticket_waits_for_a_merge_and_is_not_made_for_the_removed_client_native_mariadb(): void
+    {
+        Setting::setValue('tactical_auto_ticket', '1');
+        Ticket::factory()->count(10)->create([
+            'client_id' => $this->removed->id, 'source' => TicketSource::Alert, 'subject' => 'Earlier alert', 'created_at' => now(),
+        ]);
+        $this->storedAlert(AlertSource::Tactical, null, $this->device($this->removed));
+
+        $pid = $this->childHoldsAfter('update `assets`', fn () => $this->merge());
+        $event = $this->resultOf(fn () => $this->raise(AlertSource::Tactical));
+
+        $this->assertSame(['merged 0', 'processed, attempts 0'], [$this->childResult($pid), $event]);
+        $this->assertSame([], Ticket::where('subject', 'not like', 'Earlier alert')->pluck('client_id')->all());
+        $this->assertSame(['[Tactical Alert] No automatic ticket was made: the client was removed'],
+            array_values(array_column(array_filter($this->logged, fn ($line) => $line[0] === 'warning'), 1)));
     }
 
     public function test_the_ticket_button_waits_for_a_merge_and_makes_the_ticket_for_the_survivor_native_mariadb(): void

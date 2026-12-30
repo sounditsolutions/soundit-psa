@@ -29,10 +29,10 @@ class AlertService
     ) {}
 
     /**
-     * Run $write in a transaction, and again from the start when the database ends
-     * it as a deadlock or refuseRemovedClient() refuses it. Both count towards the
-     * same WRITE_TRIES, and so does any other exception $runAgain accepts; the last
-     * exception goes to the caller.
+     * Run $write in a transaction, and again from the start when it ends in a
+     * deadlock or a lock wait timeout, or refuseRemovedClient() refuses it. All count
+     * towards the same WRITE_TRIES, and so does any other exception $runAgain accepts;
+     * the last exception goes to the caller.
      *
      * $write must read the device itself, before anything else it reads without a
      * lock: on MariaDB the first plain SELECT of a transaction fixes what later
@@ -54,7 +54,7 @@ class AlertService
                     throw $e;
                 }
 
-                // DeadlockException: an outer transaction was open, and the database has ended that one too.
+                // DeadlockException: an outer transaction was open, so only its owner can start again.
                 $again = $this->causedByConcurrencyError($e)
                     ? ! $e instanceof DeadlockException
                     : $e instanceof AlertClientRemovedException || ($runAgain !== null && $runAgain($e));
@@ -76,7 +76,9 @@ class AlertService
      *
      * Any other write does not lock the client's row, and a lock on it here would be
      * taken after the alert's, while a merge takes the client's first. It is not
-     * needed either: the alert is stored already, so a merge that is running moves it.
+     * needed for a merge: the alert is stored already, so a merge that is running
+     * moves it. A deletion that commits while the event runs may not be seen. The
+     * alert then ends as if the event had come first: a deletion leaves alerts alone.
      *
      * @throws AlertClientRemovedException
      */
@@ -301,7 +303,8 @@ class AlertService
     }
 
     /**
-     * Convert an alert to a ticket.
+     * Convert an alert to a ticket. An alert that has a ticket already gets no
+     * second one: that ticket is returned, and its wasRecentlyCreated is false.
      *
      * @throws AlertClientRemovedException before anything is written
      */
@@ -504,7 +507,8 @@ class AlertService
         $counts = ['created' => 0, 'client_removed' => 0];
         foreach ($alerts as $alert) {
             try {
-                if ($this->createTicket($alert, $userId)) {
+                // An alert that got a ticket from someone else meanwhile is not counted.
+                if ($this->createTicket($alert, $userId)?->wasRecentlyCreated) {
                     $counts['created']++;
                 }
             } catch (AlertClientRemovedException) {
