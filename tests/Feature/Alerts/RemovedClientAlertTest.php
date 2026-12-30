@@ -493,7 +493,7 @@ class RemovedClientAlertTest extends TestCase
 
         $this->assertSame('processed, attempts 0', $this->raise(AlertSource::Tactical));
 
-        $this->assertNull(Ticket::sole()->client_id);
+        $this->assertSame([null], Ticket::pluck('client_id')->all());
         $this->assertSame([], $this->lines('warning'));
     }
 
