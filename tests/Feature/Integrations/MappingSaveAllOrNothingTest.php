@@ -79,9 +79,9 @@ class MappingSaveAllOrNothingTest extends TestCase
         return DB::table('clients')->orderBy('id')->pluck($column, 'id')->map(fn ($n) => $n === null ? null : (string) $n)->all();
     }
 
-    private function ninjaLicense(Client $client): License
+    private function license(Client $client, string $vendor = 'ninjaone'): License
     {
-        $type = LicenseType::firstOrCreate(['vendor' => 'ninjaone', 'name' => 'Example Backup'], ['is_active' => true]);
+        $type = LicenseType::firstOrCreate(['vendor' => $vendor, 'name' => 'Example Backup'], ['is_active' => true]);
 
         return License::create(['license_type_id' => $type->id, 'client_id' => $client->id, 'quantity' => 4, 'status' => 'active']);
     }
@@ -166,7 +166,7 @@ class MappingSaveAllOrNothingTest extends TestCase
     public function test_a_failed_license_write_leaves_the_ninja_links(): void
     {
         $clients = $this->linked('ninja', 'ninja_org_id', ['201', '202']);
-        $license = $this->ninjaLicense($clients[1]);
+        $license = $this->license($clients[1]);
         $links = $this->links('ninja_org_id');
 
         $this->failQuery('/^update "licenses"/');
@@ -352,8 +352,9 @@ class MappingSaveAllOrNothingTest extends TestCase
     {
         $clients = $this->linked($vendor, $column, $numbers);
         $new = Client::factory()->create();
-        $kept = $this->ninjaLicense($clients[0]);
-        $dropped = $this->ninjaLicense($clients[2]);
+        $kept = $this->license($clients[0]);
+        $dropped = $this->license($clients[2]);
+        $otherVendor = $this->license($clients[2], 'mesh');
 
         $response = $this->save($vendor, $route, [$numbers[0] => $clients[0]->id, $numbers[1] => $new->id, $numbers[2] => '']);
 
@@ -366,6 +367,7 @@ class MappingSaveAllOrNothingTest extends TestCase
         }
         $this->assertSame([4, 'active'], [$kept->fresh()->quantity, $kept->fresh()->status]);
         $this->assertSame($vendor === 'ninja' ? [0, 'suspended'] : [4, 'active'], [$dropped->fresh()->quantity, $dropped->fresh()->status]);
+        $this->assertSame([4, 'active'], [$otherVendor->fresh()->quantity, $otherVendor->fresh()->status]);
         $this->assertSame([], $this->logged);
     }
 
@@ -380,6 +382,34 @@ class MappingSaveAllOrNothingTest extends TestCase
             ->assertSessionHas('success')->assertSessionMissing('error');
 
         $this->assertSame([$removed->id => null], $this->links($column));
+    }
+
+    /** @param  list<string>  $numbers */
+    #[DataProvider('pages')]
+    public function test_the_client_id_zero_is_no_client_and_is_not_counted(string $vendor, string $route, string $column, array $numbers): void
+    {
+        $clients = $this->linked($vendor, $column, $numbers);
+
+        $response = $this->save($vendor, $route, [$numbers[0] => $clients[0]->id, $numbers[1] => '0', $numbers[2] => '0']);
+
+        $said = ['qbo' => 'Saved 1 QBO customer mapping(s).', 'ninja' => 'Saved 1 organization mapping(s).', 'tactical' => 'Saved 1 site mapping(s).'];
+        $response->assertRedirect(route($route.'.index'))->assertSessionHas('success', $said[$vendor])->assertSessionMissing('error');
+        $this->assertSame([$numbers[0], null, null], array_values($this->links($column)));
+    }
+
+    /** @param  list<string>  $numbers */
+    #[DataProvider('pages')]
+    public function test_a_removed_client_is_not_named_when_its_write_fails(string $vendor, string $route, string $column, array $numbers): void
+    {
+        $removed = Client::factory()->create(['name' => 'Example Removed']);
+        $removed->delete();
+
+        $this->failQuery($this->writeOf($column));
+        $response = $this->save($vendor, $route, [$numbers[0] => $removed->id]);
+
+        $response->assertRedirect(route($route.'.index'))->assertSessionMissing('success')->assertSessionHas('error', self::SENTENCE);
+        $this->assertCount(1, $this->logged);
+        $this->assertSame($removed->id, $this->logged[0]->context['client_id']);
     }
 
     public function test_the_ninja_number_is_stored_as_a_number(): void
