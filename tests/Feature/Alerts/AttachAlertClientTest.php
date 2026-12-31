@@ -93,6 +93,27 @@ class AttachAlertClientTest extends TestCase
         $this->get($page)->assertOk()->assertSee($sentence);
     }
 
+    /** @return array<string, array{string}> ticket client */
+    public static function deletedTickets(): array
+    {
+        return ['ticket of a client' => ['own'], 'ticket with no client' => ['none']];
+    }
+
+    #[DataProvider('deletedTickets')]
+    public function test_an_alert_with_no_client_is_not_attached_to_a_deleted_ticket(string $ticketOf): void
+    {
+        $alert = $this->storedAlert(AlertSource::Ninja, null, $this->device(null));
+        $ticket = Ticket::factory()->create(['client_id' => $this->client($ticketOf)?->id]);
+        $ticket->delete();
+        $before = $this->written();
+        $this->travel(5)->minutes();
+
+        $this->actingAs($this->user)->from(route('alerts.index'))->post(route('alerts.attach-ticket', $alert), ['ticket_id' => $ticket->id])
+            ->assertRedirect(route('alerts.index'))->assertSessionHas('error', self::DELETED)->assertSessionMissing('success');
+
+        $this->assertSame($before, $this->written());
+    }
+
     public function test_a_ticket_number_that_does_not_exist_is_refused_by_the_validation(): void
     {
         $alert = $this->storedAlert(AlertSource::Ninja, $this->client, null);

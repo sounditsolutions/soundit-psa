@@ -12,7 +12,7 @@ use Tests\TestCase;
 
 /**
  * POST /api/v1/alerts/leif-rmm when the write of the alert ends in a deadlock. A deadlock is run
- * again only with no other transaction open. RefreshDatabase keeps one open, so each test here
+ * again only with no outer transaction open. RefreshDatabase keeps one open, so each test here
  * builds an in-memory database of its own.
  */
 class RmmAlertRerunAfterDeadlockTest extends TestCase

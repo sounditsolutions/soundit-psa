@@ -128,6 +128,7 @@ class HuntressRemovedClientTest extends TestCase
             $cases["incident with no link, {$queue}"] = [$queue, self::INCIDENT, 'Synthetic text.', null];
             $cases["incident with a number of 19 digits, {$queue}"] = [$queue, self::INCIDENT, 'https://huntress.io/org/42/incident_reports/1234567890123456789', null];
             $cases["incident with a control character in its number, {$queue}"] = [$queue, self::INCIDENT, "https://huntress.io/org/42/incident_reports/91\x0782", 9182];
+            $cases["incident with its link after 255 characters, {$queue}"] = [$queue, self::INCIDENT, str_repeat('Synthetic text. ', 20).'https://huntress.io/org/42/incident_reports/9182', 9182];
             $cases["bulletin, {$queue}"] = [$queue, self::BULLETIN, 'Synthetic text.', null];
         }
 
@@ -205,7 +206,7 @@ class HuntressRemovedClientTest extends TestCase
         $this->assertSame([], $this->logged('error'));
     }
 
-    /** The order in which a run takes its locks. SQLite has no row locks; the statements are the same. */
+    /** The order in which a run takes its locks. SQLite has no row locks, so this shows the order only. */
     public function test_a_run_takes_the_link_lock_then_the_client_then_the_ticket_then_the_alert(): void
     {
         $steps = [

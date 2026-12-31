@@ -21,7 +21,7 @@ use Tests\TestCase;
 
 /**
  * A Huntress incident that is run again, when its client changed between the runs. A deadlock is
- * run again only with no other transaction open. RefreshDatabase keeps one open, so each test
+ * run again only with no outer transaction open. RefreshDatabase keeps one open, so each test
  * here builds an in-memory database of its own.
  */
 class HuntressRerunAfterDeadlockTest extends TestCase
@@ -39,7 +39,7 @@ class HuntressRerunAfterDeadlockTest extends TestCase
 
     private Client $client;
 
-    /** @var list<array{string, string, array}> lines of every level, without LINES_NOT_COMPARED */
+    /** @var list<array{string, string, array}> every line, except the LINES_NOT_COMPARED at info or debug */
     private array $logs = [];
 
     /** How often the incident was run: each run starts with this one write. */
@@ -73,11 +73,11 @@ class HuntressRerunAfterDeadlockTest extends TestCase
         });
     }
 
-    private function send(): TestResponse
+    private function send(string $text = 'Synthetic text. https://synthetic.huntress.io/org/42/incident_reports/9182'): TestResponse
     {
         return $this->postJson('/api/huntress/v4_6_release/apis/3.0/service/tickets', [
             'summary' => 'CRITICAL - Incident on PC-02 (Synthetic Title Org)',
-            'initialDescription' => 'Synthetic text. https://synthetic.huntress.io/org/42/incident_reports/9182',
+            'initialDescription' => $text,
         ], ['Authorization' => 'Basic '.base64_encode('SoundPSA+synthetic:'.self::KEY)]);
     }
 
@@ -170,6 +170,30 @@ class HuntressRerunAfterDeadlockTest extends TestCase
             ['record_id' => 9182, 'client_id' => $this->client->id],
         ]], $this->logs);
         $this->assertSame(0, DB::table('jobs')->count());
+        $this->assertSame(2, $this->runs);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function texts(): array
+    {
+        return [
+            'a control character in its number' => ["https://huntress.io/org/42/incident_reports/91\x0782"],
+            'its link after 255 characters' => [str_repeat('Synthetic text. ', 20).'https://huntress.io/org/42/incident_reports/9182'],
+        ];
+    }
+
+    #[DataProvider('texts')]
+    public function test_the_unmapped_warning_reads_the_record_number_from_the_whole_cleaned_text(string $text): void
+    {
+        $this->deadlockOnceThen(['huntress_organization_id' => null]);
+
+        $this->assertSame(201, $this->send($text)->status());
+
+        $this->assertSame([[
+            'warning',
+            '[Huntress CW] Could not resolve client — incident will be dropped as unmapped',
+            ['record_id' => 9182, 'client_id' => $this->client->id],
+        ]], $this->logs);
         $this->assertSame(2, $this->runs);
     }
 
