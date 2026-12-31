@@ -4,6 +4,12 @@ namespace App\Services\Wiki\Mining;
 
 class WikiRedactor
 {
+    /**
+     * Without the joined rules or the "is now" rule only inside this class, to read a text as it was read before
+     * them. Without the joined rules the "is now" rule is left out too.
+     */
+    public function __construct(private readonly bool $readsJoined = true, private readonly bool $readsIsNow = true) {}
+
     /** The key words. A long word may have letters glued in front (PGPASSWORD, clientSecret). */
     private const LONG_WORDS = 'password|passwd|pwd|secret|api[_\s-]?key|access[_\s-]?key|auth[_\s-]?token|token|license[_\s-]?key';
 
@@ -52,8 +58,7 @@ class WikiRedactor
      * A ; or , with a key name joined to it, or several in a row, as in "token=a;client_secret = b". The
      * value in front runs on through those names, so it takes the value behind the last one too. It does not
      * take in a sentence behind them, such as "pin is now x" or "token was x". With a space in front of the
-     * sentence the other rules read it. Without one, as in "token=a;secret=pin is now x", its first word is
-     * read as the value and the x stays.
+     * sentence the other rules read it. Without one, as in "token=a;secret=pin is now x", JOINED_PATTERNS does.
      */
     private const JOINED_KEY = '[;,](?:\w*?'.self::AFFIXED_KEY.'[ \t]*+'.self::SEPARATOR.'[ \t]*+)++(?!(?:password|passphrase|pin)\s+(?:to|is now|set to)\s|credentials?\s+(?:are|is)\s|'.self::PLAIN_KEY.'|\w*?'.self::QUOTED_PAIR.')(?:(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.'(?:'.self::LATER_QUOTE.')?+)?+';
 
@@ -63,7 +68,8 @@ class WikiRedactor
     /**
      * A key name in text joined to a closing quote, in a form that one of the other rules reads. The rules
      * for sentences run later, when the text in front of the name is masked, so letters may touch it here.
-     * A plain key with "is" or "was" counts only at the start of a word: in "'pw':'a'btoken is x" the x stays.
+     * A plain key with "is" or "was" counts only at the start of a word: "'pw':'a'btoken is x" is left to
+     * JOINED_PATTERNS.
      */
     private const KEY_AHEAD = '(?:'.self::AFFIXED_KEY.'(?:\\\\*+["\']\s*+|[ \t]*+)'.self::SEPARATOR.'|'.self::PLAIN_KEY.'|(?:password|passphrase|pin)\s+(?:to|is now|set to)\s|credentials?\s+(?:are|is)\s)';
 
@@ -79,8 +85,8 @@ class WikiRedactor
 
     /**
      * One character on the way to the next space. It stops at the opening quote of a quoted pair, whose value
-     * may hold spaces. A pair that QUOTED_KEY reads only from a letter on is not seen here, so its value can be
-     * hidden to its first space only: 'token=a,"wifi/password":"x y"' and 'token=a,secret":"x y"' keep the y.
+     * may hold spaces. A pair that QUOTED_KEY reads only from a letter on is not seen here, as in
+     * 'token=a,"wifi/password":"x y"' and 'token=a,secret":"x y"'. JOINED_PATTERNS reads its value.
      */
     private const TO_SPACE = '(?:[^\s\\\\"\']|(?!'.self::QUOTED_PAIR.')[\\\\"\'])';
 
@@ -184,7 +190,7 @@ class WikiRedactor
     /** A value without quotes behind ConvertTo-SecureString. It does not start with a quote, $, (, | or -, and is not the mark. */
     private const BARE_ARGUMENT = '(?!\[REDACTED:credential\](?:\s|\z))[^\s"\'$(|-]\S*+';
 
-    /** Secrets as scripts write them. These run on the text as it came in, apart from the rules above. */
+    /** Secrets as scripts write them. These run on the text as it came in, apart from the other rules. */
     private const SCRIPT_PATTERNS = [
         // $cfg['password'] = 'x', os.environ["DB_PASSWORD"] = "x". A comparison is passed over.
         'index' => '~(?:'.self::QUOTED_NAME.'|'.self::AFFIXED_KEY.'\\\\*+["\'])\s*+\]\s*+(?:\?\?|\|\||[.+:])?+=\s*+'.self::SCRIPT_STRING.'~i',
@@ -199,6 +205,109 @@ class WikiRedactor
         'secure string' => '~ConvertTo-SecureString[ \t]++(?:'
             .'(?:'.self::SWITCH.')*+(?:'.self::SCRIPT_STRING.'|'.self::BARE_ARGUMENT.'(?=(?:[ \t]++-(?!AsPlainText)\w++)*+[ \t]++-AsPlainText))'
             .'|(?:(?!-AsPlainText)'.self::SWITCH.')*+-AsPlainText(?:'.self::SWITCH_END.')(?:'.self::SWITCH.')*+'.self::BARE_ARGUMENT.')~i',
+    ];
+
+    /** The start of a sentence that tells one value: "pin is now ", "token was ". */
+    private const SENTENCE_START = '(?:(?:password|passphrase|pin)\s++(?:to|is now|set to)|'.self::AFFIXED_KEY.'\s++(?:is now|is|was))\s++';
+
+    /** A value to the next space or key name. In quotes it runs to the closing quote and on from there. */
+    private const SENTENCE_WORD = '(?:(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.'(?:(?!'.self::KEY_AHEAD.')\S)*+|(?:(?!'.self::KEY_AHEAD.')\S)++)';
+
+    /** The same, but to a slash at most: "credentials are a / b" holds two values. */
+    private const CREDENTIAL_WORD = '(?:(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.'(?:(?!'.self::KEY_AHEAD.')[^\s\/])*+|(?:(?!'.self::KEY_AHEAD.')[^\s\/])++)';
+
+    /** The whole sentence. */
+    private const SENTENCE = '(?:credentials?\s++(?:are|is)\s++'.self::CREDENTIAL_WORD.'(?:\s*+\/\s*+'.self::CREDENTIAL_WORD.')?+(?:(?!'.self::KEY_AHEAD.')\S)*+|'.self::SENTENCE_START.self::SENTENCE_WORD.')';
+
+    /** A quote that opens a string. In front of a space, a sign that ends a value or another quote it closes one. */
+    private const OPENING_QUOTE = '(?=\\\\{0,31}+["\'](?![\s,;:}\])<>"\'\\\\]|\z))';
+
+    /** A string joined with . + & ~ or ||, also with names between, as in "a" & salt & "b". */
+    private const TAIL_STRING = '\s*+(?:[.+&\x7e]|\|\|)\s*+(?:\$?\w++(?:(?:->|::)\$?\w++)*+\s*+(?:[.+&\x7e]|\|\|)\s*+)*+(?:[burfn]{1,2}|[@$]{1,2})?+'.self::OPENING_QUOTE.self::QUOTED_VALUE;
+
+    /** A string right behind a quote and a sign, as in 'a'-' b c'. It may start with a space. */
+    private const TAIL_TOUCHING = '(?<=["\'])(?:[.+*\/%^\x7e&-]|\|\|)(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE;
+
+    /** An apostrophe inside a string for a shell, as in 'it'\''s x', and the string behind it. */
+    private const TAIL_APOSTROPHE = '\'?+(?:\\\\{1,31}+\'|"\'")(?=\')'.self::QUOTED_VALUE;
+
+    /** Text in brackets on one line, with one more level of the same brackets inside. */
+    private const TAIL_BRACKETS = '(?:\((?:[^()\r\n]++|\([^()\r\n]*+\))*+\)|\[(?:[^\[\]\r\n]++|\[[^\[\]\r\n]*+\])*+\]|\{(?:[^{}\r\n]++|\{[^{}\r\n]*+\})*+\})';
+
+    /**
+     * A backslash in front of a letter or sign, as in 'a'\zb. In front of a character
+     * that JSON escapes with it (\n, \/, \u and so on) it is not taken. Other escapes are, such as \x41.
+     */
+    private const TAIL_BACKSLASH = '\\\\(?=[^\s"\'\\\\\/bfnrtu])';
+
+    /**
+     * One other character. It stops in front of a key name or a sentence in plain letters, so that a caller that
+     * redacts twice still finds the key. An ASCII space, a sign that ends a value, an ASCII quote, & and the start
+     * of an HTML tag are not taken. A space or a quote outside ASCII is. A backslash is taken only as TAIL_BACKSLASH
+     * says, and a backtick only in front of a word.
+     */
+    private const TAIL_CHARACTER = '(?!'.self::SENTENCE_START.'|'.self::KEY_AHEAD.')(?:[^\s,;}\])"\'\\\\&<`]|<(?![\/!a-z])|`(?=\w)|'.self::TAIL_BACKSLASH.')';
+
+    /**
+     * What may stand right behind the closing quote for the text there to belong to the value. Signs count only
+     * in front of a word, a string, a bracket or any character outside ASCII: the full stop in '"x". Next' is no
+     * part of it. Right behind the closing quote the characters U+00A0 to U+00BF, U+2000 to U+203F and U+3000 to
+     * U+303F do not count: the usual typographic quotes, dashes and spaces, and others there, such as the micro sign.
+     * Every other character outside ASCII does, also a rarer space or dash such as U+205F or U+2212. Behind a sign
+     * they all count: '"x"-' and a dash are both taken.
+     */
+    private const TAIL_START = '(?=\w|[(\[{]|(?:[.+*\/%^\x7e@#$!?:=`-]|\|\|)++(?:[\w(\[{"\'\x80-\xff]|\\\\{1,31}+["\'])|<(?!\s)|'.self::TAIL_BACKSLASH.'|(?!\xe2\x80|\xc2[\xa0-\xbf]|\xe3\x80)[\x80-\xff])';
+
+    /**
+     * Text joined to a closing quote. Joined strings, and brackets as TAIL_BRACKETS reads them, are taken with the
+     * spaces and sentences in them. Other text is taken one TAIL_CHARACTER at a time.
+     */
+    private const TAIL = '(?:'.self::TAIL_STRING.'|'.self::TAIL_TOUCHING.'|'.self::TAIL_APOSTROPHE.'|'.self::OPENING_QUOTE.self::QUOTED_VALUE.'|'.self::TAIL_START.'(?:'
+        .self::TAIL_BRACKETS.'|'.self::TAIL_CHARACTER.')++)++';
+
+    /** What stands in front of a value in the script rules. */
+    private const SCRIPT_KEY = '(?:'.self::AFFIXED_KEY.'\\\\*+["\']\s*+\]\s*+(?:\?\?|\|\||[.+:])?+=\s*+'
+        .'|define\s*+\(\s*+\K'.self::QUOTED_NAME.'\s*+,\s*+'
+        .'|setx(?:\.exe)?+(?:[ \t]++/m)*+[ \t]++\K(?:'.self::QUOTED_NAME.'|\w*?'.self::AFFIXED_KEY.')[ \t]++(?:/m[ \t]++)*+'
+        .'|ConvertTo-SecureString[ \t]++(?:'.self::SWITCH.')*+)(?:\(\s*+)?+(?:'.self::LEADING_PART.')*+(?:[burfn]{1,2}|[@$]{1,2})?+';
+
+    /**
+     * Values joined to other text. The set runs on the text as it came in, so a key inside a stretch that the
+     * other sets read as the value of an earlier key is still seen. Within the set the second rule reads what the
+     * first one left: in "pw=password is 'a'(x y)" the first takes the key, and "y)" stays.
+     *
+     * Still missed, among others: text behind a closing quote that starts with a comma, a semicolon, a closing
+     * bracket, a >, a typographic sign, an HTML tag or an escape such as \n; and text behind a space, a | or an &,
+     * unless a joining sign and a string follow.
+     */
+    private const JOINED_PATTERNS = [
+        // secret: pin is now x, token=a;client_secret=pin is now x
+        'sentence behind a key' => '~'.self::AFFIXED_KEY.'(?:(?:\\\\*+["\']\s*+|[ \t]*+)'.self::SEPARATOR.'\s*+|\s++(?:is|was)\s++)\(?+(?:'.self::SENTENCE.'|\w*?'.self::AFFIXED_KEY.'\s++(?:is now|is|was)\s++'.self::SENTENCE_WORD.')~i',
+        // 'password' => 'a'-b, 'pw':'a'btoken is x, token=a,"wifi/password":"x y"
+        'text joined to a quoted value' => '~(?:(?:'.self::QUOTED_KEY.'\s*+|'.self::AFFIXED_KEY.'[ \t]*+'.self::SEPARATOR.'[ \t]*+|'.self::PLAIN_KEY.')(?:'.self::LEADING_PART.')*+|'.self::SCRIPT_KEY.')'
+            .'(?:'.self::NOT_EMPTY.'(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.'(?:'.self::TAIL.')?+|(\\\\{0,31}+)(["\'])\g{-2}\g{-1}'.self::TAIL.')'
+            .self::SENTENCE.'?+~i',
+    ];
+
+    /** "is now" or "is now set to", up to the value. A colon or an equals sign may stand before and behind these words. */
+    private const IS_NOW = '(?:\s*+'.self::SEPARATOR.'\s*+|\s++)is\s++now(?:\s++set\s++to)?(?:\s*+'.self::SEPARATOR.'\s*+|\s++)(?=\S)';
+
+    /** The value behind it. In quotes to the closing quote, with the text joined to it. Else to the next space or key name. */
+    private const IS_NOW_VALUE = '\(?+(?:(?=\\\\{0,31}+["\'])'.self::QUOTED_VALUE.'(?:'.self::LATER_QUOTE.')?+(?:'.self::TAIL.')?+)?+(?:(?!'.self::KEY_AHEAD.')\S)*+';
+
+    /**
+     * A key word, "is now" and a value, as in "password is now x", "pin is now set to: x" and "secret: is now 'x y'".
+     * These run on the text as it came in, apart from the joined rules, so that neither takes a key from the other.
+     * The value can end in a key word of its own, as in "secret is now xpin is now: y", so "is now" may follow again.
+     * Letters, digits, + / _ - and characters outside ASCII joined to the front of the key word go with it: a long
+     * value there is known by its length, and a caller that redacts twice would no longer find it.
+     *
+     * The first word of an ordinary sentence goes too, as in "the password is now required". Still missed, among
+     * others: the later words of a value that is not in plain quotes; other words between the key word and "is now",
+     * as in "the password for the router is now x"; and other verbs, as in "password has been changed to x".
+     */
+    private const IS_NOW_PATTERNS = [
+        'key is now' => '~(?:(?<![\w+/\x80-\xff-])[\w+/\x80-\xff-]*?|)(?:'.self::AFFIXED_KEY.'|passphrase|(?<![A-Za-z0-9])pin)(?:\\\\*+["\'])?+(?:'.self::IS_NOW.self::IS_NOW_VALUE.')++(?:'.self::SENTENCE.')?+~i',
     ];
 
     private const MARK = '[REDACTED:credential]';
@@ -313,40 +422,101 @@ class WikiRedactor
     }
 
     /**
-     * Layer 1. A byte is hidden when the current rules, the earlier ones or the script rules hide it, and
-     * each hidden stretch becomes one mark. Engine errors explicitly withhold the WHOLE text, never a partial result.
+     * Layer 1. A byte is hidden when the current, earlier, script, joined or "is now" rules hide it, or when the
+     * second reading in withAdded() does; withAdded() also says what the joined and "is now" rules leave. Each hidden
+     * stretch becomes one mark. Engine errors explicitly withhold the WHOLE text, never a partial result.
      */
     public function redact(string $text): string
     {
-        return $this->redactWith($text, self::SCRIPT_PATTERNS);
+        return $this->redactWith($text, $this->laterSets());
     }
 
     /**
-     * Whether the text would still fail scan() after redact() if there were no script rules. They hide a leftover
-     * such as PASSWORD=""."x" that made a caller withhold a text in which something else can still be read.
+     * Whether the text would still fail scan() after redact() without the script rules and all later ones, or
+     * without the joined and "is now" rules. If the "is now" rule finds something in the text, also whether it would
+     * without that rule alone. The last two are asked for redact() and for RedactedText::redact(). They are also asked
+     * for both results as PromptFence folds them, and there it counts only if the folded result of all rules passes.
+     * These rules hide a leftover such as PASSWORD=""."x" that made a caller withhold a text in which something else
+     * can still be read. True on an engine error in the first search with the "is now" rule, and where a result cannot
+     * be folded here. An engine error in another search does not always make this true.
      */
     public function failsWithoutScriptRules(string $text): bool
     {
-        return $this->scanWith($this->redactWith($text, []), []) !== [];
+        if ($this->scanWith($this->redactWith($text, []), []) !== []) {
+            return true;
+        }
+        $readers = [new self(readsJoined: false)];
+        // Where the "is now" rule finds nothing in the text, redact() gives the same without it.
+        foreach (self::IS_NOW_PATTERNS as $pattern) {
+            $found = preg_match($pattern, $text);
+            if ($found === false) {
+                return true;
+            }
+            if ($found === 1) {
+                $readers[] = new self(readsIsNow: false);
+            }
+        }
+        $passes = null; // whether the result of all rules, folded, passes the scan
+        foreach ($readers as $before) {
+            // Some callers hide the rest of a cut instruction phrase too. A scan of that also stands for a scan after one
+            // more redact(): it finds nothing only where redact() changes nothing.
+            $results = array_unique([$before->redact($text), RedactedText::redact($before, $text)]);
+            foreach ($results as $result) {
+                if ($before->scan($result) !== []) {
+                    return true;
+                }
+            }
+            foreach ($results as $result) {
+                $folded = RedactedText::fold($result)[0] ?? null;
+                if ($folded === null) {
+                    return true;
+                }
+                if ($folded !== $result && $before->scan($folded) !== [] && ($passes ??= $this->passesWhenFolded($text))) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
-    /** @param  array<string, string>  $scriptPatterns */
-    private function redactWith(string $text, array $scriptPatterns): string
+    /**
+     * Whether scan() finds nothing in the result of redact() or of RedactedText::redact() as PromptFence folds it.
+     * True if a result cannot be folded. An engine error in scan() counts as something found.
+     */
+    private function passesWhenFolded(string $text): bool
     {
-        $current = $this->hide($text, self::SECRET_PATTERNS);
-        if ($current === null) {
-            return self::MARK;
+        foreach (array_unique([$this->redact($text), RedactedText::redact($this, $text)]) as $result) {
+            $folded = RedactedText::fold($result)[0] ?? null;
+            if ($folded === null || $this->scan($folded) === []) {
+                return true;
+            }
         }
-        $earlier = $this->hide($text, array_replace(array_diff_key(self::SECRET_PATTERNS, ['prefixed key' => '']), self::EARLIER_PATTERNS));
-        if ($earlier === null) {
-            return self::MARK;
-        }
-        $script = $scriptPatterns === [] ? $text : $this->hide($text, $scriptPatterns);
-        if ($script === null) {
-            return self::MARK;
-        }
-        // Zero bytes are where all three kept the text.
-        $changed = ($current ^ $text) | ($earlier ^ $text) | ($script ^ $text);
+
+        return false;
+    }
+
+    /** @return list<array<string, string>> */
+    private function laterSets(): array
+    {
+        return match (true) {
+            ! $this->readsJoined => [self::SCRIPT_PATTERNS],
+            ! $this->readsIsNow => [self::SCRIPT_PATTERNS, self::JOINED_PATTERNS],
+            default => [self::SCRIPT_PATTERNS, self::JOINED_PATTERNS, self::IS_NOW_PATTERNS],
+        };
+    }
+
+    /** @param  list<array<string, string>>  $laterSets  each set is read on the text as it came in */
+    private function redactWith(string $text, array $laterSets): string
+    {
+        $changed = $this->hidden($text, $laterSets);
+
+        return $changed === null ? self::MARK : $this->withMarks($text, $changed);
+    }
+
+    /** The text with one mark in place of each hidden stretch. */
+    private function withMarks(string $text, string $changed): string
+    {
         $redacted = '';
         for ($at = 0, $end = strlen($text); $at < $end;) {
             $kept = strspn($changed, "\0", $at);
@@ -361,24 +531,250 @@ class WikiRedactor
     }
 
     /**
+     * As long as the text, with a zero byte where all rules kept it. Null on an engine error.
+     *
+     * @param  list<array<string, string>>  $laterSets
+     */
+    private function hidden(string $text, array $laterSets): ?string
+    {
+        $changed = $this->changed($text, [
+            self::SECRET_PATTERNS,
+            array_replace(array_diff_key(self::SECRET_PATTERNS, ['prefixed key' => '']), self::EARLIER_PATTERNS),
+            ...array_filter($laterSets, fn (array $set): bool => $set === self::SCRIPT_PATTERNS),
+        ]);
+        if ($changed !== null && in_array(self::JOINED_PATTERNS, $laterSets, true)) {
+            $changed = $this->withAdded($text, $changed, self::JOINED_PATTERNS, new self(readsJoined: false));
+        }
+        if ($changed !== null && in_array(self::IS_NOW_PATTERNS, $laterSets, true)) {
+            $changed = $this->withAdded($text, $changed, self::IS_NOW_PATTERNS, new self(readsIsNow: false));
+        }
+
+        return $changed;
+    }
+
+    /**
+     * As long as the text, with a zero byte where every set kept it. Null on an engine error.
+     *
+     * @param  list<array<string, string>>  $sets
+     */
+    private function changed(string $text, array $sets): ?string
+    {
+        $changed = str_repeat("\0", strlen($text));
+        foreach ($sets as $patterns) {
+            $hidden = $this->hide($text, $patterns);
+            if ($hidden === null) {
+                return null;
+            }
+            $changed |= $hidden ^ $text;
+        }
+
+        return $changed;
+    }
+
+    /**
+     * Adds what one more set hides, the joined rules or the "is now" rule. The set can take a key name or an @ by
+     * which the rules before it find a value when a caller has them read their own result. So where the set adds
+     * something, that second reading is made here, on the text as redact() leaves it, as RedactedText leaves it, and as
+     * PromptFence leaves that, with its label in place of an override phrase:
+     * - what it finds is hidden at once;
+     * - what it finds only after PromptFence has folded the text is left as the rules before the set leave it, key
+     *   name and value. A caller that folds and redacts again hides it then, and one that folds and scans flags it.
+     *   An instruction phrase or wiki marker that only the folded text shows is left in the same way.
+     *   Where such a stretch overlaps one that is hidden at once, or the text joined to the @ of an address, it is
+     *   hidden whole too: a rule for addresses can take the key name and leave the value.
+     * Where the set would take an @ that can end the user part of an address, that whole stretch stays too: a caller
+     * with rules of its own can hide the space in front of it, and only then do the rules before the set read an address.
+     * What the set hides beside such a stretch can still change how the folded text reads. So the folded result is
+     * read once more, and if a part of what was left is not found there, the set adds nothing to this text.
+     * Null on an engine error, also one in RedactedText, and then the whole text is withheld.
+     *
+     * @param  string  $older  what the rules before the set hide
+     * @param  array<string, string>  $patterns
+     * @param  self  $before  reads with the rules before the set
+     */
+    private function withAdded(string $text, string $older, array $patterns, self $before): ?string
+    {
+        $joined = $this->changed($text, [$patterns]);
+        if ($joined === null) {
+            return null;
+        }
+        $hidden = self::mask($older);
+        if (self::mask($older | $joined) === $hidden) {
+            return $older | $joined;
+        }
+        $masks = $before->masksCallersRead($text, $hidden);
+        $signs = $this->addressSigns($text, $hidden);
+        $taken = RedactedText::matches('/\xFF++/', self::mask($joined) & ~$hidden);
+        if ($masks === null || $signs === null || $taken === null) {
+            return null;
+        }
+        $withSign = array_filter($taken, fn (array $stretch): bool => strspn($signs, "\0", ...$stretch) < $stretch[1]);
+        $joined &= ~self::mask(self::bytesAt($withSign, strlen($text)));
+        $again = $folded = $phrases = str_repeat("\0", strlen($text));
+        foreach ($masks as $mask) {
+            $read = $this->withFillers($text, $mask);
+            $found = $read === null ? null : $before->hidden($read, $before->laterSets());
+            $foundFolded = $found === null ? null : $before->foundWhenFolded($read);
+            if ($foundFolded === null) {
+                return null;
+            }
+            $again |= $found;
+            $folded |= $foundFolded[0];
+            $phrases |= $foundFolded[1];
+        }
+        $stretches = RedactedText::matches('/[^\0]++/', $folded | $phrases);
+        if ($stretches === null) {
+            return null;
+        }
+        if ($stretches === []) {
+            return $older | $again | $joined;
+        }
+        $taking = $again | $signs;
+        $overlapping = array_filter($stretches, fn (array $stretch): bool => strspn($taking, "\0", ...$stretch) < $stretch[1]);
+        $left = self::mask($folded | $phrases);
+        $result = $older | $again | self::bytesAt($overlapping, strlen($text)) | ($joined & ~$left);
+        $masks = $before->masksCallersRead($text, self::mask($result));
+        if ($masks === null) {
+            return null;
+        }
+        foreach ($masks as $mask) {
+            $read = $this->withFillers($text, $mask);
+            $found = $read === null ? null : $before->foundWhenFolded($read);
+            if ($found === null) {
+                return null;
+            }
+            if (trim($left & ~$mask & ~self::mask($found[0] | $found[1]), "\0") !== '') {
+                return $older;
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * What is hidden in the text when a caller reads it again: by redact(), by RedactedText::redact(), and by
+     * PromptFence behind that, which puts a label in place of each override phrase. Each different one once, as long
+     * as the text, 0xFF at a hidden byte and zero at a kept one. Null on an engine error.
+     *
+     * @return list<string>|null
+     */
+    private function masksCallersRead(string $text, string $mask): ?array
+    {
+        $hidden = RedactedText::hiddenBytes($this, $text, $this->withMarks($text, $mask), $mask);
+
+        return $hidden === null ? null : array_values(array_unique([$mask, ...array_map(self::mask(...), $hidden)]));
+    }
+
+    /**
+     * A one at each @ behind "://" with no other @ and no slash between, and at the text joined to it, up to the next
+     * space; a zero at every other byte. Characters that PromptFence folds to these signs count as these signs. What is
+     * hidden does not count as an @ or a slash. Null on an engine error.
+     */
+    private function addressSigns(string $text, string $mask): ?string
+    {
+        $read = $this->withFillers($text, $mask);
+        $fold = $read === null ? null : RedactedText::fold($read);
+        $signs = $fold === null ? null : RedactedText::matches('~://[^/@]*+\K@\S*+~', $fold[0]);
+        if ($signs === null) {
+            return null;
+        }
+
+        return self::bytesAt($fold[0] === $read ? $signs : RedactedText::unfold($signs, $fold[1]), strlen($text));
+    }
+
+    /**
+     * What this reader hides in the text as PromptFence folds it, and the instruction phrases and wiki markers that
+     * only the folded text shows, each at its place in the text itself: as long as the text, zero at the other bytes.
+     * Null on an engine error.
+     *
+     * @return array{string, string}|null
+     */
+    private function foundWhenFolded(string $text): ?array
+    {
+        $none = str_repeat("\0", strlen($text));
+        $fold = RedactedText::fold($text);
+        if ($fold === null) {
+            return null;
+        }
+        [$folded, $pieces] = $fold;
+        if ($folded === $text) {
+            return [$none, $none];
+        }
+        $hidden = $this->hidden($folded, $this->laterSets());
+        $runs = $hidden === null ? null : RedactedText::matches('/[^\0]++/', $hidden);
+        $phrases = RedactedText::phrases($this, $folded);
+        if ($runs === null || $phrases === null) {
+            return null;
+        }
+        $found = [];
+        foreach ([$runs, $phrases] as $i => $matches) {
+            $stretches = RedactedText::unfold($matches, $pieces);
+            if ($i === 1) {
+                $stretches = array_filter($stretches, fn (array $stretch, int $j): bool => substr($text, ...$stretch) !== substr($folded, ...$matches[$j]), ARRAY_FILTER_USE_BOTH);
+            }
+            $found[$i] = self::bytesAt($stretches, strlen($text));
+        }
+
+        return $found;
+    }
+
+    /**
+     * A one at each byte of the stretches, and a zero at every other one.
+     *
+     * @param  array<int, array{int, int}>  $stretches  [offset, length], sorted by offset
+     */
+    private static function bytesAt(array $stretches, int $length): string
+    {
+        $bytes = '';
+        foreach ($stretches as [$start, $size]) {
+            // Added at the end only: str_pad() here would copy all of it for each stretch.
+            $bytes .= str_repeat("\0", max(0, $start - strlen($bytes)));
+            $bytes .= str_repeat("\1", max(0, $start + $size - strlen($bytes)));
+        }
+
+        return str_pad($bytes, $length, "\0");
+    }
+
+    /** 0xFF at each byte that is not zero. */
+    private static function mask(string $bytes): string
+    {
+        static $everyByte = null;
+        $everyByte ??= implode('', array_map(chr(...), range(1, 255)));
+
+        return strtr($bytes, $everyByte, str_repeat("\xFF", 255));
+    }
+
+    /** The text with a filler in place of each hidden stretch, so that positions stay the same. Null on an engine error. */
+    private function withFillers(string $text, string $mask): ?string
+    {
+        $fillers = preg_replace_callback('/\xFF++/', fn (array $match): string => $this->filler(substr($text, $match[0][1], strlen($match[0][0]))), $mask, -1, $count, PREG_OFFSET_CAPTURE);
+
+        return $fillers === null ? null : $fillers | ($text & ~$mask);
+    }
+
+    /**
      * Layer 3 output guard. Every engine error is a credential violation, including
      * injection/marker patterns: inability to assess is never a clean result.
+     *
+     * One order of steps is not covered: a text that was redacted, then stored, then folded to plain letters
+     * (PromptFence) and only then scanned. Such a text can pass here where it was flagged before the joined and
+     * "is now" rules were added.
      *
      * @return array<int, array{class: string, pattern: string}>
      */
     public function scan(string $text): array
     {
-        return $this->scanWith($text, self::SCRIPT_PATTERNS);
+        return $this->scanWith($text, $this->laterSets());
     }
 
     /**
-     * @param  array<string, string>  $scriptPatterns
+     * @param  list<array<string, string>>  $laterSets
      * @return array<int, array{class: string, pattern: string}>
      */
-    private function scanWith(string $text, array $scriptPatterns): array
+    private function scanWith(string $text, array $laterSets): array
     {
         $violations = [];
-        $secrets = array_merge(array_values(self::SECRET_PATTERNS), array_values(self::EARLIER_PATTERNS), array_values($scriptPatterns));
+        $secrets = array_merge(array_values(self::SECRET_PATTERNS), array_values(self::EARLIER_PATTERNS), ...array_map(array_values(...), $laterSets));
         foreach (['credential' => $secrets, 'injection' => self::INJECTION_PATTERNS, 'marker' => [self::MARKER_PATTERN]] as $class => $patterns) {
             foreach ($patterns as $pattern) {
                 $result = preg_match($pattern, $text);
@@ -404,7 +800,7 @@ class WikiRedactor
      * Teams message from a sender on the operator allowlist, which is stored and
      * delivered as typed (card Hr8VvKkQ). It runs INJECTION_PATTERNS and
      * MARKER_PATTERN and nothing else: SECRET_PATTERNS, EARLIER_PATTERNS,
-     * SCRIPT_PATTERNS and the CANDIDATE check are the credential rule, and that
+     * SCRIPT_PATTERNS, JOINED_PATTERNS, IS_NOW_PATTERNS and the CANDIDATE check are the credential rule, and that
      * rule is exactly what such a message is no longer subject to. Every engine error is still a violation (class
      * engine_error), because inability to assess is never a clean result.
      *

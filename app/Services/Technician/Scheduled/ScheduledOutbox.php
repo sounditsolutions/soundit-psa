@@ -5,10 +5,20 @@ namespace App\Services\Technician\Scheduled;
 use App\Enums\NoteType;
 use App\Models\Ticket;
 use App\Models\TicketNote;
+use App\Services\Tactical\MatchingSendLock;
 use Illuminate\Support\Facades\DB;
 
 final class ScheduledOutbox
 {
+    /**
+     * The two 'failed' reasons that the matching-send lock gives, in words, for the ticket
+     * note and the cockpit. Only commands reach them: a script cannot be scheduled.
+     */
+    public const NOT_SENT = [
+        'matching_send_in_progress' => 'This command was not sent. When this schedule ran, a matching command to this device had been started or requested less than '.MatchingSendLock::SECONDS.' seconds before. This schedule does not try again. Check the result of that command before you schedule this one again.',
+        'matching_send_check_failed' => 'This command was not sent. The check for a matching command in progress could not be made. This schedule does not try again.',
+    ];
+
     public function deliver(int $id): bool
     {
         return DB::transaction(function () use ($id) {
@@ -32,9 +42,12 @@ final class ScheduledOutbox
                 ? 'Queued by an MCP token under its own standing permission; no human approver.'
                 : "Approver #{$row->approver_user_id}.";
             $body = "Scheduled approval #{$row->id}, run #{$row->run_id}: {$event}. {$authority}";
-            $reason = in_array($item->reason, ['window_closed', 'attempt_limit', 'operator_cancelled', 'adapter_unavailable', 'preflight_refused', 'authorization_changed', 'intent_outcome_unknown', 'vendor_receipt', 'no_vendor_request', 'quiesced_no_send', 'offline', 'read_unavailable', 'cooldown', 'kill_switch', 'clock_unhealthy'], true) ? $item->reason : null;
+            $reason = in_array($item->reason, ['window_closed', 'attempt_limit', 'operator_cancelled', 'adapter_unavailable', 'preflight_refused', 'authorization_changed', 'intent_outcome_unknown', 'vendor_receipt', 'no_vendor_request', 'matching_send_in_progress', 'matching_send_check_failed', 'quiesced_no_send', 'offline', 'read_unavailable', 'cooldown', 'kill_switch', 'clock_unhealthy'], true) ? $item->reason : null;
             if ($reason !== null) {
                 $body .= " Reason: {$reason}.";
+            }
+            if (isset(self::NOT_SENT[$reason ?? ''])) {
+                $body .= ' '.self::NOT_SENT[$reason];
             }
             if ($event === 'scheduled') {
                 $body .= " Window [{$row->not_before}, {$row->expires_at}) UTC; display zone {$row->display_timezone}.";

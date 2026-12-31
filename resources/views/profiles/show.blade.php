@@ -75,6 +75,9 @@
 <form method="POST" action="{{ route('profiles.update', $profile) }}" id="profileForm">
     @csrf
     @method('PATCH')
+    {{-- A form shown again keeps the date it sent, or none. A new date beside the old typed one would pass the check. --}}
+    <input type="hidden" name="opened_next_run_date" autocomplete="off"
+           value="{{ session()->hasOldInput() ? old('opened_next_run_date') : $profile->next_run_date->format('Y-m-d') }}">
 
     <div class="row g-4">
         <div class="col-lg-4">
@@ -94,7 +97,7 @@
                     </div>
                     <div class="mb-3">
                         <label for="next_run_date" class="form-label">Next Run Date</label>
-                        <input type="date" class="form-control" id="next_run_date" name="next_run_date"
+                        <input type="date" class="form-control" id="next_run_date" name="next_run_date" autocomplete="off"
                                value="{{ old('next_run_date', $profile->next_run_date->format('Y-m-d')) }}" required>
                         @if($profile->next_run_date->isPast())
                             @php
