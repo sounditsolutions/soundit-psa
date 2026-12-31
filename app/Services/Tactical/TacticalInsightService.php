@@ -360,7 +360,7 @@ class TacticalInsightService
 
     private function openAlertCount(Asset $asset): int
     {
-        return Alert::where('asset_id', $asset->id)->open()->count();
+        return $asset->activeAlerts()->count();
     }
 
     /**
@@ -368,8 +368,7 @@ class TacticalInsightService
      */
     private function openAlertList(Asset $asset): array
     {
-        return Alert::where('asset_id', $asset->id)
-            ->open()
+        return $asset->activeAlerts()
             ->latest('fired_at')
             ->limit(self::OPEN_ALERT_LIST_LIMIT)
             ->get()

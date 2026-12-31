@@ -493,7 +493,12 @@
                         </div>
 
                         <p class="small text-danger-emphasis fw-semibold mb-2"><i class="bi bi-exclamation-triangle me-1"></i>Executes on the endpoint or account when approved</p>
-                        <pre class="cockpit-readout mb-2">{{ $run->proposed_content }}</pre>
+                        @if($run->action_type === 'tactical_stage_command')
+                            {{-- Each marked line of the command is its own block, so its wrapped part stays indented behind the mark. --}}
+                            <pre class="cockpit-readout mb-2">{!! preg_replace('/^'.\App\Services\Tactical\Actions\RunCommandAction::LINE_MARK.' .*\n/m', '<span class="cockpit-command-line">$0</span>', e($run->proposed_content)) !!}</pre>
+                        @else
+                            <pre class="cockpit-readout mb-2">{{ $run->proposed_content }}</pre>
+                        @endif
                         @php($runsAt = \App\Services\Technician\Scheduled\ScheduledApproval::executeAtFor($run))
                         @if($runsAt !== null)
                             <p class="small fw-semibold mb-2 text-primary-emphasis"><i class="bi bi-clock me-1"></i>Runs at {{ \Carbon\CarbonImmutable::parse($runsAt->utc)->setTimezone(\App\Support\AppTimezone::get())->format('Y-m-d H:i T') }} <span class="text-muted fw-normal">(requested as {{ $runsAt->display() }}) — approving schedules it for that window; nothing executes now.</span></p>
@@ -846,6 +851,7 @@
 .cockpit-action-card { background: linear-gradient(0deg, rgba(220, 53, 69, .06), #fff 55%); border-color: rgba(220, 53, 69, .25); }
 .cockpit-action-bar { background: rgba(220, 53, 69, .08); }
 	.cockpit-readout { white-space: pre-wrap; font-size: .85rem; padding: .75rem; border: 1px solid var(--bs-border-color); border-radius: 8px; background: var(--bs-tertiary-bg); color: var(--text-body); }
+	.cockpit-command-line { display: block; padding-left: 2ch; text-indent: -2ch; overflow-wrap: anywhere; }
 	.cockpit-correction > summary { list-style: none; cursor: pointer; }
 	.cockpit-correction > summary::-webkit-details-marker { display: none; }
 	.cockpit-clear-mark { width: 52px; height: 52px; border-radius: 14px; display: grid; place-items: center; background: var(--accent); color: var(--primary-dark); font-size: 1.8rem; }

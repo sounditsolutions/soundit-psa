@@ -11,6 +11,9 @@ use InvalidArgumentException;
 /** Durable claim/intent/settlement fence. Vendor I/O stays outside transactions. */
 final class ScheduledCoordinator
 {
+    /** The reasons an adapter may give settle() for a 'failed' that was decided before any send. */
+    private const NOT_SENT_REASONS = ['no_vendor_request', 'matching_send_in_progress', 'matching_send_check_failed'];
+
     public function __construct(private ScheduledClock $clock, private ScheduledPolicy $policy) {}
 
     public function claim(int $id): ?string
@@ -288,7 +291,7 @@ final class ScheduledCoordinator
         }
         // Only the calling adapter knows whether a request left the PSA, so the
         // pre-send reason is opt-in and cannot be attached to any other outcome.
-        if ($failureReason !== null && ($outcome !== 'failed' || $failureReason !== 'no_vendor_request')) {
+        if ($failureReason !== null && ($outcome !== 'failed' || ! in_array($failureReason, self::NOT_SENT_REASONS, true))) {
             throw new InvalidArgumentException('invalid_reason');
         }
 
@@ -299,7 +302,7 @@ final class ScheduledCoordinator
             }
             // settle() is shared: an adapter that derives 'failed' from a vendor response
             // body (mailbox) reports a genuine vendor receipt, while an adapter whose
-            // 'failed' is provably pre-send (tactical) passes 'no_vendor_request' itself.
+            // 'failed' is provably pre-send (tactical) passes one of NOT_SENT_REASONS itself.
             // Never infer "no request reached the provider" from the outcome alone.
             $this->transition($row, $outcome, match ($outcome) {
                 'uncertain' => 'intent_outcome_unknown',

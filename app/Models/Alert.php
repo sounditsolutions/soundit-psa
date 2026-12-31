@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Enums\AlertSeverity;
 use App\Enums\AlertSource;
 use App\Enums\AlertStatus;
+use App\Services\AlertService;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -79,6 +80,50 @@ class Alert extends Model
     public function scopeActive($query)
     {
         return $query->where('status', AlertStatus::Active);
+    }
+
+    /**
+     * Whether the linked device is now at another client than this alert, or at
+     * none. False for an alert with no client, and for a retired device, which
+     * the asset relation does not return. scopeWhereDeviceAtOtherClient() is the
+     * same rule for a query.
+     */
+    public function deviceIsAtOtherClient(): bool
+    {
+        return $this->asset !== null && AlertService::belongsToOtherClient($this, $this->asset->client_id);
+    }
+
+    /**
+     * Whether a new occurrence from the device would come under this alert's key
+     * and be refused by AlertService::upsert() for its client. Ninja has one key
+     * per alert series. Tactical's key is an alert number, or the md5 of host name
+     * and check name when the message has no number.
+     */
+    public function newAlertsCanBeRefused(): bool
+    {
+        $reusesKey = $this->source === AlertSource::Ninja
+            || ($this->source === AlertSource::Tactical && preg_match('/^[0-9a-f]{32}$/D', $this->source_alert_id) === 1);
+
+        return $reusesKey && $this->deviceIsAtOtherClient();
+    }
+
+    /**
+     * deviceIsAtOtherClient() as a condition. The device is read in a subquery,
+     * so this also works where the outer query has no assets table.
+     */
+    public function scopeWhereDeviceAtOtherClient($query)
+    {
+        return $query->whereNotNull('alerts.client_id')->whereExists(fn ($device) => $device->selectRaw('1')
+            ->from('assets as alert_device')
+            ->whereColumn('alert_device.id', 'alerts.asset_id')
+            ->whereNull('alert_device.deleted_at')
+            ->where(fn ($client) => $client->whereNull('alert_device.client_id')
+                ->orWhereColumn('alert_device.client_id', '!=', 'alerts.client_id')));
+    }
+
+    public function scopeWhereDeviceNotAtOtherClient($query)
+    {
+        return $query->whereNot(fn ($alert) => $alert->whereDeviceAtOtherClient());
     }
 
     /**
