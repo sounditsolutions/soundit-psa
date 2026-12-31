@@ -12,6 +12,7 @@ use App\Models\Client;
 use App\Models\Setting;
 use App\Models\Ticket;
 use App\Models\User;
+use App\Services\AlertClientRemovedException;
 use App\Services\AlertService;
 use App\Services\ClientService;
 use Illuminate\Database\QueryException;
@@ -49,6 +50,8 @@ class RemovedClientAlertTest extends TestCase
         Http::preventStrayRequests();
         $this->configureSources();
         $this->user = User::factory()->create();
+        // Spare rows, so that the numbers of the client, the device and the alert differ.
+        Asset::factory()->count(2)->create(['client_id' => Client::factory()->create()->id]);
         $this->client = Client::factory()->create();
         Log::listen(function ($line): void {
             $this->logged[] = ['level' => $line->level, 'message' => (string) $line->message, 'context' => $line->context];
@@ -111,10 +114,20 @@ class RemovedClientAlertTest extends TestCase
             $reads += (int) (str_starts_with($query->sql, 'select * from "assets"') || str_starts_with($query->sql, 'select * from `assets`'));
         });
 
-        $result = $this->raise($source);
+        try {
+            $result = $this->raise($source);
+        } catch (AlertClientRemovedException) {
+            // The job let the refusal through. What its row says is checked below.
+            $this->webhook->refresh();
+            $result = "{$this->webhook->status}, attempts {$this->webhook->attempts}";
+        }
 
+        $this->assertNotSame($this->client->id, $device->id);
         $this->assertSame($before, $this->table('alerts'));
         $this->assertSame(3, $reads, 'The device is read once in each of three runs');
+        if ($source !== AlertSource::Comet) {
+            $this->assertSame("No alert was written. Client {$this->client->id} was removed.", $this->webhook->error);
+        }
         $this->assertSame($source === AlertSource::Comet ? '500 error' : 'failed, attempts 1', $result);
         $this->assertSame([], $this->writtenLines());
 
@@ -123,12 +136,29 @@ class RemovedClientAlertTest extends TestCase
         $context = $errors[0]['context'];
         if ($source !== AlertSource::Comet) {
             $this->assertSame($this->webhook->id, $context['webhook_id']);
-            $this->assertSame("No alert was written. Client {$this->client->id} was removed.", $this->webhook->error);
             unset($context['webhook_id']);
         }
         $this->assertSame(['source' => $source->value, 'client_id' => $this->client->id, 'asset_id' => $device->id], $context);
         $this->assertStringContainsString('No alert was written: the client was removed', $errors[0]['message']);
         $this->assertStringNotContainsString(self::HOST, json_encode($this->logged));
+    }
+
+    /** markFailed() alone keeps the row pending below three attempts. */
+    public function test_a_ninja_message_the_queue_gave_up_on_ends_as_failed(): void
+    {
+        $this->device($this->client);
+        Alert::creating(fn () => throw new \RuntimeException('Example'));
+
+        try {
+            $this->raise(AlertSource::Ninja);
+            $this->fail('The error must reach the queue');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('Example', $e->getMessage());
+        }
+
+        $this->webhook->refresh();
+        $this->assertSame(['failed', 1, 'Example'], [$this->webhook->status, $this->webhook->attempts, $this->webhook->error]);
+        $this->assertSame(0, Alert::count());
     }
 
     public function test_a_comet_failure_with_no_live_device_does_not_change_the_alert_of_a_deleted_client(): void
@@ -477,6 +507,7 @@ class RemovedClientAlertTest extends TestCase
         $device = $this->device($this->client);
         $alert = $this->storedAlert(AlertSource::Tactical, null, $device);
         $this->client->delete();
+        $this->assertCount(3, array_unique([$this->client->id, $device->id, $alert->id]));
 
         $this->assertSame('processed, attempts 0', $this->raise(AlertSource::Tactical));
 
@@ -486,6 +517,7 @@ class RemovedClientAlertTest extends TestCase
             'message' => '[Tactical Alert] No automatic ticket was made: the client was removed',
             'context' => ['alert_id' => $alert->id, 'source' => 'tactical', 'client_id' => $this->client->id, 'asset_id' => $device->id],
         ]], $this->lines('warning'));
+        $this->assertSame([], $this->lines('error'));
         $this->assertNull(Alert::sole()->client_id);
     }
 

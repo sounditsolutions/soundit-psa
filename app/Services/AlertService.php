@@ -12,7 +12,6 @@ use App\Models\Client;
 use App\Models\Ticket;
 use App\Models\User;
 use App\Support\TriageConfig;
-use Illuminate\Database\DeadlockException;
 use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -34,8 +33,12 @@ class AlertService
      * exception that $runAgain accepts: at most WRITE_TRIES runs for all of these
      * together. Any other exception, and that of the last run, goes to the caller.
      *
-     * When another transaction is open too, around this one or inside $write, a
-     * deadlock or a lock wait timeout is not run again: it goes to the caller at once.
+     * When this one runs inside another transaction, a deadlock or a lock wait timeout
+     * is not run again: it goes to the caller at once. With no such outer
+     * transaction, one in a transaction inside $write is run again.
+     *
+     * With $clientIsFixed a removed client is not run again: the caller names the
+     * client, so another run would find the same one.
      *
      * $write must read the device itself, before anything else it reads without a
      * lock: on MariaDB the first plain SELECT of a transaction fixes what later
@@ -47,7 +50,7 @@ class AlertService
      * @param  (\Closure(\Throwable): bool)|null  $runAgain
      * @return T
      */
-    public function transaction(\Closure $write, ?\Closure $runAgain = null): mixed
+    public function transaction(\Closure $write, ?\Closure $runAgain = null, bool $clientIsFixed = false): mixed
     {
         for ($try = 1; ; $try++) {
             try {
@@ -57,10 +60,11 @@ class AlertService
                     throw $e;
                 }
 
-                // DeadlockException: another transaction was open too, around this one or inside $write.
+                // With an outer transaction open, only its owner can start again.
+                // A deadlock in a transaction inside $write is run again.
                 $again = $this->causedByConcurrencyError($e)
-                    ? ! $e instanceof DeadlockException
-                    : $e instanceof AlertClientRemovedException || ($runAgain !== null && $runAgain($e));
+                    ? DB::transactionLevel() === 0
+                    : ($e instanceof AlertClientRemovedException && ! $clientIsFixed) || ($runAgain !== null && $runAgain($e));
 
                 if (! $again) {
                     throw $e;
@@ -95,12 +99,12 @@ class AlertService
     }
 
     /**
-     * Call this before a ticket is made from $alert. It waits for a merge of the
-     * client that is running and reads the alert again: the merge moves it to the
-     * surviving client.
+     * Call this before a ticket is made from $alert, or before $alert is attached to
+     * one. It waits for a merge of the client that is running and reads the alert
+     * again: the merge moves it to the surviving client.
      *
      * The lock is not held afterwards. A client removed between this check and the
-     * ticket is not seen.
+     * write is not seen.
      *
      * @throws AlertClientRemovedException
      */
@@ -391,10 +395,28 @@ class AlertService
     }
 
     /**
-     * Attach an alert to an existing ticket.
+     * Attach an alert to an existing ticket. An alert or a ticket with no client
+     * goes with any other.
+     *
+     * @throws AlertClientRemovedException before anything is written
+     * @throws AlertTicketDeletedException before anything is written
+     * @throws AlertTicketClientException before anything is written
      */
     public function attachToTicket(Alert $alert, int $ticketId, ?int $userId = null): void
     {
+        $this->refuseTicketForRemovedClient($alert);
+
+        // Read after the wait: a merge moves the ticket as well as the alert.
+        $stored = Ticket::withTrashed()->whereKey($ticketId)->first(['id', 'client_id', 'deleted_at']);
+        if ($stored?->trashed()) {
+            throw new AlertTicketDeletedException($alert->id, $ticketId);
+        }
+
+        $ticketClientId = $stored?->client_id;
+        if ($ticketClientId !== null && self::belongsToOtherClient($alert, $ticketClientId)) {
+            throw new AlertTicketClientException($alert->id, $ticketId);
+        }
+
         $alert->update([
             'status' => AlertStatus::Ticketed,
             'ticket_id' => $ticketId,
