@@ -700,6 +700,19 @@ class ChangeOrderRerunTest extends TestCase
         $this->assertRerunApplies($change);
     }
 
+    /** The other way round: a line the change order moves off the storage basis has no use for a card, so the product's new card does not stop the run by hand. Signing refuses the changed basis itself. */
+    public function test_a_basis_changed_from_storage_applies_though_the_product_got_a_card(): void
+    {
+        $sku = $this->storage(null);
+        $this->agreementOnStorage($sku);
+        $change = $this->finalChangeOrder([0 => ['quantity_type' => 'per_user']]);
+        $this->assertSame('refused:change_unappliable_quantity_type', $this->billing()->afterFinal($change, null));
+        $this->editProfile(0, ['quantity_type' => 'per_user']);
+        $sku->backupStorageTiers()->create(['up_to_gb' => null, 'unit_price' => '0.60']);
+        $this->assertRerunApplies($change);
+        $this->assertNull($this->profileLine(0)['pricing_tiers']);
+    }
+
     #[DataProvider('bothWays')]
     public function test_a_changed_rate_signed_with_no_card_applies_while_the_product_has_none(bool $atSigning): void
     {
@@ -733,8 +746,8 @@ class ChangeOrderRerunTest extends TestCase
         return ['at signing' => [true], 're-run' => [false]];
     }
 
-    /** Why such lines are refused: billing prices such a line from the product's card, not from its own rate. */
-    public function test_billing_prices_a_line_signed_with_no_card_from_the_card_the_product_has_now(): void
+    /** The refusals above are stricter than the price needs: once applied, such a line keeps its signed rate. */
+    public function test_a_line_applied_with_no_card_keeps_its_signed_rate_when_the_product_gets_one(): void
     {
         $sku = $this->storage(null);
         $this->assertRerunApplies($this->addedStorageLine($sku));
@@ -743,7 +756,7 @@ class ChangeOrderRerunTest extends TestCase
             ->where('description', 'Example storage')->map(fn (array $line) => [(float) $line['quantity'], (float) $line['unit_price']])->values()->all();
         $this->assertSame([[100.0, 2.0]], $price());
         $sku->backupStorageTiers()->create(['up_to_gb' => null, 'unit_price' => '0.60']);
-        $this->assertSame([[100.0, 0.6]], $price());
+        $this->assertSame([[100.0, 2.0]], $price());
     }
 
     /** The facts INSTALL states about change_unappliable_volume_tiers: it refuses, a newer change order cannot be applied, and it cannot be voided. */
@@ -776,7 +789,7 @@ class ChangeOrderRerunTest extends TestCase
         $this->assertStringEndsWith(
             ' If it refuses with billing_run_due, a billing run is due for the profile; a profile more than one billing cycle behind keeps refusing until billing has caught up.'
             .' If it refuses with change_unappliable_volume_tiers, the product\'s volume rate card is no longer the one the client signed. This command will not apply it, and billing stays as it was. Do not change the product\'s card to make it pass: the card is shared, and every client billed from it would be billed from the old card. A new change order cannot be applied while this one is unapplied, and a final document cannot be voided, so this needs a developer.'
-            ." It refuses with the same code when the change order added a line, or changed a line's rate, rate bands, quantity basis or volume rate card, and that line was signed with no volume rate card but billing would now price it from the product's card, a card the client never signed. Do not remove the product's card to make it pass: every other client billed from it would lose it. This needs a developer too. |\n",
+            ." It refuses with the same code when the change order added a line, or changed a line's rate, rate bands, quantity basis or volume rate card, and the change order has that line as backup storage with no rate bands and no volume rate card while the product has a card now, a card the client never signed. Do not remove the product's card to make it pass: every other client billed from it would lose it. This needs a developer too. |\n",
             $rows[0],
         );
     }
