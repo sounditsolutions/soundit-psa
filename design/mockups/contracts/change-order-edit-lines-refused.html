@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Edit lines for a change order: refused</title><link rel="stylesheet" href="../_tokens.css"><style>
+* { box-sizing: border-box; }
+body { margin:0; background:var(--psa-colors-canvas); color:var(--psa-colors-ink); font-family:var(--psa-typography-body-font-family); font-size:var(--psa-typography-body-font-size); line-height:var(--psa-typography-body-line-height); }
+header { background:var(--psa-colors-navy-deep); color:var(--psa-colors-surface); padding:var(--psa-spacing-md) var(--psa-spacing-lg); }
+main { max-width:1120px; margin:32px auto; padding:0 var(--psa-spacing-lg); }
+h1,h2,h3 { font-family:var(--psa-typography-headline-font-family); color:var(--psa-colors-navy); }
+h1 { font-size:var(--psa-typography-headline-font-size); margin:0 0 var(--psa-spacing-sm); }
+h2 { font-size:var(--psa-typography-display-font-size); margin:0; }
+h3 { font-size:var(--psa-typography-body-font-size); }
+p { max-width:72ch; }
+.muted { color:var(--psa-colors-muted-ink); }
+.card { background:var(--psa-colors-surface); border:1px solid var(--psa-colors-border); border-radius:var(--psa-rounded-md); overflow:hidden; margin-top:var(--psa-spacing-lg); }
+.bar { background:var(--psa-colors-navy); color:var(--psa-colors-surface); padding:var(--psa-spacing-md); font:600 var(--psa-typography-title-font-size) var(--psa-typography-title-font-family); letter-spacing:var(--psa-typography-title-letter-spacing); }
+.pad { padding:var(--psa-spacing-lg); }
+.row { display:flex; justify-content:space-between; align-items:center; gap:var(--psa-spacing-md); flex-wrap:wrap; }
+.notice.warn { border-color:var(--psa-colors-warning); border-left:4px solid var(--psa-colors-warning); }
+.notice { border:1px solid var(--psa-colors-border); border-radius:var(--psa-rounded-sm); padding:var(--psa-spacing-md); background:var(--psa-colors-canvas); }
+button,.button { display:inline-block; font:600 var(--psa-typography-label-font-size) var(--psa-typography-body-font-family); padding:10px var(--psa-spacing-md); border:1px solid var(--psa-colors-navy); border-radius:var(--psa-rounded-sm); background:var(--psa-colors-surface); color:var(--psa-colors-navy); text-decoration:none; }
+button:hover,.button:hover { background:var(--psa-colors-navy); color:var(--psa-colors-surface); }
+button:active,.button:active { background:var(--psa-colors-navy-light); color:var(--psa-colors-surface); }
+button:focus-visible,.button:focus-visible,input:focus-visible { outline:3px solid var(--psa-colors-navy-light); outline-offset:3px; }
+.primary { background:var(--psa-colors-signal-gold); color:var(--psa-colors-navy-deep); border-color:var(--psa-colors-signal-gold); }
+.primary:hover,.primary:active { background:var(--psa-colors-signal-gold-hover); color:var(--psa-colors-navy-deep); }
+button:disabled { color:var(--psa-colors-muted-ink); border-color:var(--psa-colors-border); background:var(--psa-colors-canvas); cursor:not-allowed; }
+table { width:100%; border-collapse:collapse; text-align:left; }
+th { background:var(--psa-colors-navy); color:var(--psa-colors-surface); font:600 var(--psa-typography-title-font-size) var(--psa-typography-title-font-family); }
+th,td { padding:var(--psa-spacing-md); border-bottom:1px solid var(--psa-colors-border); vertical-align:top; }
+.badge { display:inline-block; border:1px solid var(--psa-colors-field-border); border-radius:var(--psa-rounded-pill); padding:2px 10px; font-size:var(--psa-typography-label-font-size); white-space:nowrap; }
+.actions { display:flex; gap:var(--psa-spacing-sm); flex-wrap:wrap; }
+small { font-size:var(--psa-typography-label-font-size); }
+.public { max-width:900px; }
+.paper { padding:32px; border:1px solid var(--psa-colors-field-border); background:var(--psa-colors-surface); }
+label { display:block; color:var(--psa-colors-navy); font-weight:600; margin-bottom:var(--psa-spacing-sm); }
+input { width:100%; max-width:460px; padding:12px; font:inherit; border:1px solid var(--psa-colors-field-border); border-radius:var(--psa-rounded-sm); }
+footer { margin-top:var(--psa-spacing-lg); color:var(--psa-colors-muted-ink); }
+@media(max-width:700px) { main { margin:var(--psa-spacing-md) auto; } .table-wrap { overflow-x:auto; } .pad,.paper { padding:var(--psa-spacing-md); } }
+.crumb { color:var(--psa-colors-muted-ink); margin:0 0 var(--psa-spacing-sm); }
+.grid { display:grid; grid-template-columns: 1.1fr 1fr; gap:var(--psa-spacing-lg); align-items:start; }
+.field { margin-bottom:var(--psa-spacing-md); }
+.hint { color:var(--psa-colors-muted-ink); font-size:var(--psa-typography-label-font-size); margin:var(--psa-spacing-xs) 0 0; }
+select, textarea { width:100%; padding:10px 12px; font:inherit; border:1px solid var(--psa-colors-field-border); border-radius:var(--psa-rounded-sm); background:var(--psa-colors-surface); color:var(--psa-colors-ink); }
+textarea { min-height:150px; font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:var(--psa-typography-label-font-size); }
+.radios { display:flex; gap:var(--psa-spacing-lg); }
+.radios label, .check label { display:inline; font-weight:400; color:var(--psa-colors-ink); }
+.readonly { background:var(--psa-colors-canvas); border:1px solid var(--psa-colors-border); border-radius:var(--psa-rounded-sm); padding:10px 12px; color:var(--psa-colors-muted-ink); }
+.ok { border-color:var(--psa-colors-success); color:var(--psa-colors-success); }
+.off { border-color:var(--psa-colors-neutral); color:var(--psa-colors-neutral); }
+.warn { border-color:var(--psa-colors-danger); color:var(--psa-colors-danger); }
+.chips code { display:inline-block; margin:2px 4px 2px 0; padding:1px 6px; border:1px solid var(--psa-colors-border); border-radius:var(--psa-rounded-sm); background:var(--psa-colors-canvas); font-size:var(--psa-typography-label-font-size); }
+.alert { border:1px solid var(--psa-colors-danger); border-radius:var(--psa-rounded-sm); padding:var(--psa-spacing-md); background:var(--psa-colors-surface); }
+.alert strong { color:var(--psa-colors-danger); }
+td.was { color:var(--psa-colors-muted-ink); text-decoration:line-through; }
+td.now { color:var(--psa-colors-navy); font-weight:600; }
+tr.removed td { color:var(--psa-colors-muted-ink); }
+.kv { display:grid; grid-template-columns: max-content 1fr; gap:4px var(--psa-spacing-lg); margin:0; }
+.kv dt { color:var(--psa-colors-muted-ink); } .kv dd { margin:0; }
+@media(max-width:900px) { .grid { grid-template-columns:1fr; } }
+.viewer { border:1px solid var(--psa-colors-field-border); background:var(--psa-colors-canvas); padding:var(--psa-spacing-md); }
+.viewer .paper { max-width:720px; margin:0 auto; }
+.paper table th { font-size:var(--psa-typography-label-font-size); }
+.paper td { font-size:var(--psa-typography-label-font-size); }
+.paper th, .paper td { padding:var(--psa-spacing-sm); }
+.viewer .paper { max-width:none; padding:var(--psa-spacing-lg); }
+.viewer .paper table { table-layout:fixed; width:100%; }
+.viewer .paper th, .viewer .paper td { overflow-wrap:anywhere; padding:6px; }
+
+.lines td { padding:var(--psa-spacing-sm); } .lines th { padding:var(--psa-spacing-sm); }
+.lines input, .lines select { max-width:none; padding:8px 10px; }
+.lines .num { width:110px; } .lines .no { width:44px; padding-top:18px; }
+.lines .plain { padding-top:18px; } .lines .chk { width:90px; text-align:center; padding-top:18px; }
+.lines .chk input { width:18px; height:18px; }
+.lines tr.gone td { color:var(--psa-colors-muted-ink); background:var(--psa-colors-canvas); }
+.lines tr.bad input[aria-label=Description] { border-color:var(--psa-colors-danger); }
+.notice.warn { color:var(--psa-colors-ink); }
+main { max-width:1240px; }
+</style></head><body>
+<header>PSA · Contracts</header><main>
+<p class="crumb">Contracts / Example Dental Co. managed services</p>
+<h1>Edit lines for a change order</h1>
+<section class="card" aria-label="Contract lines"><div class="bar">CONTRACT LINES, VERSION 1</div><div class="pad">
+<div class="notice"><strong>This changes the contract lines only.</strong> The recurring profile and billing do not change here. Saving makes version 2 of the lines; version 1 is kept. The client sees nothing until you generate a change order and send it.</div>
+<p class="hint" style="margin:12px 0">To change the product on a line, remove the line and add a new one. Lines keep their order, and new lines go last. The pricing mode and rate bands cannot be changed here; a line that has bands keeps them.</p>
+<div class="alert" role="alert" style="margin-bottom:16px"><strong>Not saved.</strong> Lines 5 and 6 have the same product, description and quantity basis, so a change order could not tell them apart. Give one of them a different description, or take one out.</div>
+<div class="table-wrap"><table class="lines"><thead><tr><th>Line</th><th>Product</th><th>Description</th><th>Quantity basis</th><th>Quantity</th><th>Rate</th><th>Taxable</th><th></th></tr></thead><tbody><tr><td class="no">1</td><td class="plain">Workstation care</td><td><input aria-label="Description" value="Example workstation care"></td><td><select aria-label="Quantity basis"><option>Per Workstation</option></select></td><td class="num plain"><span class="muted">counted</span></td><td class="num"><input aria-label="Rate" value="48.00"></td><td class="chk"><input type="checkbox" aria-label="Taxable" checked></td><td><button type="button">Remove</button></td></tr><tr><td class="no">2</td><td class="plain">Backup appliance</td><td><input aria-label="Description" value="Example backup appliance"></td><td><select aria-label="Quantity basis"><option>Fixed</option></select></td><td class="num"><input aria-label="Quantity" value="3.00"></td><td class="num"><input aria-label="Rate" value="90.00"></td><td class="chk"><input type="checkbox" aria-label="Taxable" checked></td><td><button type="button">Remove</button></td></tr><tr><td class="no">3</td><td class="plain"><span class="muted">None</span></td><td><input aria-label="Description" value="Example support"></td><td><select aria-label="Quantity basis"><option>Per User</option></select></td><td class="num plain"><span class="muted">counted</span></td><td class="num"><input aria-label="Rate" value="30.00"></td><td class="chk"><input type="checkbox" aria-label="Taxable"></td><td><button type="button">Remove</button></td></tr><tr><td class="no">4</td><td class="plain">Onboarding</td><td><input aria-label="Description" value="Example onboarding"></td><td><select aria-label="Quantity basis"><option>Fixed</option></select></td><td class="num"><input aria-label="Quantity" value="1.00"></td><td class="num"><input aria-label="Rate" value="250.00"></td><td class="chk"><input type="checkbox" aria-label="Taxable"></td><td><button type="button">Remove</button></td></tr><tr class=bad><td class="no">5</td><td class=""><select aria-label="Product"><option>Email security</option></select></td><td><input aria-label="Description" value="Example email security"></td><td><select aria-label="Quantity basis"><option>Per User</option></select></td><td class="num plain"><span class="muted">counted</span></td><td class="num"><input aria-label="Rate" value="4.00"></td><td class="chk"><input type="checkbox" aria-label="Taxable" checked></td><td><button type="button">Take out</button></td></tr><tr class=bad><td class="no">6</td><td class=""><select aria-label="Product"><option>Email security</option></select></td><td><input aria-label="Description" value="Example email security"></td><td><select aria-label="Quantity basis"><option>Per User</option></select></td><td class="num plain"><span class="muted">counted</span></td><td class="num"><input aria-label="Rate" value="4.00"></td><td class="chk"><input type="checkbox" aria-label="Taxable" checked></td><td><button type="button">Take out</button></td></tr></tbody></table></div><div class="actions" style="margin-top:16px"><button type="button">Add a line</button><button type="button">Check changes</button></div>
+<div class="actions" style="margin-top:16px"><button type="button" class="primary">Save as version 2</button><a class="button" href="#">Cancel</a></div>
+</div></section>
+<footer>Design preview only. All names and prices are fictional.</footer></main></body></html>
