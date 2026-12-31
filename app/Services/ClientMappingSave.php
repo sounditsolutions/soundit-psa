@@ -19,7 +19,10 @@ class ClientMappingSave
 
     public const NOT_KNOWN = 'It is not known whether the links were saved. Reload this page and check them.';
 
-    /** Vendors with a unique number that a removed client keeps, and the column that holds it. */
+    /**
+     * The vendors whose numbers are checked for a removed holder here, and the column of
+     * each. Other vendors can have a unique number too, such as Huntress and Control D.
+     */
     private const COLUMNS = [
         'mesh' => 'mesh_customer_id',
         'cipp' => 'cipp_tenant_domain',

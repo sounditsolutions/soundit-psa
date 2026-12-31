@@ -127,6 +127,21 @@ class NumberOfRemovedClientTest extends TestCase
         $this->assertEquals($held, DB::table('clients')->where('id', $removed->id)->value($column));
     }
 
+    /** The write skips a client id of "0", so the check must not count it either. */
+    #[DataProvider('pages')]
+    public function test_a_row_with_the_client_id_zero_does_not_block_the_save(string $route, string $column, string $held, string $other): void
+    {
+        $removed = $this->removedHolder($column, $held);
+        $new = Client::factory()->create();
+
+        $response = $this->save($route, [$held => '0', $other => $new->id]);
+
+        $this->assertNull(session('error'));
+        $response->assertSessionHas('success');
+        $this->assertEquals($other, DB::table('clients')->where('id', $new->id)->value($column));
+        $this->assertEquals($held, DB::table('clients')->where('id', $removed->id)->value($column));
+    }
+
     /** The unique index refuses the second client when the check did not see the first. */
     #[DataProvider('pages')]
     public function test_a_number_taken_after_the_check_says_that_nothing_was_saved(string $route, string $column, string $held, string $other): void

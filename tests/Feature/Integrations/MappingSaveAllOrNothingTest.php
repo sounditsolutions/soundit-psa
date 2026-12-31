@@ -19,7 +19,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
 
-/** The QuickBooks, Ninja and Tactical mapping pages save every link or none. */
+/** The vendor mapping pages save every link or none. */
 class MappingSaveAllOrNothingTest extends TestCase
 {
     use RefreshDatabase;
@@ -460,6 +460,95 @@ class MappingSaveAllOrNothingTest extends TestCase
         $this->save('ninja', 'settings.ninja-orgs', ['201abc' => $client->id])->assertSessionHas('success');
 
         $this->assertSame([$client->id => '201'], $this->links('ninja_org_id'));
+    }
+
+    /** @return array<string, array{string, string, string|null, list<string>, string}> route prefix, column, license vendor, numbers, text of a save */
+    public static function otherPages(): array
+    {
+        return [
+            'mesh' => ['settings.mesh-customers', 'mesh_customer_id', 'mesh', ['mesh-1', 'mesh-2', 'mesh-3'], 'Saved 2 Mesh customer mapping(s).'],
+            'cipp' => ['settings.cipp-tenants', 'cipp_tenant_domain', 'cipp_m365', ['one.example', 'two.example', 'three.example'], 'Saved 2 CIPP tenant mapping(s).'],
+            'zorus' => ['settings.zorus-customers', 'zorus_customer_id', 'zorus', ['zorus-1', 'zorus-2', 'zorus-3'], 'Saved 2 Zorus customer mapping(s).'],
+            'servosity' => ['settings.servosity-companies', 'servosity_company_id', 'servosity', ['301', '302', '303'], 'Saved 2 Servosity company mapping(s).'],
+            'appriver' => ['settings.appriver-customers', 'appriver_customer_id', 'appriver', ['river-1', 'river-2', 'river-3'], 'Saved 2 AppRiver customer mapping(s).'],
+            'printix' => ['settings.printix-tenants', 'printix_tenant_id', 'printix', ['printix-1', 'printix-2', 'printix-3'], 'Saved 2 Printix tenant mapping(s).'],
+            'stripe' => ['settings.stripe-customers', 'stripe_customer_id', null, ['cus_1', 'cus_2', 'cus_3'], 'Saved 2 Stripe customer mapping(s).'],
+        ];
+    }
+
+    /** @return array<string, array{string, string, string|null, list<string>, string}> */
+    public static function otherPagesWithLicenses(): array
+    {
+        return array_filter(self::otherPages(), fn (array $page) => $page[2] !== null);
+    }
+
+    /** @param  list<string>  $numbers */
+    #[DataProvider('otherPagesWithLicenses')]
+    public function test_a_failed_license_write_leaves_the_links_of_the_other_pages(string $route, string $column, string $licenseVendor, array $numbers): void
+    {
+        $clients = $this->linked('', $column, $numbers);
+        $license = $this->license($clients[2], $licenseVendor);
+        $links = $this->links($column);
+
+        $this->failQuery('/^update "licenses"/');
+        $response = $this->save('', $route, [$numbers[0] => $clients[1]->id, $numbers[1] => $clients[0]->id, $numbers[2] => '']);
+
+        $this->assertSame($links, $this->links($column));
+        $this->assertSame([4, 'active'], [$license->fresh()->quantity, $license->fresh()->status]);
+        $response->assertRedirect(route($route.'.index'))->assertSessionMissing('success')->assertSessionHas('error', 'Nothing was saved.');
+    }
+
+    /** @param  list<string>  $numbers */
+    #[DataProvider('otherPages')]
+    public function test_a_save_of_the_other_pages_counts_the_links_and_suspends_only_its_own_licenses(string $route, string $column, ?string $licenseVendor, array $numbers, string $said): void
+    {
+        $clients = $this->linked('', $column, $numbers);
+        $new = Client::factory()->create();
+        $own = $licenseVendor === null ? [] : [$this->license($clients[0], $licenseVendor), $this->license($clients[2], $licenseVendor)];
+        $otherVendor = $this->license($clients[2]);
+
+        $response = $this->save('', $route, [$numbers[0] => $clients[0]->id, $numbers[1] => $new->id, $numbers[2] => '']);
+
+        $response->assertRedirect(route($route.'.index'))->assertSessionMissing('error');
+        $this->assertSame($said, session('success'));
+        $this->assertSame([$numbers[0], null, null, $numbers[1]], array_values($this->links($column)));
+        $this->assertSame($own === [] ? [] : [[4, 'active'], [0, 'suspended']],
+            array_map(fn (License $license) => [$license->fresh()->quantity, $license->fresh()->status], $own));
+        $this->assertSame([4, 'active'], [$otherVendor->fresh()->quantity, $otherVendor->fresh()->status]);
+    }
+
+    public function test_the_cipp_page_stores_the_chosen_group(): void
+    {
+        $clients = $this->linked('', 'cipp_tenant_domain', ['one.example', 'two.example']);
+
+        $this->actingAs(User::factory()->create())->post(route('settings.cipp-tenants.update'), [
+            'mappings' => ['one.example' => $clients[0]->id, 'two.example' => $clients[1]->id],
+            'groups' => ['one.example' => 'group-1'],
+        ])->assertSessionHas('success');
+
+        $this->assertSame(['group-1', null], array_values($this->links('cipp_sync_group_id')));
+    }
+
+    public function test_the_cipp_page_takes_the_group_off_a_client_that_loses_its_link(): void
+    {
+        $clients = $this->linked('', 'cipp_tenant_domain', ['one.example', 'two.example']);
+        DB::table('clients')->update(['cipp_sync_group_id' => 'group-1']);
+
+        $this->actingAs(User::factory()->create())->post(route('settings.cipp-tenants.update'), [
+            'mappings' => ['one.example' => $clients[0]->id, 'two.example' => ''],
+            'groups' => ['one.example' => 'group-1', 'two.example' => 'group-1'],
+        ])->assertSessionHas('success');
+
+        $this->assertSame(['group-1', null], array_values($this->links('cipp_sync_group_id')));
+    }
+
+    public function test_the_servosity_number_is_stored_as_a_number(): void
+    {
+        $client = Client::factory()->create();
+
+        $this->save('', 'settings.servosity-companies', ['301abc' => $client->id])->assertSessionHas('success');
+
+        $this->assertSame([$client->id => '301'], $this->links('servosity_company_id'));
     }
 
     public function test_an_empty_save_unmaps_every_quickbooks_client(): void
