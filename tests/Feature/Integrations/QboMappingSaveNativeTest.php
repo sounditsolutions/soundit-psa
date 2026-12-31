@@ -168,4 +168,31 @@ class QboMappingSaveNativeTest extends TestCase
         $this->assertLinksAreCommittedAsBefore();
         $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', 'Nothing was saved.');
     }
+
+    public function test_a_save_that_waits_too_long_for_a_lock_is_not_tried_again_native_mariadb(): void
+    {
+        [$one, $two] = $this->linkedClients();
+        DB::statement('SET SESSION innodb_lock_wait_timeout = 1');
+        $reader = DB::connection('reader');
+        $emptied = 0;
+        DB::connection()->beforeExecuting(function (string $sql) use (&$emptied, $reader, $one): void {
+            if (! str_starts_with($sql, 'update `clients` set `qbo_customer_id` = ?') || ! str_contains($sql, 'is not null')) {
+                return;
+            }
+            // The first emptying waits for this lock. A second one would find it gone.
+            if (++$emptied === 1) {
+                $reader->beginTransaction();
+                $reader->table('clients')->where('id', $one->id)->lockForUpdate()->first();
+            } else {
+                $reader->rollBack();
+            }
+        });
+
+        $response = $this->save(['101' => $two->id, '102' => $one->id]);
+        $reader->rollBack();
+
+        $this->assertSame(1, $emptied);
+        $this->assertLinksAreCommittedAsBefore();
+        $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', 'Nothing was saved.');
+    }
 }

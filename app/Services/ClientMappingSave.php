@@ -14,8 +14,8 @@ class ClientMappingSave
 {
     public const NOT_SAVED = 'Nothing was saved. One of the links could not be written.';
 
-    /** No link was tried. */
-    public const NOT_TRIED = 'Nothing was saved.';
+    /** No link write failed. */
+    public const NOTHING_SAVED = 'Nothing was saved.';
 
     public const NOT_KNOWN = 'It is not known whether the links were saved. Reload this page and check them.';
 
@@ -33,6 +33,9 @@ class ClientMappingSave
 
     /** The client whose link is being written. */
     private ?int $writing = null;
+
+    /** Stays true when the write of a link fails. */
+    private bool $inWrite = false;
 
     /** @param  array<int, int|string>  $numbers  the numbers submitted with a client */
     public function __construct(private readonly string $vendor, private readonly array $numbers = []) {}
@@ -62,10 +65,11 @@ class ClientMappingSave
     /**
      * Runs $save in a transaction, unless a removed client holds one of the numbers.
      * A database error is logged without its text and comes back as a sentence for
-     * staff: NOT_TRIED when $save did not start; NOT_SAVED when its own error comes back
-     * after the undo; NOT_KNOWN when $save started and the error is from the commit,
-     * from the undo, or after either. Any other error is thrown on, unless a database
-     * error from the undo, or after it, takes its place.
+     * staff: NOTHING_SAVED when $save did not start. When its own error comes back
+     * after the undo: NOT_SAVED if write() failed, NOTHING_SAVED if not. NOT_KNOWN when
+     * $save started and the error is from the commit, from the undo, or after either.
+     * Any other error is thrown on, unless a database error from the undo, or after
+     * it, takes its place.
      *
      * @param  Closure(self): void  $save
      * @return string|null the sentence, or null when the save is done
@@ -107,8 +111,8 @@ class ClientMappingSave
                 return self::NOT_KNOWN;
             }
 
-            if (! $started) {
-                return self::NOT_TRIED;
+            if (! $this->inWrite) {
+                return self::NOTHING_SAVED;
             }
 
             $name = $this->failedClientName();
@@ -121,7 +125,9 @@ class ClientMappingSave
     public function write(mixed $clientId, array $columns): void
     {
         $this->writing = is_numeric($clientId) ? (int) $clientId : null;
+        $this->inWrite = true;
         Client::where('id', $clientId)->update($columns);
+        $this->inWrite = false;
         $this->writing = null;
     }
 

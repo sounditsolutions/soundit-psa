@@ -16,6 +16,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
 
 /** The QuickBooks, Ninja and Tactical mapping pages save every link or none. */
@@ -156,7 +157,7 @@ class MappingSaveAllOrNothingTest extends TestCase
         $this->failQuery('/^update "clients" set .* where "'.$column.'" is not null/');
         $response = $this->save($vendor, $route, [$numbers[0] => $clients[1]->id]);
 
-        $response->assertRedirect(route($route.'.index'))->assertSessionHas('error', self::SENTENCE);
+        $response->assertRedirect(route($route.'.index'))->assertSessionHas('error', 'Nothing was saved.');
         $this->assertSame($links, $this->links($column));
         $this->assertCount(1, $this->logged);
         $this->assertNull($this->logged[0]->context['client_id']);
@@ -173,7 +174,23 @@ class MappingSaveAllOrNothingTest extends TestCase
 
         $this->assertSame($links, $this->links('ninja_org_id'));
         $this->assertSame([4, 'active'], [$license->fresh()->quantity, $license->fresh()->status]);
-        $response->assertRedirect(route('settings.ninja-orgs.index'))->assertSessionHas('error', self::SENTENCE);
+        $response->assertRedirect(route('settings.ninja-orgs.index'))->assertSessionHas('error', 'Nothing was saved.');
+    }
+
+    /** The page reads the linked clients before the emptying and again after the writes. */
+    #[TestWith([1])]
+    #[TestWith([2])]
+    public function test_a_failed_read_on_the_ninja_page_does_not_say_that_a_link_could_not_be_written(int $nth): void
+    {
+        $clients = $this->linked('ninja', 'ninja_org_id', ['201', '202']);
+        $links = $this->links('ninja_org_id');
+
+        $this->failQuery('/^select "id" from "clients" where "ninja_org_id" is not null/', $nth);
+        $response = $this->save('ninja', 'settings.ninja-orgs', ['201' => $clients[1]->id, '202' => $clients[0]->id]);
+
+        $response->assertRedirect(route('settings.ninja-orgs.index'))->assertSessionHas('error', 'Nothing was saved.');
+        $this->assertSame($links, $this->links('ninja_org_id'));
+        $this->assertCount(1, $this->logged);
     }
 
     public function test_the_sentence_is_given_when_the_client_name_cannot_be_read(): void
