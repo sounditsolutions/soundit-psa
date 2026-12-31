@@ -14,19 +14,65 @@ class ClientMappingSave
 {
     public const NOT_SAVED = 'Nothing was saved. One of the links could not be written.';
 
+    /** No link write failed. */
+    public const NOTHING_SAVED = 'Nothing was saved.';
+
     public const NOT_KNOWN = 'It is not known whether the links were saved. Reload this page and check them.';
+
+    /**
+     * The vendors whose numbers are checked for a removed holder here, and the column of
+     * each. Other vendors can have a unique number too, such as Huntress and Control D.
+     */
+    private const COLUMNS = [
+        'mesh' => 'mesh_customer_id',
+        'cipp' => 'cipp_tenant_domain',
+        'zorus' => 'zorus_customer_id',
+        'servosity' => 'servosity_company_id',
+        'stripe' => 'stripe_customer_id',
+        'qbo' => 'qbo_customer_id',
+        'appriver' => 'appriver_customer_id',
+        'printix' => 'printix_tenant_id',
+    ];
 
     /** The client whose link is being written. */
     private ?int $writing = null;
 
-    public function __construct(private readonly string $vendor) {}
+    /** Stays true when the write of a link fails. */
+    private bool $inWrite = false;
+
+    /** @param  array<int, int|string>  $numbers  the numbers submitted with a client */
+    public function __construct(private readonly string $vendor, private readonly array $numbers = []) {}
 
     /**
-     * Runs $save in a transaction. A database error is logged without its text
-     * and comes back as a sentence for staff: NOT_SAVED when $save did not start,
-     * or when its own error comes back after the undo; NOT_KNOWN for an error from
-     * the commit, from the undo, or after either. Any other error is thrown on,
-     * unless a database error from the undo, or after it, takes its place.
+     * The sentence that names the removed client that holds one of these numbers, or
+     * the one with the lowest id when there are more. Null when none is held or the
+     * vendor is not in the list above.
+     *
+     * @param  array<int, int|string>  $numbers
+     */
+    public static function heldByRemovedClient(string $vendor, array $numbers): ?string
+    {
+        if (! isset(self::COLUMNS[$vendor]) || $numbers === []) {
+            return null;
+        }
+
+        // PHP makes an integer of an array key such as '7'. The numbers are sent as text, since
+        // MariaDB reads '7x' as 7 when it compares a text column with an integer.
+        $holder = Client::onlyTrashed()->whereIn(self::COLUMNS[$vendor], array_map(strval(...), $numbers))
+            ->orderBy('id')->first(['name']);
+
+        return $holder === null ? null
+            : "This number is still held by a removed client ({$holder->name}). It was not saved.";
+    }
+
+    /**
+     * Runs $save in a transaction, unless a removed client holds one of the numbers.
+     * A database error is logged without its text and comes back as a sentence for
+     * staff: NOTHING_SAVED when $save did not start. When its own error comes back
+     * after the undo: NOT_SAVED if write() failed, NOTHING_SAVED if not. NOT_KNOWN when
+     * $save started and the error is from the commit, from the undo, or after either.
+     * Any other error is thrown on, unless a database error from the undo, or after
+     * it, takes its place.
      *
      * @param  Closure(self): void  $save
      * @return string|null the sentence, or null when the save is done
@@ -37,7 +83,12 @@ class ClientMappingSave
         $saveError = null;
 
         try {
-            DB::transaction(function () use ($save, &$started, &$saveError): void {
+            return DB::transaction(function () use ($save, &$started, &$saveError): ?string {
+                $held = self::heldByRemovedClient($this->vendor, $this->numbers);
+                if ($held !== null) {
+                    return $held;
+                }
+
                 $started = true;
                 try {
                     $save($this);
@@ -45,9 +96,9 @@ class ClientMappingSave
                     $saveError = $e;
                     throw $e;
                 }
-            });
 
-            return null;
+                return null;
+            });
         } catch (PDOException $e) {
             Log::error('[ClientLinks] Mapping page save ended with a database error', [
                 'exception' => $e::class,
@@ -63,6 +114,10 @@ class ClientMappingSave
                 return self::NOT_KNOWN;
             }
 
+            if (! $this->inWrite) {
+                return self::NOTHING_SAVED;
+            }
+
             $name = $this->failedClientName();
 
             return self::NOT_SAVED.($name === null ? '' : " Client: {$name}");
@@ -73,7 +128,9 @@ class ClientMappingSave
     public function write(mixed $clientId, array $columns): void
     {
         $this->writing = is_numeric($clientId) ? (int) $clientId : null;
+        $this->inWrite = true;
         Client::where('id', $clientId)->update($columns);
+        $this->inWrite = false;
         $this->writing = null;
     }
 

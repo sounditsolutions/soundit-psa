@@ -45,8 +45,9 @@ class QboClientMatchController extends Controller
         $mappings = $request->input('mappings', []);
 
         $mapped = 0;
+        $numbers = array_keys(array_filter($mappings, fn ($data) => $data['client_id'] ?? null));
 
-        $error = (new ClientMappingSave('qbo'))->run(function (ClientMappingSave $links) use ($mappings, &$mapped) {
+        $error = (new ClientMappingSave('qbo', $numbers))->run(function (ClientMappingSave $links) use ($mappings, &$mapped) {
             // Clear all existing QBO customer mappings
             Client::whereNotNull('qbo_customer_id')->update([
                 'qbo_customer_id' => null,

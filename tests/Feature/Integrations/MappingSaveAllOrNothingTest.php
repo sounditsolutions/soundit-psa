@@ -16,9 +16,10 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
 
-/** The QuickBooks, Ninja and Tactical mapping pages save every link or none. */
+/** The vendor mapping pages save every link or none. */
 class MappingSaveAllOrNothingTest extends TestCase
 {
     use RefreshDatabase;
@@ -78,9 +79,9 @@ class MappingSaveAllOrNothingTest extends TestCase
         return DB::table('clients')->orderBy('id')->pluck($column, 'id')->map(fn ($n) => $n === null ? null : (string) $n)->all();
     }
 
-    private function ninjaLicense(Client $client): License
+    private function license(Client $client, string $vendor = 'ninjaone'): License
     {
-        $type = LicenseType::firstOrCreate(['vendor' => 'ninjaone', 'name' => 'Example Backup'], ['is_active' => true]);
+        $type = LicenseType::firstOrCreate(['vendor' => $vendor, 'name' => 'Example Backup'], ['is_active' => true]);
 
         return License::create(['license_type_id' => $type->id, 'client_id' => $client->id, 'quantity' => 4, 'status' => 'active']);
     }
@@ -105,7 +106,8 @@ class MappingSaveAllOrNothingTest extends TestCase
     public function test_a_number_of_a_removed_client_does_not_empty_the_quickbooks_links(): void
     {
         $clients = $this->linked('qbo', 'qbo_customer_id', ['101', '102', '103']);
-        Client::factory()->create(['qbo_customer_id' => '7'])->delete();
+        $removed = Client::factory()->create(['name' => 'Example Removed', 'qbo_customer_id' => '7']);
+        $removed->delete();
         $new = Client::factory()->create();
         $links = $this->links('qbo_customer_id');
         $names = $this->links('qbo_display_name');
@@ -117,7 +119,7 @@ class MappingSaveAllOrNothingTest extends TestCase
         $this->assertSame($links, $this->links('qbo_customer_id'));
         $this->assertSame($names, $this->links('qbo_display_name'));
         $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionMissing('success')
-            ->assertSessionHas('error', self::SENTENCE.' Client: '.$new->name);
+            ->assertSessionHas('error', 'This number is still held by a removed client (Example Removed). It was not saved.');
     }
 
     /** @param  list<string>  $numbers */
@@ -155,7 +157,7 @@ class MappingSaveAllOrNothingTest extends TestCase
         $this->failQuery('/^update "clients" set .* where "'.$column.'" is not null/');
         $response = $this->save($vendor, $route, [$numbers[0] => $clients[1]->id]);
 
-        $response->assertRedirect(route($route.'.index'))->assertSessionHas('error', self::SENTENCE);
+        $response->assertRedirect(route($route.'.index'))->assertSessionHas('error', 'Nothing was saved.');
         $this->assertSame($links, $this->links($column));
         $this->assertCount(1, $this->logged);
         $this->assertNull($this->logged[0]->context['client_id']);
@@ -164,7 +166,7 @@ class MappingSaveAllOrNothingTest extends TestCase
     public function test_a_failed_license_write_leaves_the_ninja_links(): void
     {
         $clients = $this->linked('ninja', 'ninja_org_id', ['201', '202']);
-        $license = $this->ninjaLicense($clients[1]);
+        $license = $this->license($clients[1]);
         $links = $this->links('ninja_org_id');
 
         $this->failQuery('/^update "licenses"/');
@@ -172,7 +174,23 @@ class MappingSaveAllOrNothingTest extends TestCase
 
         $this->assertSame($links, $this->links('ninja_org_id'));
         $this->assertSame([4, 'active'], [$license->fresh()->quantity, $license->fresh()->status]);
-        $response->assertRedirect(route('settings.ninja-orgs.index'))->assertSessionHas('error', self::SENTENCE);
+        $response->assertRedirect(route('settings.ninja-orgs.index'))->assertSessionHas('error', 'Nothing was saved.');
+    }
+
+    /** The page reads the linked clients before the emptying and again after the writes. */
+    #[TestWith([1])]
+    #[TestWith([2])]
+    public function test_a_failed_read_on_the_ninja_page_does_not_say_that_a_link_could_not_be_written(int $nth): void
+    {
+        $clients = $this->linked('ninja', 'ninja_org_id', ['201', '202']);
+        $links = $this->links('ninja_org_id');
+
+        $this->failQuery('/^select "id" from "clients" where "ninja_org_id" is not null/', $nth);
+        $response = $this->save('ninja', 'settings.ninja-orgs', ['201' => $clients[1]->id, '202' => $clients[0]->id]);
+
+        $response->assertRedirect(route('settings.ninja-orgs.index'))->assertSessionHas('error', 'Nothing was saved.');
+        $this->assertSame($links, $this->links('ninja_org_id'));
+        $this->assertCount(1, $this->logged);
     }
 
     public function test_the_sentence_is_given_when_the_client_name_cannot_be_read(): void
@@ -268,7 +286,7 @@ class MappingSaveAllOrNothingTest extends TestCase
 
         $response = $this->save('qbo', 'settings.qbo-clients', ['102' => $clients[0]->id]);
 
-        $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', self::SENTENCE);
+        $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', 'Nothing was saved.');
         $this->assertSame($links, $this->links('qbo_customer_id'));
         $this->assertCount(1, $this->logged);
         $this->assertSame(['error', '[ClientLinks] Mapping page save ended with a database error'], [$this->logged[0]->level, $this->logged[0]->message]);
@@ -375,8 +393,9 @@ class MappingSaveAllOrNothingTest extends TestCase
     {
         $clients = $this->linked($vendor, $column, $numbers);
         $new = Client::factory()->create();
-        $kept = $this->ninjaLicense($clients[0]);
-        $dropped = $this->ninjaLicense($clients[2]);
+        $kept = $this->license($clients[0]);
+        $dropped = $this->license($clients[2]);
+        $otherVendor = $this->license($clients[2], 'mesh');
 
         $response = $this->save($vendor, $route, [$numbers[0] => $clients[0]->id, $numbers[1] => $new->id, $numbers[2] => '']);
 
@@ -389,6 +408,7 @@ class MappingSaveAllOrNothingTest extends TestCase
         }
         $this->assertSame([4, 'active'], [$kept->fresh()->quantity, $kept->fresh()->status]);
         $this->assertSame($vendor === 'ninja' ? [0, 'suspended'] : [4, 'active'], [$dropped->fresh()->quantity, $dropped->fresh()->status]);
+        $this->assertSame([4, 'active'], [$otherVendor->fresh()->quantity, $otherVendor->fresh()->status]);
         $this->assertSame([], $this->logged);
     }
 
@@ -405,6 +425,34 @@ class MappingSaveAllOrNothingTest extends TestCase
         $this->assertSame([$removed->id => null], $this->links($column));
     }
 
+    /** @param  list<string>  $numbers */
+    #[DataProvider('pages')]
+    public function test_the_client_id_zero_is_no_client_and_is_not_counted(string $vendor, string $route, string $column, array $numbers): void
+    {
+        $clients = $this->linked($vendor, $column, $numbers);
+
+        $response = $this->save($vendor, $route, [$numbers[0] => $clients[0]->id, $numbers[1] => '0', $numbers[2] => '0']);
+
+        $said = ['qbo' => 'Saved 1 QBO customer mapping(s).', 'ninja' => 'Saved 1 organization mapping(s).', 'tactical' => 'Saved 1 site mapping(s).'];
+        $response->assertRedirect(route($route.'.index'))->assertSessionHas('success', $said[$vendor])->assertSessionMissing('error');
+        $this->assertSame([$numbers[0], null, null], array_values($this->links($column)));
+    }
+
+    /** @param  list<string>  $numbers */
+    #[DataProvider('pages')]
+    public function test_a_removed_client_is_not_named_when_its_write_fails(string $vendor, string $route, string $column, array $numbers): void
+    {
+        $removed = Client::factory()->create(['name' => 'Example Removed']);
+        $removed->delete();
+
+        $this->failQuery($this->writeOf($column));
+        $response = $this->save($vendor, $route, [$numbers[0] => $removed->id]);
+
+        $response->assertRedirect(route($route.'.index'))->assertSessionMissing('success')->assertSessionHas('error', self::SENTENCE);
+        $this->assertCount(1, $this->logged);
+        $this->assertSame($removed->id, $this->logged[0]->context['client_id']);
+    }
+
     public function test_the_ninja_number_is_stored_as_a_number(): void
     {
         $client = Client::factory()->create();
@@ -412,6 +460,95 @@ class MappingSaveAllOrNothingTest extends TestCase
         $this->save('ninja', 'settings.ninja-orgs', ['201abc' => $client->id])->assertSessionHas('success');
 
         $this->assertSame([$client->id => '201'], $this->links('ninja_org_id'));
+    }
+
+    /** @return array<string, array{string, string, string|null, list<string>, string}> route prefix, column, license vendor, numbers, text of a save */
+    public static function otherPages(): array
+    {
+        return [
+            'mesh' => ['settings.mesh-customers', 'mesh_customer_id', 'mesh', ['mesh-1', 'mesh-2', 'mesh-3'], 'Saved 2 Mesh customer mapping(s).'],
+            'cipp' => ['settings.cipp-tenants', 'cipp_tenant_domain', 'cipp_m365', ['one.example', 'two.example', 'three.example'], 'Saved 2 CIPP tenant mapping(s).'],
+            'zorus' => ['settings.zorus-customers', 'zorus_customer_id', 'zorus', ['zorus-1', 'zorus-2', 'zorus-3'], 'Saved 2 Zorus customer mapping(s).'],
+            'servosity' => ['settings.servosity-companies', 'servosity_company_id', 'servosity', ['301', '302', '303'], 'Saved 2 Servosity company mapping(s).'],
+            'appriver' => ['settings.appriver-customers', 'appriver_customer_id', 'appriver', ['river-1', 'river-2', 'river-3'], 'Saved 2 AppRiver customer mapping(s).'],
+            'printix' => ['settings.printix-tenants', 'printix_tenant_id', 'printix', ['printix-1', 'printix-2', 'printix-3'], 'Saved 2 Printix tenant mapping(s).'],
+            'stripe' => ['settings.stripe-customers', 'stripe_customer_id', null, ['cus_1', 'cus_2', 'cus_3'], 'Saved 2 Stripe customer mapping(s).'],
+        ];
+    }
+
+    /** @return array<string, array{string, string, string|null, list<string>, string}> */
+    public static function otherPagesWithLicenses(): array
+    {
+        return array_filter(self::otherPages(), fn (array $page) => $page[2] !== null);
+    }
+
+    /** @param  list<string>  $numbers */
+    #[DataProvider('otherPagesWithLicenses')]
+    public function test_a_failed_license_write_leaves_the_links_of_the_other_pages(string $route, string $column, string $licenseVendor, array $numbers): void
+    {
+        $clients = $this->linked('', $column, $numbers);
+        $license = $this->license($clients[2], $licenseVendor);
+        $links = $this->links($column);
+
+        $this->failQuery('/^update "licenses"/');
+        $response = $this->save('', $route, [$numbers[0] => $clients[1]->id, $numbers[1] => $clients[0]->id, $numbers[2] => '']);
+
+        $this->assertSame($links, $this->links($column));
+        $this->assertSame([4, 'active'], [$license->fresh()->quantity, $license->fresh()->status]);
+        $response->assertRedirect(route($route.'.index'))->assertSessionMissing('success')->assertSessionHas('error', 'Nothing was saved.');
+    }
+
+    /** @param  list<string>  $numbers */
+    #[DataProvider('otherPages')]
+    public function test_a_save_of_the_other_pages_counts_the_links_and_suspends_only_its_own_licenses(string $route, string $column, ?string $licenseVendor, array $numbers, string $said): void
+    {
+        $clients = $this->linked('', $column, $numbers);
+        $new = Client::factory()->create();
+        $own = $licenseVendor === null ? [] : [$this->license($clients[0], $licenseVendor), $this->license($clients[2], $licenseVendor)];
+        $otherVendor = $this->license($clients[2]);
+
+        $response = $this->save('', $route, [$numbers[0] => $clients[0]->id, $numbers[1] => $new->id, $numbers[2] => '']);
+
+        $response->assertRedirect(route($route.'.index'))->assertSessionMissing('error');
+        $this->assertSame($said, session('success'));
+        $this->assertSame([$numbers[0], null, null, $numbers[1]], array_values($this->links($column)));
+        $this->assertSame($own === [] ? [] : [[4, 'active'], [0, 'suspended']],
+            array_map(fn (License $license) => [$license->fresh()->quantity, $license->fresh()->status], $own));
+        $this->assertSame([4, 'active'], [$otherVendor->fresh()->quantity, $otherVendor->fresh()->status]);
+    }
+
+    public function test_the_cipp_page_stores_the_chosen_group(): void
+    {
+        $clients = $this->linked('', 'cipp_tenant_domain', ['one.example', 'two.example']);
+
+        $this->actingAs(User::factory()->create())->post(route('settings.cipp-tenants.update'), [
+            'mappings' => ['one.example' => $clients[0]->id, 'two.example' => $clients[1]->id],
+            'groups' => ['one.example' => 'group-1'],
+        ])->assertSessionHas('success');
+
+        $this->assertSame(['group-1', null], array_values($this->links('cipp_sync_group_id')));
+    }
+
+    public function test_the_cipp_page_takes_the_group_off_a_client_that_loses_its_link(): void
+    {
+        $clients = $this->linked('', 'cipp_tenant_domain', ['one.example', 'two.example']);
+        DB::table('clients')->update(['cipp_sync_group_id' => 'group-1']);
+
+        $this->actingAs(User::factory()->create())->post(route('settings.cipp-tenants.update'), [
+            'mappings' => ['one.example' => $clients[0]->id, 'two.example' => ''],
+            'groups' => ['one.example' => 'group-1', 'two.example' => 'group-1'],
+        ])->assertSessionHas('success');
+
+        $this->assertSame(['group-1', null], array_values($this->links('cipp_sync_group_id')));
+    }
+
+    public function test_the_servosity_number_is_stored_as_a_number(): void
+    {
+        $client = Client::factory()->create();
+
+        $this->save('', 'settings.servosity-companies', ['301abc' => $client->id])->assertSessionHas('success');
+
+        $this->assertSame([$client->id => '301'], $this->links('servosity_company_id'));
     }
 
     public function test_an_empty_save_unmaps_every_quickbooks_client(): void

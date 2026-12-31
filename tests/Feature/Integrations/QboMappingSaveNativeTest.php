@@ -90,13 +90,13 @@ class QboMappingSaveNativeTest extends TestCase
     public function test_a_number_of_a_removed_client_leaves_the_links_native_mariadb(): void
     {
         [$one, $two, $three] = $this->linkedClients();
-        Client::factory()->create(['qbo_customer_id' => '7'])->delete();
+        Client::factory()->create(['name' => 'Example Removed', 'qbo_customer_id' => '7'])->delete();
         $new = Client::factory()->create();
 
         $response = $this->save(['7' => $new->id, '101' => $one->id, '102' => $two->id, '103' => $three->id]);
 
         $this->assertLinksAreCommittedAsBefore();
-        $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', 'Nothing was saved. One of the links could not be written. Client: '.$new->name);
+        $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', 'This number is still held by a removed client (Example Removed). It was not saved.');
     }
 
     public function test_a_write_the_database_refuses_undoes_the_emptying_native_mariadb(): void
@@ -150,5 +150,49 @@ class QboMappingSaveNativeTest extends TestCase
         $this->assertTrue($lost);
         $this->assertLinksAreCommittedAsBefore();
         $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', self::NOT_KNOWN);
+    }
+
+    public function test_a_connection_lost_at_the_commit_of_a_refusal_says_only_that_nothing_was_saved_native_mariadb(): void
+    {
+        [$one] = $this->linkedClients();
+        Client::factory()->create(['name' => 'Example Removed', 'qbo_customer_id' => '7'])->delete();
+        $lost = false;
+        Event::listen(TransactionCommitting::class, function () use (&$lost): void {
+            $lost = true;
+            $this->loseTheConnection();
+        });
+
+        $response = $this->save(['7' => $one->id]);
+
+        $this->assertTrue($lost);
+        $this->assertLinksAreCommittedAsBefore();
+        $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', 'Nothing was saved.');
+    }
+
+    public function test_a_save_that_waits_too_long_for_a_lock_is_not_tried_again_native_mariadb(): void
+    {
+        [$one, $two] = $this->linkedClients();
+        DB::statement('SET SESSION innodb_lock_wait_timeout = 1');
+        $reader = DB::connection('reader');
+        $emptied = 0;
+        DB::connection()->beforeExecuting(function (string $sql) use (&$emptied, $reader, $one): void {
+            if (! str_starts_with($sql, 'update `clients` set `qbo_customer_id` = ?') || ! str_contains($sql, 'is not null')) {
+                return;
+            }
+            // The first emptying waits for this lock. A second one would find it gone.
+            if (++$emptied === 1) {
+                $reader->beginTransaction();
+                $reader->table('clients')->where('id', $one->id)->lockForUpdate()->first();
+            } else {
+                $reader->rollBack();
+            }
+        });
+
+        $response = $this->save(['101' => $two->id, '102' => $one->id]);
+        $reader->rollBack();
+
+        $this->assertSame(1, $emptied);
+        $this->assertLinksAreCommittedAsBefore();
+        $response->assertRedirect(route('settings.qbo-clients.index'))->assertSessionHas('error', 'Nothing was saved.');
     }
 }
