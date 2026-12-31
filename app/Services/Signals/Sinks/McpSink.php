@@ -111,7 +111,7 @@ class McpSink
             if ($response->getStatusCode() < 200 || $response->getStatusCode() >= 300) {
                 $this->recordDoorbellError(
                     $destination,
-                    trim('HTTP '.$response->getStatusCode().' '.$response->getReasonPhrase()),
+                    SignalDeliveryState::safeFailureMessage('HTTP '.$response->getStatusCode(), 'doorbell failed'),
                 );
             }
         } catch (\Throwable $e) {

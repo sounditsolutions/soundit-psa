@@ -14,7 +14,9 @@ use App\Models\WikiFact;
 use App\Models\WikiPage;
 use App\Models\WikiRun;
 use App\Services\Ai\AiClient;
+use App\Services\Ai\AiJsonException;
 use App\Services\Wiki\Mining\WikiRedactor;
+use App\Support\ErrorSummary;
 use App\Support\WikiBudget;
 use App\Support\WikiConfig;
 use Illuminate\Support\Facades\Log;
@@ -28,7 +30,7 @@ use Illuminate\Support\Facades\Log;
  */
 class WikiOverviewComposer
 {
-    private const MAX_OUTPUT_TOKENS = 1_200;
+    private const MAX_OUTPUT_TOKENS = 4_096;
 
     private const SYSTEM_PROMPT = <<<'PROMPT'
 You compose a concise environment OVERVIEW ("hot summary") for one MSP client, read by staff and AI at the start of every ticket.
@@ -54,8 +56,40 @@ PROMPT;
      * Returns a WikiComposeOutcome signal so callers can distinguish why the run
      * stopped without probing the DB. Existing callers that already discard the
      * void return are unaffected — PHP allows ignoring a return value.
+     *
+     * A failure closes the run row if there is one and is thrown again, also when the
+     * log line about it cannot be written. If closing the row fails, that error is thrown.
      */
     public function compose(Client $client): WikiComposeOutcome
+    {
+        $run = $tokensBefore = null; // set by composeOverview() just before the AI call
+
+        try {
+            return $this->composeOverview($client, $run, $tokensBefore);
+        } catch (\Throwable $e) {
+            $reason = $this->failureReason($e);
+
+            try {
+                Log::warning('[WikiOverview] Compose failed', ['client_id' => $client->id] + $reason);
+            } catch (\Throwable) {
+                // $e says what went wrong here; the log's own failure must not replace it.
+            }
+
+            if ($run) {
+                $tokens = $this->tokensSince($tokensBefore);
+                $run->update([
+                    'status' => WikiRunStatus::Failed->value,
+                    'errors' => [['stage' => 'compose'] + $reason],
+                    'ai_tokens_used' => array_sum($tokens) > 0 ? $tokens : null,
+                ]);
+            }
+
+            throw $e;
+        }
+    }
+
+    /** @param  array{input: int, output: int}|null  $tokensBefore */
+    private function composeOverview(Client $client, ?WikiRun &$run, ?array &$tokensBefore): WikiComposeOutcome
     {
         if (! WikiConfig::isEnabled()) {
             return WikiComposeOutcome::SkippedNoOverview;
@@ -81,13 +115,14 @@ PROMPT;
             return WikiComposeOutcome::SkippedUnchanged; // fact set unchanged since last compose — nothing to do
         }
 
+        $tokensBefore = $this->tokenCounters();
         $run = WikiRun::create([
             'run_type' => WikiRunType::Compose->value, 'subject_type' => 'client', 'subject_id' => $client->id,
             'status' => WikiRunStatus::Running->value, 'triggered_by' => 'auto',
         ]);
 
         $raw = $this->ai->completeJson(self::SYSTEM_PROMPT, $digest, self::MAX_OUTPUT_TOKENS);
-        $tokens = ['input' => $this->ai->cumulativeInputTokens(), 'output' => $this->ai->cumulativeOutputTokens()];
+        $tokens = $this->tokensSince($tokensBefore);
         $body = trim((string) ($raw['overview_md'] ?? ''));
 
         // Output scan (spec §5.2 layer 3): a literal injection/secret/marker in the
@@ -109,6 +144,41 @@ PROMPT;
         $run->update(['status' => WikiRunStatus::Completed->value, 'ai_tokens_used' => $tokens, 'stages_completed' => ['compose']]);
 
         return WikiComposeOutcome::Composed;
+    }
+
+    /**
+     * What the log and the run row say about a failure: never the answer's text or an
+     * exception's message, which can hold client data.
+     *
+     * @return array<string, string|int>
+     */
+    private function failureReason(\Throwable $e): array
+    {
+        $reason = ['message' => ErrorSummary::of($e)];
+
+        return $e instanceof AiJsonException
+            ? $reason + ['stop_reason' => $e->stopReason, 'json_error' => $e->jsonError, 'answer_length' => $e->answerLength]
+            : $reason;
+    }
+
+    /** @return array{input: int, output: int} */
+    private function tokenCounters(): array
+    {
+        return ['input' => $this->ai->cumulativeInputTokens(), 'output' => $this->ai->cumulativeOutputTokens()];
+    }
+
+    /**
+     * The tokens of this compose only. The AI client's counters keep rising while one
+     * client serves many composes, as in the nightly walk, and WikiBudget sums the rows.
+     *
+     * @param  array{input: int, output: int}  $before
+     * @return array{input: int, output: int}
+     */
+    private function tokensSince(array $before): array
+    {
+        $now = $this->tokenCounters();
+
+        return ['input' => $now['input'] - $before['input'], 'output' => $now['output'] - $before['output']];
     }
 
     /**

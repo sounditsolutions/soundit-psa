@@ -2,9 +2,11 @@
 
 namespace App\Services;
 
+use App\Enums\AlertSource;
 use App\Helpers\MarkdownRenderer;
 use App\Models\Client;
 use App\Models\User;
+use App\Services\Comet\CometJobCodes;
 use App\Support\PhoneNumber;
 use Illuminate\Support\Facades\DB;
 
@@ -125,7 +127,7 @@ class ClientService
      * Merge a duplicate client into a surviving client.
      *
      * Repoints every client-owned domain record — tickets, assets, people,
-     * phone calls, emails, contracts, invoices, licenses, tags — onto the survivor,
+     * phone calls, emails, contracts, invoices, licenses, alerts, tags — onto the survivor,
      * re-parents the duplicate's reseller children, fills only the survivor's
      * BLANK profile fields from the duplicate, writes an audit note on both,
      * then soft-deletes the duplicate. Mirrors PersonService::mergePeople():
@@ -138,17 +140,19 @@ class ClientService
      * after-commit held-debit release: a DB::afterCommit callback that calls
      * PrepayService::releaseHeldDebits for the survivor.
      *
-     * Scope boundary: auxiliary tables that merely reference a client — alerts,
-     * ninja_alerts, the wiki knowledge base, and the technician/tooling-gap
-     * AI logs — are intentionally NOT repointed. They are nullable
-     * monitoring/AI-log rows (nullOnDelete/cascade) that don't define client
-     * identity; leaving them on the soft-deleted duplicate keeps them harmlessly
-     * out of the survivor's operational views.
+     * Alerts move in every status, so a ticketed alert stays with its ticket's
+     * client. See moveAlerts() for the Comet keys that hold a client number. The
+     * former ninja_alerts table no longer exists: the create_alerts_table
+     * migration moved its rows into alerts and dropped it.
+     *
+     * Scope boundary: the wiki knowledge base and the technician/tooling-gap AI
+     * logs are intentionally NOT repointed. They don't define client identity and
+     * stay on the soft-deleted duplicate, out of the survivor's operational views.
      *
      * Unlike deleteClient(), merge does NOT block on open tickets / active
      * contracts / unpaid invoices — consolidating those is the whole point.
      *
-     * @return array{tickets:int,assets:int,people:int,calls:int,emails:int,contracts:int,invoices:int,licenses:int,reseller_children:int}
+     * @return array{tickets:int,assets:int,people:int,calls:int,emails:int,contracts:int,invoices:int,licenses:int,alerts:int,reseller_children:int}
      */
     public function mergeClients(Client $survivor, Client $duplicate, int $mergedByUserId): array
     {
@@ -176,7 +180,9 @@ class ClientService
             ] as $key => $table) {
                 $counts[$key] = DB::table($table)
                     ->where('client_id', $duplicate->id)
-                    ->update(['client_id' => $survivor->id]);
+                    ->update(['client_id' => $survivor->id]
+                        // No observer runs here: mark the stored health score out of date.
+                        + ($table === 'assets' ? ['health_computed_at' => null] : []));
             }
 
             // Licenses carry a unique index on (license_type_id, client_id,
@@ -200,6 +206,8 @@ class ClientService
                 }
             }
             $counts['licenses'] = $movedLicenses;
+
+            $counts['alerts'] = $this->moveAlerts($survivor->id, $duplicate->id);
 
             // Re-parent the duplicate's reseller children onto the survivor.
             // Exclude the survivor itself so a "survivor resold BY the duplicate"
@@ -245,6 +253,7 @@ class ClientService
                 [$counts['contracts'], 'contract', 'contracts'],
                 [$counts['invoices'], 'invoice', 'invoices'],
                 [$counts['licenses'], 'license', 'licenses'],
+                [$counts['alerts'], 'alert', 'alerts'],
             ] as [$n, $one, $many]) {
                 if ($n) {
                     $moved[] = "{$n} ".($n === 1 ? $one : $many);
@@ -279,6 +288,45 @@ class ClientService
 
             return $counts;
         });
+    }
+
+    /**
+     * Move every alert of the duplicate to the survivor. Only client_id changes,
+     * and the key of a second Comet alert (CometJobCodes::clientSeriesKey) that
+     * ends in the duplicate's number: it gets the survivor's number, so later
+     * events of the series find it. When the survivor's key is taken, the moved
+     * alert keeps its old key and both rows stay. No later event reaches that one,
+     * so staff resolve it by hand. The same is true of the first alert of a series
+     * when it and the second one end up at the survivor: events use the second.
+     *
+     * The merge holds both client rows. Writing a new alert for one of them needs
+     * that row (foreign key), so no event can take a free key while this runs. An
+     * event that has just looked for that free key can deadlock with the rename.
+     * The database then undoes one of the two. The event is run again, up to its
+     * limit of tries; a merge is not run again.
+     *
+     * A Comet event can read its device before the merge ends and then wait here
+     * for the second alert. It goes on with the duplicate's key. If that alert
+     * kept its key, the event counts on it or closes it, not the survivor's own
+     * one. If the key was renamed, a success closes nothing and the alert stays
+     * open until the next success. Either way the alert is at the survivor.
+     */
+    private function moveAlerts(int $survivorId, int $duplicateId): int
+    {
+        $ending = CometJobCodes::clientSeriesKey('', $duplicateId);
+        $comet = fn () => DB::table('alerts')->where('source', AlertSource::Comet->value);
+
+        foreach ($comet()->where('client_id', $duplicateId)->pluck('source_alert_id', 'id') as $id => $key) {
+            if (! str_ends_with($key, $ending)) {
+                continue;
+            }
+            $newKey = CometJobCodes::clientSeriesKey(substr($key, 0, -strlen($ending)), $survivorId);
+            if (! $comet()->where('source_alert_id', $newKey)->exists()) {
+                DB::table('alerts')->where('id', $id)->update(['source_alert_id' => $newKey]);
+            }
+        }
+
+        return DB::table('alerts')->where('client_id', $duplicateId)->update(['client_id' => $survivorId]);
     }
 
     private function normalizePhone(array &$data): void

@@ -18,8 +18,13 @@ use App\Services\Chet\ChetDataSurfaceTools;
 use App\Services\Chet\OperatorBridgeTextSanitizer;
 use App\Services\Chet\OperatorBridgeToolExecutor;
 use App\Services\Chet\OperatorBridgeTools;
+use App\Services\Cipp\CippClientException;
 use App\Services\Cipp\CippMcpDynamicToolExecutor;
 use App\Services\Cipp\CippMcpToolRelay;
+use App\Services\Cipp\CippWriteHttpException;
+use App\Services\Cipp\CippWriteNotSentException;
+use App\Services\Cipp\CippWriteUnconfirmedException;
+use App\Services\Level\LevelClientException;
 use App\Services\Mcp\StaffCalendarToolExecutor;
 use App\Services\Mcp\StaffCippAdminToolExecutor;
 use App\Services\Mcp\StaffCippWriteToolExecutor;
@@ -33,11 +38,14 @@ use App\Services\Mcp\StaffPsaTaxonomyToolExecutor;
 use App\Services\Mcp\StaffPsaVendorToolExecutor;
 use App\Services\Mcp\StaffTacticalActionToolExecutor;
 use App\Services\Mcp\StaffTacticalAdminToolExecutor;
+use App\Services\Ninja\NinjaClientException;
 use App\Services\Signals\SignalNudgeNotice;
 use App\Services\Tactical\Actions\ActionRedactor;
+use App\Services\Tactical\TacticalClientException;
 use App\Services\Technician\Scheduled\ExecuteAt;
 use App\Services\Technician\Scheduled\ScheduledClock;
 use App\Support\CippConfig;
+use App\Support\ErrorSummary;
 use App\Support\McpInputSchema;
 use App\Support\McpStaffToken;
 use App\Support\McpToolInstructions;
@@ -1775,13 +1783,29 @@ class McpStaffController extends Controller
                 'jsonrpc' => '2.0',
                 'id' => $id,
                 'result' => [
-                    'content' => [['type' => 'text', 'text' => 'Tool execution failed: '.$e->getMessage()]],
+                    'content' => [['type' => 'text', 'text' => $this->failureText((string) $name, $e)]],
                     'isError' => true,
                 ],
             ]);
         } finally {
             $request->attributes->remove(\App\Services\Mcp\TicketToolActivityContext::class);
         }
+    }
+
+    /**
+     * What the caller is told when an error escapes a tool. It goes by the class of
+     * that error: ErrorSummary::forModel()'s sentence for the NinjaRMM, Level, Tactical
+     * and CIPP client errors, the error's text for any other. The CIPP write classes
+     * keep their text, which can say that a change may have been made.
+     */
+    private function failureText(string $tool, \Throwable $e): string
+    {
+        $vendor = $e instanceof NinjaClientException || $e instanceof LevelClientException
+            || $e instanceof TacticalClientException || $e instanceof CippClientException;
+        $write = $e instanceof CippWriteHttpException || $e instanceof CippWriteNotSentException
+            || $e instanceof CippWriteUnconfirmedException;
+
+        return $vendor && ! $write ? ErrorSummary::forModel($tool, $e) : 'Tool execution failed: '.$e->getMessage();
     }
 
     private function error(mixed $id, int $code, string $message): JsonResponse
@@ -2151,6 +2175,20 @@ class McpStaffController extends Controller
 
         if ($this->isCalendarTool((string) $tool)) {
             return $this->auditCalendarArguments($args);
+        }
+
+        // Where a message is sent, this row is written after that. Redacting and checking a very long message can use
+        // up the memory or time of the request, and then no row is written. So a text message over the limit is only
+        // measured here, also when the call was refused.
+        $messageLength = $tool === 'post_to_operator' && is_string($args['message'] ?? null) ? mb_strlen($args['message']) : 0;
+        if ($messageLength > OperatorBridgeTextSanitizer::MAX_STORAGE_CHARS) {
+            unset($args['message']);
+
+            return [
+                ...app(ActionRedactor::class)->redactParams($args),
+                'message' => '[message detail withheld - too long to check]',
+                'message_length' => $messageLength,
+            ];
         }
 
         $redacted = app(ActionRedactor::class)->redactParams($args);

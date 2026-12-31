@@ -45,7 +45,7 @@ class TechnicianCockpitController extends Controller
                     // shows an uncertain outcome.
                     ->orderByDesc('scheduled_authorizations.id')->limit(100)->get([
                         'scheduled_authorizations.id', 'run_id', 'scheduled_authorizations.ticket_id', 'action_type',
-                        'scheduled_authorizations.state', 'not_before', 'expires_at', 'display_timezone', 'approver_user_id',
+                        'scheduled_authorizations.state', 'scheduled_authorizations.reason', 'not_before', 'expires_at', 'display_timezone', 'approver_user_id',
                         'scheduled_authorizations.client_id', 'tickets.client_id as ticket_client_id',
                     ]) : collect(),
             'emailResolutions' => \App\Models\EmailResolutionProposal::where('state', 'pending')->with('client')->orderBy('id')->get(),

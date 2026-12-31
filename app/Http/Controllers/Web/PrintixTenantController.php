@@ -5,12 +5,12 @@ namespace App\Http\Controllers\Web;
 use App\Http\Controllers\Controller;
 use App\Models\Client;
 use App\Models\License;
+use App\Services\ClientMappingSave;
 use App\Services\Printix\PrintixClient;
 use App\Services\Printix\PrintixClientException;
 use App\Support\PrintixConfig;
 use Illuminate\Contracts\Cache\Repository as CacheInterface;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 
 class PrintixTenantController extends Controller
 {
@@ -59,14 +59,14 @@ class PrintixTenantController extends Controller
     {
         $mappings = $request->input('mappings', []);
 
-        DB::transaction(function () use ($mappings) {
+        $error = (new ClientMappingSave('printix', array_keys(array_filter($mappings))))->run(function (ClientMappingSave $links) use ($mappings) {
             $previouslyMapped = Client::whereNotNull('printix_tenant_id')->pluck('id');
 
             Client::whereNotNull('printix_tenant_id')->update(['printix_tenant_id' => null]);
 
             foreach ($mappings as $tenantId => $clientId) {
                 if ($clientId) {
-                    Client::where('id', $clientId)->update(['printix_tenant_id' => $tenantId]);
+                    $links->write($clientId, ['printix_tenant_id' => $tenantId]);
                 }
             }
 
@@ -74,6 +74,10 @@ class PrintixTenantController extends Controller
             $unmapped = $previouslyMapped->diff($stillMapped);
             License::deactivateForClients($unmapped, 'printix');
         });
+
+        if ($error !== null) {
+            return redirect()->route('settings.printix-tenants.index')->with('error', $error);
+        }
 
         $mapped = collect($mappings)->filter()->count();
 
@@ -105,6 +109,7 @@ class PrintixTenantController extends Controller
 
         $clients = Client::operational()->get(['id', 'name'])->keyBy(fn ($c) => mb_strtolower($c->name));
         $matched = 0;
+        $held = [];
 
         foreach ($tenants as $tenant) {
             $tenantId = $tenant['id'] ?? null;
@@ -120,12 +125,18 @@ class PrintixTenantController extends Controller
 
             $match = $clients->get(mb_strtolower($tenantName));
             if ($match && ! $match->printix_tenant_id) {
+                if ($refusal = ClientMappingSave::heldByRemovedClient('printix', [$tenantId])) {
+                    $held[] = $refusal;
+
+                    continue;
+                }
                 $match->update(['printix_tenant_id' => $tenantId]);
                 $matched++;
             }
         }
 
         return redirect()->route('settings.printix-tenants.index')
-            ->with('success', "Auto-matched {$matched} tenant(s) by name.");
+            ->with('success', "Auto-matched {$matched} tenant(s) by name.")
+            ->with('error', implode(' ', $held) ?: null);
     }
 }

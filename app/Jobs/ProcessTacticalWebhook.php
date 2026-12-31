@@ -3,6 +3,8 @@
 namespace App\Jobs;
 
 use App\Models\TacticalWebhook;
+use App\Services\AlertClientConflictException;
+use App\Services\AlertClientRemovedException;
 use App\Services\Tactical\TacticalAlertService;
 use App\Support\TacticalConfig;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -41,11 +43,33 @@ class ProcessTacticalWebhook implements ShouldQueue
 
         switch ($event) {
             case 'alert_failure':
-                $alert = $alertService->handleAlertFailure($payload);
+                try {
+                    $alert = $alertService->handleAlertFailure($payload);
+                } catch (AlertClientConflictException $e) {
+                    // A retry would be refused again, so the row is failed now. Its payload stays.
+                    $webhook->markFailed($e->getMessage());
+                    Log::warning('[Tactical Webhook] Alert refused: it was not matched to the client of the alert under this key', $e->logContext());
+
+                    return;
+                } catch (AlertClientRemovedException $e) {
+                    // The service has run it several times already, so the row is failed now. Its payload stays.
+                    $webhook->markFailed("No alert was written. {$e->getMessage()}");
+                    Log::error('[Tactical Webhook] No alert was written: the client was removed', ['webhook_id' => $webhook->id] + $e->logContext());
+
+                    return;
+                }
                 break;
 
             case 'alert_resolved':
-                $alert = $alertService->handleAlertResolved($payload);
+                try {
+                    $alert = $alertService->handleAlertResolved($payload);
+                } catch (AlertClientConflictException $e) {
+                    // The alert stays open, so staff still see it.
+                    $webhook->markSkipped($e->getMessage());
+                    Log::warning('[Tactical Webhook] Resolved event refused: it was not matched to the client of the alert under this key', $e->logContext());
+
+                    return;
+                }
                 break;
 
             default:

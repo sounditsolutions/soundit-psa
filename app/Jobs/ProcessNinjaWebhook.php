@@ -4,6 +4,8 @@ namespace App\Jobs;
 
 use App\Models\Asset;
 use App\Models\NinjaWebhook;
+use App\Services\AlertClientConflictException;
+use App\Services\AlertClientRemovedException;
 use App\Services\Ninja\NinjaAlertService;
 use App\Services\Ninja\NinjaClientException;
 use App\Services\Ninja\NinjaSyncService;
@@ -109,7 +111,21 @@ class ProcessNinjaWebhook implements ShouldQueue
                 $alertService = app(NinjaAlertService::class);
 
                 if ($type === 'TRIGGERED') {
-                    $alertService->handleTriggered($webhook->payload);
+                    try {
+                        $alertService->handleTriggered($webhook->payload);
+                    } catch (AlertClientConflictException $e) {
+                        // A retry would be refused again, so the row is failed now. Its payload stays.
+                        $webhook->markRefused($e->getMessage());
+                        Log::warning('[Ninja Webhook] Alert refused: it was not matched to the client of the alert under this key', $e->logContext());
+
+                        return;
+                    } catch (AlertClientRemovedException $e) {
+                        // The service has run it several times already, so the row is failed now. Its payload stays.
+                        $webhook->markRefused("No alert was written. {$e->getMessage()}");
+                        Log::error('[Ninja Webhook] No alert was written: the client was removed', ['webhook_id' => $webhook->id] + $e->logContext());
+
+                        return;
+                    }
                 } else {
                     $alertService->handleReset($webhook->payload);
                 }
@@ -153,6 +169,8 @@ class ProcessNinjaWebhook implements ShouldQueue
 
         if ($webhook) {
             $webhook->markFailed($e->getMessage());
+            // The queue has given up. markFailed() alone can leave the row 'pending'.
+            $webhook->update(['status' => 'failed']);
             Log::error('[NinjaSync] Webhook processing failed', [
                 'webhook_id' => $this->webhookId,
                 'activity_type' => $webhook->activity_type,
