@@ -216,13 +216,16 @@ class InvoiceRunLockNativeTest extends TestCase
     /**
      * Staff save only a new rate while a run holds the profile and has not read the
      * lines. The save must wait at the profile. If it took the lines first, each
-     * would wait for the other and the database would end one as a deadlock.
+     * would wait for the other and the database would end one as a deadlock. The run
+     * has then moved the run date, so the save is refused and stores nothing. A save
+     * that waits for a change of only the profile's name goes on and stores its line.
      */
     public function test_a_staff_save_of_the_lines_waits_for_a_run_native_mariadb(): void
     {
         $form = [
             'name' => 'Example profile', 'is_active' => 1, 'billing_period' => 'monthly', 'billing_day' => 1, 'payment_terms_days' => 30,
-            'next_run_date' => $this->profile->next_run_date->toDateString(), 'lines' => [$this->line('48.00')],
+            'next_run_date' => $this->profile->next_run_date->toDateString(), 'opened_next_run_date' => $this->profile->next_run_date->toDateString(),
+            'lines' => [$this->line('48.00')],
         ];
         $user = User::factory()->create();
         $pid = $this->startChild('recurring_invoice_profiles', fn (): string => $this->runInvoice($this->profile));
@@ -232,8 +235,22 @@ class InvoiceRunLockNativeTest extends TestCase
         $this->assertSame(['run' => 'created', 'save' => '302'], ['run' => $run, 'save' => $save]);
         $this->assertGreaterThan(1.0, $waited, 'The save must have waited for the run');
         $this->assertSame('40.00', Invoice::sole()->lines()->sole()->unit_price, 'The run billed the lines it had locked');
-        $this->assertSame('48.00', $this->profile->lines()->sole()->unit_price);
+        $this->assertSame('40.00', $this->profile->lines()->sole()->unit_price, 'The refused save stored no line');
         $this->assertSame($form['next_run_date'], Invoice::sole()->invoice_date->toDateString());
         $this->assertGreaterThan($form['next_run_date'], $this->profile->fresh()->next_run_date->toDateString(), 'The save did not put the run date back');
+        $this->assertSame([true, false], [session()->has('warning'), session()->has('success')]);
+
+        $date = $this->profile->fresh()->next_run_date->toDateString();
+        $pid = $this->startChild('recurring_invoice_profiles', fn (): string => DB::transaction(function (): string {
+            RecurringInvoiceProfile::query()->lockForUpdate()->findOrFail($this->profile->id)->update(['name' => 'Changed name']);
+
+            return 'changed';
+        }));
+        [$save] = $this->timed(fn (): string => (string) $this->actingAs($user)->patch(route('profiles.update', $this->profile),
+            ['next_run_date' => $date, 'opened_next_run_date' => $date] + $form)->getStatusCode());
+        $this->assertSame(['other' => 'changed', 'save' => '302'], ['other' => $this->childResult($pid), 'save' => $save]);
+        $this->assertSame('Example profile', $this->profile->fresh()->name, 'The second save read the profile after the other change');
+        $this->assertSame(['48.00'], $this->profile->lines()->pluck('unit_price')->all(), 'The second save stored its line');
+        $this->assertTrue(session()->has('success'));
     }
 }

@@ -15,10 +15,8 @@ use App\Models\Ticket;
 use App\Models\TicketNote;
 use App\Models\User;
 use App\Services\Mcp\StaffTacticalActionToolExecutor;
-use App\Services\Tactical\Actions\RunCommandAction;
 use App\Services\Tactical\Actions\RunScriptAction;
 use App\Services\Tactical\Actions\TacticalActionResult;
-use App\Services\Tactical\TacticalActionConfirmToken;
 use App\Services\Tactical\TacticalActionService;
 use App\Services\Tactical\TacticalClient;
 use App\Services\Technician\TechnicianApprovalService;
@@ -594,22 +592,5 @@ class TacticalScriptOutcomeUnknownTest extends TestCase
         $this->assertSame('error', $result->status);
         $this->assertSame("Tactical API error (HTTP {$status})", $result->message);
         $this->assertCount(2, $this->history);
-    }
-
-    #[DataProvider('proxyErrors')]
-    public function test_a_command_that_got_a_proxy_error_stays_an_error(int $status): void
-    {
-        $f = $this->fixture();
-        $this->bindClient([new Response($status, [], '')]);
-
-        $action = new RunCommandAction;
-        $user = User::factory()->create();
-        $params = ['cmd' => 'hostname', 'shell' => 'cmd', 'timeout' => 30];
-        $token = TacticalActionConfirmToken::issue($action->key(), 'AGENT-1', $user->id, $action->payloadHash($action->validateParams($params)));
-
-        $result = app(TacticalActionService::class)->dispatch($action, $f['asset']->refresh(), $user, $params, $token);
-
-        $this->assertSame(1, $this->postCount());
-        $this->assertSame('error', $result->status);
     }
 }

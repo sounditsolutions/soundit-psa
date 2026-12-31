@@ -425,7 +425,7 @@ class CippMcpRelayDeadlineTest extends TestCase
         $this->assertCount(1, $this->sentTo('/api/ExecMCP'));
     }
 
-    public function test_a_non_timeout_relay_connection_failure_keeps_the_query_failed_path(): void
+    public function test_a_non_timeout_relay_connection_failure_is_not_called_a_deadline(): void
     {
         $client = $this->configureBoth();
         $this->bindRest([]);
@@ -434,14 +434,12 @@ class CippMcpRelayDeadlineTest extends TestCase
         $result = $this->listUsers($client);
 
         $error = (string) ($result['error'] ?? '');
-        $this->assertStringStartsWith('CIPP query failed: ', $error);
-        $this->assertStringContainsString('UNTRUSTED CIPP QUERY ERROR', $error);
-        $this->assertStringContainsString('Connection refused', $error);
+        $this->assertSame('cipp_list_users failed. Kind: other. This is not an empty result.', $error);
         $this->assertStringNotContainsString(self::SENTENCE, $error);
         $this->assertSame([], $this->restHistory);
     }
 
-    public function test_a_relay_http_error_keeps_the_query_failed_path(): void
+    public function test_a_relay_http_error_is_not_called_a_deadline(): void
     {
         $client = $this->configureBoth();
         $this->bindRest([]);
@@ -449,8 +447,7 @@ class CippMcpRelayDeadlineTest extends TestCase
 
         $error = (string) ($this->listUsers($client)['error'] ?? '');
 
-        $this->assertStringStartsWith('CIPP query failed: ', $error);
-        $this->assertStringContainsString('HTTP 502', $error);
+        $this->assertSame('cipp_list_users failed. Kind: other. HTTP status: 502. This is not an empty result.', $error);
         $this->assertStringNotContainsString(self::SENTENCE, $error);
     }
 

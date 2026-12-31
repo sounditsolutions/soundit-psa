@@ -29,11 +29,48 @@ class ProfileValues
             'pricing_mode' => PricingMode::fromStored($line['pricing_mode'] ?? null)->value,
             'is_taxable' => (bool) $line['is_taxable'],
         ];
+        $values = self::signedStoragePrice($line) + $values;
         if (! QuantityType::from($line['quantity_type'])->isDynamic()) {
             $values['fixed_quantity'] = $line['fixed_quantity'];
         }
 
         return $values;
+    }
+
+    /**
+     * Billing prices a backup-storage line that has no bands of its own from its
+     * product's volume card as it is on the day of the run. So the price that was
+     * signed goes onto the line as its own bands, which billing reads first: the
+     * frozen card, or, where the line was signed with no card, its flat rate as
+     * one band. Volume mode bills the whole quantity at one band's rate, as the
+     * card does. unit_price is the first band's, as the profile form stores it.
+     * A line signed with neither a card nor a product is left flat: billing has
+     * no card to price it from.
+     *
+     * @return array<string, mixed> empty where the line's own values already say the price
+     */
+    private static function signedStoragePrice(array $line): array
+    {
+        if (QuantityType::from($line['quantity_type']) !== QuantityType::PerBackupStorageGb || TieredPricing::normalize($line['pricing_tiers'] ?? []) !== []) {
+            return [];
+        }
+        $card = $line['sku_volume_tiers'] ?? null;
+        if (empty($card)) {
+            if (($line['sku_id'] ?? null) === null) {
+                return [];
+            }
+            $card = [['up_to_gb' => null, 'unit_price' => $line['unit_price']]];
+        }
+        $bands = is_array($card) ? TieredPricing::normalize(array_map(
+            fn (mixed $tier) => is_array($tier) ? ['up_to' => $tier['up_to_gb'] ?? null, 'unit_price' => $tier['unit_price'] ?? null] : $tier,
+            $card,
+        )) : [];
+        // normalize() drops a tier it cannot use, and the rest would then bill another price than the one signed.
+        if ($bands === [] || count($bands) !== count($card)) {
+            throw new BillingApplyRefused('frozen_volume_card_unusable');
+        }
+
+        return ['unit_price' => $bands[0]['unit_price'], 'pricing_tiers' => $bands, 'pricing_mode' => PricingMode::Volume->value];
     }
 
     /** The same values as column values for a query-builder update. */

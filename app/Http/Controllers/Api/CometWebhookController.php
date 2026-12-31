@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Setting;
+use App\Services\AlertClientRemovedException;
 use App\Services\Comet\CometAlertService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -101,6 +102,10 @@ class CometWebhookController extends Controller
 
             return response()->json(['status' => 'ignored_unrecognized_event_type']);
 
+        } catch (AlertClientRemovedException $e) {
+            Log::error('[Comet Webhook] No alert was written: the client was removed', $e->logContext());
+
+            return response()->json(['status' => 'error', 'message' => 'Internal error processing webhook.'], 500);
         } catch (\Exception $e) {
             Log::error('[Comet Webhook] Error processing webhook', [
                 'exception' => $e::class,

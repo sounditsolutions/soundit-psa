@@ -8,16 +8,120 @@ use App\Enums\NoteType;
 use App\Enums\TicketSource;
 use App\Enums\TicketType;
 use App\Models\Alert;
+use App\Models\Client;
 use App\Models\Ticket;
 use App\Models\User;
 use App\Support\TriageConfig;
+use Illuminate\Database\DeadlockException;
+use Illuminate\Database\DetectsConcurrencyErrors;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class AlertService
 {
+    use DetectsConcurrencyErrors;
+
+    /** The most runs transaction() gives its closure, for every reason together. */
+    private const WRITE_TRIES = 3;
+
     public function __construct(
         private readonly TicketService $ticketService,
     ) {}
+
+    /**
+     * Run $write in a transaction. It is run again from the start when it ends in a
+     * deadlock or a lock wait timeout, in an AlertClientRemovedException, or in another
+     * exception that $runAgain accepts: at most WRITE_TRIES runs for all of these
+     * together. Any other exception, and that of the last run, goes to the caller.
+     *
+     * When another transaction is open too, around this one or inside $write, a
+     * deadlock or a lock wait timeout is not run again: it goes to the caller at once.
+     *
+     * $write must read the device itself, before anything else it reads without a
+     * lock: on MariaDB the first plain SELECT of a transaction fixes what later
+     * ones see.
+     *
+     * @template T
+     *
+     * @param  \Closure(): T  $write
+     * @param  (\Closure(\Throwable): bool)|null  $runAgain
+     * @return T
+     */
+    public function transaction(\Closure $write, ?\Closure $runAgain = null): mixed
+    {
+        for ($try = 1; ; $try++) {
+            try {
+                return DB::transaction($write);
+            } catch (\Throwable $e) {
+                if ($try >= self::WRITE_TRIES) {
+                    throw $e;
+                }
+
+                // DeadlockException: another transaction was open too, around this one or inside $write.
+                $again = $this->causedByConcurrencyError($e)
+                    ? ! $e instanceof DeadlockException
+                    : $e instanceof AlertClientRemovedException || ($runAgain !== null && $runAgain($e));
+
+                if (! $again) {
+                    throw $e;
+                }
+            }
+        }
+    }
+
+    /**
+     * Call this after an alert was written, in the same transaction, so that the
+     * exception undoes the write.
+     *
+     * A write that sets client_id takes a shared lock on the client's row (foreign
+     * key), so it has waited for a merge of that client. Only a locking read sees
+     * what the merge did, and it locks nothing that is not locked already.
+     *
+     * Any other write does not lock the client's row, and a lock on it here would be
+     * taken after the alert's, while a merge takes the client's first. It is not
+     * needed for a merge: the alert is stored already, so a merge that is running
+     * moves it. A deletion that commits while the event runs may not be seen. The
+     * alert then ends as if the event had come first: a deletion leaves alerts alone.
+     *
+     * @throws AlertClientRemovedException
+     */
+    public function refuseRemovedClient(Alert $alert): void
+    {
+        $clientRowIsLocked = $alert->wasRecentlyCreated || $alert->wasChanged('client_id');
+
+        if (self::clientIsRemoved($alert->client_id, $clientRowIsLocked)) {
+            throw new AlertClientRemovedException($alert->source, $alert->client_id, $alert->asset_id);
+        }
+    }
+
+    /**
+     * Call this before a ticket is made from $alert. It waits for a merge of the
+     * client that is running and reads the alert again: the merge moves it to the
+     * surviving client.
+     *
+     * The lock is not held afterwards. A client removed between this check and the
+     * ticket is not seen.
+     *
+     * @throws AlertClientRemovedException
+     */
+    public function refuseTicketForRemovedClient(Alert $alert): void
+    {
+        do {
+            $clientId = $alert->client_id;
+            $removed = self::clientIsRemoved($clientId);
+            $alert->refresh();
+        } while ($alert->client_id !== $clientId);
+
+        if ($removed) {
+            throw new AlertClientRemovedException($alert->source, $clientId, $alert->asset_id);
+        }
+    }
+
+    public static function clientIsRemoved(?int $clientId, bool $lock = true): bool
+    {
+        return $clientId !== null
+            && Client::whereKey($clientId)->when($lock, fn ($client) => $client->sharedLock())->value('id') === null;
+    }
 
     /**
      * Create or update an alert (upsert with dedup).
@@ -43,10 +147,10 @@ class AlertService
                 'metadata' => array_merge($existing->metadata ?? [], $data['metadata'] ?? []),
             ]);
 
-            Log::debug("[Alert] Re-fired {$source->value} alert {$sourceAlertId}", [
+            DB::afterCommit(fn () => Log::debug("[Alert] Re-fired {$source->value} alert {$sourceAlertId}", [
                 'alert_id' => $existing->id,
                 'refired_count' => $existing->refired_count,
-            ]);
+            ]));
 
             return $existing;
         }
@@ -97,10 +201,10 @@ class AlertService
                 'fired_at' => $data['fired_at'] ?? now(),
             ]);
 
-            Log::info("[Alert] Revived {$source->value} alert {$sourceAlertId}", [
+            DB::afterCommit(fn () => Log::info("[Alert] Revived {$source->value} alert {$sourceAlertId}", [
                 'alert_id' => $resolved->id,
                 'refired_count' => $resolved->refired_count,
-            ]);
+            ]));
 
             return $resolved;
         }
@@ -119,12 +223,12 @@ class AlertService
             'fired_at' => $data['fired_at'] ?? now(),
         ]);
 
-        Log::info("[Alert] Created {$source->value} alert", [
+        DB::afterCommit(fn () => Log::info("[Alert] Created {$source->value} alert", [
             'alert_id' => $alert->id,
             'severity' => $data['severity']->value ?? $data['severity'],
             'title' => $data['title'],
             'hostname' => $data['hostname'] ?? null,
-        ]);
+        ]));
 
         return $alert;
     }
@@ -202,10 +306,21 @@ class AlertService
     }
 
     /**
-     * Convert an alert to a ticket.
+     * Convert an alert to a ticket. An alert that has a ticket already gets no
+     * second one: that ticket is returned, and its wasRecentlyCreated is false. The
+     * alert is not locked, so two calls at the same moment can still make two tickets.
+     *
+     * @throws AlertClientRemovedException before anything is written
      */
     public function createTicket(Alert $alert, ?int $userId = null): ?Ticket
     {
+        if ($alert->ticket_id) {
+            return $alert->ticket;
+        }
+
+        $this->refuseTicketForRemovedClient($alert);
+
+        // The alert was read again just now.
         if ($alert->ticket_id) {
             return $alert->ticket;
         }
@@ -383,22 +498,29 @@ class AlertService
 
     /**
      * Bulk create tickets from alerts.
+     *
+     * @return array{created: int, client_removed: int} client_removed counts the alerts that got no ticket for that reason
      */
-    public function bulkCreateTickets(array $alertIds, ?int $userId = null): int
+    public function bulkCreateTickets(array $alertIds, ?int $userId = null): array
     {
         $alerts = Alert::whereIn('id', $alertIds)
             ->whereNull('ticket_id')
             ->whereIn('status', [AlertStatus::Active, AlertStatus::Acknowledged])
             ->get();
 
-        $count = 0;
+        $counts = ['created' => 0, 'client_removed' => 0];
         foreach ($alerts as $alert) {
-            if ($this->createTicket($alert, $userId)) {
-                $count++;
+            try {
+                // An alert that got a ticket from someone else meanwhile is not counted.
+                if ($this->createTicket($alert, $userId)?->wasRecentlyCreated) {
+                    $counts['created']++;
+                }
+            } catch (AlertClientRemovedException) {
+                $counts['client_removed']++;
             }
         }
 
-        return $count;
+        return $counts;
     }
 
     /**
