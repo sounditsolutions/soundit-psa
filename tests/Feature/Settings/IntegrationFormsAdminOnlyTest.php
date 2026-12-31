@@ -178,7 +178,7 @@ class IntegrationFormsAdminOnlyTest extends TestCase
             'NinjaRMM' => ['ninja.update', ['client_id' => 'new', 'client_secret' => 'new'], ['ninja_client_id', 'ninja_client_secret']],
             'Level' => ['level.update', ['api_key' => 'new', 'webhook_secret' => 'new', 'install_account_token' => 'new'], ['level_api_key', 'level_webhook_secret', 'level_install_account_token']],
             'ScreenConnect' => ['screenconnect.update', ['base_url' => $url, 'generate_secret' => '1'], ['screenconnect_base_url', 'screenconnect_webhook_secret']],
-            'Tactical' => ['tactical.update', ['api_url' => $url, 'api_key' => 'new', 'alert_min_severity' => 'info'], ['tactical_api_url', 'tactical_api_key', 'tactical_alert_min_severity']],
+            'Tactical' => ['tactical.update', ['api_url' => 'https://93.184.216.34/new', 'api_key' => 'new', 'alert_min_severity' => 'info'], ['tactical_api_url', 'tactical_api_key', 'tactical_alert_min_severity']],
             'Tactical webhook key' => ['tactical.update', ['api_url' => 'https://93.184.216.34', 'generate_webhook_key' => '1'], ['tactical_webhook_key']],
             'Comet' => ['comet.update', ['comet_server_url' => $url, 'comet_admin_user' => 'new', 'comet_admin_password' => 'new'], ['comet_server_url', 'comet_admin_user', 'comet_admin_password']],
             'Comet webhook key' => ['comet.update', ['generate_webhook_key' => '1'], ['comet_webhook_key']],

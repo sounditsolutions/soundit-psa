@@ -5,11 +5,11 @@ namespace App\Http\Controllers\Web;
 use App\Http\Controllers\Controller;
 use App\Models\Client;
 use App\Models\License;
+use App\Services\ClientMappingSave;
 use App\Services\Mesh\MeshClient;
 use App\Services\Mesh\MeshClientException;
 use App\Support\MeshConfig;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 
 class MeshCustomerController extends Controller
 {
@@ -56,7 +56,7 @@ class MeshCustomerController extends Controller
     {
         $mappings = $request->input('mappings', []);
 
-        DB::transaction(function () use ($mappings) {
+        $error = (new ClientMappingSave('mesh', array_keys(array_filter($mappings))))->run(function (ClientMappingSave $links) use ($mappings) {
             // Capture previously mapped client IDs before clearing
             $previouslyMapped = Client::whereNotNull('mesh_customer_id')->pluck('id');
 
@@ -66,7 +66,7 @@ class MeshCustomerController extends Controller
             // Apply new mappings
             foreach ($mappings as $meshCustomerId => $clientId) {
                 if ($clientId) {
-                    Client::where('id', $clientId)->update(['mesh_customer_id' => $meshCustomerId]);
+                    $links->write($clientId, ['mesh_customer_id' => $meshCustomerId]);
                 }
             }
 
@@ -75,6 +75,10 @@ class MeshCustomerController extends Controller
             $unmapped = $previouslyMapped->diff($stillMapped);
             License::deactivateForClients($unmapped, 'mesh');
         });
+
+        if ($error !== null) {
+            return redirect()->route('settings.mesh-customers.index')->with('error', $error);
+        }
 
         $mapped = collect($mappings)->filter()->count();
 
