@@ -127,6 +127,7 @@ class HuntressRemovedClientTest extends TestCase
             $cases["incident with the older link, {$queue}"] = [$queue, self::INCIDENT, 'https://huntress.io/org/42/infection_reports/77 x', 77];
             $cases["incident with no link, {$queue}"] = [$queue, self::INCIDENT, 'Synthetic text.', null];
             $cases["incident with a number of 19 digits, {$queue}"] = [$queue, self::INCIDENT, 'https://huntress.io/org/42/incident_reports/1234567890123456789', null];
+            $cases["incident with a control character in its number, {$queue}"] = [$queue, self::INCIDENT, "https://huntress.io/org/42/incident_reports/91\x0782", 9182];
             $cases["bulletin, {$queue}"] = [$queue, self::BULLETIN, 'Synthetic text.', null];
         }
 
@@ -151,6 +152,22 @@ class HuntressRemovedClientTest extends TestCase
 
         $this->assertRefused($this->send($title, $text), $record);
         $this->assertSame(3, $this->runs);
+    }
+
+    /** The client is checked before the ticket of the same report is looked up. */
+    public function test_a_report_that_has_a_ticket_already_is_an_error_too_when_its_client_is_removed(): void
+    {
+        $first = $this->send()->assertStatus(201)->json('id');
+        $this->assertSame($first, $this->send()->assertStatus(201)->json('id'), 'The same report again gives the first ticket');
+        $before = $this->written();
+        $this->logs = [];
+        $this->removeWhenFound();
+
+        $response = $this->send();
+
+        $this->assertSame([500, 'The ticket was not created.', 3], [$response->status(), $response->json('message'), $this->runs]);
+        $this->assertSame($before, $this->written());
+        $this->assertSame([['record_id' => 9182, 'client_id' => $this->client->id]], array_column($this->logged('error'), 'context'));
     }
 
     /** @return array<string, array{string, string, int}> queue, title, alerts */
