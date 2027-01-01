@@ -2466,7 +2466,7 @@ PROMPT;
     {
         $mailbox = Setting::getValue('graph_mailbox');
         if (! $mailbox) {
-            throw new GraphClientException('No mailbox configured (graph_mailbox setting is empty).');
+            throw new \App\Services\Graph\GraphMailboxMissingException('No mailbox configured (graph_mailbox setting is empty).');
         }
 
         $bodyHtml = $this->buildHtmlBody($bodyText, $userId);
