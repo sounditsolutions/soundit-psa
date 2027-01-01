@@ -11,6 +11,8 @@ use App\Enums\TicketType;
 use App\Models\Alert;
 use App\Models\TacticalAsset;
 use App\Models\Ticket;
+use App\Services\AlertClientConflictException;
+use App\Services\AlertClientRemovedException;
 use App\Services\AlertService;
 use App\Services\TicketService;
 use App\Support\TacticalConfig;
@@ -39,6 +41,8 @@ class TacticalAlertService
     /**
      * Handle an alert failure webhook from Tactical RMM.
      * Creates or updates a unified Alert record.
+     *
+     * @throws AlertClientRemovedException when the client of the alert is removed; no alert is written or changed
      */
     public function handleAlertFailure(array $data): ?Alert
     {
@@ -113,19 +117,6 @@ class TacticalAlertService
             return null;
         }
 
-        // Resolve tactical asset -> PSA asset -> client
-        $tacticalAsset = $agentId ? TacticalAsset::where('agent_id', $agentId)->first() : null;
-        $asset = $tacticalAsset?->asset;
-        $clientId = $asset?->client_id;
-
-        if (! $clientId) {
-            Log::info('[Tactical Alert] No client match for agent, creating unlinked alert', [
-                'agent_id' => $agentId,
-                'hostname' => $hostname,
-                'client_name' => $clientName,
-            ]);
-        }
-
         // Map severity to unified AlertSeverity
         $unifiedSeverity = AlertSeverity::fromVendor(AlertSource::Tactical, $severity);
 
@@ -174,27 +165,48 @@ class TacticalAlertService
 
         $firedAt = $alertTime ? Carbon::parse($alertTime) : now();
 
-        $alert = $this->alertService->upsert(
-            AlertSource::Tactical,
-            $sourceAlertId,
-            [
-                'asset_id' => $asset?->id,
-                'client_id' => $clientId,
-                'severity' => $unifiedSeverity,
-                'title' => mb_substr($title, 0, 255),
-                'message' => implode("\n", $msgLines),
-                'hostname' => $hostname,
-                'fired_at' => $firedAt,
-                'metadata' => [
-                    'agent_id' => $agentId,
-                    'alert_type' => $alertType,
-                    'monitoring_type' => $monitoringType,
-                    'public_ip' => $publicIp,
-                    'logged_in_user' => $loggedInUser,
-                    'needs_reboot' => $needsReboot,
+        [$alert, $clientId] = $this->alertService->transaction(function () use (
+            $agentId, $sourceAlertId, $unifiedSeverity, $title, $msgLines, $hostname, $firedAt,
+            $alertType, $monitoringType, $publicIp, $loggedInUser, $needsReboot,
+        ): array {
+            // Resolve tactical asset -> PSA asset -> client
+            $tacticalAsset = $agentId ? TacticalAsset::where('agent_id', $agentId)->first() : null;
+            $asset = $tacticalAsset?->asset;
+            $clientId = $asset?->client_id;
+
+            $alert = $this->alertService->upsert(
+                AlertSource::Tactical,
+                $sourceAlertId,
+                [
+                    'asset_id' => $asset?->id,
+                    'client_id' => $clientId,
+                    'severity' => $unifiedSeverity,
+                    'title' => mb_substr($title, 0, 255),
+                    'message' => implode("\n", $msgLines),
+                    'hostname' => $hostname,
+                    'fired_at' => $firedAt,
+                    'metadata' => [
+                        'agent_id' => $agentId,
+                        'alert_type' => $alertType,
+                        'monitoring_type' => $monitoringType,
+                        'public_ip' => $publicIp,
+                        'logged_in_user' => $loggedInUser,
+                        'needs_reboot' => $needsReboot,
+                    ],
                 ],
-            ],
-        );
+            );
+            $this->alertService->refuseRemovedClient($alert);
+
+            return [$alert, $clientId];
+        });
+
+        if (! $clientId) {
+            Log::info('[Tactical Alert] No client match for agent', [
+                'agent_id' => $agentId,
+                'hostname' => $hostname,
+                'client_name' => $clientName,
+            ]);
+        }
 
         Log::info('[Tactical Alert] Alert upserted', [
             'alert_id' => $alert->id,
@@ -218,6 +230,7 @@ class TacticalAlertService
      *   3. alert has no existing ticket_id (re-fires keep their ticket, no second one)
      *   4. burst cap not exceeded — if exceeded, ensures a single consolidation
      *      "alert storm" ticket exists instead of creating another normal ticket.
+     *   5. the client is not removed — neither ticket is made for a removed client.
      */
     private function maybeAutoTicket(Alert $alert, ?int $clientId, int $alertLevel): void
     {
@@ -238,6 +251,23 @@ class TacticalAlertService
             return;
         }
 
+        try {
+            $this->autoTicket($alert, $clientId);
+        } catch (AlertClientRemovedException $e) {
+            Log::warning('[Tactical Alert] No automatic ticket was made: the client was removed', ['alert_id' => $alert->id] + $e->logContext());
+        }
+    }
+
+    /** @throws AlertClientRemovedException */
+    private function autoTicket(Alert $alert, ?int $clientId): void
+    {
+        // A merge may have moved the alert since it was written.
+        $this->alertService->refuseTicketForRemovedClient($alert);
+        if ($alert->ticket_id) {
+            return;
+        }
+        $clientId = $alert->client_id ?? $clientId;
+
         // Burst guard: count recent auto-created alert-tickets for this client.
         // A null client_id collapses all unmapped-agent alerts into a single global
         // burst bucket/storm ticket — documented v1 behaviour.
@@ -248,6 +278,11 @@ class TacticalAlertService
             ->count();
 
         if ($recentCount >= self::BURST_CAP) {
+            // The alert itself may have no client while its device has one.
+            if (AlertService::clientIsRemoved($clientId)) {
+                throw new AlertClientRemovedException($alert->source, $clientId, $alert->asset_id);
+            }
+
             // Burst exceeded: ensure exactly one open storm ticket for this client
             $this->ensureStormTicket($clientId);
 
@@ -263,11 +298,14 @@ class TacticalAlertService
 
         // All gates pass — create the ticket attributed to the system user
         $systemUserId = TriageConfig::systemUserId();
-        $this->alertService->createTicket($alert, $systemUserId);
+        $ticket = $this->alertService->createTicket($alert, $systemUserId);
+        if (! $ticket?->wasRecentlyCreated) {
+            return;
+        }
 
         Log::info('[Tactical Alert] Auto-ticket created', [
             'alert_id' => $alert->id,
-            'ticket_id' => $alert->fresh()->ticket_id,
+            'ticket_id' => $ticket->id,
             'created_by' => $systemUserId,
         ]);
     }
@@ -314,6 +352,8 @@ class TacticalAlertService
     /**
      * Handle an alert resolved webhook from Tactical RMM.
      * Resolves the matching open Alert record.
+     *
+     * @throws AlertClientConflictException when the alert was found by name and the sending device is not at its client
      */
     public function handleAlertResolved(array $data): ?Alert
     {
@@ -345,6 +385,10 @@ class TacticalAlertService
                 ->where('source_alert_id', $fallbackId)
                 ->whereIn('status', [\App\Enums\AlertStatus::Active, \App\Enums\AlertStatus::Acknowledged, \App\Enums\AlertStatus::Ticketed])
                 ->first();
+
+            if ($alert) {
+                $this->refuseResolveByOtherClient($alert, $agentId);
+            }
         }
 
         if (! $alert) {
@@ -389,6 +433,30 @@ class TacticalAlertService
         ]);
 
         return $alert;
+    }
+
+    /**
+     * A host name and a check name do not prove the client: two clients can each
+     * have a "SERVER01" with the same check. So an alert found by name is resolved
+     * only when it has no client, or when the sending device has the same one.
+     * The log line holds numbers only.
+     *
+     * @throws AlertClientConflictException
+     */
+    private function refuseResolveByOtherClient(Alert $alert, ?string $agentId): void
+    {
+        $senderClientId = $agentId
+            ? TacticalAsset::where('agent_id', $agentId)->first()?->asset?->client_id
+            : null;
+
+        AlertService::refuseOtherClient($alert, AlertSource::Tactical, $senderClientId, 'resolve');
+
+        if ($alert->client_id === null && $senderClientId !== null) {
+            Log::info('[Tactical Alert] Alert with no client is resolved by a device that has one', [
+                'alert_id' => $alert->id,
+                'incoming_client_id' => $senderClientId,
+            ]);
+        }
     }
 
     /**

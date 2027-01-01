@@ -6,6 +6,7 @@ use App\Enums\TicketSource;
 use App\Http\Controllers\Controller;
 use App\Models\Ticket;
 use App\Services\Huntress\HuntressFieldMapper;
+use App\Services\Huntress\HuntressIncidentRefusedException;
 use App\Services\Huntress\HuntressService;
 use App\Services\T2T\T2TFieldMapper;
 use Illuminate\Http\JsonResponse;
@@ -163,6 +164,12 @@ class HuntressController extends Controller
                 'code' => 'InvalidArgument',
                 'message' => $e->getMessage(),
             ], 400);
+        } catch (HuntressIncidentRefusedException) {
+            // Caught here, so the framework logs nothing; the service has logged it.
+            return response()->json([
+                'code' => 'ServerError',
+                'message' => 'The ticket was not created.',
+            ], 500);
         }
     }
 

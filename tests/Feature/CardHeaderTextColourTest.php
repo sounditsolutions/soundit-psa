@@ -70,6 +70,70 @@ class CardHeaderTextColourTest extends TestCase
 
     public function test_the_invoice_number_on_the_portal_order_confirmation_is_readable_in_the_navy_bar(): void
     {
+        [$page, $css, $number] = $this->orderConfirmation();
+        $rules = $this->rules($css);
+
+        $bar = $number->parentNode;
+        $this->assertInstanceOf(DOMElement::class, $bar);
+        $this->assertContains('card-header', $this->classes($bar));
+        $this->assertContains('text-muted', $this->classes($number));
+        $this->assertSame('var(--primary)', $this->resolve($rules, $bar, 'background'));
+        $this->assertSame('#fff', $this->resolve($rules, $bar, 'color'));
+
+        $colour = $this->resolve($rules, $number, 'color');
+        $this->assertSame(self::QUIET_WHITE, $colour);
+
+        $navy = $this->resolve($rules, $page->document->documentElement, '--primary');
+        $this->assertSame(self::NAVY, $navy);
+        $contrast = $this->contrast($colour, $navy);
+        $this->assertGreaterThanOrEqual(4.5, $contrast);
+        $this->assertLessThan($this->contrast('#fff', $navy), $contrast);
+    }
+
+    public function test_the_order_confirmation_prints_the_invoice_number_with_its_navy_bar(): void
+    {
+        [, $css, $number] = $this->orderConfirmation();
+
+        $this->assertPrintsItsColours($css, $number, 'exact');
+    }
+
+    #[DataProvider('printed')]
+    public function test_a_card_bar_prints_with_its_colours_and_the_card_body_does_not(string $html, ?string $expected): void
+    {
+        $css = (string) file_get_contents(public_path('css/app.css'));
+
+        $this->assertPrintsItsColours($css, $this->only($this->xpath($html), '//*[@id="t"]'), $expected);
+    }
+
+    public static function printed(): array
+    {
+        return [
+            'title' => ['<div class="card"><div class="card-header"><h6 id="t">x</h6></div></div>', 'exact'],
+            'icon' => ['<div class="card"><div class="card-header"><h6><i id="t" class="bi bi-box"></i></h6></div></div>', 'exact'],
+            'red bar with white text' => ['<div class="card"><div id="t" class="card-header bg-danger text-white">x</div></div>', 'exact'],
+            'card body' => ['<div class="card"><div class="card-header">x</div><div id="t" class="card-body">x</div></div>', null],
+            'outside a card' => ['<main><p id="t">x</p></main>', null],
+        ];
+    }
+
+    /** Both spellings of the property as they apply on paper: a value is inherited from the nearest element that has one. */
+    private function assertPrintsItsColours(string $css, DOMElement $element, ?string $expected): void
+    {
+        $css = (string) preg_replace('~/\*.*?\*/~s', '', $css);
+        // Of the media blocks, only "@media print" counts here.
+        $rules = $this->rules((string) preg_replace('~@media(?!\s+print\s*\{)[^{]+\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}~', '', $css));
+        foreach (['print-color-adjust', '-webkit-print-color-adjust'] as $property) {
+            $value = null;
+            for ($up = $element; $value === null && $up instanceof DOMElement; $up = $up->parentNode) {
+                $value = $this->resolve($rules, $up, $property);
+            }
+            $this->assertSame($expected, $value, $property);
+        }
+    }
+
+    /** @return array{DOMXPath, string, DOMElement} the page, its stylesheets and the invoice number in the bar */
+    private function orderConfirmation(): array
+    {
         Bus::fake();
         Setting::setValue('portal_enabled', '1');
         Setting::setValue('portal_shop_enabled', '1');
@@ -98,24 +162,8 @@ class CardHeaderTextColourTest extends TestCase
 
         $html = (string) $this->get(route('portal.shop.confirmation', $invoice))->assertOk()->getContent();
         $page = $this->xpath($html);
-        $rules = $this->pageRules($page);
 
-        $number = $this->only($page, '//*[normalize-space(text())="Invoice '.$invoice->invoice_number.'"]');
-        $bar = $number->parentNode;
-        $this->assertInstanceOf(DOMElement::class, $bar);
-        $this->assertContains('card-header', $this->classes($bar));
-        $this->assertContains('text-muted', $this->classes($number));
-        $this->assertSame('var(--primary)', $this->resolve($rules, $bar, 'background'));
-        $this->assertSame('#fff', $this->resolve($rules, $bar, 'color'));
-
-        $colour = $this->resolve($rules, $number, 'color');
-        $this->assertSame(self::QUIET_WHITE, $colour);
-
-        $navy = $this->resolve($rules, $page->document->documentElement, '--primary');
-        $this->assertSame(self::NAVY, $navy);
-        $contrast = $this->contrast($colour, $navy);
-        $this->assertGreaterThanOrEqual(4.5, $contrast);
-        $this->assertLessThan($this->contrast('#fff', $navy), $contrast);
+        return [$page, $this->pageCss($page), $this->only($page, '//*[normalize-space(text())="Invoice '.$invoice->invoice_number.'"]')];
     }
 
     public function test_the_clear_button_on_the_phone_directory_is_readable_in_the_navy_bar(): void
@@ -378,8 +426,14 @@ class CardHeaderTextColourTest extends TestCase
         return $this->xpath((string) $this->actingAs(User::factory()->create())->get($url)->assertOk()->getContent());
     }
 
-    /** @return list<array{string, array<string, array{string, bool}>}> the Bootstrap rules above, then the page's own stylesheets and style blocks */
+    /** @return list<array{string, array<string, array{string, bool}>}> */
     private function pageRules(DOMXPath $page): array
+    {
+        return $this->rules($this->pageCss($page));
+    }
+
+    /** The Bootstrap rules above, then the page's own stylesheets and style blocks. */
+    private function pageCss(DOMXPath $page): string
     {
         $css = self::BOOTSTRAP;
         foreach ($page->query('//link[@rel="stylesheet"] | //style') as $source) {
@@ -390,7 +444,7 @@ class CardHeaderTextColourTest extends TestCase
             }
         }
 
-        return $this->rules($css);
+        return $css;
     }
 
     /**

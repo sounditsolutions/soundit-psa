@@ -436,6 +436,7 @@ class TicketService
             'App\\Models\\TicketNote',
             $note->id,
             $ticket->id,
+            exceptStaffUploads: true,
         );
 
         // Auto-transition PendingClient → InProgress when client replies via portal
