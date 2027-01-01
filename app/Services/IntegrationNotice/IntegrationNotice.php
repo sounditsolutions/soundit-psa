@@ -34,29 +34,29 @@ class IntegrationNotice
 
     private const QUIET_UNTIL_HOUR = 8;
 
-    private const COUNTS = ' The last counts came in on %s. Licence counts used for billing can be out of date.';
+    private const COUNTS = ' The last counts came in on %s. License counts used for billing can be out of date.';
 
     /** What stopped, since when (%s), what it affects, where to fix it. Card names as on the Integrations page. */
     public const TEXT = [
-        'appriver_login' => 'AppRiver needs you: its sign-in has dropped. The PSA recorded this on %s. Licence counts used for billing do not update until it is reconnected. Reconnect it in Settings > Integrations > AppRiver (OpenText) M365 Licensing.',
+        'appriver_login' => 'AppRiver needs you: its sign-in has dropped. The PSA recorded this on %s. License counts used for billing do not update until it is reconnected. Reconnect it in Settings > Integrations > AppRiver (OpenText) M365 Licensing.',
         'quickbooks_login' => 'QuickBooks needs you: the PSA no longer has its sign-in. It was last seen signed in on %s. Invoices, payments and bank balances do not sync until it is reconnected. Reconnect it in Settings > Integrations > QuickBooks Online.',
         'cipp_mcp_login' => 'CIPP needs you: the PSA could not renew its CIPP MCP sign-in. This first failed on %s, and no renewal has worked since. Some CIPP tools for the AI assistants can fail until it is reconnected. Reconnect it in Settings > Integrations > CIPP / Microsoft 365.',
         'carbon_login' => 'Carbon needs you: the PSA could not renew its Carbon sign-in. This first failed on %s, and no renewal has worked since. Hardware requests and the Carbon tools can fail until it is reconnected. Reconnect it in Settings > Integrations > Carbon Connect (MCP).',
-        'appriver_sync' => 'AppRiver needs you: its daily licence sync has brought in no counts for more than 2 days.'.self::COUNTS.' Check it in Settings > Integrations > AppRiver (OpenText) M365 Licensing.',
-        'cipp_sync' => 'CIPP needs you: its daily Microsoft 365 licence sync has brought in no counts for more than 2 days.'.self::COUNTS.' Check it in Settings > Integrations > CIPP / Microsoft 365.',
-        'huntress_sync' => 'Huntress needs you: its daily licence sync has brought in no counts for more than 2 days.'.self::COUNTS.' Check it in Settings > Integrations > Huntress EDR / ITDR.',
-        'mesh_sync' => 'Mesh needs you: its daily licence sync has brought in no counts for more than 2 days.'.self::COUNTS.' Check it in Settings > Integrations > Mesh Email Security.',
-        'controld_sync' => 'Control D needs you: its daily licence sync has brought in no counts for more than 2 days.'.self::COUNTS.' Check it in Settings > Integrations > Control D DNS Security.',
-        'zorus_sync' => 'Zorus needs you: its daily licence sync has brought in no counts for more than 2 days.'.self::COUNTS.' Check it in Settings > Integrations > Zorus DNS Security.',
-        'comet_sync' => 'Comet needs you: its daily backup sync has brought in no counts for more than 2 days.'.self::COUNTS.' Check it in Settings > Integrations > Comet Backup.',
-        'servosity_sync' => 'Servosity needs you: its daily backup licence sync has brought in no counts for more than 2 days.'.self::COUNTS.' Check it in Settings > Integrations > Servosity Backup.',
-        'printix_sync' => 'Printix needs you: its daily licence sync has brought in no counts for more than 2 days.'.self::COUNTS.' Check it in Settings > Integrations > Printix (Tungsten Automation).',
+        'appriver_sync' => 'AppRiver needs you: its daily license sync has brought in no counts for more than 2 days.'.self::COUNTS.' Check it in Settings > Integrations > AppRiver (OpenText) M365 Licensing.',
+        'cipp_sync' => 'CIPP needs you: its daily Microsoft 365 license sync has brought in no counts for more than 2 days.'.self::COUNTS.' Check it in Settings > Integrations > CIPP / Microsoft 365.',
+        'huntress_sync' => 'Huntress needs you: its daily license sync has brought in no counts for more than 2 days.'.self::COUNTS.' Check it in Settings > Integrations > Huntress EDR / ITDR.',
+        'mesh_sync' => 'Mesh needs you: its daily license sync has brought in no counts for more than 2 days.'.self::COUNTS.' Check it in Settings > Integrations > Mesh Email Security.',
+        'controld_sync' => 'Control D needs you: its daily license sync has brought in no counts for more than 2 days.'.self::COUNTS.' Check it in Settings > Integrations > Control D DNS Security.',
+        'zorus_sync' => 'Zorus needs you: its daily license sync has brought in no counts for more than 2 days.'.self::COUNTS.' Check it in Settings > Integrations > Zorus DNS Security.',
+        'comet_sync' => 'Comet needs you: its daily backup sync has brought in no counts for more than 2 days. The last counts came in on %s. Backup counts used for billing can be out of date. Check it in Settings > Integrations > Comet Backup.',
+        'servosity_sync' => 'Servosity needs you: its daily backup license sync has brought in no counts for more than 2 days.'.self::COUNTS.' Check it in Settings > Integrations > Servosity Backup.',
+        'printix_sync' => 'Printix needs you: its daily license sync has brought in no counts for more than 2 days.'.self::COUNTS.' Check it in Settings > Integrations > Printix (Tungsten Automation).',
         'quickbooks_sync' => 'QuickBooks needs you: its daily finance sync has brought in nothing for more than 2 days. The last bank balances or expenses came in on %s. The bank balances and expenses in the PSA can be out of date. Check it in Settings > Integrations > QuickBooks Online.',
         'mail_poll' => 'Email needs you: the PSA has had no successful check of the support mailbox for 2 hours or more. The last one was on %s. New email can arrive late in the PSA, or not at all. Check it in Settings > Integrations > Microsoft Graph (Email).',
     ];
 
     /** Used when the start was not recorded anywhere: the time is then this check's own. */
-    private const APPRIVER_LOGIN_FIRST_SEEN = 'AppRiver needs you: its sign-in has dropped. This check first saw it on %s. Licence counts used for billing do not update until it is reconnected. Reconnect it in Settings > Integrations > AppRiver (OpenText) M365 Licensing.';
+    private const APPRIVER_LOGIN_FIRST_SEEN = 'AppRiver needs you: its sign-in has dropped. This check first saw it on %s. License counts used for billing do not update until it is reconnected. Reconnect it in Settings > Integrations > AppRiver (OpenText) M365 Licensing.';
 
     private const FOOTER = 'This message comes again every 3 days while a problem is open, and sooner when a new one starts.';
 

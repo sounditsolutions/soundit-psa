@@ -31,7 +31,7 @@ use Illuminate\Support\Facades\DB;
  * (AppRiverLoginMonitor::scheduledSyncShouldRun() raises an alert, so it is
  * deliberately not used here; isDropped() only reads.)
  *
- * What counts as a successful licence sync: a licence row that is active with a
+ * What counts as a successful license sync: a license row that is active with a
  * quantity above 0. synced_at alone does not prove one. The bulk clean-ups
  * (License::deactivateOrphaned / deactivateForClients and each sync's own) stamp
  * it on rows they zero and suspend, even after every read failed, and the Printix
@@ -66,7 +66,7 @@ class IntegrationProbes
     public const QBO_ADMIN_DISCONNECTED_AT = 'qbo_admin_disconnected_at';
 
     /** key => [license_types.vendor, clients mapping column] */
-    private const LICENCE_SYNCS = [
+    private const LICENSE_SYNCS = [
         'appriver_sync' => ['appriver', 'appriver_customer_id'],
         'cipp_sync' => ['cipp_m365', 'cipp_tenant_domain'],
         'huntress_sync' => ['huntress', 'huntress_organization_id'],
@@ -83,7 +83,7 @@ class IntegrationProbes
     {
         return [
             'appriver_login', 'quickbooks_login', 'cipp_mcp_login', 'carbon_login',
-            ...array_keys(self::LICENCE_SYNCS),
+            ...array_keys(self::LICENSE_SYNCS),
             'quickbooks_sync', 'mail_poll',
         ];
     }
@@ -113,8 +113,8 @@ class IntegrationProbes
                 Setting::getValue('graph_enabled', '1') === '1' && (bool) Setting::getValue('graph_mailbox'),
                 // Not graph_last_poll_at: that is a message time and stands still on a quiet day.
                 fn () => Setting::getValue(self::MAIL_POLL_OK_AT), $memory),
-            default => $this->stale($key, self::DAILY_STALE_HOURS, $this->licenceSyncIsOn($key),
-                fn () => $this->newestLicenceSync($key), $memory),
+            default => $this->stale($key, self::DAILY_STALE_HOURS, $this->licenseSyncIsOn($key),
+                fn () => $this->newestLicenseSync($key), $memory),
         };
     }
 
@@ -205,7 +205,7 @@ class IntegrationProbes
         return $success->gt($limit) || $off?->gt($limit) ? null : ['recorded' => $success];
     }
 
-    private function licenceSyncIsOn(string $key): bool
+    private function licenseSyncIsOn(string $key): bool
     {
         $on = match ($key) {
             'appriver_sync' => AppRiverConfig::isEnabled() && self::stored(fn () => AppRiverClient::isConnected()),
@@ -221,7 +221,7 @@ class IntegrationProbes
         };
 
         // The syncs read mapped, operational clients only; AppRiver also skips Referred ones.
-        return $on && Client::whereNotNull(self::LICENCE_SYNCS[$key][1])->operational()
+        return $on && Client::whereNotNull(self::LICENSE_SYNCS[$key][1])->operational()
             ->when($key === 'appriver_sync', fn ($q) => $q->whereNotIn('id', AppRiverLicenseSyncService::referredClientIds()))
             ->exists();
     }
@@ -236,13 +236,13 @@ class IntegrationProbes
         }
     }
 
-    private function newestLicenceSync(string $key): mixed
+    private function newestLicenseSync(string $key): mixed
     {
         // Until the first good run after this shipped there is no stamp yet.
         return ($key === 'appriver_sync' ? Setting::getValue(self::APPRIVER_SYNC_OK_AT) : null)
             ?? DB::table('licenses')
                 ->join('license_types', 'license_types.id', '=', 'licenses.license_type_id')
-                ->where('license_types.vendor', self::LICENCE_SYNCS[$key][0])
+                ->where('license_types.vendor', self::LICENSE_SYNCS[$key][0])
                 ->where('licenses.status', 'active')
                 ->where('licenses.quantity', '>', 0)
                 ->max('licenses.synced_at');

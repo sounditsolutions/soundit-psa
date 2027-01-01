@@ -150,15 +150,15 @@ class IntegrationNoticeTest extends TestCase
         Setting::whereIn('key', ['qbo_realm_id', 'qbo_access_token'])->delete();
     }
 
-    /** Mesh set up, with one client's licence last synced at $syncedAt. */
+    /** Mesh set up, with one client's license last synced at $syncedAt. */
     private function mesh(CarbonImmutable $syncedAt, string $name = self::CLIENT): License
     {
         Setting::setEncrypted('mesh_api_key', 'synthetic-key');
 
-        return $this->licence('mesh', 'mesh_customer_id', $syncedAt, $name);
+        return $this->license('mesh', 'mesh_customer_id', $syncedAt, $name);
     }
 
-    private function licence(string $vendor, string $column, CarbonImmutable $syncedAt, string $name = self::CLIENT): License
+    private function license(string $vendor, string $column, CarbonImmutable $syncedAt, string $name = self::CLIENT): License
     {
         $client = Client::factory()->create(['name' => $name, $column => 'ref-'.uniqid()]);
         $type = LicenseType::firstOrCreate(['vendor' => $vendor, 'vendor_sku_id' => 'synthetic'], ['name' => 'Synthetic', 'is_active' => true]);
@@ -240,7 +240,7 @@ class IntegrationNoticeTest extends TestCase
     }
 
     /** @return array<string, array{0: string, 1: string, 2: string, 3: array<string, string>, 4: array<string, string>}> */
-    public static function licenceSyncs(): array
+    public static function licenseSyncs(): array
     {
         return [
             'AppRiver' => ['appriver_sync', 'appriver', 'appriver_customer_id', [], ['appriver_access_token' => 'x']],
@@ -259,8 +259,8 @@ class IntegrationNoticeTest extends TestCase
      * @param  array<string, string>  $plain
      * @param  array<string, string>  $encrypted
      */
-    #[DataProvider('licenceSyncs')]
-    public function test_every_covered_licence_sync_is_read_from_its_own_rows(string $key, string $vendor, string $column, array $plain, array $encrypted): void
+    #[DataProvider('licenseSyncs')]
+    public function test_every_covered_license_sync_is_read_from_its_own_rows(string $key, string $vendor, string $column, array $plain, array $encrypted): void
     {
         foreach ($plain as $name => $value) {
             Setting::setValue($name, $value);
@@ -268,14 +268,14 @@ class IntegrationNoticeTest extends TestCase
         foreach ($encrypted as $name => $value) {
             Setting::setEncrypted($name, $value);
         }
-        $licence = $this->licence($vendor, $column, $this->hoursAgo(51));
+        $license = $this->license($vendor, $column, $this->hoursAgo(51));
         // Another vendor's fresh row must not hide it.
-        $this->licence('synthetic_other', $column, $this->hoursAgo(1));
+        $this->license('synthetic_other', $column, $this->hoursAgo(1));
 
         $this->runCheck();
         $this->assertSame([$key], $this->open());
 
-        $licence->update(['synced_at' => now()]);
+        $license->update(['synced_at' => now()]);
         $this->runCheck();
         $this->assertSame([], $this->open());
     }
@@ -325,7 +325,7 @@ class IntegrationNoticeTest extends TestCase
 
     public function test_a_never_set_up_integration_is_not_reported(): void
     {
-        $this->licence('mesh', 'mesh_customer_id', $this->hoursAgo(90));
+        $this->license('mesh', 'mesh_customer_id', $this->hoursAgo(90));
         $this->runCheck();
 
         $this->assertSame([], $this->open());
@@ -527,12 +527,22 @@ class IntegrationNoticeTest extends TestCase
         $this->runCheck();
 
         $body = 'AppRiver needs you: its sign-in has dropped. The PSA recorded this on 1/12/2026 at 12:00 PM Pacific. '
-            .'Licence counts used for billing do not update until it is reconnected. '
+            .'License counts used for billing do not update until it is reconnected. '
             ."Reconnect it in Settings > Integrations > AppRiver (OpenText) M365 Licensing.\n\n"
             .'This message comes again every 3 days while a problem is open, and sooner when a new one starts.';
         $this->assertSame('PSA: an integration needs attention', $this->mails[0]['subject']);
         $this->assertSame($body, $this->mails[0]['body']);
         $this->assertSame("PSA: an integration needs attention\n\n".$body, $this->posts[0]);
+    }
+
+    public function test_the_backup_sentence_speaks_of_backup_counts(): void
+    {
+        $this->assertSame(
+            'Comet needs you: its daily backup sync has brought in no counts for more than 2 days. The last counts came in on %s. '
+            .'Backup counts used for billing can be out of date. Check it in Settings > Integrations > Comet Backup.',
+            IntegrationNotice::TEXT['comet_sync'],
+        );
+        $this->assertStringNotContainsStringIgnoringCase('licence', implode(' ', IntegrationNotice::TEXT));
     }
 
     public function test_every_check_has_a_sentence_that_names_a_real_card(): void

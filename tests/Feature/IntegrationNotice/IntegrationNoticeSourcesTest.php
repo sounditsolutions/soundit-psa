@@ -57,7 +57,7 @@ class IntegrationNoticeSourcesTest extends TestCase
         return now()->subHours($hours)->toIso8601String();
     }
 
-    private function licence(string $vendor, string $column, int $hoursAgo): License
+    private function license(string $vendor, string $column, int $hoursAgo): License
     {
         $client = Client::factory()->create(['name' => 'Synthetic Client', $column => 'ref-'.uniqid()]);
         $type = LicenseType::firstOrCreate(['vendor' => $vendor, 'vendor_sku_id' => 'synthetic'], ['name' => 'Synthetic', 'is_active' => true]);
@@ -68,13 +68,13 @@ class IntegrationNoticeSourcesTest extends TestCase
         ]);
     }
 
-    // ── licence rows ──
+    // ── license rows ──
 
     public function test_a_clean_up_after_failed_reads_is_not_a_success(): void
     {
         Setting::setEncrypted('mesh_api_key', 'synthetic-key');
-        $this->licence('mesh', 'mesh_customer_id', 60);
-        $unmapped = $this->licence('mesh', 'mesh_customer_id', 60);
+        $this->license('mesh', 'mesh_customer_id', 60);
+        $unmapped = $this->license('mesh', 'mesh_customer_id', 60);
         $unmapped->client->update(['mesh_customer_id' => null]);
 
         // The real sync: the one read fails, and the clean-up still stamps the unmapped row.
@@ -89,8 +89,8 @@ class IntegrationNoticeSourcesTest extends TestCase
     public function test_an_active_row_with_no_count_is_not_a_success(): void
     {
         Setting::setEncrypted('mesh_api_key', 'synthetic-key');
-        $this->licence('mesh', 'mesh_customer_id', 60);
-        $this->licence('mesh', 'mesh_customer_id', 1)->update(['quantity' => 0]);
+        $this->license('mesh', 'mesh_customer_id', 60);
+        $this->license('mesh', 'mesh_customer_id', 1)->update(['quantity' => 0]);
 
         $this->assertSame($this->ago(60), $this->probe('mesh_sync'));
     }
@@ -98,11 +98,11 @@ class IntegrationNoticeSourcesTest extends TestCase
     public function test_the_last_success_is_remembered_when_no_row_shows_it_any_more(): void
     {
         Setting::setEncrypted('mesh_api_key', 'synthetic-key');
-        $licence = $this->licence('mesh', 'mesh_customer_id', 1);
+        $license = $this->license('mesh', 'mesh_customer_id', 1);
         $at = $this->ago(1);
         $this->assertSame('fine', $this->probe('mesh_sync'));
 
-        $licence->update(['quantity' => 0, 'status' => 'suspended']);
+        $license->update(['quantity' => 0, 'status' => 'suspended']);
         $this->travel(60)->hours();
         $this->assertSame($at, $this->probe('mesh_sync'));
     }
@@ -110,7 +110,7 @@ class IntegrationNoticeSourcesTest extends TestCase
     public function test_an_unreadable_stored_credential_is_not_taken_for_switched_off(): void
     {
         Setting::setValue('zorus_api_key', 'not-encrypted');
-        $this->licence('zorus', 'zorus_customer_id', 60);
+        $this->license('zorus', 'zorus_customer_id', 60);
 
         $this->assertSame($this->ago(60), $this->probe('zorus_sync'));
     }
@@ -135,7 +135,7 @@ class IntegrationNoticeSourcesTest extends TestCase
     public function test_the_appriver_sync_counts_only_when_it_read_something(): void
     {
         Setting::setEncrypted('appriver_access_token', 'synthetic-token');
-        $licence = $this->licence('appriver', 'appriver_customer_id', 1);
+        $license = $this->license('appriver', 'appriver_customer_id', 1);
 
         $this->runAppRiverSync(true);
         $good = now()->toIso8601String();
@@ -143,8 +143,9 @@ class IntegrationNoticeSourcesTest extends TestCase
 
         $this->travel(60)->hours();
         $this->runAppRiverSync(false);
+        $this->assertSame($good, Setting::getValue(IntegrationProbes::APPRIVER_SYNC_OK_AT), 'a failed run must not count');
         // A staff seat change stamps synced_at without a sync; it must not hide the fault.
-        $licence->update(['synced_at' => now()]);
+        $license->update(['synced_at' => now()]);
 
         $this->assertSame($good, $this->probe('appriver_sync'));
     }
@@ -175,6 +176,7 @@ class IntegrationNoticeSourcesTest extends TestCase
         // The admin's own click, through the real route.
         $this->actingAs($admin)->post(route('settings.qbo.disconnect'))->assertRedirect();
         $this->assertNull(Setting::getValue('qbo_realm_id'));
+        $this->assertSame(now()->toIso8601String(), Setting::getValue(IntegrationProbes::QBO_ADMIN_DISCONNECTED_AT));
         $this->assertSame('fine', $this->probe('quickbooks_login'));
 
         // Reconnected through the real callback, which ends the admin's choice.
@@ -192,6 +194,7 @@ class IntegrationNoticeSourcesTest extends TestCase
         } catch (QboClientException) {
         }
         $this->assertNull(Setting::getValue('qbo_realm_id'));
+        $this->assertNull(Setting::getValue(IntegrationProbes::QBO_ADMIN_DISCONNECTED_AT), 'a failed refresh is not an admin disconnect');
         $this->assertSame($seen, $this->probe('quickbooks_login'));
     }
 
@@ -227,6 +230,7 @@ class IntegrationNoticeSourcesTest extends TestCase
 
         $this->travel(119)->minutes();
         $this->poll([new GraphClientException('down')]);
+        $this->assertSame($good, Setting::getValue(IntegrationProbes::MAIL_POLL_OK_AT), 'a failed read must not count');
         $this->assertSame('fine', $this->probe('mail_poll'));
 
         $this->travel(1)->minutes();
@@ -248,7 +252,7 @@ class IntegrationNoticeSourcesTest extends TestCase
     {
         Setting::setValue('appriver_connected_at', now()->subDays(30)->toDateTimeString());
         Setting::setEncrypted('mesh_api_key', 'synthetic-key');
-        $this->licence('mesh', 'mesh_customer_id', 60);
+        $this->license('mesh', 'mesh_customer_id', 60);
         $open = fn (): array => json_decode(Setting::getValue(IntegrationNotice::STATE_KEY), true)['open'];
 
         $this->artisan('integrations:attention-notice');
