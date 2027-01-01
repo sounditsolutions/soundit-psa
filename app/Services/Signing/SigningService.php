@@ -76,6 +76,8 @@ class SigningService
             return [$document, $sent, fn () => $email->sendNew(
                 $document->recipient_email, $subject, $body, $document->recipient_name,
                 redact: [$url, htmlspecialchars($url, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')],
+                // A 429 is a refusal: the undo below runs at once, and no document waits in "sent" for a retry.
+                waitOnRateLimit: false,
             )];
         });
         try {
