@@ -8,6 +8,7 @@ use App\Models\RecurringInvoiceProfile;
 use App\Services\BillingService;
 use App\Services\EmailService;
 use App\Services\Signing\SigningService;
+use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 /** A signing send against an invoice run, on two connections on a real MariaDB. RunsTwoConnections says how. */
@@ -33,6 +34,12 @@ class SendInvoiceRunLockNativeTest extends TestCase
 
             return $this->runInvoice($profile);
         });
+        $contractReads = [];
+        DB::listen(function ($query) use (&$contractReads): void {
+            if (str_contains($query->sql, 'from `contracts`')) {
+                $contractReads[] = [$query->sql, $query->bindings];
+            }
+        });
         [$send, $waited] = $this->timed(function () use ($draft): string {
             app(SigningService::class)->send($draft);
 
@@ -42,6 +49,8 @@ class SendInvoiceRunLockNativeTest extends TestCase
 
         $this->assertSame(['run' => 'created', 'send' => 'sent', 'status' => 'sent'], ['run' => $run, 'send' => $send, 'status' => $draft->fresh()->status]);
         $this->assertGreaterThan(1.0, $waited, 'The send must have waited for the run');
+        // The wait alone would also be there with a shared lock, or with a lock on another contract.
+        $this->assertSame(['select * from `contracts` where `contracts`.`id` = ? limit 1 for update', [$this->contract->id]], $contractReads[0]);
         $this->assertSame(1, Invoice::count());
     }
 

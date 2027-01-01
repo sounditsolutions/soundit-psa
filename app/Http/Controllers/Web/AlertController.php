@@ -8,11 +8,16 @@ use App\Enums\AlertStatus;
 use App\Http\Controllers\Controller;
 use App\Models\Alert;
 use App\Models\Client;
+use App\Services\AlertClientRemovedException;
 use App\Services\AlertService;
+use App\Services\AlertTicketClientException;
+use App\Services\AlertTicketDeletedException;
 use Illuminate\Http\Request;
 
 class AlertController extends Controller
 {
+    private const CLIENT_REMOVED = 'This alert belongs to a client that was removed. No ticket was made.';
+
     public function __construct(
         private readonly AlertService $alertService,
     ) {}
@@ -75,11 +80,17 @@ class AlertController extends Controller
                 ->with('success', 'Ticket already exists for this alert.');
         }
 
-        $ticket = $this->alertService->createTicket($alert, auth()->id());
+        try {
+            $ticket = $this->alertService->createTicket($alert, auth()->id());
+        } catch (AlertClientRemovedException) {
+            return back()->with('error', self::CLIENT_REMOVED);
+        }
 
         if ($ticket) {
             return redirect()->route('tickets.show', $ticket)
-                ->with('success', "Ticket #{$ticket->id} created from alert.");
+                ->with('success', $ticket->wasRecentlyCreated
+                    ? "Ticket #{$ticket->id} created from alert."
+                    : 'Ticket already exists for this alert.');
         }
 
         return back()->with('error', 'Failed to create ticket from alert.');
@@ -89,7 +100,15 @@ class AlertController extends Controller
     {
         $request->validate(['ticket_id' => 'required|exists:tickets,id']);
 
-        $this->alertService->attachToTicket($alert, (int) $request->input('ticket_id'), auth()->id());
+        try {
+            $this->alertService->attachToTicket($alert, (int) $request->input('ticket_id'), auth()->id());
+        } catch (AlertClientRemovedException) {
+            return back()->with('error', 'This alert belongs to a client that was removed. It was not attached.');
+        } catch (AlertTicketDeletedException) {
+            return back()->with('error', 'This ticket was deleted. The alert was not attached.');
+        } catch (AlertTicketClientException) {
+            return back()->with('error', 'This ticket belongs to another client. The alert was not attached.');
+        }
 
         return back()->with('success', "Alert attached to ticket #{$request->input('ticket_id')}.");
     }
@@ -112,9 +131,14 @@ class AlertController extends Controller
     public function bulkCreateTickets(Request $request)
     {
         $ids = $request->input('alert_ids', []);
-        $count = $this->alertService->bulkCreateTickets($ids, auth()->id());
+        $counts = $this->alertService->bulkCreateTickets($ids, auth()->id());
+        $response = back()->with('success', "{$counts['created']} ticket(s) created.");
 
-        return back()->with('success', "{$count} ticket(s) created.");
+        return match ($counts['client_removed']) {
+            0 => $response,
+            1 => $response->with('error', self::CLIENT_REMOVED),
+            default => $response->with('error', "{$counts['client_removed']} alerts belong to a removed client. No ticket was made for them."),
+        };
     }
 
     public function bulkResolve(Request $request)

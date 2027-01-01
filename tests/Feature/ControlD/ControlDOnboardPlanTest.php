@@ -596,7 +596,54 @@ class ControlDOnboardPlanTest extends TestCase
         $this->assertStringContainsString('1 named device: WS-B (asset #'.$asset->id.', agent agent-b)', TechnicianRun::find($staged['run_id'])->proposed_content);
     }
 
-    /** Client 46's case: a non-empty field holding a different value refuses: no PUT, no script. */
+    private const COVERS = 'If a Tactical policy installs Control D with this client\'s code from that field, this approval also covers every device of this client that the policy applies to, not only the devices this step starts on. The PSA does not read Tactical policies, so this card cannot say whether there is one, which devices it applies to or when it runs.';
+
+    public static function otherDevices(): array
+    {
+        return ['one PC' => [1, 0, 'no other device'], 'two PCs' => [1, 1, '1 other device'], 'four PCs' => [1, 3, '3 other devices'],
+            'two named, no other' => [2, 0, 'no other device'], 'two named, two others' => [2, 2, '2 other devices']];
+    }
+
+    /** The card says what the approval covers if a Tactical policy installs Control D, and counts the client's other linked devices from the PSA's records. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('otherDevices')]
+    public function test_the_card_says_what_the_approval_can_cover_and_counts_the_other_devices(int $named, int $others, string $count): void
+    {
+        $f = $this->onboarded();
+        $ids = [];
+        $list = [];
+        for ($i = 1; $i <= $named; $i++) {
+            $ids[] = $id = $this->linkedAsset($f['client'], "agent-named-{$i}", "WS-NAMED-{$i}")->id;
+            $list[] = "WS-NAMED-{$i} (asset #{$id}, agent agent-named-{$i})";
+        }
+        for ($i = 1; $i <= $others; $i++) {
+            $other = $this->linkedAsset($f['client'], "agent-{$i}", "WS-{$i}");
+            // A second Tactical agent on the same device: still one device.
+            TacticalAsset::create(['asset_id' => $other->id, 'agent_id' => "agent-{$i}-second", 'hostname' => "WS-{$i}", 'client_name' => self::TC_NAME, 'site_name' => 'Main']);
+        }
+        // None of these is counted: no Tactical link, a removed asset, another client's device.
+        Asset::factory()->create(['client_id' => $f['client']->id, 'name' => 'WS-UNLINKED']);
+        $this->linkedAsset($f['client'], 'agent-removed', 'WS-REMOVED')->delete();
+        $this->linkedAsset(Client::factory()->create(), 'agent-foreign', 'WS-FOREIGN');
+        $this->controlD([]);
+        $staged = $this->stage($f['client'], $f['ticket'], $ids);
+        $this->assertSame([self::SCRIPT_READ], $this->tacticalRequests(), "the count asks Tactical nothing: the one request is the read of the script's arguments");
+
+        $this->assertStringContainsString(
+            'It runs on '.$named.' named device'.($named === 1 ? '' : 's').': '.implode(', ', $list).'. '.self::COVERS
+            .' When this was staged, the PSA listed '.$count.' of this client linked to Tactical (servers included). A PC that is in Tactical but not linked to a PSA device is not in that number. A device is refused if ',
+            TechnicianRun::findOrFail($staged['run_id'])->proposed_content);
+    }
+
+    public function test_the_card_for_all_devices_says_the_same_without_a_count(): void
+    {
+        $f = $this->onboarded();
+        $this->linkedAsset($f['client'], 'agent-a', 'WS-A');
+        $this->controlD([]);
+        $staged = $this->stage($f['client'], $f['ticket'], 'all');
+        $this->assertStringContainsString('when this is approved. '.self::COVERS.' A device is refused if ', TechnicianRun::findOrFail($staged['run_id'])->proposed_content);
+    }
+
+    /** A non-empty field holding a different value refuses: no PUT, no script. */
     public function test_a_differing_non_empty_field_refuses_with_no_write_and_no_script(): void
     {
         $this->fieldValue = self::OTHER;

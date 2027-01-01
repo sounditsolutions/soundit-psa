@@ -6,14 +6,19 @@ use App\Enums\TechnicianRunState;
 use App\Models\Asset;
 use App\Models\Client;
 use App\Models\Setting;
+use App\Models\TacticalActionLog;
 use App\Models\TacticalAsset;
 use App\Models\TechnicianRun;
 use App\Models\Ticket;
+use App\Models\TicketNote;
 use App\Models\User;
+use App\Services\Tactical\Actions\RunCommandAction;
+use App\Services\Tactical\TacticalActionService;
 use App\Services\Tactical\TacticalClient;
 use App\Services\Technician\Scheduled\ActionRegistry;
 use App\Services\Technician\Scheduled\ScheduledAdmission;
 use App\Services\Technician\Scheduled\ScheduledClock;
+use App\Services\Technician\Scheduled\ScheduledOutbox;
 use App\Services\Technician\Scheduled\TacticalDispatch;
 use App\Services\Technician\Scheduled\TacticalEvidence;
 use Carbon\CarbonImmutable;
@@ -24,8 +29,10 @@ use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Support\HookedLockStore;
 use Tests\TestCase;
 
 class ScheduledTacticalTest extends TestCase
@@ -325,7 +332,7 @@ class ScheduledTacticalTest extends TestCase
         $this->app->instance(\App\Services\Tactical\TacticalActionService::class, new class(app(TacticalClient::class)) extends \App\Services\Tactical\TacticalActionService
         {
             public function dispatch(\App\Services\Tactical\Actions\TacticalAction $action, Asset $target, ?User $actor, array $params,
-                ?string $confirmToken = null, ?string $actorLabel = null, ?int $ticketId = null): \App\Services\Tactical\Actions\TacticalActionResult
+                ?string $confirmToken = null, ?string $actorLabel = null, ?int $ticketId = null, ?\App\Services\Tactical\MatchingSendLock $matchingSend = null): \App\Services\Tactical\Actions\TacticalActionResult
             {
                 return \App\Services\Tactical\Actions\TacticalActionResult::denied('Synthetic pre-send refusal');
             }
@@ -340,6 +347,69 @@ class ScheduledTacticalTest extends TestCase
         $this->assertDatabaseCount('scheduled_target_fences', 0);
     }
 
+    /** @return array<string, array{string, string, string}> */
+    public static function matchingSendRefusals(): array
+    {
+        return [
+            'busy' => ['held', 'matching_send_in_progress', 'This command was not sent. When this schedule ran, a matching command to this device had been started or requested less than 90 seconds before. This schedule does not try again. Check the result of that command before you schedule this one again.'],
+            'cache failure' => ['unavailable', 'matching_send_check_failed', 'This command was not sent. The check for a matching command in progress could not be made. This schedule does not try again.'],
+        ];
+    }
+
+    #[DataProvider('matchingSendRefusals')]
+    public function test_a_command_refused_by_the_matching_send_lock_is_stored_as_not_sent_and_why(string $state, string $reason, string $text): void
+    {
+        $params = ['shell' => 'powershell', 'cmd' => 'Long-Job', 'timeout' => 25];
+        $this->proposal('tactical_stage_command', $params);
+        $id = $this->admit(['confirm_hostname' => 'fixture-device']);
+        HookedLockStore::install($state === 'held' ? null : 'get');
+        $lock = app(TacticalActionService::class)->takeMatchingSendLock(new RunCommandAction, $this->asset->fresh(), ['timeout' => 10] + $params);
+        $this->assertSame($state, $lock->state);
+        $this->time = $this->time->setTime(1, 0);
+
+        $error = null;
+        try {
+            app(TacticalDispatch::class)->run($id);
+        } catch (\InvalidArgumentException $e) {
+            $error = $e->getMessage();
+        }
+
+        $this->assertNull($error, 'the reason is accepted');
+        $this->assertCount(0, $this->wire);
+        $row = DB::table('scheduled_authorizations')->find($id);
+        $this->assertSame(['failed', $reason], [$row->state, $row->reason]);
+        $outbox = DB::table('scheduled_note_outbox')->orderByDesc('id')->first();
+        $this->assertSame(['failed', $reason], [$outbox->event, $outbox->reason]);
+        $this->assertDatabaseCount('scheduled_target_fences', 0);
+
+        app(ScheduledOutbox::class)->deliver($outbox->id);
+        $this->assertSame(
+            "Scheduled approval #{$id}, run #{$this->run->id}: failed. Approver #{$this->user->id}. Reason: {$reason}. {$text}",
+            TicketNote::orderByDesc('id')->value('body'),
+        );
+        $this->actingAs($this->user)->get(route('cockpit.index'))->assertOk()->assertSeeText($text)->assertDontSeeText('Vendor reported failure');
+    }
+
+    /** The bus refuses with `blocked` here too, but not because of the lock. */
+    public function test_a_command_held_for_24_hours_keeps_its_reason_note_and_cockpit_text(): void
+    {
+        $params = ['shell' => 'powershell', 'cmd' => 'Long-Job', 'timeout' => 25];
+        $this->proposal('tactical_stage_command', $params);
+        $id = $this->admit(['confirm_hostname' => 'fixture-device']);
+        TacticalActionLog::create(['actor_label' => 'synthetic', 'action_key' => 'tactical.run_command', 'agent_id' => 'fixture-agent', 'asset_id' => $this->asset->id,
+            'target_label' => 'fixture-device', 'params' => $params, 'result_status' => 'outcome_unknown', 'correlation_id' => (string) Str::uuid()]);
+        $this->time = $this->time->setTime(1, 0);
+
+        app(TacticalDispatch::class)->run($id);
+
+        $this->assertCount(0, $this->wire);
+        $outbox = DB::table('scheduled_note_outbox')->orderByDesc('id')->first();
+        $this->assertSame(['failed', 'no_vendor_request'], [$outbox->event, $outbox->reason]);
+        app(ScheduledOutbox::class)->deliver($outbox->id);
+        $this->assertSame("Scheduled approval #{$id}, run #{$this->run->id}: failed. Approver #{$this->user->id}. Reason: no_vendor_request.", TicketNote::orderByDesc('id')->value('body'));
+        $this->actingAs($this->user)->get(route('cockpit.index'))->assertOk()->assertSeeText('Vendor reported failure. No automatic retry.');
+    }
+
     public function test_quiesce_inside_bus_prevents_actual_tactical_io(): void
     {
         $this->proposal('tactical_stage_reboot', []);
@@ -347,7 +417,7 @@ class ScheduledTacticalTest extends TestCase
         $this->app->instance(\App\Services\Tactical\TacticalActionService::class, new class(app(TacticalClient::class)) extends \App\Services\Tactical\TacticalActionService
         {
             public function dispatch(\App\Services\Tactical\Actions\TacticalAction $action, Asset $target, ?User $actor, array $params,
-                ?string $confirmToken = null, ?string $actorLabel = null, ?int $ticketId = null): \App\Services\Tactical\Actions\TacticalActionResult
+                ?string $confirmToken = null, ?string $actorLabel = null, ?int $ticketId = null, ?\App\Services\Tactical\MatchingSendLock $matchingSend = null): \App\Services\Tactical\Actions\TacticalActionResult
             {
                 app(\App\Services\Technician\Scheduled\ScheduledQuiescence::class)->begin();
 

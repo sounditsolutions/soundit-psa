@@ -105,7 +105,7 @@ class ContractLinesDriftTest extends TestCase
         $this->actingAs(User::factory()->create());
         $this->patch(route('profiles.update', $this->profile), [
             'name' => $this->profile->name, 'is_active' => true, 'billing_period' => 'monthly',
-            'billing_day' => 1, 'payment_terms_days' => 30, 'next_run_date' => '2026-11-01',
+            'billing_day' => 1, 'payment_terms_days' => 30, 'next_run_date' => '2026-11-01', 'opened_next_run_date' => '2026-11-01',
             'lines' => [[
                 'id' => $line->id, 'description' => $line->description, 'unit_price' => '91.23',
                 'quantity_type' => 'fixed', 'fixed_quantity' => '2.00', 'is_taxable' => true,

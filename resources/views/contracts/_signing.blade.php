@@ -41,6 +41,9 @@
                 @if($document->kind === 'change_order' && ($leftAlone = \App\Services\Signing\BillingApplyOnSign::leftAloneFor($document)) !== null)
                     <small class="d-block">{{ $leftAlone }}</small>
                 @endif
+                @if(($billingUndone = \App\Services\Signing\BillingApplyOnSign::undoneFor($document)) !== null)
+                    <small class="d-block">{{ $billingUndone }}</small>
+                @endif
             </td><td>
                 @if($document->isFinal())
                     <a href="{{ route('signing.download', [$contract, $document]) }}">{{ $document->kind === 'proposal' ? 'Download accepted proposal' : 'Download signed PDF' }}</a>

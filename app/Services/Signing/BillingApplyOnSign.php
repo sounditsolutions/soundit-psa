@@ -446,11 +446,12 @@ class BillingApplyOnSign
     }
 
     /**
-     * Billing reads the product's volume card as it is now, and must not use a card
-     * the client never signed. So where the change order added a line, or changed a
+     * Stricter than the price needs: ProfileValues::of() writes the signed price of
+     * a storage line onto the line, so a card that moved later does not change what
+     * an applied line bills. Where the change order added a line, or changed a
      * line's rate, rate bands, quantity basis or card, the signed card must be the
-     * card billing would use for that line today; a line signed with no card passes
-     * only while billing would use none. volumeCard() reads the bands, the basis and
+     * one volumeCard() gives for that line today; a line signed with no card passes
+     * only while it gives none. It reads the line's signed bands and basis and
      * the product; compare() has refused a line whose product changed. Not checked:
      * unchanged and removed lines, and a changed line where none of those four
      * changed.
@@ -511,10 +512,11 @@ class BillingApplyOnSign
     }
 
     /**
-     * What a change order writes at signing: the changed fields of the changed
-     * lines, on the profile row its parent's line pairs with. Only the values
+     * What a change order writes at signing: on each changed line, the values
+     * ProfileValues::of() gives differently for it than for its parent's line, on
+     * the profile row the parent's line pairs with. Only the values
      * ProfileValues::of() names are compared. One that differs from the parent's
-     * refuses the whole apply when the change order changed a field of the same
+     * refuses the whole apply when the change order changes a value of the same
      * DRIFT_GROUPS group on that line; any other is left alone and listed. Any
      * other hand edit is kept and not listed. An edited product or quantity basis
      * refuses in pair(), and so does an edited description on a line that
@@ -531,8 +533,9 @@ class BillingApplyOnSign
         $leftAlone = [];
         foreach ($pairs as [$line, $row]) {
             $change = $changed[(int) $line['sort_order']] ?? null;
-            $fields = $change['fields'] ?? [];
             $signed = ProfileValues::of($line);
+            // By value, not by the document's field names: a new flat rate on a storage line also changes the bands that hold it.
+            $fields = $change === null ? [] : $this->differences(ProfileValues::of($change['becomes']), $signed);
             $drift = $this->differences($signed, $row);
             foreach (self::DRIFT_GROUPS as $group) {
                 foreach (array_intersect($group, array_keys($drift)) as $field) {
@@ -745,11 +748,12 @@ class BillingApplyOnSign
     }
 
     /**
-     * Compare stored rows by value: JSON round-trip, scalars as strings. Whatever
-     * reads as a number is compared as one, to six decimals, in every column: a
-     * description edited from "365" to "365.0" counts as unchanged. Rate bands
-     * are one text and are compared as stored, numbers inside included. Without
-     * updated_at: restoring a later document moves it and puts every value back.
+     * Compare stored rows by value: JSON round-trip, scalars as strings. The
+     * description is compared as text, exactly, spaces included: "365" edited to
+     * "365.0" is a change. In every other column a plain decimal is compared digit by
+     * digit, without zeros that do not count. Rate bands are one text and are compared
+     * as stored, numbers inside included. Without updated_at: restoring a later
+     * document moves it and puts every value back.
      */
     private static function normal(array $row): array
     {
@@ -757,13 +761,17 @@ class BillingApplyOnSign
         $row = json_decode(json_encode($row, JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
         ksort($row);
 
-        return array_map(fn ($value) => match (true) {
-            $value === null => null,
-            is_bool($value) => $value ? '1' : '0',
-            is_float($value), is_int($value) => rtrim(rtrim(number_format((float) $value, 6, '.', ''), '0'), '.'),
-            is_numeric($value) => rtrim(rtrim(number_format((float) $value, 6, '.', ''), '0'), '.'),
-            default => is_array($value) ? json_encode($value) : (string) $value,
-        }, $row);
+        foreach ($row as $column => $value) {
+            $row[$column] = match (true) {
+                $value === null => null,
+                $column === 'description' => (string) $value,
+                is_bool($value) => $value ? '1' : '0',
+                is_array($value) => json_encode($value),
+                default => (string) (new ChangeOrderDiff)->number($value),
+            };
+        }
+
+        return $row;
     }
 
     /** The reason of this document's newest refusal row, when nothing has applied since. */
@@ -814,6 +822,18 @@ class BillingApplyOnSign
         return 'Billing applied. These profile values already differed from what was signed and were left as they are: '
             .implode('; ', array_map(fn (array $item) => $item['line'].', '.ChangeOrderDiff::staffName($item['field'])
                 .': signed '.ProfileValues::text($item['field'], $item['signed']).', profile '.ProfileValues::text($item['field'], $item['profile']), $latest->changes['left_alone'])).'.';
+    }
+
+    /** What a restore did, for the signing card, while it is the newest of this document's applied and restored rows. */
+    public static function undoneFor(SignableDocument $document): ?string
+    {
+        $latest = self::latest($document, [self::APPLIED, self::RESTORED]);
+        if ($latest?->action !== self::RESTORED) {
+            return null;
+        }
+
+        return 'Billing for this document was undone on '.$latest->created_at->toAppTz()->format('M j, Y')
+            .'. Each recurring profile line that this document had changed was put back to its values from before. No line was removed from the profile. Invoices already made are not changed.';
     }
 
     /** This document's newest row with one of these actions. For display: read without a lock. */

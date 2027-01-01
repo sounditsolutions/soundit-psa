@@ -311,7 +311,7 @@ class TriageVendorErrorTextTest extends TestCase
         $this->assertNoErrorText();
     }
 
-    /** Outside triage the AI is still given the error's text; only the log line has changed. */
+    /** An error that escapes a tool outside triage: the same fixed sentence, from AiClient itself. */
     public function test_a_tool_that_failed_outside_triage(): void
     {
         $this->ai([$this->toolUse('search_tickets'), $this->text('done')])->runToolLoop(
@@ -322,7 +322,7 @@ class TriageVendorErrorTextTest extends TestCase
 
         $this->assertSame(['tool' => 'search_tickets', 'error' => NinjaClientException::class.' HTTP 503'], $this->contextOf('[AiClient] Tool execution failed'));
         $this->assertNoErrorText();
-        $this->assertSame(json_encode(['error' => self::TEXT]), $this->toolResult());
+        $this->assertSame(json_encode(['error' => 'search_tickets failed. Kind: other. HTTP status: 503. This is not an empty result.']), $this->toolResult());
     }
 
     /** @return array<string, array{string, string|int|null, string|int|null}> the service's answer, the type and the code that are logged */

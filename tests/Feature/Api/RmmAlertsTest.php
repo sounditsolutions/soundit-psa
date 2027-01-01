@@ -6,7 +6,10 @@ use App\Enums\AlertSource;
 use App\Enums\AlertStatus;
 use App\Models\Alert;
 use App\Models\Client;
+use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Feature\Api\Concerns\MintsApiToken;
 use Tests\TestCase;
@@ -311,6 +314,47 @@ class RmmAlertsTest extends TestCase
         $alert = Alert::findOrFail($raised->json('alert_id'));
         $this->assertSame($clientA->id, $alert->client_id);
         $this->assertSame(AlertStatus::Resolved, $alert->status);
+    }
+
+    /** @return array<string, array{string, ?string}> path, state of the alert stored under the key */
+    public static function removedClientCases(): array
+    {
+        $cases = [];
+        foreach (self::paths() as $name => [, $raisePath]) {
+            $cases["{$name}, new alert"] = [$raisePath, null];
+            foreach (AlertStatus::cases() as $status) {
+                $cases["{$name}, {$status->value} alert"] = [$raisePath, $status->value];
+            }
+        }
+
+        return $cases;
+    }
+
+    #[DataProvider('removedClientCases')]
+    public function test_refuses_a_removed_client_and_writes_nothing(string $raisePath, ?string $stored): void
+    {
+        $this->configure();
+        $client = Client::factory()->create(['name' => 'Synthetic Removed Client']);
+        if ($stored !== null) {
+            $this->postJson($raisePath, $this->payload($client->id), $this->authed())->assertOk();
+            Alert::sole()->update(['status' => $stored]);
+        }
+        $client->delete();
+        $before = DB::table('alerts')->get()->toJson();
+        $this->travel(5)->minutes();
+        $runs = 0;
+        Event::listen(TransactionBeginning::class, function () use (&$runs): void {
+            $runs++;
+        });
+
+        $response = $this->postJson($raisePath, $this->payload($client->id, [
+            'source_alert_id' => $stored === null ? 'new-key' : $client->id.':huntress',
+            'message' => 'Later text.',
+        ]), $this->authed())->assertStatus(422);
+
+        $this->assertSame(['message' => 'The client of this alert was removed. The alert was not saved.'], $response->json());
+        $this->assertSame($before, DB::table('alerts')->get()->toJson());
+        $this->assertSame(1, $runs, 'The same client would be refused again, so there is one run');
     }
 
     // -- resolving ------------------------------------------------------------
