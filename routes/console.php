@@ -430,6 +430,13 @@ Schedule::command('email:intake-gauge')
     ->everyFifteenMinutes()
     ->withoutOverlapping(10);
 
+// Integrations — tell the operator (mail and Teams) when one needs attention. Reads
+// stored state only; the 3-day reminder and the night hours are kept in the command.
+Schedule::command('integrations:attention-notice')
+    ->hourly()
+    ->withoutOverlapping(10)
+    ->runInBackground();
+
 // AI Triage — review open tickets for status changes (only if enabled)
 // Frequency configurable via triage_review_frequency_minutes setting (default: 60)
 Schedule::command('triage:review-open')

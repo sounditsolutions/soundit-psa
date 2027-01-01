@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\Web;
 
 use App\Http\Controllers\Controller;
+use App\Models\Setting;
+use App\Services\IntegrationNotice\IntegrationProbes;
 use App\Services\Qbo\QboClient;
 use App\Services\Qbo\QboClientException;
 use App\Services\Qbo\QboSyncService;
@@ -58,6 +60,7 @@ class QboController extends Controller
 
         try {
             $qboClient->exchangeCode($code, $realmId);
+            Setting::where('key', IntegrationProbes::QBO_ADMIN_DISCONNECTED_AT)->delete();
         } catch (QboClientException $e) {
             return redirect()->route('settings.integrations')
                 ->with('error', 'Failed to connect to QuickBooks: '.$e->getMessage());
@@ -69,6 +72,9 @@ class QboController extends Controller
 
     public function disconnect(QboClient $qboClient)
     {
+        // QboClient clears the same settings when a refresh fails, so the admin's own
+        // choice is recorded here; the integration notice does not report it.
+        Setting::setValue(IntegrationProbes::QBO_ADMIN_DISCONNECTED_AT, now()->toIso8601String());
         $qboClient->disconnect();
 
         return redirect()->route('settings.integrations')
