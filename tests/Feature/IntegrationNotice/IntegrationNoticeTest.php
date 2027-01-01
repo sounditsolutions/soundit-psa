@@ -565,7 +565,9 @@ class IntegrationNoticeTest extends TestCase
 
         $this->assertSame([1, 1], $this->sent());
         $this->assertSame('TEST', substr($this->mails[0]['subject'], 0, 4));
-        $this->assertSame('TEST', substr($this->mails[0]['body'], 0, 4));
+        // AppRiver is down here, so the text may not say that nothing is wrong.
+        $this->assertSame('TEST: this is a test of the notice the PSA sends when an integration needs attention. '
+            .'It does not report a problem, and you do not need to do anything.', $this->mails[0]['body']);
         $this->assertSame('TEST', substr($this->posts[0], 0, 4));
         $this->assertNull(Setting::getValue(IntegrationNotice::STATE_KEY));
 

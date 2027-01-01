@@ -62,7 +62,7 @@ class IntegrationNotice
 
     private const TEST_SUBJECT = 'TEST: integration notices from the PSA';
 
-    private const TEST_BODY = 'TEST: this is a test of the notice the PSA sends when an integration needs attention. Nothing is wrong and nothing needs doing.';
+    private const TEST_BODY = 'TEST: this is a test of the notice the PSA sends when an integration needs attention. It does not report a problem, and you do not need to do anything.';
 
     public function __construct(
         private readonly IntegrationProbes $probes,
