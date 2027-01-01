@@ -14,6 +14,7 @@ use App\Models\Alert;
 use App\Models\Asset;
 use App\Models\Client;
 use App\Models\Ticket;
+use App\Services\AlertClientRemovedException;
 use App\Services\AlertService;
 use App\Services\T2T\T2TFieldMapper;
 use App\Services\TicketService;
@@ -38,6 +39,13 @@ class HuntressService
      * the payload company.id, then a name match on the org name parsed from the title.
      * Dedup, scoped to the resolved client_id: the incident-report URL in the body when there
      * is one, otherwise the subject hash within a 15-minute window.
+     *
+     * AlertService::transaction() runs it again when the client was removed, or after a deadlock
+     * or a lock wait timeout, and the client is then resolved again.
+     *
+     * @throws HuntressIncidentRefusedException when the client is removed at the last run, or
+     *                                          when a run finds none and a client that an
+     *                                          earlier run found is removed
      */
     public function createTicketFromCw(array $data): array
     {
@@ -49,14 +57,26 @@ class HuntressService
         // with promotion/polling. An upsert must never reassign an alert between the
         // poller's final authority check and resolution, or commit without its candidate.
         // This is local database work only; no vendor request is made under the mutex.
-        return DB::transaction(function () use ($data, $cwReceivedAt) {
-            DB::table('huntress_link_mutex')->where('id', 1)->increment('version');
+        $foundClientIds = [];
+        try {
+            return $this->alertService->transaction(function () use ($data, $cwReceivedAt, &$foundClientIds) {
+                DB::table('huntress_link_mutex')->where('id', 1)->increment('version');
 
-            return $this->createTicketFromCwLocked($data, $cwReceivedAt);
-        }, 3);
+                return $this->createTicketFromCwLocked($data, $cwReceivedAt, $foundClientIds);
+            });
+        } catch (AlertClientRemovedException|HuntressIncidentRefusedException $e) {
+            // Numbers only: no title, text or link.
+            Log::error('[Huntress CW] Incident refused, no ticket was made: its client is not available any more', [
+                'record_id' => $this->incidentRecordId($this->sanitizeString($data['initialDescription'] ?? '', 65535)),
+                'client_id' => $e->clientId,
+            ]);
+
+            throw new HuntressIncidentRefusedException($e->clientId);
+        }
     }
 
-    private function createTicketFromCwLocked(array $data, string $cwReceivedAt): array
+    /** @param  list<int>  $foundClientIds  the clients that the runs found, kept for the next run */
+    private function createTicketFromCwLocked(array $data, string $cwReceivedAt, array &$foundClientIds): array
     {
         $rawSubject = $data['summary'] ?? 'Huntress Incident Report';
         $subject = $this->sanitizeString($rawSubject, 255);
@@ -70,18 +90,43 @@ class HuntressService
         // operational client), else payload company.id, else org-name match.
         $client = $this->resolveClient($data, $parsed['organization'], $description);
 
+        if (! $client && $foundClientIds !== []) {
+            foreach (array_reverse($foundClientIds) as $foundClientId) {
+                if (AlertService::clientIsRemoved($foundClientId)) {
+                    throw new HuntressIncidentRefusedException($foundClientId);
+                }
+            }
+
+            // Every client that was found still exists: its number or name was changed, or it was
+            // made inactive. The incident is dropped as unmapped. Numbers only: no title, text or link.
+            Log::warning('[Huntress CW] Could not resolve client — incident will be dropped as unmapped', [
+                'record_id' => $this->incidentRecordId($description),
+                'client_id' => end($foundClientIds),
+            ]);
+
+            return $this->droppedAsUnmapped($subject);
+        }
+
         // Silently drop incidents for unmapped organizations
         if (! $client) {
+            Log::warning('[Huntress CW] Could not resolve client — incident will be dropped as unmapped', [
+                'company_id' => $data['company']['id'] ?? null,
+                'org_name' => $parsed['organization'],
+            ]);
             Log::info('[Huntress CW] Dropping incident for unmapped organization', [
                 'org_name' => $parsed['organization'],
                 'subject' => $subject,
             ]);
 
-            return [
-                'id' => 0,
-                'summary' => $subject,
-                '_info' => ['notes' => 'Dropped — organization not mapped to a client'],
-            ];
+            return $this->droppedAsUnmapped($subject);
+        }
+
+        // This waits for a merge of the client that is running, and holds the client to the end
+        // of the transaction. It comes before the ticket is written, because writing a ticket
+        // starts jobs. Lock order: huntress_link_mutex, client, ticket, alert.
+        $foundClientIds[] = $client->id;
+        if (AlertService::clientIsRemoved($client->id)) {
+            throw new AlertClientRemovedException(AlertSource::Huntress, $client->id, null);
         }
 
         // Dedup: extract incident report ID from body URL, fall back to subject hash.
@@ -93,10 +138,7 @@ class HuntressService
         // subdomain of it, never a host that merely ends in that string (`phish-huntress.io`).
         // This capture drives the incident signal, the dedup key and the Alert source_alert_id,
         // so a lookalike host here would let a bulletin control classification and alert identity.
-        $incidentReportUrl = null;
-        if (preg_match('#(https://(?:[\w-]+\.)*huntress\.io/org/\d+/(?:infection|incident)_reports/\d+)#', $description, $m)) {
-            $incidentReportUrl = $m[1];
-        }
+        $incidentReportUrl = $this->incidentReportUrl($description);
 
         // Retain the legacy escalation locator as metadata for display/diagnostics only.
         // Polling cannot trust it: HuntressLinkService separately captures an immutable
@@ -455,7 +497,8 @@ class HuntressService
      *     no longer comes first.
      *  3. A name match on the org name parsed from the title: clients.name equality under the
      *     database collation (case-insensitive on MariaDB's default collation).
-     *  4. null (the caller drops the incident as unmapped).
+     *  4. null (the caller drops the incident as unmapped, or refuses it when a client that
+     *     an earlier run found is removed).
      * When (1) resolves and the payload company.id is numeric (is_numeric, so "abc" or "5x"
      * never count) and its integer value is positive and differs from the resolved client's id,
      * a warning is logged with ids only. Whether that company.id is an existing client is not
@@ -508,12 +551,29 @@ class HuntressService
             }
         }
 
-        Log::warning('[Huntress CW] Could not resolve client — incident will be dropped as unmapped', [
-            'company_id' => $companyId,
-            'org_name' => $orgName,
-        ]);
-
         return null;
+    }
+
+    private function droppedAsUnmapped(string $subject): array
+    {
+        return [
+            'id' => 0,
+            'summary' => $subject,
+            '_info' => ['notes' => 'Dropped — organization not mapped to a client'],
+        ];
+    }
+
+    private function incidentReportUrl(string $description): ?string
+    {
+        return preg_match('#https://(?:[\w-]+\.)*huntress\.io/org/\d+/(?:infection|incident)_reports/\d+#', $description, $m) === 1
+            ? $m[0]
+            : null;
+    }
+
+    /** The record number at the end of the incident report URL; null without one, or when it has more than 18 digits. */
+    private function incidentRecordId(string $description): ?int
+    {
+        return preg_match('#/(\d{1,18})$#', $this->incidentReportUrl($description) ?? '', $m) === 1 ? (int) $m[1] : null;
     }
 
     /**

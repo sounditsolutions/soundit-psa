@@ -539,7 +539,7 @@ class ChangeOrderDiff
     }
 
     /** A plain decimal without leading or trailing zeros; anything that is not one is returned as it is. */
-    private function number(mixed $value): mixed
+    public function number(mixed $value): mixed
     {
         if (! (is_int($value) || is_float($value) || is_string($value)) || ! preg_match('/^(-?)0*(\d+)(?:\.(\d*?)0*)?$/D', (string) $value, $parts)) {
             return $value;

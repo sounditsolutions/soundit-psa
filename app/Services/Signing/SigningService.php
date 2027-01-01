@@ -32,9 +32,8 @@ class SigningService
 
     /**
      * Commit first, then mail (#8788): the client must never hold a link that a rollback has
-     * cancelled, and no lock is held while Microsoft answers. The signing_sent row says
-     * mail_confirmed=false until the mail step has finished, so a document whose send stopped
-     * halfway can be told from one whose mail was accepted.
+     * cancelled, and no lock is held while Microsoft answers. The signing_sent row is
+     * written with mail_confirmed=false, and set to true only after sendNew() has returned.
      */
     public function send(SignableDocument $document): void
     {
@@ -52,7 +51,7 @@ class SigningService
             }
             $token = Str::random(48);
             $url = url('/sign/'.$token);
-            // Everything the mail needs is made here, so a failure in it writes nothing.
+            // The mail's service, subject and text are made before the writes, so a failure here writes nothing.
             try {
                 $email = app(\App\Services\EmailService::class);
                 $subject = __('signing.mail.'.$document->kind.'.subject', ['company' => self::senderName()]);
@@ -77,7 +76,7 @@ class SigningService
             return [$document, $sent, fn () => $email->sendNew(
                 $document->recipient_email, $subject, $body, $document->recipient_name,
                 redact: [$url, htmlspecialchars($url, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')],
-                // A 429 is a refusal, so the document goes back to draft at once and staff send again.
+                // A 429 is a refusal: the undo below runs at once, and no document waits in "sent" for a retry.
                 waitOnRateLimit: false,
             )];
         });
@@ -101,7 +100,7 @@ class SigningService
     /**
      * Take back what send() wrote, and only if nothing has moved since: the document is still
      * "sent" with the same token, so not viewed, signed or voided. Never throws; false means
-     * the document was left alone.
+     * that the document had moved, or that the undo ended in an error.
      */
     private function undoSend(SignableDocument $written, ContractActivity $sent): bool
     {
@@ -122,7 +121,7 @@ class SigningService
         }
     }
 
-    /** True for a sent document whose mail step did not finish: the mail may or may not have gone out. */
+    /** True for a sent document whose signing_sent row says that its mail is not confirmed. */
     public static function mailUnconfirmed(SignableDocument $document): bool
     {
         // Read without a lock: this is for a page, which must not wait for a billing apply.
