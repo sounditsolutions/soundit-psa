@@ -179,6 +179,14 @@ class IntegrationNoticeSourcesTest extends TestCase
         $this->assertSame(now()->toIso8601String(), Setting::getValue(IntegrationProbes::QBO_ADMIN_DISCONNECTED_AT));
         $this->assertSame('fine', $this->probe('quickbooks_login'));
 
+        // A reconnect that QuickBooks refuses leaves the admin's choice in place.
+        $chosen = Setting::getValue(IntegrationProbes::QBO_ADMIN_DISCONNECTED_AT);
+        $this->app->instance(QboClient::class, $this->qboClient(new Response(400, [], '{"error":"invalid_grant"}')));
+        $this->actingAs($admin)->withSession(['qbo_oauth_state' => 's'])
+            ->get(route('auth.qbo.callback', ['state' => 's', 'code' => 'c', 'realmId' => 'r']))->assertSessionHas('error');
+        $this->assertSame($chosen, Setting::getValue(IntegrationProbes::QBO_ADMIN_DISCONNECTED_AT));
+        $this->assertSame('fine', $this->probe('quickbooks_login'));
+
         // Reconnected through the real callback, which ends the admin's choice.
         $this->app->instance(QboClient::class, $this->qboClient(new Response(200, [], json_encode([
             'access_token' => 'synthetic', 'refresh_token' => 'synthetic', 'expires_in' => 0,
