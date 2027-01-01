@@ -161,9 +161,9 @@ h1, h2, h3, h4, h5, h6 {
     color: rgba(255, 255, 255, 0.75) !important;
 }
 
-/* A .btn-outline-secondary inside the navy bar is a quieter white. On hover, focus and press it is on a faint
-   white wash. It keeps its own grey when the class attribute of the nearest bar around it contains "bg-", and
-   on or in the elements listed here when they sit inside a bar. */
+/* A .btn-outline-secondary inside the navy bar is a quieter white. On hover, keyboard focus and press it is on
+   a faint white wash. It keeps its own grey when the class attribute of the nearest bar around it contains
+   "bg-", and on or in the elements listed here when they sit inside a bar. */
 .card-header:not([class*="bg-"]) .btn-outline-secondary:not(
     .card-header :is([class*="bg-"], .dropdown-menu, .modal, .alert, .list-group-item, .input-group-text),
     .card-header :is([class*="bg-"], .dropdown-menu, .modal, .alert, .list-group-item, .input-group-text) *
@@ -179,7 +179,8 @@ h1, h2, h3, h4, h5, h6 {
     --bs-btn-disabled-border-color: rgba(255, 255, 255, 0.5);
 }
 
-/* The title is navy in a bar with one of these classes, which make the bar light. */
+/* The title is navy in a bar with one of these classes. bg-opacity-10 is for use with a bg colour class: on its
+   own it leaves the bar navy. */
 .card-header:is(.bg-white, .bg-light, .bg-opacity-10) {
     color: var(--primary);
 }

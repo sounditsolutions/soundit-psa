@@ -27,7 +27,8 @@ use Tests\TestCase;
  * attribute or has one of these classes. For both: dropdown-menu, modal, input-group-text. For the
  * text: form-control, form-select. For the button: alert, list-group-item.
  *
- * The title of a bar with the class bg-white, bg-light or bg-opacity-10 is navy.
+ * The title of a bar with the class bg-white, bg-light or bg-opacity-10 is navy, unless a class such as
+ * text-dark sets another colour.
  *
  * The colour is resolved from the stylesheets by importance, specificity and order. Rules in a
  * media block count as if the block applied. This is not what a browser draws.
@@ -223,7 +224,7 @@ class CardHeaderTextColourTest extends TestCase
     }
 
     #[DataProvider('buttonStates')]
-    public function test_a_grey_outline_button_in_the_navy_bar_is_a_quieter_white(string $look, string $class, array $states): void
+    public function test_a_grey_outline_button_in_the_navy_bar_has_readable_light_text(string $look, string $class, array $states): void
     {
         [$rules, $button] = $this->target(
             '<div class="card-header"><span>x</span><button id="t" class="btn btn-outline-secondary btn-sm '.$class.'">x</button></div>',
@@ -296,6 +297,10 @@ class CardHeaderTextColourTest extends TestCase
             'light box in a bar' => ['<div class="card-header"><div class="bg-light">'.$button.'</div></div>'],
             'light button in a bar' => ['<div class="card-header"><button id="t" class="btn btn-outline-secondary bg-white">x</button></div>'],
             'dropdown menu deeper in a bar' => ['<div class="card-header"><div class="dropdown"><ul class="dropdown-menu"><li>'.$button.'</li></ul></div></div>'],
+            'deeper in an alert in a bar' => ['<div class="card-header"><div class="alert"><div class="d-flex">'.$button.'</div></div></div>'],
+            'deeper in a list group item in a bar' => ['<div class="card-header"><div class="list-group-item"><div class="d-flex">'.$button.'</div></div></div>'],
+            'deeper in input group text in a bar' => ['<div class="card-header"><div class="input-group-text"><div class="d-flex">'.$button.'</div></div></div>'],
+            'deeper in a light box in a bar' => ['<div class="card-header"><div class="bg-light"><div class="d-flex">'.$button.'</div></div></div>'],
             'light button deeper in a bar' => ['<div class="card-header"><div class="d-flex"><button id="t" class="btn btn-outline-secondary bg-white">x</button></div></div>'],
             'a button that is a dropdown menu' => ['<div class="card-header"><button id="t" class="btn btn-outline-secondary dropdown-menu">x</button></div>'],
             'a button that is a modal' => ['<div class="card-header"><button id="t" class="btn btn-outline-secondary modal">x</button></div>'],
@@ -306,7 +311,7 @@ class CardHeaderTextColourTest extends TestCase
     }
 
     #[DataProvider('titles')]
-    public function test_a_title_is_navy_in_a_light_bar_and_unchanged_in_every_other_bar(string $classes, string $colour): void
+    public function test_a_title_has_the_colour_that_goes_with_the_classes_of_its_bar(string $classes, string $colour): void
     {
         $this->assertSame($colour, $this->targetColour('<div id="t" class="card-header '.$classes.'">x</div>'));
         // An h1-h6 takes the colour of the bar.
@@ -335,6 +340,17 @@ class CardHeaderTextColourTest extends TestCase
         return $cases;
     }
 
+    #[DataProvider('lightBoxes')]
+    public function test_the_title_rule_leaves_a_light_box_that_is_not_a_bar_alone(string $classes): void
+    {
+        $this->assertNull($this->targetColour('<div class="card"><div class="card-body"><div id="t" class="'.$classes.'">x</div></div></div>'));
+    }
+
+    public static function lightBoxes(): array
+    {
+        return ['bg-white' => ['bg-white'], 'bg-light' => ['bg-light'], 'bg-success at 10%' => ['bg-success bg-opacity-10']];
+    }
+
     #[DataProvider('states')]
     public function test_a_muted_link_button_in_the_navy_bar_is_the_same_quieter_white(array $states): void
     {
@@ -357,7 +373,7 @@ class CardHeaderTextColourTest extends TestCase
     }
 
     #[DataProvider('reachedPlaces')]
-    public function test_a_navy_bar_inside_a_white_bar_and_a_place_deeper_in_the_bar_are_reached(string $html): void
+    public function test_a_navy_bar_inside_a_light_element_and_a_place_deeper_in_the_bar_are_reached(string $html): void
     {
         $this->assertSame(self::QUIET_WHITE, $this->targetColour(sprintf($html, '<small id="t" class="text-muted">x</small>')));
 
@@ -369,6 +385,12 @@ class CardHeaderTextColourTest extends TestCase
     {
         return [
             'navy bar inside a white bar' => ['<div class="card-header bg-white"><div class="card-header">%s</div></div>'],
+            'navy bar inside a light box' => ['<div class="bg-light"><div class="card-header">%s</div></div>'],
+            'navy bar inside a dropdown menu' => ['<div class="dropdown-menu"><div class="card-header">%s</div></div>'],
+            'navy bar inside a modal' => ['<div class="modal"><div class="modal-body"><div class="card-header">%s</div></div></div>'],
+            'navy bar inside an alert' => ['<div class="alert"><div class="card-header">%s</div></div>'],
+            'navy bar inside a list group item' => ['<div class="list-group-item"><div class="card-header">%s</div></div>'],
+            'navy bar inside input group text' => ['<div class="input-group-text"><div class="card-header">%s</div></div>'],
             'deeper in the navy bar' => ['<div class="card-header"><div class="d-flex">%s</div></div>'],
         ];
     }
