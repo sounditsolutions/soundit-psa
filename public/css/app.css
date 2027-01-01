@@ -119,6 +119,9 @@ h1, h2, h3, h4, h5, h6 {
     letter-spacing: 0.5px;
     border-radius: 12px 12px 0 0 !important;
     border-bottom: none;
+    /* Browsers print without backgrounds by default; the light text needs its bar. */
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
 }
 
 /* A heading in the bar takes the bar's white, not the navy that h1-h6 get above. */
