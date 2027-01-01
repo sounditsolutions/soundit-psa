@@ -503,7 +503,8 @@ class PowerDmarcDomainController extends Controller
      *
      * `data` must be a list of rows, as the vendor's spec shapes both reads.
      * Anything else is an answer we cannot read, not an empty one. So is a list
-     * with an empty row in it; that is our own rule.
+     * with an empty row in it; that is our own rule. An empty object is decoded
+     * to the same empty array as an empty list, so it counts as empty.
      *
      * @param  callable(): array<string, mixed>  $read
      * @return array{result: 'rows'|'empty'|'refused'|'failed', text: string}
