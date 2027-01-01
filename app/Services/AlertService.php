@@ -8,16 +8,124 @@ use App\Enums\NoteType;
 use App\Enums\TicketSource;
 use App\Enums\TicketType;
 use App\Models\Alert;
+use App\Models\Client;
 use App\Models\Ticket;
 use App\Models\User;
 use App\Support\TriageConfig;
+use Illuminate\Database\DetectsConcurrencyErrors;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class AlertService
 {
+    use DetectsConcurrencyErrors;
+
+    /** The most runs transaction() gives its closure, for every reason together. */
+    private const WRITE_TRIES = 3;
+
     public function __construct(
         private readonly TicketService $ticketService,
     ) {}
+
+    /**
+     * Run $write in a transaction. It is run again from the start when it ends in a
+     * deadlock or a lock wait timeout, in an AlertClientRemovedException, or in another
+     * exception that $runAgain accepts: at most WRITE_TRIES runs for all of these
+     * together. Any other exception, and that of the last run, goes to the caller.
+     *
+     * When this one runs inside another transaction, a deadlock or a lock wait timeout
+     * is not run again: it goes to the caller at once. With no such outer
+     * transaction, one in a transaction inside $write is run again.
+     *
+     * With $clientIsFixed a removed client is not run again: the caller names the
+     * client, so another run would find the same one.
+     *
+     * $write must read the device itself, before anything else it reads without a
+     * lock: on MariaDB the first plain SELECT of a transaction fixes what later
+     * ones see.
+     *
+     * @template T
+     *
+     * @param  \Closure(): T  $write
+     * @param  (\Closure(\Throwable): bool)|null  $runAgain
+     * @return T
+     */
+    public function transaction(\Closure $write, ?\Closure $runAgain = null, bool $clientIsFixed = false): mixed
+    {
+        for ($try = 1; ; $try++) {
+            try {
+                return DB::transaction($write);
+            } catch (\Throwable $e) {
+                if ($try >= self::WRITE_TRIES) {
+                    throw $e;
+                }
+
+                // With an outer transaction open, only its owner can start again.
+                // A deadlock in a transaction inside $write is run again.
+                $again = $this->causedByConcurrencyError($e)
+                    ? DB::transactionLevel() === 0
+                    : ($e instanceof AlertClientRemovedException && ! $clientIsFixed) || ($runAgain !== null && $runAgain($e));
+
+                if (! $again) {
+                    throw $e;
+                }
+            }
+        }
+    }
+
+    /**
+     * Call this after an alert was written, in the same transaction, so that the
+     * exception undoes the write.
+     *
+     * A write that sets client_id takes a shared lock on the client's row (foreign
+     * key), so it has waited for a merge of that client. Only a locking read sees
+     * what the merge did, and it locks nothing that is not locked already.
+     *
+     * Any other write does not lock the client's row, and a lock on it here would be
+     * taken after the alert's, while a merge takes the client's first. It is not
+     * needed for a merge: the alert is stored already, so a merge that is running
+     * moves it. A deletion that commits while the event runs may not be seen. The
+     * alert then ends as if the event had come first: a deletion leaves alerts alone.
+     *
+     * @throws AlertClientRemovedException
+     */
+    public function refuseRemovedClient(Alert $alert): void
+    {
+        $clientRowIsLocked = $alert->wasRecentlyCreated || $alert->wasChanged('client_id');
+
+        if (self::clientIsRemoved($alert->client_id, $clientRowIsLocked)) {
+            throw new AlertClientRemovedException($alert->source, $alert->client_id, $alert->asset_id);
+        }
+    }
+
+    /**
+     * Call this before a ticket is made from $alert, or before $alert is attached to
+     * one. It waits for a merge of the client that is running and reads the alert
+     * again: the merge moves it to the surviving client.
+     *
+     * The lock is not held afterwards. A client removed between this check and the
+     * write is not seen.
+     *
+     * @throws AlertClientRemovedException
+     */
+    public function refuseTicketForRemovedClient(Alert $alert): void
+    {
+        do {
+            $clientId = $alert->client_id;
+            $removed = self::clientIsRemoved($clientId);
+            $alert->refresh();
+        } while ($alert->client_id !== $clientId);
+
+        if ($removed) {
+            throw new AlertClientRemovedException($alert->source, $clientId, $alert->asset_id);
+        }
+    }
+
+    public static function clientIsRemoved(?int $clientId, bool $lock = true): bool
+    {
+        return $clientId !== null
+            && Client::whereKey($clientId)->when($lock, fn ($client) => $client->sharedLock())->value('id') === null;
+    }
 
     /**
      * Create or update an alert (upsert with dedup).
@@ -33,6 +141,8 @@ class AlertService
             ->first();
 
         if ($existing) {
+            self::refuseOtherClient($existing, $source, $data['client_id'] ?? null, 'update');
+
             // Re-fired — update existing
             $existing->update([
                 'message' => $data['message'] ?? $existing->message,
@@ -41,10 +151,10 @@ class AlertService
                 'metadata' => array_merge($existing->metadata ?? [], $data['metadata'] ?? []),
             ]);
 
-            Log::debug("[Alert] Re-fired {$source->value} alert {$sourceAlertId}", [
+            DB::afterCommit(fn () => Log::debug("[Alert] Re-fired {$source->value} alert {$sourceAlertId}", [
                 'alert_id' => $existing->id,
                 'refired_count' => $existing->refired_count,
-            ]);
+            ]));
 
             return $existing;
         }
@@ -64,41 +174,7 @@ class AlertService
             ->first();
 
         if ($resolved) {
-            // Reviving in place would otherwise update client_id to whatever
-            // the incoming payload claims, which is how an alert could move
-            // between clients without anyone noticing. Tactical's fallback key
-            // (md5("{hostname}:{checkLabel}") in
-            // TacticalAlertService::handleAlertFailure) is not client-scoped,
-            // so two clients can each have a "SERVER01" with the same check and
-            // collide on one source_alert_id. Refusing here, before any write,
-            // keeps that collision loud instead of reassigning the alert (and
-            // its history) to the wrong client.
-            // Compared as integers: Laravel's `integer` validation rule accepts
-            // a numeric string without casting it, so a caller may pass "5"
-            // while $resolved->client_id is the model's native int.
-            //
-            // An occurrence that names NO client is refused too when the row
-            // has one (Jeeves's RULED (B) term 3, run 01a0fb29). Tactical and
-            // Ninja pass a null client_id for an agent/device with no PSA
-            // asset, and Tactical's fallback key is not client-scoped, so an
-            // unmapped host can share a key with a client's resolved alert.
-            // Reviving would put an occurrence of unknown ownership into that
-            // client's alert and history. A fresh row is not an option: the
-            // unique (source, source_alert_id) index forbids a second row
-            // under the key, which is the failure this branch replaced.
-            $incomingClientId = $data['client_id'] ?? null;
-            if ($resolved->client_id !== null && $incomingClientId === null) {
-                throw new AlertClientConflictException(
-                    $resolved->id,
-                    "Refusing to revive alert {$resolved->id}: it belongs to a client and this {$source->value} alert names none.",
-                );
-            }
-            if ($resolved->client_id !== null && $incomingClientId !== null && (int) $resolved->client_id !== (int) $incomingClientId) {
-                throw new AlertClientConflictException(
-                    $resolved->id,
-                    "Refusing to revive alert {$resolved->id}: it belongs to a different client than this {$source->value} alert claims.",
-                );
-            }
+            self::refuseOtherClient($resolved, $source, $data['client_id'] ?? null, 'revive');
 
             $metadata = array_merge($resolved->metadata ?? [], $data['metadata'] ?? []);
             if ($resolved->ticket_id !== null) {
@@ -129,10 +205,10 @@ class AlertService
                 'fired_at' => $data['fired_at'] ?? now(),
             ]);
 
-            Log::info("[Alert] Revived {$source->value} alert {$sourceAlertId}", [
+            DB::afterCommit(fn () => Log::info("[Alert] Revived {$source->value} alert {$sourceAlertId}", [
                 'alert_id' => $resolved->id,
                 'refired_count' => $resolved->refired_count,
-            ]);
+            ]));
 
             return $resolved;
         }
@@ -151,14 +227,70 @@ class AlertService
             'fired_at' => $data['fired_at'] ?? now(),
         ]);
 
-        Log::info("[Alert] Created {$source->value} alert", [
+        DB::afterCommit(fn () => Log::info("[Alert] Created {$source->value} alert", [
             'alert_id' => $alert->id,
             'severity' => $data['severity']->value ?? $data['severity'],
             'title' => $data['title'],
             'hostname' => $data['hostname'] ?? null,
-        ]);
+        ]));
 
         return $alert;
+    }
+
+    /**
+     * Whether an occurrence for $clientId may not touch $alert: the alert has a
+     * client, and $clientId is another one or null. An alert with no
+     * client conflicts with nothing, because a device can alert first and be
+     * matched to a client later.
+     *
+     * Compared as integers: Laravel's `integer` validation rule accepts a
+     * numeric string without casting it, so a caller may pass "5" while the
+     * model's own attribute is a native int.
+     */
+    public static function belongsToOtherClient(Alert $alert, int|string|null $clientId): bool
+    {
+        if ($alert->client_id === null) {
+            return false;
+        }
+
+        return $clientId === null || (int) $alert->client_id !== (int) $clientId;
+    }
+
+    /**
+     * The one client check, made before any write: upsert() makes it for an open
+     * and for a resolved alert, and Tactical before it resolves an alert by name.
+     *
+     * A key does not prove the client. Tactical's fallback key
+     * (md5("{hostname}:{checkLabel}") in TacticalAlertService::handleAlertFailure)
+     * is not client-scoped, so two clients can each have a "SERVER01" with the
+     * same check and share one source_alert_id. Without this check an open alert
+     * would take the other client's message and details, and a resolved one would
+     * move to the other client with its history.
+     *
+     * An occurrence with NO client is refused too when the alert has one,
+     * open or resolved. Tactical and Ninja pass a null client_id for a device
+     * with no PSA asset. A second row is not an option: the unique (source,
+     * source_alert_id) index forbids it.
+     *
+     * @throws AlertClientConflictException
+     */
+    public static function refuseOtherClient(Alert $alert, AlertSource $source, int|string|null $clientId, string $verb): void
+    {
+        if (! self::belongsToOtherClient($alert, $clientId)) {
+            return;
+        }
+
+        $why = $clientId === null
+            ? "it belongs to a client and this {$source->value} message was matched to none."
+            : "it belongs to a different client than the one this {$source->value} message was matched to.";
+
+        throw new AlertClientConflictException(
+            $alert->id,
+            "Refusing to {$verb} alert {$alert->id}: {$why}",
+            $source,
+            (int) $alert->client_id,
+            $clientId === null ? null : (int) $clientId,
+        );
     }
 
     /**
@@ -178,10 +310,21 @@ class AlertService
     }
 
     /**
-     * Convert an alert to a ticket.
+     * Convert an alert to a ticket. An alert that has a ticket already gets no
+     * second one: that ticket is returned, and its wasRecentlyCreated is false. The
+     * alert is not locked, so two calls at the same moment can still make two tickets.
+     *
+     * @throws AlertClientRemovedException before anything is written
      */
     public function createTicket(Alert $alert, ?int $userId = null): ?Ticket
     {
+        if ($alert->ticket_id) {
+            return $alert->ticket;
+        }
+
+        $this->refuseTicketForRemovedClient($alert);
+
+        // The alert was read again just now.
         if ($alert->ticket_id) {
             return $alert->ticket;
         }
@@ -252,10 +395,28 @@ class AlertService
     }
 
     /**
-     * Attach an alert to an existing ticket.
+     * Attach an alert to an existing ticket. An alert or a ticket with no client
+     * goes with any other.
+     *
+     * @throws AlertClientRemovedException before anything is written
+     * @throws AlertTicketDeletedException before anything is written
+     * @throws AlertTicketClientException before anything is written
      */
     public function attachToTicket(Alert $alert, int $ticketId, ?int $userId = null): void
     {
+        $this->refuseTicketForRemovedClient($alert);
+
+        // Read after the wait: a merge moves the ticket as well as the alert.
+        $stored = Ticket::withTrashed()->whereKey($ticketId)->first(['id', 'client_id', 'deleted_at']);
+        if ($stored?->trashed()) {
+            throw new AlertTicketDeletedException($alert->id, $ticketId);
+        }
+
+        $ticketClientId = $stored?->client_id;
+        if ($ticketClientId !== null && self::belongsToOtherClient($alert, $ticketClientId)) {
+            throw new AlertTicketClientException($alert->id, $ticketId);
+        }
+
         $alert->update([
             'status' => AlertStatus::Ticketed,
             'ticket_id' => $ticketId,
@@ -359,22 +520,29 @@ class AlertService
 
     /**
      * Bulk create tickets from alerts.
+     *
+     * @return array{created: int, client_removed: int} client_removed counts the alerts that got no ticket for that reason
      */
-    public function bulkCreateTickets(array $alertIds, ?int $userId = null): int
+    public function bulkCreateTickets(array $alertIds, ?int $userId = null): array
     {
         $alerts = Alert::whereIn('id', $alertIds)
             ->whereNull('ticket_id')
             ->whereIn('status', [AlertStatus::Active, AlertStatus::Acknowledged])
             ->get();
 
-        $count = 0;
+        $counts = ['created' => 0, 'client_removed' => 0];
         foreach ($alerts as $alert) {
-            if ($this->createTicket($alert, $userId)) {
-                $count++;
+            try {
+                // An alert that got a ticket from someone else meanwhile is not counted.
+                if ($this->createTicket($alert, $userId)?->wasRecentlyCreated) {
+                    $counts['created']++;
+                }
+            } catch (AlertClientRemovedException) {
+                $counts['client_removed']++;
             }
         }
 
-        return $count;
+        return $counts;
     }
 
     /**

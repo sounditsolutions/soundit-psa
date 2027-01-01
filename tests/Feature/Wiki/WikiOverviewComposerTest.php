@@ -52,8 +52,8 @@ class WikiOverviewComposerTest extends TestCase
     {
         $mock = $this->mock(AiClient::class);
         $mock->shouldReceive('completeJson')->once()->andReturn(['overview_md' => $overviewMd]);
-        $mock->shouldReceive('cumulativeInputTokens')->andReturn(900);
-        $mock->shouldReceive('cumulativeOutputTokens')->andReturn(400);
+        $mock->shouldReceive('cumulativeInputTokens')->andReturn(100, 1000); // before, after
+        $mock->shouldReceive('cumulativeOutputTokens')->andReturn(50, 450);
     }
 
     public function test_composes_and_records_compose_run(): void
