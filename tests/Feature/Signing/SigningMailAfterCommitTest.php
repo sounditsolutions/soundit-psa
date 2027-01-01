@@ -19,12 +19,14 @@ use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Repository;
+use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\Query\Grammars\SQLiteGrammar;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Sleep;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -48,7 +50,11 @@ class SigningMailAfterCommitTest extends TestCase
         $this->actingAs($this->admin);
         Setting::updateOrCreate(['key' => 'graph_mailbox'], ['value' => 'sender@example.test']);
         Sleep::fake();
-        $this->document = app(SigningService::class)->generate($this->contract, $this->template, $this->recipient());
+        $document = app(SigningService::class)->generate($this->contract, $this->template, $this->recipient());
+        // An id of its own, so a test fails when the contract's id is used for the document's.
+        DB::table('signable_documents')->where('id', $document->id)->update(['id' => $document->id + 30]);
+        $this->document = SignableDocument::findOrFail($document->id + 30);
+        $this->assertNotSame($this->contract->id, $this->document->id);
     }
 
     protected function tearDown(): void
@@ -132,6 +138,7 @@ class SigningMailAfterCommitTest extends TestCase
             $this->assertSame($level, DB::transactionLevel(), 'No transaction is open while the mail goes out');
             $this->assertSame(['sent', hash('sha256', $token)], [$this->document->fresh()->status, $this->document->fresh()->token_hash]);
             $this->assertSame([false], $this->sentRows(), 'A send that stops here can be told from a confirmed one');
+            $this->assertStringNotContainsString($token, json_encode(DB::table('contract_activities')->get()), 'The record of a send does not hold the link');
         });
         $this->assertSame('sent', $this->send());
         $this->assertSame([true], $this->sentRows());
@@ -201,7 +208,7 @@ class SigningMailAfterCommitTest extends TestCase
         $page = route('contracts.show', $this->contract);
         $this->post(route('signing.action', [$this->contract, $this->document, 'send']))->assertRedirect($page);
         $this->get($page)->assertOk()->assertSee('email not confirmed: ask the client, or void this and generate a new one')
-            ->assertSee('The PSA could not confirm that the email with the signing link went out. The document was not put back to draft. If its status below is sent or viewed, its link works: ask the client whether the email arrived, or void it and generate a new one.');
+            ->assertSee('The PSA could not confirm that the email with the signing link went out. Look at the document\'s status below. If it is sent or viewed, its link works: ask the client whether the email arrived, or void it and generate a new one. If it is draft, send it again.');
         $this->assertSame([['warning', ['exception_class' => GraphClientException::class, 'document_id' => $this->document->id]]], $warnings);
         $this->assertCount(1, $this->history);
         $this->assertStillSentUnconfirmed($this->mailedTokens()[0]);
@@ -251,7 +258,7 @@ class SigningMailAfterCommitTest extends TestCase
         $this->assertSame([false], $this->sentRows());
     }
 
-    public function test_the_undo_locks_the_contract_and_then_the_document(): void
+    public function test_the_undo_locks_the_contract_and_then_the_document_in_one_transaction(): void
     {
         $connection = DB::connection();
         $original = $connection->getQueryGrammar();
@@ -259,10 +266,12 @@ class SigningMailAfterCommitTest extends TestCase
         {
             public array $locked = [];
 
+            public int $transactions = 0;
+
             public function compileSelect(Builder $query)
             {
                 if ($query->lock) {
-                    $this->locked[] = $query->from;
+                    $this->locked[] = [$query->from, $query->getBindings(), $this->transactions];
                 }
 
                 return parent::compileSelect($query);
@@ -270,6 +279,9 @@ class SigningMailAfterCommitTest extends TestCase
         };
         $this->mailStep(function () use ($connection, $grammar): void {
             $connection->setQueryGrammar($grammar);
+            Event::listen(function (TransactionBeginning $event) use ($grammar): void {
+                $grammar->transactions++;
+            });
             throw new GraphClientException('synthetic refusal', 403);
         });
         try {
@@ -277,7 +289,8 @@ class SigningMailAfterCommitTest extends TestCase
         } finally {
             $connection->setQueryGrammar($original);
         }
-        $this->assertSame(['contracts', 'signable_documents'], $grammar->locked);
+        $this->assertSame([['contracts', [$this->contract->id], 1], ['signable_documents', [$this->document->id], 1]], $grammar->locked, 'Each row by its own id, both in the first transaction of the undo');
+        $this->assertSame(1, $grammar->transactions);
         $this->assertDraftAgain();
     }
 

@@ -39,7 +39,7 @@ class SigningController extends Controller
     ];
 
     /** Shown on the contract page when send() ends with signing_mail_unconfirmed. */
-    private const MAIL_UNCONFIRMED = 'The PSA could not confirm that the email with the signing link went out. The document was not put back to draft. If its status below is sent or viewed, its link works: ask the client whether the email arrived, or void it and generate a new one.';
+    private const MAIL_UNCONFIRMED = 'The PSA could not confirm that the email with the signing link went out. Look at the document\'s status below. If it is sent or viewed, its link works: ask the client whether the email arrived, or void it and generate a new one. If it is draft, send it again.';
 
     public function publicPage(Request $request, string $token, SigningService $service)
     {
