@@ -21,7 +21,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
- * .text-muted and .btn-outline-secondary inside the navy bar of a card header are a quieter white.
+ * Inside the navy bar of a card header, .text-muted and a .btn-outline-secondary at rest are a quieter white.
  * They keep Bootstrap's grey when the class attribute of the nearest bar around them contains "bg-".
  * They also keep it on or in an element that sits inside a bar and either has "bg-" in its class
  * attribute or has one of these classes. For both: dropdown-menu, modal, input-group-text. For the
@@ -241,6 +241,7 @@ class CardHeaderTextColourTest extends TestCase
         return [
             'rest' => ['rest', '', []],
             'hover' => ['hover', '', ['hover']],
+            'focus without focus-visible' => ['rest', '', ['focus']],
             'focus' => ['hover', '', ['focus', 'focus-visible']],
             'press' => ['press', '', ['hover', 'active']],
             'active class' => ['press', 'active', []],
@@ -297,10 +298,11 @@ class CardHeaderTextColourTest extends TestCase
             'light box in a bar' => ['<div class="card-header"><div class="bg-light">'.$button.'</div></div>'],
             'light button in a bar' => ['<div class="card-header"><button id="t" class="btn btn-outline-secondary bg-white">x</button></div>'],
             'dropdown menu deeper in a bar' => ['<div class="card-header"><div class="dropdown"><ul class="dropdown-menu"><li>'.$button.'</li></ul></div></div>'],
-            'deeper in an alert in a bar' => ['<div class="card-header"><div class="alert"><div class="d-flex">'.$button.'</div></div></div>'],
-            'deeper in a list group item in a bar' => ['<div class="card-header"><div class="list-group-item"><div class="d-flex">'.$button.'</div></div></div>'],
-            'deeper in input group text in a bar' => ['<div class="card-header"><div class="input-group-text"><div class="d-flex">'.$button.'</div></div></div>'],
-            'deeper in a light box in a bar' => ['<div class="card-header"><div class="bg-light"><div class="d-flex">'.$button.'</div></div></div>'],
+            'deeper in an alert deeper in a bar' => ['<div class="card-header"><div class="d-flex"><div class="alert"><div class="d-flex">'.$button.'</div></div></div></div>'],
+            'deeper in a list group item deeper in a bar' => ['<div class="card-header"><div class="d-flex"><div class="list-group-item"><div class="d-flex">'.$button.'</div></div></div></div>'],
+            'deeper in input group text deeper in a bar' => ['<div class="card-header"><div class="d-flex"><div class="input-group-text"><div class="d-flex">'.$button.'</div></div></div></div>'],
+            'deeper in a light box deeper in a bar' => ['<div class="card-header"><div class="d-flex"><div class="bg-light"><div class="d-flex">'.$button.'</div></div></div></div>'],
+            'deeper in a modal deeper in a bar' => ['<div class="card-header"><div class="d-flex"><div class="modal"><div class="modal-body">'.$button.'</div></div></div></div>'],
             'light button deeper in a bar' => ['<div class="card-header"><div class="d-flex"><button id="t" class="btn btn-outline-secondary bg-white">x</button></div></div>'],
             'a button that is a dropdown menu' => ['<div class="card-header"><button id="t" class="btn btn-outline-secondary dropdown-menu">x</button></div>'],
             'a button that is a modal' => ['<div class="card-header"><button id="t" class="btn btn-outline-secondary modal">x</button></div>'],
@@ -343,7 +345,10 @@ class CardHeaderTextColourTest extends TestCase
     #[DataProvider('lightBoxes')]
     public function test_the_title_rule_leaves_a_light_box_that_is_not_a_bar_alone(string $classes): void
     {
-        $this->assertNull($this->targetColour('<div class="card"><div class="card-body"><div id="t" class="'.$classes.'">x</div></div></div>'));
+        $box = '<div id="t" class="'.$classes.'">x</div>';
+        $this->assertNull($this->targetColour('<div class="card"><div class="card-body">'.$box.'</div></div>'));
+        $this->assertNull($this->targetColour('<div class="card"><div class="card-header">'.$box.'</div></div>'));
+        $this->assertNull($this->targetColour('<div class="card"><div id="t" class="card-body '.$classes.'">x</div></div>'));
     }
 
     public static function lightBoxes(): array
@@ -373,7 +378,7 @@ class CardHeaderTextColourTest extends TestCase
     }
 
     #[DataProvider('reachedPlaces')]
-    public function test_a_navy_bar_inside_a_light_element_and_a_place_deeper_in_the_bar_are_reached(string $html): void
+    public function test_muted_text_and_a_grey_outline_button_are_the_quieter_white_in_these_places(string $html): void
     {
         $this->assertSame(self::QUIET_WHITE, $this->targetColour(sprintf($html, '<small id="t" class="text-muted">x</small>')));
 
@@ -391,6 +396,8 @@ class CardHeaderTextColourTest extends TestCase
             'navy bar inside an alert' => ['<div class="alert"><div class="card-header">%s</div></div>'],
             'navy bar inside a list group item' => ['<div class="list-group-item"><div class="card-header">%s</div></div>'],
             'navy bar inside input group text' => ['<div class="input-group-text"><div class="card-header">%s</div></div>'],
+            'navy bar inside an element with the form-control class' => ['<div class="form-control"><div class="card-header">%s</div></div>'],
+            'navy bar inside an element with the form-select class' => ['<div class="form-select"><div class="card-header">%s</div></div>'],
             'deeper in the navy bar' => ['<div class="card-header"><div class="d-flex">%s</div></div>'],
         ];
     }
