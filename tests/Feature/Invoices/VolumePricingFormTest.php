@@ -166,7 +166,7 @@ class VolumePricingFormTest extends TestCase
         foreach (['absent' => [], 'graduated' => ['pricing_mode' => 'graduated']] as $case => $mode) {
             $profile = $this->profileWithLine(['pricing_mode' => 'volume']);
 
-            $this->patch(route('profiles.update', $profile), $this->payload($mode))
+            $this->patch(route('profiles.update', $profile), ['opened_next_run_date' => '2026-08-01'] + $this->payload($mode))
                 ->assertSessionHasNoErrors()->assertRedirect();
 
             $line = $profile->fresh()->lines()->sole();
@@ -275,7 +275,7 @@ class VolumePricingFormTest extends TestCase
 
         $profile = $this->profileWithLine(['pricing_mode' => 'volume']);
         $before = $profile->lines()->sole()->id;
-        $this->patch(route('profiles.update', $profile), $this->payload(['pricing_mode' => 'volume']))
+        $this->patch(route('profiles.update', $profile), ['opened_next_run_date' => '2026-08-01'] + $this->payload(['pricing_mode' => 'volume']))
             ->assertSessionHasErrors('lines.0.pricing_mode');
         // Refused before the delete-and-recreate: the line is untouched.
         $this->assertSame($before, $profile->fresh()->lines()->sole()->id);

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Web;
 use App\Http\Controllers\Controller;
 use App\Models\Client;
 use App\Models\License;
+use App\Services\ClientMappingSave;
 use App\Services\Ninja\NinjaClient;
 use App\Services\Ninja\NinjaClientException;
 use Illuminate\Http\Request;
@@ -38,24 +39,31 @@ class NinjaOrgController extends Controller
     {
         $mappings = $request->input('mappings', []);
 
-        $previouslyMapped = Client::whereNotNull('ninja_org_id')->pluck('id');
-
-        // First, clear all existing ninja_org_id mappings
-        Client::whereNotNull('ninja_org_id')->update(['ninja_org_id' => null]);
-
-        // Apply new mappings
         $mapped = 0;
-        foreach ($mappings as $ninjaOrgId => $clientId) {
-            if ($clientId) {
-                Client::where('id', $clientId)->update(['ninja_org_id' => (int) $ninjaOrgId]);
-                $mapped++;
-            }
-        }
 
-        // Deactivate licenses for clients that lost their mapping
-        $stillMapped = Client::whereNotNull('ninja_org_id')->pluck('id');
-        $unmapped = $previouslyMapped->diff($stillMapped);
-        License::deactivateForClients($unmapped, 'ninjaone');
+        $error = (new ClientMappingSave('ninja'))->run(function (ClientMappingSave $links) use ($mappings, &$mapped) {
+            $previouslyMapped = Client::whereNotNull('ninja_org_id')->pluck('id');
+
+            // First, clear all existing ninja_org_id mappings
+            Client::whereNotNull('ninja_org_id')->update(['ninja_org_id' => null]);
+
+            // Apply new mappings
+            foreach ($mappings as $ninjaOrgId => $clientId) {
+                if ($clientId) {
+                    $links->write($clientId, ['ninja_org_id' => (int) $ninjaOrgId]);
+                    $mapped++;
+                }
+            }
+
+            // Deactivate licenses for clients that lost their mapping
+            $stillMapped = Client::whereNotNull('ninja_org_id')->pluck('id');
+            $unmapped = $previouslyMapped->diff($stillMapped);
+            License::deactivateForClients($unmapped, 'ninjaone');
+        });
+
+        if ($error !== null) {
+            return redirect()->route('settings.ninja-orgs.index')->with('error', $error);
+        }
 
         return redirect()->route('settings.ninja-orgs.index')
             ->with('success', "Saved {$mapped} organization mapping(s).");
