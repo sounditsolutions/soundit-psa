@@ -186,7 +186,7 @@ class SigningLocksNativeTest extends TestCase
         $this->assertGreaterThan(1.0, $waited, 'The send must have waited for the apply');
     }
 
-    /** The mail step is a stub that waits. Nothing is locked while it does. */
+    /** The mail step is a stub that waits. Meanwhile another connection writes the contract and the document. */
     public function test_a_contract_edit_does_not_wait_for_the_mail_native_mariadb(): void
     {
         $draft = app(SigningService::class)->generate($this->contract, $this->template, $this->recipient());
@@ -200,11 +200,14 @@ class SigningLocksNativeTest extends TestCase
 
             return 'sent';
         });
-        [, $waited] = $this->timed(fn () => DB::table('contracts')->where('id', $this->contract->id)->update(['name' => 'Example contract edited']));
+        [, $waited] = $this->timed(function () use ($draft): void {
+            DB::table('contracts')->where('id', $this->contract->id)->update(['name' => 'Example contract edited']);
+            DB::table('signable_documents')->where('id', $draft->id)->update(['recipient_name' => 'Recipient edited']);
+        });
 
         $this->assertSame('sent', $this->childResult($pid));
-        $this->assertLessThan(1.0, $waited, 'The edit must not wait for the mail');
-        $this->assertSame(['Example contract edited', 'sent'], [$this->contract->fresh()->name, $draft->fresh()->status]);
+        $this->assertLessThan(1.0, $waited, 'The edits must not wait for the mail');
+        $this->assertSame(['Example contract edited', 'Recipient edited', 'sent'], [$this->contract->fresh()->name, $draft->fresh()->recipient_name, $draft->fresh()->status]);
     }
 
     /** The undo after a refused mail takes the contract first, so it waits for an apply holding nothing the apply needs. */

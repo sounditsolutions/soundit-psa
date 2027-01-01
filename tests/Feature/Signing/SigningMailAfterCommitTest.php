@@ -19,9 +19,13 @@ use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Repository;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Database\Query\Grammars\SQLiteGrammar;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Sleep;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
@@ -177,7 +181,9 @@ class SigningMailAfterCommitTest extends TestCase
             '408' => [fn () => new Response(408)],
             '409' => [fn () => new Response(409)],
             '500' => [fn () => new Response(500)],
+            '502' => [fn () => new Response(502)],
             '503' => [fn () => new Response(503)],
+            '504' => [fn () => new Response(504)],
             '202 with a body that cannot be read' => [fn () => new Response(202, [], 'not json')],
         ];
     }
@@ -186,10 +192,17 @@ class SigningMailAfterCommitTest extends TestCase
     public function test_an_unknown_outcome_leaves_the_document_sent_with_a_working_link(callable $answer): void
     {
         $this->graph([$answer()]);
+        $warnings = [];
+        Log::listen(function (MessageLogged $record) use (&$warnings): void {
+            if ($record->message === 'signing_mail_unconfirmed') {
+                $warnings[] = [$record->level, $record->context];
+            }
+        });
         $page = route('contracts.show', $this->contract);
         $this->post(route('signing.action', [$this->contract, $this->document, 'send']))->assertRedirect($page);
         $this->get($page)->assertOk()->assertSee('email not confirmed: ask the client, or void this and generate a new one')
             ->assertSee('The PSA could not confirm that the email with the signing link went out. The document was not put back to draft. If its status below is sent or viewed, its link works: ask the client whether the email arrived, or void it and generate a new one.');
+        $this->assertSame([['warning', ['exception_class' => GraphClientException::class, 'document_id' => $this->document->id]]], $warnings);
         $this->assertCount(1, $this->history);
         $this->assertStillSentUnconfirmed($this->mailedTokens()[0]);
     }
@@ -238,6 +251,36 @@ class SigningMailAfterCommitTest extends TestCase
         $this->assertSame([false], $this->sentRows());
     }
 
+    public function test_the_undo_locks_the_contract_and_then_the_document(): void
+    {
+        $connection = DB::connection();
+        $original = $connection->getQueryGrammar();
+        $grammar = new class($connection) extends SQLiteGrammar
+        {
+            public array $locked = [];
+
+            public function compileSelect(Builder $query)
+            {
+                if ($query->lock) {
+                    $this->locked[] = $query->from;
+                }
+
+                return parent::compileSelect($query);
+            }
+        };
+        $this->mailStep(function () use ($connection, $grammar): void {
+            $connection->setQueryGrammar($grammar);
+            throw new GraphClientException('synthetic refusal', 403);
+        });
+        try {
+            $this->assertSame('signing_mail_failed', $this->send());
+        } finally {
+            $connection->setQueryGrammar($original);
+        }
+        $this->assertSame(['contracts', 'signable_documents'], $grammar->locked);
+        $this->assertDraftAgain();
+    }
+
     public function test_an_undo_that_fails_leaves_the_document_sent(): void
     {
         $token = null;
@@ -262,6 +305,11 @@ class SigningMailAfterCommitTest extends TestCase
         $this->markSent($other);
         $this->assertTrue(SigningService::mailUnconfirmed($document));
         $this->assertFalse(SigningService::mailUnconfirmed($other->fresh()), 'Another document of the contract');
+        $page = $this->get(route('contracts.show', $this->contract))->assertOk()->getContent();
+        preg_match_all('~<tr><td>(Agreement|Proposal)</td>.*?</tr>~s', $page, $rows, PREG_SET_ORDER);
+        $this->assertSame(['Agreement' => true, 'Proposal' => false], array_map(
+            fn (array $row) => str_contains($row[0], 'email not confirmed'), array_column($rows, null, 1),
+        ), 'The note is in the row of its own document only');
         app(SigningService::class)->view($this->mailedTokens()[0]);
         $this->assertFalse(SigningService::mailUnconfirmed($document->fresh()), 'A client who opened the link has the mail');
     }

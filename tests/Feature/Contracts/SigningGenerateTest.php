@@ -236,7 +236,7 @@ class SigningGenerateTest extends TestCase
         $this->assertStringNotContainsString($token, json_encode($records));
     }
 
-    public function test_send_hash_and_mail_failure_rollback(): void
+    public function test_send_stores_only_the_hash_and_a_refused_mail_is_undone(): void
     {
         $document = $this->generate();
         $link = null;
