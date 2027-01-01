@@ -185,4 +185,55 @@ class SigningLocksNativeTest extends TestCase
         $this->assertSame(['apply' => 'applied', 'send' => 'sent', 'status' => 'sent'], ['apply' => $apply, 'send' => $send, 'status' => $draft->fresh()->status]);
         $this->assertGreaterThan(1.0, $waited, 'The send must have waited for the apply');
     }
+
+    /** The mail step is a stub that waits. Meanwhile another connection writes the contract and the document. */
+    public function test_a_contract_edit_does_not_wait_for_the_mail_native_mariadb(): void
+    {
+        $draft = app(SigningService::class)->generate($this->contract, $this->template, $this->recipient());
+        $pid = $this->startChild(function (callable $pause) use ($draft): string {
+            $this->mock(EmailService::class)->shouldReceive('sendNew')->once()->andReturnUsing(function () use ($pause) {
+                $pause();
+
+                return new \App\Models\Email;
+            });
+            app(SigningService::class)->send($draft);
+
+            return 'sent';
+        });
+        [, $waited] = $this->timed(function () use ($draft): void {
+            DB::table('contracts')->where('id', $this->contract->id)->update(['name' => 'Example contract edited']);
+            DB::table('signable_documents')->where('id', $draft->id)->update(['recipient_name' => 'Recipient edited']);
+        });
+
+        $this->assertSame('sent', $this->childResult($pid));
+        $this->assertLessThan(1.0, $waited, 'The edits must not wait for the mail');
+        $this->assertSame(['Example contract edited', 'Recipient edited', 'sent'], [$this->contract->fresh()->name, $draft->fresh()->recipient_name, $draft->fresh()->status]);
+    }
+
+    /** The undo after a refused mail takes the contract first, so it waits for an apply holding nothing the apply needs. */
+    public function test_an_undo_waits_for_an_apply_and_both_succeed_native_mariadb(): void
+    {
+        $agreement = $this->agreementNotApplied();
+        $draft = app(SigningService::class)->generate($this->contract, $this->template, $this->recipient());
+        $pid = null;
+        $this->mock(EmailService::class)->shouldReceive('sendNew')->once()->andReturnUsing(function () use ($agreement, &$pid) {
+            $pid = $this->startChild(function (callable $pause) use ($agreement): string {
+                $paused = false;
+                DB::listen(function ($query) use (&$paused, $pause): void {
+                    if (! $paused && str_starts_with($query->sql, 'select * from `contract_activities`')) {
+                        $paused = true;
+                        $pause();
+                    }
+                });
+
+                return $this->billing()->afterFinal($agreement, null);
+            });
+            throw new \App\Services\Graph\GraphClientException('synthetic refusal', 403);
+        });
+        [$send, $waited] = $this->timed(fn () => app(SigningService::class)->send($draft));
+        $apply = $this->childResult($pid);
+
+        $this->assertSame(['applied', 'threw: signing_mail_failed', 'draft'], [$apply, $send, $draft->fresh()->status]);
+        $this->assertGreaterThan(1.0, $waited, 'The undo must have waited for the apply');
+    }
 }

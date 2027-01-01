@@ -27,6 +27,9 @@
                     <small class="d-block">From proposal v{{ \App\Models\SignableDocument::find($acceptedSnapshot->signable_document_id)->version }}</small>
                 @endif
             </td><td>{{ $document->status }}
+                @if(\App\Services\Signing\SigningService::mailUnconfirmed($document))
+                    <small class="d-block text-danger">email not confirmed: ask the client, or void this and generate a new one</small>
+                @endif
                 @if($document->isFinal() && ($billingRefusal = \App\Services\Signing\BillingApplyOnSign::refusalFor($document)) !== null)
                     <small class="d-block text-danger">signed, billing not applied: {{ $billingRefusal }}</small>
                     @if(($billingHelp = \App\Services\Signing\BillingApplyOnSign::refusalHelpFor($document)) !== null)

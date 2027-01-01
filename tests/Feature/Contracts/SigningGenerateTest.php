@@ -236,7 +236,7 @@ class SigningGenerateTest extends TestCase
         $this->assertStringNotContainsString($token, json_encode($records));
     }
 
-    public function test_send_hash_and_mail_failure_rollback(): void
+    public function test_send_stores_only_the_hash_and_a_refused_mail_is_undone(): void
     {
         $document = $this->generate();
         $link = null;
@@ -257,7 +257,7 @@ class SigningGenerateTest extends TestCase
         $this->assertNotNull($document->fresh()->sent_at);
         $second = $this->generate();
         $this->assertNull($document->fresh()->token_hash);
-        $mail->shouldReceive('sendNew')->once()->andThrow(new RuntimeException('synthetic mail failure'));
+        $mail->shouldReceive('sendNew')->once()->andThrow(new \App\Services\Graph\GraphClientException('synthetic refusal', 403));
         try {
             app(SigningService::class)->send($second);
             $this->fail('Mail accepted');
