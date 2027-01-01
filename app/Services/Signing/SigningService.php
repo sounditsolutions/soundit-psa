@@ -51,7 +51,7 @@ class SigningService
             }
             $token = Str::random(48);
             $url = url('/sign/'.$token);
-            // The mail's service, subject and text are made before the writes, so a failure here writes nothing.
+            // The mail's service, subject and body text are made before the writes, so a failure here writes nothing.
             try {
                 $email = app(\App\Services\EmailService::class);
                 $subject = __('signing.mail.'.$document->kind.'.subject', ['company' => self::senderName()]);
