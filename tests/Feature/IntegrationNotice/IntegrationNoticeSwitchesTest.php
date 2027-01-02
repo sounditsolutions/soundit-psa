@@ -119,6 +119,22 @@ class IntegrationNoticeSwitchesTest extends TestCase
         $this->assertSame('fine', $this->probe($key));
     }
 
+    #[DataProvider('syncs')]
+    public function test_a_suspended_license_with_a_count_is_not_a_good_sync(string $case, string $key): void
+    {
+        $client = $this->oldSync($case);
+        $row = License::where('client_id', $client->id)->sole();
+        $suspended = License::create([
+            'license_type_id' => $row->license_type_id, 'client_id' => $client->id, 'vendor_ref' => 'synthetic-second',
+            'quantity' => 5, 'status' => 'suspended', 'synced_at' => now()->subHour(),
+        ]);
+        $this->assertSame('problem', $this->probe($key));
+
+        // The same row, active: now it is one.
+        $suspended->update(['status' => 'active']);
+        $this->assertSame('fine', $this->probe($key));
+    }
+
     /** @return array<string, array{0: array<string, mixed>}> */
     public static function clientsNoSyncReads(): array
     {
@@ -280,6 +296,71 @@ class IntegrationNoticeSwitchesTest extends TestCase
         }
     }
 
+    /** @return list<string> what the command has open after one run, with its memory saved and read again each time */
+    private function openAfterACheck(): array
+    {
+        // checkAndReadLog() sets up a dropped AppRiver sign-in, which is not what is read here.
+        Setting::setValue('appriver_enabled', '0');
+        Setting::setValue('technician_notify_email', 'operator@example.test');
+        $this->checkAndReadLog(fn (): Email => new Email, 0);
+
+        return array_keys(json_decode((string) Setting::getValue(IntegrationNotice::STATE_KEY), true)['open']);
+    }
+
+    /** A sign-in whose renewal failed at $at with $code. */
+    private function failedRenewal(string $case, CarbonImmutable $at, string $code): string
+    {
+        [$key, $token, $failedAt, $failedCode, $plain] = self::renewals()[$case];
+        foreach ($plain as $name => $value) {
+            Setting::setValue($name, $value);
+        }
+        Setting::setEncrypted($token, 'synthetic-token');
+        Setting::setValue($failedAt, $at->toIso8601String());
+        Setting::setValue($failedCode, $code);
+
+        return $key;
+    }
+
+    #[DataProvider('renewals')]
+    public function test_a_refusal_is_not_carried_to_a_new_failure_seconds_later(string $key): void
+    {
+        $case = (string) $this->dataName();
+        $refused = CarbonImmutable::now()->subMinutes(30);
+
+        $this->failedRenewal($case, $refused, 'invalid_grant (HTTP 400)');
+        $this->assertSame([$key], $this->openAfterACheck());
+
+        // A renewal worked and the next one failed, with no check in between.
+        $failed = $refused->addSecond();
+        $this->failedRenewal($case, $failed, 'unknown_error (HTTP 503)');
+        $this->assertSame([], $this->openAfterACheck());
+
+        // It waits its 50 hours, and is then reported.
+        $this->travelTo($failed->addHours(50)->subSecond());
+        $this->assertSame([], $this->openAfterACheck());
+        $this->travelTo($failed->addHours(50));
+        $this->assertSame([$key], $this->openAfterACheck());
+    }
+
+    public function test_a_refusal_at_one_vendor_says_nothing_about_another_that_failed_at_the_same_moment(): void
+    {
+        $now = CarbonImmutable::now();
+        $at = $now->subMinutes(30);
+        foreach ([['Carbon', 'CIPP MCP'], ['CIPP MCP', 'Carbon']] as [$refused, $noAnswer]) {
+            $this->travelTo($now);
+            $memory = [];
+            $probes = new IntegrationProbes;
+            $refusedKey = $this->failedRenewal($refused, $at, 'invalid_grant (HTTP 400)');
+            $noAnswerKey = $this->failedRenewal($noAnswer, $at, 'unknown_error (HTTP 503)');
+
+            $this->assertSame($at->toIso8601String(), $probes->problem($refusedKey, $memory)['recorded']?->toIso8601String(), $refusedKey);
+            $this->assertNull($probes->problem($noAnswerKey, $memory), $noAnswerKey);
+
+            $this->travelTo($at->addHours(50));
+            $this->assertSame($at->toIso8601String(), $probes->problem($noAnswerKey, $memory)['recorded']?->toIso8601String(), $noAnswerKey);
+        }
+    }
+
     // ── the message and its record ──
 
     /** @return list<array{channel: string, reason: string}> */
@@ -352,5 +433,32 @@ class IntegrationNoticeSwitchesTest extends TestCase
         $this->assertSame('AppRiver needs you: its sign-in has dropped. This check first saw it on 1/14/2026 at 12:00 PM Pacific. '
             .'License counts used for billing do not update until it is reconnected. '
             .'Reconnect it in Settings > Integrations > AppRiver (OpenText) M365 Licensing.', explode("\n\n", $bodies[0])[0]);
+    }
+
+    /** @return array<string, array{0: string, 1: string}> UTC time of the drop, as the message must write it */
+    public static function clockTimes(): array
+    {
+        return [
+            'evening' => ['2026-01-13 04:05:00', '1/12/2026 at 8:05 PM Pacific'],
+            'morning' => ['2026-01-13 17:07:00', '1/13/2026 at 9:07 AM Pacific'],
+            'just after midnight' => ['2026-01-13 08:09:00', '1/13/2026 at 12:09 AM Pacific'],
+            'in summer, on a one-digit day' => ['2025-07-06 04:05:00', '7/5/2025 at 9:05 PM Pacific'],
+        ];
+    }
+
+    #[DataProvider('clockTimes')]
+    public function test_the_message_writes_the_time_on_a_12_hour_clock(string $utc, string $written): void
+    {
+        $bodies = [];
+        Setting::setValue('technician_notify_email', 'operator@example.test');
+        Setting::setValue(AppRiverLoginMonitor::DROPPED_AT, CarbonImmutable::parse($utc, 'UTC')->toIso8601String());
+        $this->checkAndReadLog(function (string $to, string $subject, string $body) use (&$bodies): Email {
+            $bodies[] = $body;
+
+            return new Email;
+        }, 0);
+
+        $this->assertSame("AppRiver needs you: its sign-in has dropped. The PSA recorded this on {$written}.",
+            explode(' License counts', $bodies[0])[0]);
     }
 }
