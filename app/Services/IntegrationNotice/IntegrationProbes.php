@@ -103,9 +103,9 @@ class IntegrationProbes
             'appriver_login' => $this->appRiverLogin(),
             'quickbooks_login' => $this->quickBooksLogin($memory),
             'cipp_mcp_login' => CippConfig::isMcpRelayEnabled() && (new CippMcpConnector)->isConnected()
-                ? $this->failedRenewal(CippMcpConnector::FAILED_AT, CippMcpConnector::FAILED_CODE) : null,
+                ? $this->failedRenewal($key, CippMcpConnector::FAILED_AT, CippMcpConnector::FAILED_CODE, $memory) : null,
             'carbon_login' => CarbonMcpConfig::isEnabled() && CarbonMcpConfig::isConnected()
-                ? $this->failedRenewal(CarbonMcpConnector::FAILED_AT, CarbonMcpConnector::FAILED_CODE) : null,
+                ? $this->failedRenewal($key, CarbonMcpConnector::FAILED_AT, CarbonMcpConnector::FAILED_CODE, $memory) : null,
             'quickbooks_sync' => $this->stale($key, self::DAILY_STALE_HOURS, $this->quickBooksConnected(),
                 // Both columns are stamped only on a row QuickBooks returned.
                 fn () => max(QboBankAccount::max('qbo_synced_at'), QboExpense::max('qbo_synced_at')), $memory),
@@ -159,10 +159,13 @@ class IntegrationProbes
      * The connectors set FAILED_AT at the first failed renewal and clear it at the
      * next one that works. A refusal is reported at once. When the vendor only gave
      * no answer, the sign-in may still be good, so that waits as long as a daily sync.
+     * FAILED_CODE is the newest failure's only, so a refusal is remembered with its
+     * FAILED_AT: no answer after it does not end the problem.
      *
+     * @param  array<string, string>  $memory
      * @return array{recorded: ?CarbonImmutable}|null
      */
-    private function failedRenewal(string $failedAtKey, string $codeKey): ?array
+    private function failedRenewal(string $key, string $failedAtKey, string $codeKey, array &$memory): ?array
     {
         $failedAt = self::time(Setting::getValue($failedAtKey));
         if ($failedAt === null) {
@@ -174,7 +177,13 @@ class IntegrationProbes
             (string) Setting::getValue($codeKey, ''),
         ) === 1;
 
-        return $noAnswer && $failedAt->gt(now()->subHours(self::DAILY_STALE_HOURS)) ? null : ['recorded' => $failedAt];
+        $episode = $failedAt->toIso8601String();
+        if (! $noAnswer) {
+            $memory['refused.'.$key] = $episode;
+        }
+        $refused = ($memory['refused.'.$key] ?? null) === $episode;
+
+        return $refused || $failedAt->lte(now()->subHours(self::DAILY_STALE_HOURS)) ? ['recorded' => $failedAt] : null;
     }
 
     /**

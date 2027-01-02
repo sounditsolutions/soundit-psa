@@ -431,7 +431,7 @@ Schedule::command('email:intake-gauge')
     ->withoutOverlapping(10);
 
 // Integrations — tell the operator (mail and Teams) when one needs attention. Reads
-// stored state only; the 3-day reminder and the night hours are kept in the command.
+// stored state only; the 3-day reminder and the night hours are kept in IntegrationNotice.
 Schedule::command('integrations:attention-notice')
     ->hourly()
     ->withoutOverlapping(10)

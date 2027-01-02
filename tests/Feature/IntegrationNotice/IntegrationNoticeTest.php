@@ -396,6 +396,43 @@ class IntegrationNoticeTest extends TestCase
         $this->assertSame([2, 2], $this->sent());
     }
 
+    /** The connectors keep FAILED_AT and store the newest code, so a refusal can be followed by no answer. */
+    public function test_a_refused_renewal_stays_one_problem_when_the_vendor_then_gives_no_answer(): void
+    {
+        $this->breakCarbon();
+        $this->runCheck();
+        $this->assertSame([1, 1], $this->sent());
+
+        foreach (['unknown_error (HTTP 503)', 'invalid_grant (HTTP 400)', 'no response (ConnectionException)'] as $code) {
+            $this->travel(1)->hours();
+            Setting::setValue(CarbonMcpConnector::FAILED_CODE, $code);
+            $this->runCheck();
+            $this->assertSame(['carbon_login'], $this->open(), $code);
+            $this->assertSame([1, 1], $this->sent(), $code);
+        }
+
+        // A renewal that worked ends it: the next failure with no answer waits again.
+        Setting::setValue(CarbonMcpConnector::FAILED_AT, null);
+        $this->runCheck();
+        $this->breakCarbon('no response (ConnectionException)');
+        $this->runCheck();
+        $this->assertSame([], $this->open());
+    }
+
+    public function test_a_drop_whose_time_is_recorded_later_is_not_a_new_start(): void
+    {
+        $this->dropAppRiver();
+        Setting::where('key', AppRiverLoginMonitor::DROPPED_AT)->delete();
+        $this->runCheck();
+        $this->assertSame([1, 1], $this->sent());
+
+        $this->travel(1)->hours();
+        Setting::setValue(AppRiverLoginMonitor::DROPPED_AT, now()->toIso8601String());
+        $this->runCheck();
+        $this->assertSame(['appriver_login'], $this->open());
+        $this->assertSame([1, 1], $this->sent());
+    }
+
     // ── 5. night ──
 
     /** @return array<string, array{0: string, 1: array{0: int, 1: int}}> */

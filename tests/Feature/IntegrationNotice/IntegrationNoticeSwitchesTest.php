@@ -13,6 +13,7 @@ use App\Models\Setting;
 use App\Services\AppRiver\AppRiverLicenseSyncService;
 use App\Services\AppRiver\AppRiverLoginMonitor;
 use App\Services\Carbon\CarbonMcpConnector;
+use App\Services\Cipp\CippMcpConnector;
 use App\Services\EmailService;
 use App\Services\IntegrationNotice\IntegrationNotice;
 use App\Services\IntegrationNotice\IntegrationProbes;
@@ -165,6 +166,12 @@ class IntegrationNoticeSwitchesTest extends TestCase
         $expense->update(['qbo_synced_at' => $old]);
         $account->update(['qbo_synced_at' => now()]);
         $this->assertSame('fine', $this->probe('quickbooks_sync'));
+
+        // Disconnected: old rows alone are not a problem.
+        $account->update(['qbo_synced_at' => $old]);
+        $this->assertSame('problem', $this->probe('quickbooks_sync'));
+        Setting::where('key', 'qbo_access_token')->delete();
+        $this->assertSame('fine', $this->probe('quickbooks_sync'));
     }
 
     // ── the mail poll ──
@@ -206,6 +213,7 @@ class IntegrationNoticeSwitchesTest extends TestCase
             'HTTP 400' => ['invalid_grant (HTTP 400)', 'problem'],
             'HTTP 401' => ['unknown_error (HTTP 401)', 'problem'],
             'no code stored' => ['', 'problem'],
+            'a refusal that names a no-answer word' => ['invalid_grant server_error', 'problem'],
         ];
     }
 
@@ -218,6 +226,41 @@ class IntegrationNoticeSwitchesTest extends TestCase
         Setting::setValue(CarbonMcpConnector::FAILED_CODE, $code);
 
         $this->assertSame($expected, $this->probe('carbon_login'));
+    }
+
+    public function test_a_renewal_with_no_answer_waits_exactly_50_hours(): void
+    {
+        Setting::setEncrypted(CarbonMcpConnector::REFRESH_TOKEN_SETTING, 'synthetic-token');
+        Setting::setValue('carbon_mcp_enabled', '1');
+        Setting::setValue(CarbonMcpConnector::FAILED_CODE, 'unknown_error (HTTP 503)');
+
+        Setting::setValue(CarbonMcpConnector::FAILED_AT, now()->subHours(50)->addMinute()->toIso8601String());
+        $this->assertSame('fine', $this->probe('carbon_login'));
+
+        Setting::setValue(CarbonMcpConnector::FAILED_AT, now()->subHours(50)->toIso8601String());
+        $this->assertSame('problem', $this->probe('carbon_login'));
+    }
+
+    public function test_a_refused_renewal_is_silent_once_the_sign_in_is_gone(): void
+    {
+        // With a client secret CIPP MCP stays configured when its sign-in is gone.
+        Setting::setEncrypted('cipp_mcp_client_secret', 'synthetic-secret');
+        foreach ([
+            'carbon_login' => [CarbonMcpConnector::REFRESH_TOKEN_SETTING, CarbonMcpConnector::FAILED_AT, ['carbon_mcp_enabled' => '1']],
+            'cipp_mcp_login' => [CippMcpConnector::REFRESH_TOKEN_SETTING, CippMcpConnector::FAILED_AT, [
+                'cipp_mcp_enabled' => '1', 'cipp_api_url' => 'https://cipp.example.test', 'cipp_tenant_id' => 'x', 'cipp_mcp_client_id' => 'x',
+            ]],
+        ] as $key => [$token, $failedAt, $plain]) {
+            foreach ($plain as $name => $value) {
+                Setting::setValue($name, $value);
+            }
+            Setting::setEncrypted($token, 'synthetic-token');
+            Setting::setValue($failedAt, now()->subHour()->toIso8601String());
+            $this->assertSame('problem', $this->probe($key), $key);
+
+            Setting::where('key', $token)->delete();
+            $this->assertSame('fine', $this->probe($key), $key);
+        }
     }
 
     // ── the message and its record ──
