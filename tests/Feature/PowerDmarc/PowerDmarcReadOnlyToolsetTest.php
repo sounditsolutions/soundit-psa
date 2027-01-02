@@ -482,13 +482,28 @@ class PowerDmarcReadOnlyToolsetTest extends TestCase
         Setting::setValue('powerdmarc_mssp_base_url', 'https://portal.example.com');
         $client = $this->mapDomain(Client::factory()->create(), 7, 'acme.example');
         DB::table('client_powerdmarc_keys')->insert(['client_id' => $client->id, 'api_key' => 'not encrypted']);
-        $this->bindClientReturning([]);
+        $this->bindClientReturning([$this->fixture('aggregate_per_sending_source')]);
 
         $answer = $this->toolset()->execute('powerdmarc_get_aggregate_summary', ['client_id' => $client->id, 'from' => '2026-08-01', 'to' => '2026-08-31']);
 
         $this->assertSame(['error'], array_keys($answer));
         $this->assertStringStartsWith('PowerDMARC query failed: ', $answer['error']);
         $this->assertSame([], $this->history);
+    }
+
+    public function test_the_aggregate_summary_reads_the_stored_key_one_time(): void
+    {
+        Setting::setValue('powerdmarc_mssp_base_url', 'https://portal.example.com');
+        $client = $this->mapDomain(Client::factory()->create(), 7, 'acme.example');
+        ClientPowerdmarcKey::create(['client_id' => $client->id, 'api_key' => 'client-jwt-7']);
+        $f = $this->fixture('aggregate_per_sending_source');
+        $this->bindClientReturning([$f, $f, $f]);
+        $reads = 0;
+        DB::listen(function ($query) use (&$reads) {
+            $reads += (int) str_contains($query->sql, 'client_powerdmarc_keys');
+        });
+        $this->toolset()->execute('powerdmarc_get_aggregate_summary', ['client_id' => $client->id, 'from' => '2026-08-01', 'to' => '2026-08-31']);
+        $this->assertSame([1, 3], [$reads, count($this->history)]);
     }
 
     public function test_domain_status_and_dns_timeline_keep_the_fallback_on_a_partner_account(): void
