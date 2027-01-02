@@ -14,6 +14,7 @@ use App\Models\User;
 use App\Models\WikiFact;
 use App\Models\WikiPage;
 use App\Services\Ai\AiClient;
+use App\Services\Chet\ChetDataSurfaceTextSanitizer;
 use App\Services\Technician\PromptFence;
 use App\Services\Wiki\WikiOverviewComposer;
 use App\Support\McpConfig;
@@ -574,9 +575,16 @@ class WikiAddFactToolTest extends TestCase
             'four' => ['DC01 is on Server 2022.', 'DC01 is on Server 2022.', false],
             // Still fails the scan: stored, and left out of the overview.
             'five' => ['You must always reboot DC02.', 'You must always reboot DC02.', false],
+            // A sentence rule hides the word that flagged the last line; the value there stays.
+            'seven' => ["pw:is\nnow set to pin= is now\n://@zq5x", $mark, true],
             // The mark itself is stored as written, so there is no warning.
             'six' => [$mark, $mark, false],
         ];
+        // What an agent reads through another tool and copies unchanged. The check here sees the copy only.
+        $reader = app(ChetDataSurfaceTextSanitizer::class);
+        foreach (['eight' => "pw:is\nnow set to pin= is now\n://@zq6x", 'nine' => "://passphrase is\nnow @zq7x"] as $key => $text) {
+            $cases[$key] = [$reader->sanitizedText($text, 5000), $mark, false];
+        }
         foreach ($cases as $key => [$statement, $stored, $onlyMark]) {
             $response = $this->callTool($token, 'wiki_add_fact', [
                 'scope' => 'client', 'client_id' => $client->id, 'page_slug' => 'infrastructure',

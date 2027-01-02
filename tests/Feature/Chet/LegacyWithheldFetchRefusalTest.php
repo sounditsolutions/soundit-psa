@@ -6,6 +6,7 @@ use App\Models\OperatorInbox;
 use App\Models\Setting;
 use App\Services\Chet\OperatorBridgeTextSanitizer;
 use App\Services\Graph\GraphClient;
+use App\Services\Wiki\Mining\WikiRedactor;
 use App\Support\McpConfig;
 use App\Support\TeamsPersonaConfig;
 use GuzzleHttp\Handler\MockHandler;
@@ -16,6 +17,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Testing\TestResponse;
+use Tests\Support\RecordingWikiRedactor;
 use Tests\TestCase;
 
 /**
@@ -162,6 +164,20 @@ class LegacyWithheldFetchRefusalTest extends TestCase
             $description,
         );
         $this->assertStringNotContainsString('A message whose text poll_operator_messages withheld is refused', $description);
+    }
+
+    /** The row holds more than the store writes, so the cut under test is the fetcher's own. */
+    public function test_the_fetcher_gives_the_redactor_at_most_6000_characters_of_a_legacy_row(): void
+    {
+        $stored = RecordingWikiRedactor::text(20000);
+        $this->legacyRow(['text' => $stored]);
+        $redactor = new RecordingWikiRedactor;
+        $this->app->instance(WikiRedactor::class, $redactor);
+
+        $this->fetch(self::OLDER_MSG)->assertOk();
+
+        // The audit row of the call also gives the three short arguments.
+        $this->assertSame(RecordingWikiRedactor::fullCheckOf($stored, 6000), $redactor->taken(over: 100));
     }
 
     // ── helpers ──

@@ -9,18 +9,27 @@ use App\Services\Tactical\Actions\ActionRedactor;
 
 require dirname(__DIR__, 2).'/vendor/autoload.php';
 
+/** WikiRedactor calls the same functions. Its searches do not fail here and are not counted. */
+function calledByRedactedText(): bool
+{
+    return (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 3)[2]['class'] ?? null) === RedactedText::class;
+}
+
 /** RedactedText calls it in matches() and fold(). The fault is false, true for every call, or the number of the call that fails. */
 function preg_match_all($pattern, $subject, &$matches = null, ...$args)
 {
+    if (! calledByRedactedText()) {
+        return \preg_match_all($pattern, $subject, $matches, ...$args);
+    }
     $GLOBALS['calls']++;
 
     return $GLOBALS['fault'] === true || $GLOBALS['fault'] === $GLOBALS['calls'] ? false : \preg_match_all($pattern, $subject, $matches, ...$args);
 }
 
-/** Only RedactedText::overlappingMatches() passes an offset. */
+/** In RedactedText only overlappingMatches() passes an offset. */
 function preg_match($pattern, $subject, &$matches = null, $flags = 0, $offset = null)
 {
-    if ($offset !== null && $GLOBALS['fault'] === true) {
+    if ($offset !== null && $GLOBALS['fault'] === true && calledByRedactedText()) {
         return false;
     }
 

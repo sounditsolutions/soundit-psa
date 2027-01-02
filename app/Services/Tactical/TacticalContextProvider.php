@@ -9,6 +9,8 @@ final class TacticalContextProvider
 {
     public const DEFAULT_TOKEN_BUDGET = 1500;
 
+    private const WITHHELD = 'Telemetry withheld: its text failed a safety check. The state of this endpoint is unknown.';
+
     public function __construct(
         private TacticalInsightService $insights,
         private WikiRedactor $redactor,
@@ -33,6 +35,15 @@ final class TacticalContextProvider
         // G1: compose deterministic flag/summary lines around raw free-text (stdout clipped to 200),
         // then neutralize + redact + apply token budget at line boundaries + fence.
         $plain = $this->neutralizeInjection($this->compose($insight, $withholdCheckOutput));
+        // Redaction can hide the word that flagged a value and leave the value, and then a later scan of what
+        // the AI wrote passes it. So a text that fails the withholding check goes without the checks' output,
+        // and if it still fails, without any telemetry.
+        if ($this->redactor->failsWithoutScriptRules($plain)) {
+            $plain = $this->neutralizeInjection($this->compose($insight, true));
+            if ($this->redactor->failsWithoutScriptRules($plain)) {
+                $plain = self::WITHHELD;
+            }
+        }
         $redacted = $this->redactor->redact($plain);
         $budgeted = $this->budget($redacted, $maxTokens);
         $fenced = $this->fence($budgeted, $insight->freshAsOf);

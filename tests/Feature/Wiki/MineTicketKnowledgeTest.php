@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Wiki;
 
+use App\Enums\TicketSource;
 use App\Enums\WikiFactStatus;
 use App\Enums\WikiRunStatus;
 use App\Jobs\ComposeClientOverview;
@@ -14,7 +15,10 @@ use App\Models\WikiRun;
 use App\Services\Ai\AiClient;
 use App\Services\Wiki\WikiSkeletonService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Log;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 class MineTicketKnowledgeTest extends TestCase
@@ -227,6 +231,95 @@ class MineTicketKnowledgeTest extends TestCase
         $errors = $run->errors ?? [];
         $errorsJson = json_encode($errors);
         $this->assertStringNotContainsString('SuperSecret123', $errorsJson);
+    }
+
+    public function test_the_ai_gets_the_ticket_text_redacted(): void
+    {
+        $this->enableWiki();
+        $sent = null;
+        $mock = $this->mock(AiClient::class);
+        $mock->shouldReceive('completeJson')->andReturnUsing(function (string $system, string $user) use (&$sent): array {
+            $sent = $user;
+
+            return ['facts' => []];
+        });
+        $mock->shouldReceive('cumulativeInputTokens', 'cumulativeOutputTokens', 'cumulativeTotalTokens')->andReturn(1);
+
+        $ticket = $this->makeClosedTicketWithResolution(Client::factory()->create(), 'Set password=zq4x on the router.');
+        MineTicketKnowledge::dispatchSync($ticket->id);
+
+        preg_match('/RESOLUTION:\n(.*)/', (string) $sent, $m);
+        $this->assertSame('Set [REDACTED:credential] on the router.', $m[1] ?? null);
+    }
+
+    public function test_the_ai_gets_the_check_output_of_an_alert_ticket(): void
+    {
+        $this->enableWiki();
+        $sent = null;
+        $mock = $this->mock(AiClient::class);
+        $mock->shouldReceive('completeJson')->andReturnUsing(function (string $system, string $user) use (&$sent): array {
+            $sent = $user;
+
+            return ['facts' => []];
+        });
+        $mock->shouldReceive('cumulativeInputTokens', 'cumulativeOutputTokens', 'cumulativeTotalTokens')->andReturn(1);
+
+        $ticket = $this->makeClosedTicketWithResolution(Client::factory()->create());
+        $ticket->update(['source' => TicketSource::Alert, 'description' => "Disk check failed\n\nCheck output:\nzq free space 2 percent"]);
+        $this->assertStringNotContainsString('zq free space', (string) $ticket->fresh()->client_description);
+
+        MineTicketKnowledge::dispatchSync($ticket->id);
+        $this->assertStringContainsString("Check output:\nzq free space 2 percent", (string) $sent);
+    }
+
+    /** @return array<string, array{string, string}> the resolution, and what the AI writes */
+    public static function textsWhoseFlaggedWordIsHidden(): array
+    {
+        return [
+            'set to, copied' => ["pw:is\nnow set to pin= is now\n://@zq0x", "[REDACTED:credential]\n://@zq0x"],
+            'is now, copied' => ["://passphrase is\nnow @zq7x", "://passphrase is\n[REDACTED:credential] @zq7x"],
+            'only the value' => ["pw:is\nnow set to pin= is now\n://@zq0x", 'The host is ://@zq0x'],
+        ];
+    }
+
+    #[DataProvider('textsWhoseFlaggedWordIsHidden')]
+    public function test_a_ticket_text_that_fails_the_withholding_check_gives_no_facts(string $resolution, string $statement): void
+    {
+        $this->enableWiki();
+        Bus::fake([ComposeClientOverview::class]);
+        $client = Client::factory()->create();
+        $asked = 0;
+        $mock = $this->mock(AiClient::class);
+        $mock->shouldReceive('completeJson')->andReturnUsing(function () use (&$asked, $statement): array {
+            $asked++;
+
+            return ['facts' => [[
+                'page' => 'infrastructure', 'anchor' => 'assets', 'subject_key' => 'synthetic',
+                'statement' => $statement, 'volatility' => 'durable', 'confidence' => 0.9,
+            ]]];
+        });
+        $mock->shouldReceive('cumulativeInputTokens', 'cumulativeOutputTokens', 'cumulativeTotalTokens')->andReturn(1);
+
+        // Control: the same answer is stored for an ordinary ticket.
+        MineTicketKnowledge::dispatchSync($this->makeClosedTicketWithResolution($client)->id);
+        $this->assertSame([$statement], WikiFact::pluck('statement')->all());
+        $this->assertSame(1, $asked);
+        WikiFact::query()->forceDelete();
+
+        $ticket = $this->makeClosedTicketWithResolution($client, $resolution);
+        $logged = [];
+        Log::listen(function (MessageLogged $line) use (&$logged): void {
+            $logged[] = [$line->level, $line->message, $line->context];
+        });
+        MineTicketKnowledge::dispatchSync($ticket->id);
+
+        $this->assertSame([['warning', '[MineTicketKnowledge] Ticket quarantined — its text failed the withholding check', ['ticket_id' => $ticket->id]]], $logged);
+        $this->assertSame([], WikiFact::pluck('statement')->all());
+        $this->assertSame(1, $asked);
+        $run = WikiRun::where('subject_id', $ticket->id)->sole();
+        $this->assertSame(WikiRunStatus::Quarantined, $run->status);
+        $this->assertSame(['gather'], $run->stages_completed);
+        $this->assertSame([['stage' => 'gather', 'message' => 'Ticket text failed the withholding check; it was not sent to the AI']], $run->errors);
     }
 
     public function test_quarantines_on_secret_in_subject_key(): void

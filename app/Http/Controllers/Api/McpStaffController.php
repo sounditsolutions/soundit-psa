@@ -106,6 +106,9 @@ class McpStaffController extends Controller
      */
     private const TOOL_SURFACE_DRIFT_HINT = "The token's allowed-tool surface may have changed since this client cached tools/list; whoami returns the current allowed tools, list_tool_surface classifies the full tool surface (granted / available_ungranted / unavailable_config), and your token directive governs how to proceed.";
 
+    /** The tools that send a message to an operator or a Teams chat. */
+    private const MESSAGE_TOOLS = ['post_to_operator', 'teams_post_message'];
+
     private const NOTE_BODY_AUDIT_PLACEHOLDER = '[note body withheld]';
 
     private const TICKET_DESCRIPTION_AUDIT_PLACEHOLDER = '[ticket description withheld]';
@@ -2177,19 +2180,13 @@ class McpStaffController extends Controller
             return $this->auditCalendarArguments($args);
         }
 
-        // Where a message is sent, this row is written after that. Redacting and checking a very long message can use
-        // up the memory or time of the request, and then no row is written. So a text message over the limit is only
+        // Where a message is sent, this row is written after that. Redacting and checking a very long text can use up
+        // the memory or time of the request, and then no row is written. So in a call of post_to_operator or
+        // teams_post_message, the name in any case, an argument that holds more characters than the limit is only
         // measured here, also when the call was refused.
-        $messageLength = $tool === 'post_to_operator' && is_string($args['message'] ?? null) ? mb_strlen($args['message']) : 0;
-        if ($messageLength > OperatorBridgeTextSanitizer::MAX_STORAGE_CHARS) {
-            unset($args['message']);
-
-            return [
-                ...app(ActionRedactor::class)->redactParams($args),
-                'message' => '[message detail withheld - too long to check]',
-                'message_length' => $messageLength,
-            ];
-        }
+        [$args, $tooLong] = in_array(strtolower((string) $tool), self::MESSAGE_TOOLS, true)
+            ? $this->withoutLongArguments($args)
+            : [$args, []];
 
         $redacted = app(ActionRedactor::class)->redactParams($args);
 
@@ -2222,7 +2219,59 @@ class McpStaffController extends Controller
             return $this->auditTacticalAdminArguments($redacted, $args);
         }
 
-        return $redacted;
+        return array_replace($redacted, $tooLong);
+    }
+
+    /**
+     * The arguments without each one whose value or name has more than MAX_STORAGE_CHARS characters, and what the audit
+     * row keeps of those: a fixed text and the number of characters. A list or an object is counted as a whole, with the
+     * names in it. An argument with such a name is kept as argument_with_a_long_name, or with a number behind that, and
+     * its name is counted too. If two of the arguments left out are named X and X_length, the length of X takes the place of the
+     * fixed text of X_length.
+     *
+     * @param  array<array-key, mixed>  $args
+     * @return array{array<array-key, mixed>, array<array-key, mixed>}
+     */
+    private function withoutLongArguments(array $args): array
+    {
+        $all = $args;
+        $texts = [];
+        $lengths = [];
+        foreach ($args as $key => $value) {
+            $length = $this->characterCount($value);
+            $nameLength = mb_strlen((string) $key);
+            if (max($length, $nameLength) <= OperatorBridgeTextSanitizer::MAX_STORAGE_CHARS) {
+                continue;
+            }
+            unset($args[$key]);
+            if ($nameLength > OperatorBridgeTextSanitizer::MAX_STORAGE_CHARS) {
+                $length += $nameLength;
+                // Each one has two entries of its own, and neither has the name of another argument of the call.
+                $name = 'argument_with_a_long_name';
+                for ($key = $name, $i = 2; isset($texts[$key]) || array_key_exists($key, $all) || array_key_exists($key.'_length', $all); $i++) {
+                    $key = $name.'_'.$i;
+                }
+            }
+            $texts[$key] = '[message detail withheld - too long to check]';
+            $lengths[$key.'_length'] = $length;
+        }
+
+        // The lengths come last, so that no argument of the call can stand in for one.
+        return [$args, array_replace($texts, $lengths)];
+    }
+
+    /** Characters in a text, or in all texts and names of a list or an object. */
+    private function characterCount(mixed $value): int
+    {
+        if (is_string($value)) {
+            return mb_strlen($value);
+        }
+        $count = 0;
+        foreach (is_array($value) ? $value : [] as $name => $item) {
+            $count += (is_string($name) ? mb_strlen($name) : 0) + $this->characterCount($item);
+        }
+
+        return $count;
     }
 
     /** @return array<string, mixed> */
