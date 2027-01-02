@@ -296,6 +296,17 @@ class IntegrationNoticeSwitchesTest extends TestCase
         }
     }
 
+    /** @return list<string> what the command has open after one run, with its memory saved and read again each time */
+    private function openAfterACheck(): array
+    {
+        // checkAndReadLog() sets up a dropped AppRiver sign-in, which is not what is read here.
+        Setting::setValue('appriver_enabled', '0');
+        Setting::setValue('technician_notify_email', 'operator@example.test');
+        $this->checkAndReadLog(fn (): Email => new Email, 0);
+
+        return array_keys(json_decode((string) Setting::getValue(IntegrationNotice::STATE_KEY), true)['open']);
+    }
+
     /** A sign-in whose renewal failed at $at with $code. */
     private function failedRenewal(string $case, CarbonImmutable $at, string $code): string
     {
@@ -313,23 +324,30 @@ class IntegrationNoticeSwitchesTest extends TestCase
     #[DataProvider('renewals')]
     public function test_a_refusal_is_not_carried_to_a_new_failure_seconds_later(string $key): void
     {
-        $case = $key === 'carbon_login' ? 'Carbon' : 'CIPP MCP';
+        $case = (string) $this->dataName();
         $refused = CarbonImmutable::now()->subMinutes(30);
-        $memory = [];
-        $probes = new IntegrationProbes;
 
         $this->failedRenewal($case, $refused, 'invalid_grant (HTTP 400)');
-        $this->assertSame($refused->toIso8601String(), $probes->problem($key, $memory)['recorded']?->toIso8601String());
+        $this->assertSame([$key], $this->openAfterACheck());
 
         // A renewal worked and the next one failed, with no check in between.
-        $this->failedRenewal($case, $refused->addSecond(), 'unknown_error (HTTP 503)');
-        $this->assertNull($probes->problem($key, $memory));
+        $failed = $refused->addSecond();
+        $this->failedRenewal($case, $failed, 'unknown_error (HTTP 503)');
+        $this->assertSame([], $this->openAfterACheck());
+
+        // It waits its 50 hours, and is then reported.
+        $this->travelTo($failed->addHours(50)->subSecond());
+        $this->assertSame([], $this->openAfterACheck());
+        $this->travelTo($failed->addHours(50));
+        $this->assertSame([$key], $this->openAfterACheck());
     }
 
     public function test_a_refusal_at_one_vendor_says_nothing_about_another_that_failed_at_the_same_moment(): void
     {
-        $at = CarbonImmutable::now()->subMinutes(30);
+        $now = CarbonImmutable::now();
+        $at = $now->subMinutes(30);
         foreach ([['Carbon', 'CIPP MCP'], ['CIPP MCP', 'Carbon']] as [$refused, $noAnswer]) {
+            $this->travelTo($now);
             $memory = [];
             $probes = new IntegrationProbes;
             $refusedKey = $this->failedRenewal($refused, $at, 'invalid_grant (HTTP 400)');
@@ -337,6 +355,9 @@ class IntegrationNoticeSwitchesTest extends TestCase
 
             $this->assertSame($at->toIso8601String(), $probes->problem($refusedKey, $memory)['recorded']?->toIso8601String(), $refusedKey);
             $this->assertNull($probes->problem($noAnswerKey, $memory), $noAnswerKey);
+
+            $this->travelTo($at->addHours(50));
+            $this->assertSame($at->toIso8601String(), $probes->problem($noAnswerKey, $memory)['recorded']?->toIso8601String(), $noAnswerKey);
         }
     }
 
@@ -421,6 +442,7 @@ class IntegrationNoticeSwitchesTest extends TestCase
             'evening' => ['2026-01-13 04:05:00', '1/12/2026 at 8:05 PM Pacific'],
             'morning' => ['2026-01-13 17:07:00', '1/13/2026 at 9:07 AM Pacific'],
             'just after midnight' => ['2026-01-13 08:09:00', '1/13/2026 at 12:09 AM Pacific'],
+            'in summer, on a one-digit day' => ['2025-07-06 04:05:00', '7/5/2025 at 9:05 PM Pacific'],
         ];
     }
 
