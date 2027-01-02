@@ -157,10 +157,12 @@ class IntegrationProbes
 
     /**
      * The connectors set FAILED_AT at the first failed renewal and clear it at the
-     * next one that works. A refusal is reported at once. When the vendor only gave
-     * no answer, the sign-in may still be good, so that waits as long as a daily sync.
-     * FAILED_CODE is the newest failure's only, so a refusal is remembered with its
-     * FAILED_AT: no answer after it does not end the problem.
+     * next one that works. FAILED_CODE is the newest failure's only. A refusal that
+     * this check reads is reported at once and remembered with its FAILED_AT, so no
+     * answer after it does not end the problem. When FAILED_CODE says the vendor gave
+     * no answer and no refusal is remembered, the sign-in may still be good, so that
+     * waits as long as a daily sync. A refusal that no answer replaced before this
+     * check read it waits that long too.
      *
      * @param  array<string, string>  $memory
      * @return array{recorded: ?CarbonImmutable}|null

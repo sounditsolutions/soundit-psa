@@ -228,17 +228,34 @@ class IntegrationNoticeSwitchesTest extends TestCase
         $this->assertSame($expected, $this->probe('carbon_login'));
     }
 
-    public function test_a_renewal_with_no_answer_waits_exactly_50_hours(): void
+    /** @return array<string, array{0: string, 1: string, 2: string, 3: string, 4: array<string, string>}> */
+    public static function renewals(): array
     {
-        Setting::setEncrypted(CarbonMcpConnector::REFRESH_TOKEN_SETTING, 'synthetic-token');
-        Setting::setValue('carbon_mcp_enabled', '1');
-        Setting::setValue(CarbonMcpConnector::FAILED_CODE, 'unknown_error (HTTP 503)');
+        return [
+            'Carbon' => ['carbon_login', CarbonMcpConnector::REFRESH_TOKEN_SETTING, CarbonMcpConnector::FAILED_AT, CarbonMcpConnector::FAILED_CODE, [
+                'carbon_mcp_enabled' => '1',
+            ]],
+            'CIPP MCP' => ['cipp_mcp_login', CippMcpConnector::REFRESH_TOKEN_SETTING, CippMcpConnector::FAILED_AT, CippMcpConnector::FAILED_CODE, [
+                'cipp_mcp_enabled' => '1', 'cipp_api_url' => 'https://cipp.example.test', 'cipp_tenant_id' => 'x', 'cipp_mcp_client_id' => 'x',
+            ]],
+        ];
+    }
 
-        Setting::setValue(CarbonMcpConnector::FAILED_AT, now()->subHours(50)->addMinute()->toIso8601String());
-        $this->assertSame('fine', $this->probe('carbon_login'));
+    /** @param  array<string, string>  $plain */
+    #[DataProvider('renewals')]
+    public function test_a_renewal_with_no_answer_waits_exactly_50_hours(string $key, string $token, string $failedAt, string $code, array $plain): void
+    {
+        foreach ($plain as $name => $value) {
+            Setting::setValue($name, $value);
+        }
+        Setting::setEncrypted($token, 'synthetic-token');
+        Setting::setValue($code, 'unknown_error (HTTP 503)');
 
-        Setting::setValue(CarbonMcpConnector::FAILED_AT, now()->subHours(50)->toIso8601String());
-        $this->assertSame('problem', $this->probe('carbon_login'));
+        Setting::setValue($failedAt, now()->subHours(50)->addSecond()->toIso8601String());
+        $this->assertSame('fine', $this->probe($key));
+
+        Setting::setValue($failedAt, now()->subHours(50)->toIso8601String());
+        $this->assertSame('problem', $this->probe($key));
     }
 
     public function test_a_refused_renewal_is_silent_once_the_sign_in_is_gone(): void

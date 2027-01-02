@@ -118,7 +118,7 @@ class IntegrationNoticeTest extends TestCase
         Setting::setValue(AppRiverLoginMonitor::DROPPED_AT, now()->subDays(2)->toIso8601String());
     }
 
-    private function breakCipp(): void
+    private function breakCipp(string $code = 'invalid_grant '.self::VENDOR_TEXT): void
     {
         Setting::setValue('cipp_mcp_enabled', '1');
         Setting::setValue('cipp_api_url', 'https://cipp.example.test');
@@ -126,7 +126,7 @@ class IntegrationNoticeTest extends TestCase
         Setting::setValue('cipp_mcp_client_id', 'synthetic-app');
         Setting::setEncrypted(CippMcpConnector::REFRESH_TOKEN_SETTING, 'synthetic-token');
         Setting::setValue(CippMcpConnector::FAILED_AT, now()->subHour()->toIso8601String());
-        Setting::setValue(CippMcpConnector::FAILED_CODE, 'invalid_grant '.self::VENDOR_TEXT);
+        Setting::setValue(CippMcpConnector::FAILED_CODE, $code);
     }
 
     private function breakCarbon(string $code = 'invalid_grant (HTTP 400)'): void
@@ -414,9 +414,28 @@ class IntegrationNoticeTest extends TestCase
         // A renewal that worked ends it: the next failure with no answer waits again.
         Setting::setValue(CarbonMcpConnector::FAILED_AT, null);
         $this->runCheck();
+        $this->assertSame([], $this->open());
         $this->breakCarbon('no response (ConnectionException)');
         $this->runCheck();
         $this->assertSame([], $this->open());
+        $this->assertSame([1, 1], $this->sent());
+    }
+
+    public function test_the_refusals_of_two_vendors_are_remembered_apart(): void
+    {
+        $this->breakCipp();
+        $this->travel(1)->hours();
+        $this->breakCarbon();
+        $this->runCheck();
+        $this->assertEqualsCanonicalizing(['cipp_mcp_login', 'carbon_login'], $this->open());
+        $this->assertSame([1, 1], $this->sent());
+
+        $this->travel(1)->hours();
+        Setting::setValue(CippMcpConnector::FAILED_CODE, 'unknown_error (HTTP 503)');
+        Setting::setValue(CarbonMcpConnector::FAILED_CODE, 'unknown_error (HTTP 503)');
+        $this->runCheck();
+        $this->assertEqualsCanonicalizing(['cipp_mcp_login', 'carbon_login'], $this->open());
+        $this->assertSame([1, 1], $this->sent());
     }
 
     public function test_a_drop_whose_time_is_recorded_later_is_not_a_new_start(): void
