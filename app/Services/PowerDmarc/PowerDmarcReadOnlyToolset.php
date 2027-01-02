@@ -312,17 +312,22 @@ class PowerDmarcReadOnlyToolset
             return ['error' => 'page > 1 requires `status`. compliant, failed and forwarded are paged independently by PowerDMARC, so one page number cannot advance all three — re-call with status set to the group you are paging (one of: '.implode(', ', PowerDmarcClient::AGGREGATE_STATUSES).').'];
         }
 
-        // Known refusal: a partner key cannot read this report (see the class
-        // docblock), so do not spend up to three calls to be told so. A direct
-        // account's key can, and keeps the fallback in clientFor().
-        if (PowerDmarcConfig::msspBaseUrl() !== null && PowerDmarcConfig::apiKeyForClient($client->id) === null) {
-            return ['error' => 'There is no per-client key stored for this client, so PowerDMARC was not called: a partner (MSSP) account key cannot read a customer\'s aggregate reports. An operator can add the key in Settings → Integrations → PowerDMARC → Domain Mapping, under Per-Client API Keys. '.PowerDmarcConfig::CLIENT_TOKEN_STEPS];
-        }
-
         $byStatus = [];
         try {
+            // Read once, so that every call below is signed with the key that was checked.
+            $perClientKey = PowerDmarcConfig::apiKeyForClient($client->id);
+
+            // Known refusal: a partner key cannot read this report (see the class
+            // docblock), so do not spend up to three calls to be told so. A direct
+            // account's key can, and keeps the fallback.
+            if (PowerDmarcConfig::msspBaseUrl() !== null && $perClientKey === null) {
+                return ['error' => 'There is no per-client key stored for this client, so PowerDMARC was not called: a partner (MSSP) account key cannot read a customer\'s aggregate reports. An operator can add the key in Settings → Integrations → PowerDMARC → Domain Mapping, under Per-Client API Keys. '.PowerDmarcConfig::CLIENT_TOKEN_STEPS];
+            }
+
+            $api = $perClientKey === null ? $this->client() : $this->client()->withApiKey($perClientKey);
+
             foreach ($statuses as $wanted) {
-                $response = $this->clientFor($client->id)->getAggregatePerSendingSource(
+                $response = $api->getAggregatePerSendingSource(
                     $mapping->powerdmarc_domain_id, $from, $to, $wanted,
                     page: $page, perPage: self::SOURCES_PER_PAGE,
                 );
@@ -600,8 +605,8 @@ class PowerDmarcReadOnlyToolset
      * key when one is stored (ops 440/442), else the account-level key.
      * Fallback, not refusal: a DIRECT PowerDMARC account's key works
      * account-wide, so keyless clients must keep working on such deployments.
-     * On a partner account getAggregateSummary() refuses a keyless client before
-     * it gets here.
+     * getAggregateSummary() does not come here: it reads the key itself, and on a
+     * partner account it refuses a keyless client.
      * withApiKey() reuses the bound instance's transport, so this stays behind
      * the same container seam.
      */

@@ -14,6 +14,7 @@ use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Psr\Http\Message\RequestInterface;
 use Tests\TestCase;
 
@@ -68,7 +69,7 @@ class PowerDmarcReadOnlyToolsetTest extends TestCase
         return $client;
     }
 
-    /** @param array<int, Response> $queue */
+    /** @param array<int, Response|callable> $queue */
     private function bindClientReturning(array $queue): void
     {
         $this->history = [];
@@ -451,6 +452,43 @@ class PowerDmarcReadOnlyToolsetTest extends TestCase
         $this->assertCount(1, $this->history);
         $this->assertSame($url, (string) $this->history[0]['request']->getUri());
         $this->assertSame('Bearer client-jwt-7', $this->history[0]['request']->getHeaderLine('Authorization'));
+    }
+
+    public function test_the_aggregate_summary_reads_the_key_of_the_client_once_and_signs_every_call_with_it(): void
+    {
+        Setting::setValue('powerdmarc_mssp_base_url', 'https://portal.example.com');
+        Client::factory()->create(); // So the client's id is not also the id of its mapping or its key.
+        $client = $this->mapDomain(Client::factory()->create(), 7, 'acme.example');
+        ClientPowerdmarcKey::create(['client_id' => $client->id, 'api_key' => 'client-jwt-7']);
+        $this->bindClientReturning([
+            function () {
+                ClientPowerdmarcKey::query()->delete();
+
+                return $this->fixture('aggregate_per_sending_source');
+            },
+            $this->fixture('aggregate_per_sending_source'), $this->fixture('aggregate_per_sending_source'),
+        ]);
+
+        $this->toolset()->execute('powerdmarc_get_aggregate_summary', ['client_id' => $client->id, 'from' => '2026-08-01', 'to' => '2026-08-31']);
+
+        $this->assertSame(
+            array_fill(0, 3, 'Bearer client-jwt-7'),
+            array_map(fn (array $entry) => $entry['request']->getHeaderLine('Authorization'), $this->history),
+        );
+    }
+
+    public function test_a_stored_key_that_cannot_be_read_gives_the_error_of_the_tool_on_a_partner_account(): void
+    {
+        Setting::setValue('powerdmarc_mssp_base_url', 'https://portal.example.com');
+        $client = $this->mapDomain(Client::factory()->create(), 7, 'acme.example');
+        DB::table('client_powerdmarc_keys')->insert(['client_id' => $client->id, 'api_key' => 'not encrypted']);
+        $this->bindClientReturning([]);
+
+        $answer = $this->toolset()->execute('powerdmarc_get_aggregate_summary', ['client_id' => $client->id, 'from' => '2026-08-01', 'to' => '2026-08-31']);
+
+        $this->assertSame(['error'], array_keys($answer));
+        $this->assertStringStartsWith('PowerDMARC query failed: ', $answer['error']);
+        $this->assertSame([], $this->history);
     }
 
     public function test_domain_status_and_dns_timeline_keep_the_fallback_on_a_partner_account(): void
