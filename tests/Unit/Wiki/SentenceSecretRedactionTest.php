@@ -180,6 +180,8 @@ class SentenceSecretRedactionTest extends TestCase
             'key in escaped quotes, set to' => ['\\"secret\\" set to zqab end', '\\"secret\\" set to # end'],
             'key in escaped quotes, longer name' => ['\\"client_secret\\" is zq1 end', '\\"client_secret\\" is # end'],
             'the words hold "is nowhere"' => ['the password that is nowhere is now zqab end', 'the password that is nowhere is now # end'],
+            'only letters with accents beside a mark' => ['the passphrase is '.self::MARK.'ééé end', 'the passphrase is # end'],
+            'only letters with accents beside a mark, condition' => ['the client_secret is '.self::MARK.str_repeat('é', 16).' end', 'the client_secret is # end'],
             'equals sign behind "is now"' => ['the password for Bob is now=zqab end', 'the password for Bob is now=# end'],
             'the words hold "is now"' => ['the password is now changed, it is now zqab end', 'the # it is now # end'],
             'two values behind "is now", other blanks' => ["the TOKEN  for \n Bob is now zqab is now zqcd end", "the TOKEN  for \n Bob is now # is now # end"],
