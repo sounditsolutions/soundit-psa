@@ -280,6 +280,50 @@ class IntegrationNoticeSwitchesTest extends TestCase
         }
     }
 
+    /** A sign-in whose renewal failed at $at with $code. */
+    private function failedRenewal(string $case, CarbonImmutable $at, string $code): string
+    {
+        [$key, $token, $failedAt, $failedCode, $plain] = self::renewals()[$case];
+        foreach ($plain as $name => $value) {
+            Setting::setValue($name, $value);
+        }
+        Setting::setEncrypted($token, 'synthetic-token');
+        Setting::setValue($failedAt, $at->toIso8601String());
+        Setting::setValue($failedCode, $code);
+
+        return $key;
+    }
+
+    #[DataProvider('renewals')]
+    public function test_a_refusal_is_not_carried_to_a_new_failure_seconds_later(string $key): void
+    {
+        $case = $key === 'carbon_login' ? 'Carbon' : 'CIPP MCP';
+        $refused = CarbonImmutable::now()->subMinutes(30);
+        $memory = [];
+        $probes = new IntegrationProbes;
+
+        $this->failedRenewal($case, $refused, 'invalid_grant (HTTP 400)');
+        $this->assertSame($refused->toIso8601String(), $probes->problem($key, $memory)['recorded']?->toIso8601String());
+
+        // A renewal worked and the next one failed, with no check in between.
+        $this->failedRenewal($case, $refused->addSecond(), 'unknown_error (HTTP 503)');
+        $this->assertNull($probes->problem($key, $memory));
+    }
+
+    public function test_a_refusal_at_one_vendor_says_nothing_about_another_that_failed_at_the_same_moment(): void
+    {
+        $at = CarbonImmutable::now()->subMinutes(30);
+        foreach ([['Carbon', 'CIPP MCP'], ['CIPP MCP', 'Carbon']] as [$refused, $noAnswer]) {
+            $memory = [];
+            $probes = new IntegrationProbes;
+            $refusedKey = $this->failedRenewal($refused, $at, 'invalid_grant (HTTP 400)');
+            $noAnswerKey = $this->failedRenewal($noAnswer, $at, 'unknown_error (HTTP 503)');
+
+            $this->assertSame($at->toIso8601String(), $probes->problem($refusedKey, $memory)['recorded']?->toIso8601String(), $refusedKey);
+            $this->assertNull($probes->problem($noAnswerKey, $memory), $noAnswerKey);
+        }
+    }
+
     // ── the message and its record ──
 
     /** @return list<array{channel: string, reason: string}> */
