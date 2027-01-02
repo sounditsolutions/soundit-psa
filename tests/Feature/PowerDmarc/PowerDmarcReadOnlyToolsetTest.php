@@ -506,6 +506,28 @@ class PowerDmarcReadOnlyToolsetTest extends TestCase
         $this->assertSame([1, 3], [$reads, count($this->history)]);
     }
 
+    public function test_the_aggregate_summary_uses_only_the_key_stored_now_for_its_own_client(): void
+    {
+        Setting::setValue('powerdmarc_mssp_base_url', 'https://portal.example.com');
+        ClientPowerdmarcKey::create(['client_id' => Client::factory()->create()->id, 'api_key' => 'client-jwt-other']);
+        $client = $this->mapDomain(Client::factory()->create(), 7, 'acme.example');
+        $this->bindClientReturning(array_map(fn () => $this->fixture('aggregate_per_sending_source'), range(1, 4)));
+        $signedWith = function (?string $key) use ($client): array {
+            if ($key !== null) {
+                ClientPowerdmarcKey::updateOrCreate(['client_id' => $client->id], ['api_key' => $key]);
+            }
+            $before = count($this->history);
+            $this->toolset()->execute('powerdmarc_get_aggregate_summary', ['client_id' => $client->id, 'from' => '2026-08-01', 'to' => '2026-08-31', 'status' => 'failed']);
+
+            return array_map(fn (array $entry) => $entry['request']->getHeaderLine('Authorization'), array_slice($this->history, $before));
+        };
+
+        $this->assertSame(
+            ['no key' => [], 'a key' => ['Bearer client-jwt-7'], 'a new key' => ['Bearer client-jwt-8'], 'an empty key' => []],
+            ['no key' => $signedWith(null), 'a key' => $signedWith('client-jwt-7'), 'a new key' => $signedWith('client-jwt-8'), 'an empty key' => $signedWith('')],
+        );
+    }
+
     public function test_domain_status_and_dns_timeline_keep_the_fallback_on_a_partner_account(): void
     {
         Setting::setValue('powerdmarc_mssp_base_url', 'https://portal.example.com');
