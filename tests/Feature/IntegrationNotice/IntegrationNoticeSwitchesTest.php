@@ -119,6 +119,22 @@ class IntegrationNoticeSwitchesTest extends TestCase
         $this->assertSame('fine', $this->probe($key));
     }
 
+    #[DataProvider('syncs')]
+    public function test_a_suspended_license_with_a_count_is_not_a_good_sync(string $case, string $key): void
+    {
+        $client = $this->oldSync($case);
+        $row = License::where('client_id', $client->id)->sole();
+        $suspended = License::create([
+            'license_type_id' => $row->license_type_id, 'client_id' => $client->id, 'vendor_ref' => 'synthetic-second',
+            'quantity' => 5, 'status' => 'suspended', 'synced_at' => now()->subHour(),
+        ]);
+        $this->assertSame('problem', $this->probe($key));
+
+        // The same row, active: now it is one.
+        $suspended->update(['status' => 'active']);
+        $this->assertSame('fine', $this->probe($key));
+    }
+
     /** @return array<string, array{0: array<string, mixed>}> */
     public static function clientsNoSyncReads(): array
     {
@@ -396,5 +412,31 @@ class IntegrationNoticeSwitchesTest extends TestCase
         $this->assertSame('AppRiver needs you: its sign-in has dropped. This check first saw it on 1/14/2026 at 12:00 PM Pacific. '
             .'License counts used for billing do not update until it is reconnected. '
             .'Reconnect it in Settings > Integrations > AppRiver (OpenText) M365 Licensing.', explode("\n\n", $bodies[0])[0]);
+    }
+
+    /** @return array<string, array{0: string, 1: string}> UTC time of the drop, as the message must write it */
+    public static function clockTimes(): array
+    {
+        return [
+            'evening' => ['2026-01-13 04:05:00', '1/12/2026 at 8:05 PM Pacific'],
+            'morning' => ['2026-01-13 17:07:00', '1/13/2026 at 9:07 AM Pacific'],
+            'just after midnight' => ['2026-01-13 08:09:00', '1/13/2026 at 12:09 AM Pacific'],
+        ];
+    }
+
+    #[DataProvider('clockTimes')]
+    public function test_the_message_writes_the_time_on_a_12_hour_clock(string $utc, string $written): void
+    {
+        $bodies = [];
+        Setting::setValue('technician_notify_email', 'operator@example.test');
+        Setting::setValue(AppRiverLoginMonitor::DROPPED_AT, CarbonImmutable::parse($utc, 'UTC')->toIso8601String());
+        $this->checkAndReadLog(function (string $to, string $subject, string $body) use (&$bodies): Email {
+            $bodies[] = $body;
+
+            return new Email;
+        }, 0);
+
+        $this->assertSame("AppRiver needs you: its sign-in has dropped. The PSA recorded this on {$written}.",
+            explode(' License counts', $bodies[0])[0]);
     }
 }
