@@ -2,9 +2,11 @@
 
 namespace App\Console\Commands;
 
+use App\Models\Setting;
 use App\Services\AppRiver\AppRiverClient;
 use App\Services\AppRiver\AppRiverLicenseSyncService;
 use App\Services\AppRiver\AppRiverManualSync;
+use App\Services\IntegrationNotice\IntegrationProbes;
 use Illuminate\Console\Command;
 
 class AppRiverSyncLicenses extends Command
@@ -27,7 +29,7 @@ class AppRiverSyncLicenses extends Command
             return self::FAILURE;
         }
 
-        $client = new AppRiverClient;
+        $client = app(AppRiverClient::class);
         $service = new AppRiverLicenseSyncService($client);
 
         $this->info('Syncing AppRiver subscriptions...');
@@ -43,6 +45,11 @@ class AppRiverSyncLicenses extends Command
             }
 
             throw $e;
+        }
+
+        // At least one subscription was read from AppRiver in this run.
+        if ($result->total() > 0) {
+            Setting::setValue(IntegrationProbes::APPRIVER_SYNC_OK_AT, now()->toIso8601String());
         }
 
         $this->info("Done: {$result->summary()}");
