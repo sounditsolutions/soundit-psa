@@ -228,6 +228,7 @@ class AutoMatchRoutesTest extends TestCase
             'EmailController@show', // marks the mail as read
             'EmergencyAckController@ack', // one-tap link, checked by its signed token
             'PortalAuthController@verifyAccess', // link from a mail, checked by its signature
+            'QboController@callback', // connects QuickBooks, admin only, checked by its state value
         ], $found);
     }
 }

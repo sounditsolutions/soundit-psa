@@ -19,6 +19,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Tests\TestCase;
 
@@ -300,13 +301,14 @@ class BillingApplyOnSignTest extends TestCase
     public function test_send_writes_one_signing_sent_row_with_the_client_and_sender(): void
     {
         $document = $this->sent();
-        $this->assertSame([[BillingApplyOnSign::SENT, ['document_id' => $document->id, 'client_id' => $this->contract->client_id], $this->admin->id]], $this->actions());
+        $this->assertSame([[BillingApplyOnSign::SENT, ['mail_confirmed' => true, 'document_id' => $document->id, 'client_id' => $this->contract->client_id], $this->admin->id]], $this->actions());
         $this->assertSame('sent', $document->status);
     }
 
     public function test_signing_sent_row_failure_leaves_the_document_unsent(): void
     {
         $document = $this->generate();
+        $this->mock(\App\Services\EmailService::class)->shouldReceive('sendNew')->never();
         ContractActivity::creating(function (ContractActivity $row) {
             if ($row->action === BillingApplyOnSign::SENT) {
                 throw new RuntimeException('synthetic_activity_failure');
@@ -559,6 +561,37 @@ class BillingApplyOnSignTest extends TestCase
         $this->assertSame('refused:restore_line_changed', app(BillingApplyOnSign::class)->restore($document, $this->admin));
         $this->assertSame($lines, $this->lines());
         $this->assertSame([], $this->actions(BillingApplyOnSign::RESTORED));
+    }
+
+    #[DataProvider('descriptionsEditedAfterTheApply')]
+    public function test_restore_compares_a_description_as_text(string $applied, string $edited, string $result): void
+    {
+        $this->contract->lines()->where('source_profile_line_id', $this->fixedLine->id)->update(['description' => $applied]);
+        $document = $this->signed();
+        $this->assertSame($applied, $this->fixedLine->fresh()->description);
+        DB::table('recurring_invoice_profile_lines')->where('id', $this->fixedLine->id)->update(['description' => $edited]);
+        $this->assertSame($result, app(BillingApplyOnSign::class)->restore($document, $this->admin));
+        $this->assertSame($result === 'restored' ? 'Example managed support' : $edited, $this->fixedLine->fresh()->description);
+    }
+
+    public static function descriptionsEditedAfterTheApply(): array
+    {
+        return [
+            'last of 17 digits' => ['12345678901234567', '12345678901234568', 'refused:restore_line_changed'],
+            'last of 30 digits' => ['123456789012345678901234567890', '123456789012345678901234567891', 'refused:restore_line_changed'],
+            'seventh decimal' => ['365', '365.0000001', 'refused:restore_line_changed'],
+            'the same amount as an exponent' => ['1000', '1e3', 'refused:restore_line_changed'],
+            'a space in front' => ['365', ' 365', 'refused:restore_line_changed'],
+            'a space behind' => ['365', '365 ', 'refused:restore_line_changed'],
+            'a space behind words' => ['Example support', 'Example support ', 'refused:restore_line_changed'],
+            'a capital letter' => ['Example support', 'Example Support', 'refused:restore_line_changed'],
+            'leading zeros removed' => ['0012345', '12345', 'refused:restore_line_changed'],
+            'a point added' => ['365', '365.', 'refused:restore_line_changed'],
+            'a zero decimal added' => ['365', '365.0', 'refused:restore_line_changed'],
+            'a minus on zero' => ['0', '-0', 'refused:restore_line_changed'],
+            '17 digits, not edited' => ['12345678901234567', '12345678901234567', 'restored'],
+            '17 digits, a zero decimal added' => ['12345678901234567', '12345678901234567.0', 'refused:restore_line_changed'],
+        ];
     }
 
     public function test_restore_command_is_admin_only_and_tells_staff_the_rows_are_in_the_record(): void

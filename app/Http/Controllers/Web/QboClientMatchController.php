@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Web;
 
 use App\Http\Controllers\Controller;
 use App\Models\Client;
+use App\Services\ClientMappingSave;
 use App\Services\Qbo\QboClient;
 use App\Services\Qbo\QboClientException;
 use App\Services\Qbo\QboSyncService;
@@ -43,25 +44,33 @@ class QboClientMatchController extends Controller
     {
         $mappings = $request->input('mappings', []);
 
-        // Clear all existing QBO customer mappings
-        Client::whereNotNull('qbo_customer_id')->update([
-            'qbo_customer_id' => null,
-            'qbo_display_name' => null,
-        ]);
-
-        // Apply new mappings
         $mapped = 0;
-        foreach ($mappings as $qboCustomerId => $data) {
-            $clientId = $data['client_id'] ?? null;
-            $displayName = $data['display_name'] ?? null;
+        $numbers = array_keys(array_filter($mappings, fn ($data) => $data['client_id'] ?? null));
 
-            if ($clientId) {
-                Client::where('id', $clientId)->update([
-                    'qbo_customer_id' => $qboCustomerId,
-                    'qbo_display_name' => $displayName,
-                ]);
-                $mapped++;
+        $error = (new ClientMappingSave('qbo', $numbers))->run(function (ClientMappingSave $links) use ($mappings, &$mapped) {
+            // Clear all existing QBO customer mappings
+            Client::whereNotNull('qbo_customer_id')->update([
+                'qbo_customer_id' => null,
+                'qbo_display_name' => null,
+            ]);
+
+            // Apply new mappings
+            foreach ($mappings as $qboCustomerId => $data) {
+                $clientId = $data['client_id'] ?? null;
+                $displayName = $data['display_name'] ?? null;
+
+                if ($clientId) {
+                    $links->write($clientId, [
+                        'qbo_customer_id' => $qboCustomerId,
+                        'qbo_display_name' => $displayName,
+                    ]);
+                    $mapped++;
+                }
             }
+        });
+
+        if ($error !== null) {
+            return redirect()->route('settings.qbo-clients.index')->with('error', $error);
         }
 
         return redirect()->route('settings.qbo-clients.index')

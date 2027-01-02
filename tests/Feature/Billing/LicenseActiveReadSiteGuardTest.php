@@ -32,6 +32,8 @@ use Tests\TestCase;
  *   visible and annotated via the `vendor_held` flag (asserted below).
  * - ClientIntegrationService: staff-facing integration panel counts — EXEMPT
  *   (internal visibility, not billing, not client-readable).
+ * - IntegrationProbes (integration notice): reads only the newest synced_at, to tell
+ *   staff that a sync stopped — EXEMPT (no count, not billing, not client-readable).
  * - DashboardController: internal license COST estimate — EXEMPT (what we pay a
  *   vendor during a suspension is undocumented; conservatively keep counting).
  * - ScreenConnectCountLicenses / AppRiverLicenseSyncService / License model
@@ -48,6 +50,7 @@ class LicenseActiveReadSiteGuardTest extends TestCase
         'app/Http/Controllers/Web/ResellerReportController.php' => 1,
         'app/Services/ClientIntegrationService.php' => 1,
         'app/Services/BillingService.php' => 3,
+        'app/Services/IntegrationNotice/IntegrationProbes.php' => 1,
     ];
 
     private const UNQUALIFIED = [

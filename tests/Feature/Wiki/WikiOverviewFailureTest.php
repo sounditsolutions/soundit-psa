@@ -28,6 +28,7 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Psr\Http\Message\RequestInterface;
 use Tests\TestCase;
 
 /** One client's failed overview: what the walk, both run rows, the log and the command make of it. */
@@ -245,6 +246,35 @@ class WikiOverviewFailureTest extends TestCase
         $this->assertSame(0, $exit);
         $this->assertStringContainsString('Overview rebuild did not cover every client: daily wiki token budget reached.', Artisan::output());
         $this->assertCount(1, $this->sent);
+    }
+
+    // ── The answer's length ───────────────────────────────────────────────────
+
+    public function test_an_answer_as_long_as_the_limit_is_written(): void
+    {
+        [$client] = $this->clients(1);
+        $this->aiAnswers([$this->answerOfLength(4_096)]);
+
+        app(WikiMaintainService::class)->run();
+
+        $this->assertSame(['completed'], $this->composeStatuses());
+        $this->assertSame($this->words(4_096), $this->overview($client)->body_md);
+    }
+
+    public function test_an_answer_cut_at_the_limit_closes_the_row_as_failed_and_keeps_the_old_overview(): void
+    {
+        [$client] = $this->clients(1);
+        $this->aiAnswers([$this->good(), $this->answerOfLength(4_097)]);
+        app(WikiOverviewComposer::class)->compose($client);
+        $before = $this->overview($client);
+        $this->fact(WikiPage::forClient($client->id)->where('slug', 'infrastructure')->sole(), 'Three servers');
+
+        app(WikiMaintainService::class)->run();
+
+        $this->assertSame(['completed', 'failed'], $this->composeStatuses());
+        $this->assertSame('max_tokens', WikiRun::where('run_type', 'compose')->orderByDesc('id')->first()->errors[0]['stop_reason']);
+        $this->assertSame('Two servers.', $this->overview($client)->body_md);
+        $this->assertSame($before->meta, $this->overview($client)->meta);
     }
 
     // ── A sweep that throws ───────────────────────────────────────────────────
@@ -485,6 +515,23 @@ class WikiOverviewFailureTest extends TestCase
             'stop_reason' => $stopReason, 'stop_sequence' => null,
             'usage' => ['input_tokens' => $input, 'output_tokens' => $output],
         ]));
+    }
+
+    /** An answer of so many words, one token each, cut off at the limit that the request sends. */
+    private function answerOfLength(int $words): \Closure
+    {
+        return function (RequestInterface $request) use ($words): Response {
+            $limit = json_decode((string) $request->getBody(), true)['max_tokens'];
+
+            return $words > $limit
+                ? $this->answer('{"overview_md": "'.$this->words($limit), 'max_tokens', 100, $limit)
+                : $this->answer('{"overview_md": "'.$this->words($words).'"}', 'end_turn', 100, $words);
+        };
+    }
+
+    private function words(int $count): string
+    {
+        return implode(' ', array_fill(0, $count, 'server'));
     }
 
     private function overview(Client $client): WikiPage
